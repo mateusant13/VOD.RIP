@@ -13,7 +13,6 @@ Covers the WT-A contracts with a scratch archive DB and no network:
 from __future__ import annotations
 
 import asyncio
-import os
 import tempfile
 import threading
 from pathlib import Path
@@ -24,12 +23,23 @@ import pytest
 
 _TMP = Path(tempfile.mkdtemp(prefix="archive-enrich-v2-"))
 _DB = _TMP / "archive.db"
-os.environ["VODRIP_ARCHIVE_DB"] = str(_DB)
 
-from services import archive_db  # noqa: E402  (env must be set first)
+from services import archive_db  # noqa: E402  (conftest.py pinned a scratch DB first)
 from routers.archive import _maybe_enrich, archive_search  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _private_archive_db(monkeypatch):
+    """Pin this slice's scratch DB for each test and hand the old value back.
+
+    A module-level ``os.environ[...] = ...`` leaked: pytest imports every test
+    module before running any test, so this file's private DB stayed the
+    process-wide VODRIP_ARCHIVE_DB for every later file in a merged run —
+    conftest.py's session scratch DB was never seen again. archive_db re-keys
+    its connections on the resolved path, so binding the env here is enough,
+    and monkeypatch restores conftest's value after every test.
+    """
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(_DB))
     # The search TRANSCRIBE producer now asks the same permission the consumer
     # does (`queue_policy.auto_transcribe_enabled` reads the feature flag), so a
     # producer test needs the permission ON. Patching the module attribute is
@@ -37,6 +47,9 @@ from routers.archive import _maybe_enrich, archive_search  # noqa: E402
     from services import feature_registry as _fr
 
     monkeypatch.setattr(_fr, "is_enabled", lambda name: True)
+    yield
+
+
 def test_worker_heartbeat_age():
     """The health endpoint's liveness probe: age of the last stamp, None if
     never stamped (missing row is not a crash)."""

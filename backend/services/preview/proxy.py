@@ -167,6 +167,33 @@ def _entry_is_spent(url: str) -> bool:
         return url in _SPENT_ENTRY_URLS
     except TypeError:
         return False
+
+
+def _open_local_mux_if_ready(
+    deps: "ProxyDeps", session: "PreviewSession", range_header: Optional[str]
+) -> Optional[tuple]:
+    """Serve the muxed file already on disk, or None.
+
+    A refresh is a NETWORK operation and can fail for reasons that say nothing
+    about the media this session already holds (upstream resolve down, a row
+    that went private since the resolve, a bot wall on the extract). The file on
+    disk was proven playable when it was written, so it is the answer that keeps
+    a PREVIEW PLAYING through that failure. Measured 2026-11-22: `stream.mp4`
+    answered
+    `500 {"detail":"YouTube preview unavailable for this video: lanes=ytdlp:... "
+    "Esse conteúdo não está disponível."}`
+    on a session whose mux was `mux_ready=true` — a working preview turned into a
+    dead one by a refresh that had no business being fatal.
+    """
+    try:
+        ready = deps.mux_file_if_ready(session)
+    except Exception:  # noqa: BLE001 - a lookup must never be the failure
+        return None
+    if not ready:
+        return None
+    return _open_local_file_proxy(ready, range_header)
+
+
 KNOWN_STALE_HTTP = frozenset({404, 410})
 
 
@@ -325,6 +352,7 @@ def _open_upstream_stream(
     range_header: Optional[str] = None,
     *,
     _retried: bool = False,
+    _reopened: bool = False,
     deps: "ProxyDeps",
 ):
     """Open a streaming HTTP GET to *url*; caller must close the response."""
@@ -373,12 +401,40 @@ def _open_upstream_stream(
             stream=True,
             timeout=_UPSTREAM_CONNECT_TIMEOUT_SEC,
         )
-    _mark_entry_spent(url)
     if resp.status_code in _AUTH_ERROR_CODES:
+        # ONLY A REFUSAL MEANS THE URL IS SPENT. The mark used to be
+        # unconditional, so every SUCCESSFUL open poisoned the URL: the browser's
+        # next range request took the `_entry_is_spent` branch and paid a full
+        # `force_fresh=True` re-resolve. Measured 2026-11-22: `preview entry URL
+        # was spent - refreshed before playback` on every second `stream.mp4`
+        # request, 1.4-2.4 s each, and a player that had already been served
+        # bytes got `500 upstream HTTP 403` from the re-resolved URL — the
+        # googlevideo CDN answers the SAME freshly signed URL 403 once and then
+        # 206 for the rest of the burst (11 of 12 attempts in a measured run).
+        _mark_entry_spent(url)
         try:
             resp.close()
         except OSError:
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
+        if not _retried and session.platform == "YouTube" and not _reopened:
+            # THE CDN REFUSES A SIGNED URL ONCE AND SERVES IT AFTER. Measured
+            # 2026-11-22 on one freshly signed progressive URL: attempt 1 ->
+            # `403`, attempts 2-12 -> `206` (11 of 12). A re-resolve costs a
+            # `force_fresh=True` extract (~1.1 s) and returns a DIFFERENT
+            # signature that fails the same way on its own first attempt, so the
+            # player paid the resolve and still got a 403. One same-URL reopen is
+            # 100-800 ms and is what the CDN actually wants.
+            logger.info(
+                "preview upstream 403 - reopening the same URL once session=%s",
+                session.session_id[:8],
+            )
+            return _open_upstream_stream(
+                session,
+                url,
+                range_header,
+                _reopened=True,
+                deps=deps,
+            )
         if not _retried and session.platform == "YouTube":
             new_url = deps.youtube_refresh_and_remap(session, url)
             # THE REMAP CAN RETURN NOTHING and that was the hole: the refresh
@@ -793,14 +849,41 @@ def open_progressive_proxy(
             session_id[:8],
             first_exc,
         )
-        deps.refresh_youtube_preview_urls(session, prefer_height=prefer_h or 720)
-        upstream = session.entry_url
-        resp = deps.open_upstream(session, upstream, range_header)
+        try:
+            deps.refresh_youtube_preview_urls(session, prefer_height=prefer_h or 720)
+            upstream = session.entry_url
+            resp = deps.open_upstream(session, upstream, range_header)
+        except Exception:
+            # THE RE-OPEN IS THE ONE THAT MATTERS, AND ITS FAILURE MUST NOT
+            # OUTRANK A FILE THAT ALREADY PLAYS. See
+            # `_open_local_mux_if_ready`: measured 2026-11-22, a resolve that
+            # answered "preview unavailable" turned a `mux_ready=true` session
+            # into a 500 for the player that was already streaming it.
+            logger.info(
+                "progressive proxy refresh failed session=%s (%s) - serving local media",
+                session_id[:8],
+                first_exc,
+            )
+            local = _open_local_mux_if_ready(deps, session, range_header)
+            if local is not None:
+                return local
+            raise
     if resp.status_code in (403, 404, 410) and session.platform == "YouTube":
         resp.close()
-        deps.refresh_youtube_preview_urls(session, prefer_height=prefer_h or 720)
-        upstream = session.entry_url
-        resp = deps.open_upstream(session, upstream, range_header)
+        try:
+            deps.refresh_youtube_preview_urls(session, prefer_height=prefer_h or 720)
+            upstream = session.entry_url
+            resp = deps.open_upstream(session, upstream, range_header)
+        except Exception:
+            logger.info(
+                "progressive proxy refresh after %d failed session=%s - serving local media",
+                resp.status_code,
+                session_id[:8],
+            )
+            local = _open_local_mux_if_ready(deps, session, range_header)
+            if local is not None:
+                return local
+            raise
     ctype, hdrs, status = _upstream_response_meta(resp, upstream, range_header)
 
     def _close_upstream() -> None:

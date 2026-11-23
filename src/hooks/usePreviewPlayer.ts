@@ -135,6 +135,18 @@ export function usePreviewPlayer({
   // an expired session -> 400 spam.
   const sessionIdRef = useRef<string | null>(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
+  // A SESSION THAT ANSWERED "gone" IS GONE FOR THIS POPUP. The quality POSTs
+  // below are driven by a viewport-sync effect that re-fires whenever the
+  // layout changes, and every 400 restored `appliedHeightRef`, so the same
+  // request re-aimed itself forever. MEASURED 2026-11-22: one popup bound to an
+  // expired session sent
+  // `POST /api/preview/session/0ad8fce3d33cf9fe/quality` **1 518 times** over
+  // 16 minutes, every one of them a 400, while five other popups shared the
+  // same API. 404/410 mean the session id will never be valid again; pinning
+  // the applied height to the requested one is what stops the loop (the video
+  // keeps playing on whatever the master already served).
+  const sessionDeadRef = useRef(false);
+  useEffect(() => { sessionDeadRef.current = false; }, [sessionId]);
 
   const cancelViewportSync = useCallback(() => {
     if (viewportSyncTimerRef.current != null) {
@@ -186,6 +198,7 @@ export function usePreviewPlayer({
   ) => {
     if (!playbackHeight) return;
     if (playbackHeight === appliedHeightRef.current && !opts) return;
+    if (sessionDeadRef.current) return;
 
     const userInitiated = typeof opts === 'boolean' ? opts : (opts?.userInitiated ?? false);
     const levels = previewLevelsRef.current;
@@ -197,6 +210,27 @@ export function usePreviewPlayer({
     const wasPaused = video?.paused ?? true;
     const savedTime = video?.currentTime ?? trimStart;
     const sid = sessionIdRef.current;
+    // Restored when a switch fails, so a rejected preference cannot leave the
+    // ref claiming a tier that is not playing (which re-armed the sync loop).
+    const prevApplied = appliedHeightRef.current;
+    // A QUALITY-SWITCH FAILURE IS NOT A PLAYBACK FAILURE. Only escalate when
+    // nothing is playable; on a video that already has data this is a silent
+    // no-op. MEASURED 2026-11-11: a warm-head session answered
+    // `/quality` with 400 "Preview session has no quality variants", this
+    // `onPreviewError` fired, and the popup turned a playing preview into
+    // `preview_failed reason=playback`.
+    const failQualitySwitch = (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      // The session is gone, not the tier: stop asking. See sessionDeadRef.
+      if (/no quality variants|not found|expired|gone/i.test(msg)) {
+        sessionDeadRef.current = true;
+        appliedHeightRef.current = playbackHeight;
+        if (video && video.readyState > 0) return;
+      }
+      appliedHeightRef.current = prevApplied;
+      if (video && video.readyState > 0) return;
+      onPreviewError?.(err instanceof Error ? err.message : 'Could not change preview quality');
+    };
 
     const syncSessionQuality = () => apiPost(
       `/api/preview/session/${sid}/quality`,
@@ -213,8 +247,7 @@ export function usePreviewPlayer({
         attachProgressivePreview(video, `${playback.url}${sep}t=${Date.now()}`, savedTime);
         resumePreviewAtTime(video, savedTime, wasPaused);
       } catch (err: unknown) {
-        appliedHeightRef.current = 0;
-        onPreviewError?.(err instanceof Error ? err.message : 'Could not change preview quality');
+        failQualitySwitch(err);
       }
       return;
     }
@@ -278,8 +311,7 @@ export function usePreviewPlayer({
           hls.loadSource?.(targetUrl);
         });
       } catch (err: unknown) {
-        appliedHeightRef.current = 0;
-        onPreviewError?.(err instanceof Error ? err.message : 'Could not change preview quality');
+        failQualitySwitch(err);
       }
     } else if (hlsIndex >= 0 && hlsIndex < hls.levels.length) {
       appliedHeightRef.current = playbackHeight;

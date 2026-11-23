@@ -1702,6 +1702,7 @@ class PreviewManager:
                             platform_key,
                             _stable_key,
                         )
+                        _adopt_archive_hint(existing)
                         _ensure_preview_master(existing)
                         return existing
             logger.info(
@@ -1734,6 +1735,7 @@ class PreviewManager:
                             daemon=True,
                             name=f"live-edge-{existing.session_id[:8]}",
                         ).start()
+                    _adopt_archive_hint(existing)
                     _ensure_preview_master(existing)
                     return existing
         session_id = secrets.token_hex(8)
@@ -4480,6 +4482,11 @@ def _extract_youtube_preview_info(
                     (vid or "")[:40],
                 )
         else:
+            # A person's click may release a held single-rung answer early
+            # (`_grace_release` in ytdlp_hls); a bulk warm may not. The flag
+            # TRAVELS WITH THE OPTS because the race is invoked from the extract
+            # pass, which never sees `priority`.
+            opts["_interactive_click"] = bool(priority != "background" and not warm_light)
             info = cached_extract_info(full_url, opts, priority=priority)
     except Exception as exc:
         # ZERO wait: on this path the click is already failing, and a probe that
@@ -5925,6 +5932,7 @@ def resolve_stream_info(
                 if cached is not None:
                     return cached
 
+        _phase_t0 = time.monotonic()
         info = (
             _reextract_youtube_for_preview(full_url)
             if force_fresh
@@ -5932,14 +5940,32 @@ def resolve_stream_info(
                 full_url, warm_light=warm_light, priority=priority
             )
         )
+        _t_extract = time.monotonic() - _phase_t0
         _resolve_youtube_preview_audio(info)
-        if _youtube_info_is_dash_only_progressive(info):
+        _dash_only = _youtube_info_is_dash_only_progressive(info)
+        _t_reextract = 0.0
+        if _dash_only:
             try:
+                _t_re = time.monotonic()
                 alt = _reextract_youtube_for_preview(full_url)
+                _t_reextract = time.monotonic() - _t_re
                 if alt and not _youtube_info_is_dash_only_progressive(alt):
                     info = alt
             except Exception as exc:
                 logger.debug("youtube dash-only re-extract: %s", exc)
+        # ONE line per click, because the click's own number (open->playable) is
+        # the one the owner reads and it could not be attributed to a phase:
+        # MEASURED 2026-11-20 on his larokashi click — five extracts answered in
+        # 2.0 s, the session was created in 372 ms, and the picture only came at
+        # 35.9 s with no line saying where the other 33 s went.
+        logger.info(
+            "youtube resolve phases vid=%s extract=%.0fms dash_only=%s reextract=%.0fms priority=%s",
+            full_url.rsplit("=", 1)[-1][:11],
+            _t_extract * 1000,
+            _dash_only,
+            _t_reextract * 1000,
+            priority,
+        )
         headers = _merge_youtube_session_cookies(
             info.get("http_headers")
             or {
@@ -5972,7 +5998,12 @@ def resolve_stream_info(
                 entry_url=entry,
             )
             result = (entry, headers, platform, variants, kind, info)
-            if cache_key and not force_fresh:
+            # A PARTIAL answer (a single 360 rung released on the click's grace
+            # window) must not become the canonical resolve for this video: the
+            # next click re-races (~2-3 s, the same answer it is aiming for) and
+            # can pick up the full ladder instead of being pinned to 360 for the
+            # life of the cache.
+            if cache_key and not force_fresh and not (info or {}).get("_preview_partial"):
                 _put_resolved_stream_cache(cache_key, result)
             return result
 
@@ -6026,7 +6057,21 @@ def resolve_stream_info(
             else ""
         ) or (muxed_progressive[0].get("url") if muxed_progressive else "") or ""
         prog_serves = False
-        if prog_url:
+        # THE PROOF MAY ALREADY EXIST. The preview race proves its InnerTube
+        # answer before letting it win (`_preview_serves`) and then this block
+        # probed the SAME url a second time: an extra googlevideo round-trip on
+        # the click path, which measured 1-3 s on a cold video (2026-11-20,
+        # owner's clicks 10.5/13.6/35.9 s to playable). Re-probing a URL the
+        # race already fetched bytes from cannot learn anything new, so the
+        # existing verdict is used when it is about THIS url.
+        if prog_url and bool((info or {}).get("_preview_serves")):
+            _proven = {
+                str(f.get("url") or "")
+                for f in ((info or {}).get("formats") or [])
+            }
+            if prog_url in _proven:
+                prog_serves = True
+        if prog_url and not prog_serves:
             from services.youtube_innertube import anon_answer_serves_bytes
 
             prog_serves = anon_answer_serves_bytes(
@@ -7333,6 +7378,36 @@ def session_quality_labels(session: PreviewSession) -> List[str]:
     return labels
 
 
+def _warm_head_rung(session: PreviewSession) -> int:
+    """Height of the ONE rendition a warm-head session serves, else 0.
+
+    A warm-head session has no ladder and no upstream entry URL — the master
+    route serves the warmed media playlist itself, so the single rung on disk
+    IS the session's whole quality surface. Reporting it is what lets the
+    client label that level instead of inferring height 0 and POSTing
+    `/quality` for a tier the session can never switch to.
+    """
+    if session.kind != "hls" or getattr(session, "is_live", False):
+        return 0
+    if getattr(session, "dash_window_hls", False) or session.custom_master:
+        return 0
+    if session.variant_entries or session.platform not in ("Twitch", "Kick"):
+        return 0
+    # `hls.proxy_master` serves the warm head for EXACTLY this shape: a local
+    # master URL and no variant ladder. A resolved session carries an upstream
+    # master URL and keeps its own ladder.
+    if "://" in (session.master_url or ""):
+        return 0
+    if _session_not_playable(session):
+        return 0
+    # `warmed_head_height` reads `_warmed_head_record`, which requires the head's
+    # media playlist ON DISK — the same predicate as `warmed_media_playlist`,
+    # i.e. exactly the sessions `proxy_master` serves from the head.
+    from services.preview.vod_head import warmed_head_height
+
+    return warmed_head_height(session.vod_url or "", session.platform)
+
+
 def session_variant_heights(session: PreviewSession) -> List[int]:
     if _session_not_playable(session):
         # Pending create: no upstream master exists yet. Without this guard the
@@ -7345,6 +7420,12 @@ def session_variant_heights(session: PreviewSession) -> List[int]:
         heights = _heights_from_master_text(session.custom_master)
         if heights:
             return heights
+    # A WARM HEAD IS A ONE-RUNG LADDER (see `_warm_head_rung`). Answering []
+    # here made the client infer height 0 on the single served level and POST
+    # `/quality`, which 400'd and killed a playing preview.
+    rung = _warm_head_rung(session)
+    if rung:
+        return [rung]
     # LIVE: the master text is already in memory (the background resolve stores
     # it as `master_text`), so parsing it costs nothing. Falling through to the
     # network below put a FULL COLD UPSTREAM PLAYLIST FETCH on the click's
@@ -7383,7 +7464,9 @@ def session_active_height(session: PreviewSession) -> int:
     m = re.search(r"/(\d{3,4})/", session.entry_url or "")
     if m:
         return int(m.group(1))
-    return 0
+    # The warmed rung: the entry is the VOD PAGE, so the regex above cannot see
+    # the rendition the head on disk actually holds.
+    return _warm_head_rung(session)
 
 
 def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSession:
@@ -7392,8 +7475,26 @@ def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSes
         raise ValueError("Preview session not found or expired")
     if session.prefer_height == prefer_height:
         return session
-    session.prefer_height = prefer_height
     if session.platform == "YouTube":
+        # A SESSION THAT ADVERTISES ONE RUNG HAS NOTHING TO RE-SIGN. The player
+        # only POSTs here because its menu believes a different tier exists; the
+        # honest answer is "the preference is recorded, the ladder did not
+        # change". This branch used to pay `_refresh_youtube_preview_urls`
+        # (force_fresh=True, a full network re-resolve) on a warm-head session
+        # whose master holds exactly one variant — and when that re-resolve
+        # failed it raised out of the route as a 500, so a label update killed a
+        # PLAYING preview. MEASURED 2026-11-22 14:07:53Z:
+        # `POST /api/preview/session/3ce12040f6bd8b2a/quality` -> 500
+        # "YouTube preview unavailable for this video". The warm head is on disk
+        # and the bytes never depended on this call.
+        laddered = len(set(session_variant_heights(session))) > 1
+        if not laddered and getattr(session, "dash_window_hls", False):
+            laddered = True
+        if not laddered:
+            session.prefer_height = prefer_height
+            session.touch()
+            return session
+        session.prefer_height = prefer_height
         if getattr(session, "dash_window_hls", False):
             _refresh_youtube_window_hls_urls(session, prefer_height=prefer_height)
             _clear_youtube_mux_cache(session)
@@ -7417,16 +7518,27 @@ def set_session_prefer_height(session_id: str, prefer_height: int) -> PreviewSes
         session.touch()
         return session
     if session.variant_entries:
+        # VALIDATE BEFORE MUTATING: `prefer_height` used to be assigned before
+        # this branch ran, so a failed switch left the session claiming a tier
+        # it never applied and the client's retry hit the early return above
+        # (200) — a 400 answered by a 200 for the same state.
         picked = _pick_variant_by_height(session.variant_entries, prefer_height)
         if not picked:
             raise ValueError("No preview variant for requested height")
+        session.prefer_height = prefer_height
         session.entry_url = picked
         session.allowed_hosts.update(_hosts_for_url(picked))
         session.touch()
         return session
-    if session.kind != "progressive":
-        raise ValueError("Preview session has no quality variants")
-    raise ValueError("No preview variant for requested height")
+    if _warm_head_rung(session):
+        # A WARM HEAD HAS EXACTLY ONE RUNG and the master route serves it no
+        # matter what tier is asked for. Accepting the preference keeps the
+        # session state honest; refusing it was a 400 the player escalated into
+        # a playback error on a preview that was already playing.
+        session.prefer_height = prefer_height
+        session.touch()
+        return session
+    raise ValueError("Preview session has no quality variants")
 
 
 _manager = PreviewManager()

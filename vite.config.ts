@@ -10,18 +10,6 @@ import react from "@vitejs/plugin-react";
 import { createLogger } from "vite";
 import type { Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vitest/config";
-        // MEASURED 2026-11-16: a 4-hour-old dev server burned **123 % of one core with 0 B/s of
-        // io and 0 requests in 60 s**, and a CDP profile of the live pid put 20 % of it in
-        // `join`/`normalize` (node:path) plus `_throttle`/`handleEvent`/`_handleRead` — one path
-        // normalization PER FILESYSTEM EVENT. A fresh server on the same config measured 8.7 % of
-        // a core, so the events are what grows with uptime. These trees are written by the API and
-        // the archive all day and NOTHING in them is ever imported by the app:
-        "**/backend/logs/**",
-        "**/data/**",
-        "**/cache/**",
-        "**/runs/**",
-        "**/.steady-watcher.json",
-        "**/*.json.tmp",
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -463,6 +451,18 @@ export default defineConfig({
         "**/*.db",
         "**/*.db-wal",
         "**/*.db-shm",
+        // MEASURED 2026-11-16: a 4-hour-old dev server burned **123 % of one core with 0 B/s of
+        // io and 0 requests in 60 s**, and a CDP profile of the live pid put 20 % of it in
+        // `join`/`normalize` (node:path) plus `_throttle`/`handleEvent`/`_handleRead` — one path
+        // normalization PER FILESYSTEM EVENT. A fresh server on the same config measured 8.7 % of
+        // a core, so the events are what grows with uptime. These trees are written by the API and
+        // the archive all day and NOTHING in them is ever imported by the app:
+        "**/backend/logs/**",
+        "**/data/**",
+        "**/cache/**",
+        "**/runs/**",
+        "**/.steady-watcher.json",
+        "**/*.json.tmp",
       ],
     },
     // No server.warmup here: Vite warms clientFiles SEQUENTIALLY (measured

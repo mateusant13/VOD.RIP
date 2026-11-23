@@ -17,6 +17,12 @@ from services import archive_db
 
 
 def _patch_panel(monkeypatch, *, chat, total):
+    # The panel memoises a payload for _PANEL_MEMO_TTL_SEC (2 s) under a
+    # (platform, video_id, limit, offset_sec) key. Two tests in this file use
+    # the SAME key, so the first test's payload leaked into the second and the
+    # COUNT(*) arm never ran (measured 2026-11-23: the file passed only when
+    # the two tests were split across processes). Clear it per test.
+    pr._PANEL_MEMO.clear()
     counted: list[tuple[str, str]] = []
     monkeypatch.setattr(archive_db, "chat_for", lambda platform, video_id, limit: chat)
     monkeypatch.setattr(

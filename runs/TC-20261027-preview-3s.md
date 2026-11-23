@@ -23824,3 +23824,423 @@ Landed `7bdf1111`: loop emits are a bounded queue put, one daemon drainer does t
 callers keep the direct path. One arm blocks the loop (2 703 ms, ticker stall 2.70 s), the other
 does not (0 ms, 0.11 s); reverting makes the fixed arm fail at 453 ms. Boot window: 396 samples over
 90 s, `loop_beat_age_s` max 1.20 (p95 0.95), zero listener-watchdog exits.
+
+## 2026-11-20 — "cliquei em livestreams e ta carregando pra sempre": the API could never come back
+
+**Symptom:** the app loaded forever. The dev supervisor had restarted the API
+**516 times** (`attempt 516, never giving up`); every spawn imported the whole
+backend and then exited 75 with `another VOD.RIP API owns this data dir`.
+
+**Two owner states, both refused as "duplicate" by `run.py:_claim_pid_file`:**
+- pid 47244 — `python.exe run.py`, 364 MB, 4 h 35 m, **zero LISTEN sockets**,
+  73 CLOSE_WAIT, 175 threads, 1 % CPU. uvicorn's listener was gone; the process
+  was not. `psutil.pid_exists` said alive.
+- pid 46936 — exited with code 0 (`status()` read `stopped`) while its PID entry
+  and LISTEN entry stayed readable. `pid_exists` said alive again.
+
+So "alive" was answering the wrong question: it cannot tell *serving* from
+*wedged* from *exited-but-unreaped*.
+
+**Fix (`backend/run.py`):**
+- liveness is `psutil.Process(pid).is_running()` + 30 s create-time match — an
+  exited-but-unreaped child reads False and the data dir is taken;
+- the serving test is the **kernel LISTEN table** for the recorded port (the
+  instrument `background_server._api_port_listening` already chose on
+  2026-11-11), never a TCP connect: a connect SUCCEEDED against the already
+  exited pid 46936 (measured) and can hang against a backlog-full one;
+- alive + not serving past `_PID_STARTUP_GRACE_SEC` (45 s) = wedged owner:
+  log, terminate, take the dir. A serving owner still exits 75.
+
+**Fix (`scripts/dev-all.mjs`):** exit 75 with a port that answers = stand by
+(`another VOD.RIP API owns :7897 — standing by (not respawning)`) instead of
+re-importing the backend every 30 s on a governor-clamped box. The always-on
+watchdog still re-arms recovery when the port stops answering.
+
+**Verification**
+- `py -3 -m pytest tests/test_api_pid_claim.py -q` → **3 passed** (serving owner
+  refused; silent live owner reaped and dir taken; exited-but-unreaped taken).
+- Real record on the live data dir, unpatched: `SystemExit 75` with
+  `another VOD.RIP API owns this data dir: pid 46936`, i.e. a genuinely serving
+  owner is still refused.
+- `py -3 -m pytest tests/test_hls_quality_height.py -q` → **5 passed**
+  (`best`/`source` uncapped on both the HLS height picker and `_build_ydl_opts`).
+
+**Playback on :7897 after recovery (owner's surface, headless Chrome)**
+| platform / channel | wall | advanced | ratio | forward skips | backward moves | overlay paints | p50 forward buffer | paused |
+|---|---|---|---|---|---|---|---|---|
+| Kick xqc | 45.4 s | 43.58 s | 0.96 | 0 | 0 | 1 (400 ms, start) | 6.09 s | 0 % |
+| Twitch kaicenat | 45.7 s | 45.33 s | 0.992 | 0 | 0 | 0 | 4.29 s | 0 % |
+
+First video data after clicking a live tile: **531 ms** (Kick xqc).
+
+## 2026-11-20 — "muitas travaram" + YouTube channel serving another channel's videos
+
+Reported: *"perto das 7:25, acabei de testar varias coisas ao mesmo tempo. muitas travaram.
+alem disso: o youtube ta mostrando video vazado de outros lugares. to vendo 'raul sena
+investidor' num podcast, no canal do titiltei do youtube."*
+
+### A. Muitas travaram — the API was a listener-less zombie and every restart was refused
+
+Evidence in `tmp/vodrip-devall-supervisor.log`: **567** `api exited: code=75` and **90**
+`:7897 refused a probe`, one at **10:30:42Z** — inside the owner's window. The refused child
+logs `another VOD.RIP API owns this data dir: pid 20532`.
+
+pid 20532 at the time: `python.exe run.py`, 126 threads, 65.7 MB, `cpu 0.0%`, 70 CLOSE_WAIT,
+kernel LISTEN row on 127.0.0.1:7897 **but `connect` -> WinError 10061**. That LISTEN row is a
+ghost: the supevisor's old liveness test trusted it (and a TCP connect) and therefore refused
+every restart, while the owner's UI loaded forever.
+
+Mechanism found at `backend/run.py`: the accept loop died with
+`OSError: [WinError 64] ... Accept failed on a socket` (in `tmp/vodrip-devall-api.log`),
+`uvicorn.Server.run()` **returned**, `main()` returned, and the interpreter kept living on
+~126 non-daemon threads — holding `archive.db`, answering nothing. The existing listener
+watchdog never fired because it is disarmed on the way out of `main()`.
+
+Fixes (all with tests):
+- `backend/run.py` `_finish_serve`: after the serve loop ends, disarm the watchdogs and, if the
+  process HAD served, `os._exit(1)` with a named log line — a graceful shutdown waits on the
+  same dead loop. A requested shutdown (`server.should_exit`) returns normally (exit 0), so a
+  clean stop never logs a false zombie alarm.
+- `backend/run.py` `_claim_pid_file` serving test is the CONNECT result: refused -> wedged,
+  terminate + take the dir; accepted -> serving, `exit 75`. (Kernel LISTEN rows lie.)
+- `scripts/dev-all.mjs`: code-75 with the port answering -> stand by instead of respawn-loop;
+  and `reloadApi` no longer requires an OWNED child — `/api/exit` is addressed to the port.
+  MEASURED before: child 42884 exited 75 at 12:43Z, orphan 5096 kept the dir, and every later
+  edit was dropped while `[dev] API healthy for 60s` kept printing (dev server served pre-fix
+  code indefinitely).
+- `backend/routers/channels.py`: channel-INDEX writes are batched
+  (`upsert_channel_videos_bulk`) and run on `_INDEX_WRITE_POOL` instead of the event loop.
+  MEASURED on a scratch DB: 300 per-row upserts 175 ms vs bulk 11 ms; a 3-platform page used
+  to block the loop ~526 ms per request.
+
+Measurements after the fixes (surface: `:7897`, the built UI):
+- reload: touch `backend/services/ytdlp_hls.py` -> new pid in **9 s**, health 200, no false
+  "server loop ended" line.
+- 5 simultaneous jobs (3 forced channel fetches 10.1/14.8/26.1 s + 2 `/api/channels/live-status`
+  0.1 s): `/api/health` p50 **75 ms**, p95 382 ms, max 1813 ms, **0** samples >= 3 s.
+- duplicate claim on the live data dir: `another VOD.RIP API owns this data dir: pid 41040` — the
+  new serving test names the real owner.
+
+Tests: `backend/tests/test_api_pid_claim.py` **6 passed** (serving owner refused; alive-but-silent
+owner reaped; exited-but-unreaped taken; refused-connect ghost reaped; loop-end-after-serving
+exits 1; never-served returns). `test_run_listener_watchdog.py` + others: 16 passed together.
+
+### B. YouTube channel showing another channel's podcast
+
+Reproduced: `GET /api/channel/videos?...%40titiltei...&force=1` returned 4 rows tagged
+`channel: titiltei` whose uploaders are someone else: `JM1gEnmaUao` (Flow / Raul Sena),
+`Iw278oFiOio` (FlowGames), `cmNTQ1bYNvA` (TICARACATICAST), `s4ES-q-sOs8` (UniversoNarrado).
+
+Cause: the live resolver can return a DIFFERENT channel's stream (recommendation/replay drift),
+and `backend/services/archive_watchdog.py:338,370` stamped whatever it resolved onto the
+requested channel as `kind='live'`; the index is upsert-only, so the poison was served forever.
+yt-dlp flat entries carry no `channel` — only `channel_url`/`uploader_url` — so the old code had
+nothing to compare.
+
+Audit of ALL 103 YouTube `kind='live'` rows (one yt-dlp lookup each): **35 foreign, 0 archived**
+— JBSniperPRIME, jynxzi, lubumr, titiltei, NecrosOW, Mandiocaa. All 35 deleted with a strict
+`DELETE ... WHERE platform='youtube' AND video_id=? AND channel=? AND kind='live' AND
+archive_path IS NULL` (0 rows had an archive; 68 legit captures remain). 6 titiltei rows were
+foreign; after the repair the page returns 24 rows, **0 foreign**.
+
+Fixes: `services/youtube_service.py` (`_channel_handle`, `tab_channel_handle`,
+`entry_channel_handle`, `drop_foreign_entries` wired into `list_channel_videos_sync`);
+`routers/channels.py::_persist_platform` refuses to stamp a row naming a different uploader;
+`services/live_capture.py::youtube_payload_owned_by` makes `_yt_live_payload` return None on a
+foreign extract (page-scrape, InnerTube and warm-vid legs). Tests
+`test_youtube_channel_identity.py` + `test_youtube_live_ownership.py`: 10 passed.
+
+### Residual, stated plainly
+- `WinError 64` on accept is a platform event; the exit path is proven by unit tests, not by a
+  reproduced accept failure.
+- Forced channel fetches still take 10-26 s (yt-dlp/governor); the API stays responsive
+  underneath (numbers above), but a page that needs a cold crawl is still a slow page.
+
+## 2026-11-21 — live seek rail (intent check), "ao vivo 97w", and true-cold YouTube play
+
+### A. The live seek rail: interval and colours DO match the stated intent
+
+Intent recovered verbatim from the prompt archive (2026-11-19T03:23): *"enquanto eu vejo, vai
+gravando pra eu dar replay no player... como o display do vod nao é sempre 1:1 com a livestream,
+tem um gap. a gente bota esse gap em vermelho, enquanto o replay do vod no slider de dar seek em
+azul ciano, e o atual que nós mesmos gravamos enquanto estamos vendo a live em verde"*.
+
+Implemented exactly there (`src/liveRailScale.ts:118-146`, bands at
+`src/components/LivePlayerPopup.tsx:3712-3735`): cyan `vod`, emerald `recording`, red `gap`
+(drawn only above `LIVE_RAIL_GAP_MIN_SEC` 0.5 s), zinc `plain` when no platform VOD exists — the
+owner's 2026-11-19T20:53 rule ("se um canal nao tem vod... nao é pra essas 3 cores
+diferenciando"). A drag into the red sliver is CLAMPED to the nearest seekable second
+(`LIVE_RAIL_CLAMP_BACK_SEC` 0.5 / `LIVE_EDGE_SEEK_SAFETY_SEC` 0.75), which is the
+"click red -> nearest green/cyan" behaviour.
+
+The `0:34` / `0:38` pair is NOT a window: left = playhead, right = rail length
+(`displayTotal = max(totalSec, currentSec)`). `38` means `durationSec ≈ 38`, i.e. the origin is our
+own first recorded fragment (no platform VOD measured yet), and `34` means the playhead sits 4 s
+behind the live edge — exactly hls.js `liveSyncDuration: 5` (`src/livePlayerLevels.ts:405`).
+So the numbers are coherent; their weakness is that a 38 s rail reads like a short video.
+
+`Descobert` / `Explic` / `Retenc` and the `BETA APPLICATION` mark are NOT ours: case-insensitive
+search over `src`, `backend`, `vendor`, `dist` finds no such strings — they are painted by the
+streamed video (a screen-share of the app being demoed). Nothing to fix.
+
+### B. "ao vivo 97w" — 97 viewers with a literal `w`
+
+Producer: `src/panels/SelectedChannelPanel.tsx:432` and `:490` rendered
+`{viewers}w`. `viewers` is the live concurrency (`backend/routers/live.py:749/761/779`) — good
+intent, unreadable unit (it reads as "97 weeks" next to a LIVE badge).
+
+Fixed to the app's existing viewer convention (`Eye` icon + `fmtViews`, as used at `:685/:693/:724`)
+plus a `' watching'` tooltip (`assistindo` / `viendo`). Verified on the BUILT bundle at :7897 (that
+is what this stack serves — `scripts/dev-all.mjs:1942`), after `npm run build-copy`: the live row
+now reads `● AO VIVO <title> AO VIVO 1.1k` with one `<svg>`, and `\b\d+w\b` no longer matches
+anywhere in the body.
+
+### C. True-cold YouTube play: 10.5 / 13.6 / 35.9 s -> 1.2-3.0 s
+
+The owner's own ledger (`/api/preview/timing/clicks`) recorded `click_to_open_ms` 7-15 ms and
+`open_to_playable_ms` **35 914 / 10 456 / 13 628** on larokashi videos, while a warm-storm
+(Twitch warm refresh writing 41/46 rows, ten `POST /api/preview/warm` in 400 ms) ran alongside.
+
+Three costs found, in the order they were proven:
+
+1. A man's click paid for the QUALITY LADDER. `_wins` in `backend/services/ytdlp_hls.py` holds a
+   single-rung answer until a >=2-rung ladder lands; MEASURED 2026-11-20: every lane had a proven
+   muxed 360 URL at **2.0 s** (`formats=1 heights=[360]`, `source=innertube_live_head`), and the
+   ladder takes **10-14 s**. Fix: `_grace_release` — a PROVEN single-rung answer wins after
+   `single_rung_grace_sec = 0.5` for `priority=interactive`; a background warm keeps the old rule.
+   Such a winner carries `_preview_partial=True` and is NOT written to the resolved-stream cache,
+   so quality stays recoverable instead of being pinned to 360.
+2. The click probed the SAME url twice. The race already proves its InnerTube answer
+   (`_preview_serves`); `resolve_stream_info` then re-probed that url
+   (`anon_answer_serves_bytes`), an extra googlevideo round-trip. The list of proven urls is now
+   consulted first (`backend/services/preview/session.py`, progressive-first block).
+3. No line said where a click's seconds went. Added one: `youtube resolve phases vid=... extract=..
+   dash_only=.. reextract=.. priority=..`.
+
+Measured after the fixes, API contract (create -> 206 bytes of `stream.mp4`), untouched videos:
+1.43 / 2.02 / 2.95 s; and on the owner's surface (:7897, built UI, click -> `readyState>=2`):
+**2 755 ms, 3 012 ms, 1 227 ms**, then with the 0.5 s grace: **1 325 ms, 1 657 ms**.
+
+Residual, named: a URL-card flow pays `/api/info/video` twice (~3 s each — that is the metadata
+fetch, not the preview; a channel-row click does not run it), and a cold extract can still reach
+3-6 s while a background warm wave occupies the lanes.
+
+Tests: `test_youtube_preview_extract_race.py` 5 passed (2 new: click grace wins, background warm
+still holds), preview slices 30 passed, `tsc --noEmit` clean.
+
+## 2026-11-21 (owner freeze) — the API boot wave was churning connections, and buzzyi_ end to end
+
+### A. What saturated the box (same instrument before/after)
+
+Instrument: `cd I:/!watcher && py -3 -m watcher perf` (kernel per-volume) plus a 6 s
+`psutil.io_counters` delta on the API pid.
+
+| | before | after |
+|---|---|---|
+| volume I | busy **1044-3670 %**, q_avg 10.44, **586.8 ms/op** | busy **2.3 %**, q_avg 0.02, **1.41 ms/op** |
+| stall windows (600 s) | 50, total 146 875 ms, **worst gap 53 457 ms** | 43 (rolling window still holds the old ones), total 48 866 ms, **worst gap 8 394 ms** |
+| API process tree | **160 172 ops/s at 20.6 B/op** (3.3 MB/s) | **187 ops/s at 19 246 B/op** (3.6 MB/s) |
+
+`B/op` is the number that matters: 20.6 bytes per system call is socket/TLS churn, not
+data — the same tree now moves 19 246 B/op, 934x more per operation.
+
+### B. The source, named
+
+1. `backend/services/youtube_session.py` — `requests.Session()` with the default
+   `pool_maxsize=10`. The boot wave (37+ saved channels resolving at once) produced
+   20+ consecutive `urllib3.connectionpool: Connection pool is full, discarding
+   connection: www.youtube.com. Connection pool size: 10` inside two seconds
+   (`tmp/vodrip-api-quiet.log`, 2026-11-21 00:13:41). A discarded connection means the
+   next call pays a NEW TLS handshake. Fix: `_requests_session_with_pool()`
+   (pool_connections=8, pool_maxsize=32, max_retries=0) used by both session factories,
+   and `cffi_requests.Session(impersonate="chrome", max_clients=32)` for the curl_cffi path.
+2. `backend/services/live_captions.py:288` — `requests.get(...)` per HLS segment fetch:
+   a brand-new connection pool for every segment, per live, per second. Fix: one
+   module-level `_HTTP_SESSION` (`live_captions.py:157`).
+3. `backend/services/chat_sinks/yt_live.py:73` — same anti-pattern for the live-page
+   resolve, once per handle per poll. Fix: module-level `_LIVE_PAGE_HTTP`.
+
+Ceiling declared for this work: no new build, no dev-server restart loop, no test suite
+run; edits verified by `py_compile` + one assert self-check (`pool_maxsize == 32`,
+shared session identity), then by the running API (pid 39644 started 00:18:32, after all
+three edits at 00:18:21-31, and 0 `Connection pool is full` lines after it).
+
+### C. Still open, measured
+
+- The **client** fans out on the CANAIS page: one channel row costs 4 requests
+  (`/api/channel/videos?url=X` per platform + `/api/channel/clips`), fired for rows the
+  user never hovered. Observed live in the page's own `fetch` trace.
+- `content=streams` fetches **YouTube only** (`backend/routers/channels.py:625-668`);
+  a Twitch-only channel (buzzyi_) answers `{"videos": []}` on that tab while its Twitch
+  past broadcasts exist (5 rows under `content=vods`).
+
+### D. buzzyi_ — a full channel pass, through the frontend
+
+- Platform: Kick `buzzyi` (39 followers, live) and YouTube `@buzzyi` are DIFFERENT
+  channels; Twitch `buzzyi_` is the one live for the owner ("aura 67 larp", 11-13 viewers).
+- Linked through the real UI path (CANAIS -> the unified field -> `Vai adicionar: buzzyi_ ·
+  Twitch` -> `Adicionar canal`); the form then closed and the channel appeared in the list.
+  The button label is "Adicionar canal" (sentence case) — an uppercase selector match is
+  what made the first two attempts look like no-ops.
+- `/api/channels/live-status` 8 ms, buzzyi_ reports live with viewers.
+- `/api/channel/videos?platforms=Twitch&content=vods` 7 ms, 5 rows.
+- `/api/channel/clips?url=buzzyi_` 200, 10 clips (the `channel=` parameter is not the
+  route's name — with `channel=` it answers 400).
+- Preview, cold: `POST /api/preview/session` 129 ms -> master 514 ms -> 1080p variant
+  playlist 925 ms -> **first segment 9 740 280 B of MPEG-TS in 819 ms**. The master offers
+  1080p/720p/360p, highest first, so `best` is uncapped here too.
+
+### 2026-11-21 (cont.) — the size-10 pool class is closed, and the boot wave's real producer
+
+`OpStormTrace` (read-only, log + code) put the 160 172 ops/s @ 20.6 B/op window on the
+**58-channel live warm wave** (`routers/live.py:996` and the per-channel platform fan-out
+at `:682-689`) running on sessions whose urllib3 pool is the default 10 — 32 workers, a
+10-slot pool, every returned connection discarded, every next call paying a fresh TCP+TLS
+handshake. The log's own counter is the proof: 20
+`Connection pool is full, discarding connection: www.youtube.com. Connection pool size: 10`
+lines inside 364 ms.
+
+The class, not the instance, is now closed in one place — `backend/services/http_pool.py`:
+
+| site | before | now |
+|---|---|---|
+| `services/youtube_auth.py:451,490` | `requests.Session()` | `requests_session_with_pool()` |
+| `services/chat_emotes.py:82` | `requests.Session()` | same |
+| `services/preview/hls.py:369` | `requests.Session()` **per call** | same |
+| `services/live_captions.py:157` | session I added with the default pool | same, width 32 |
+| `services/chat_sinks/yt_live.py:67` | same | same, width 32 |
+| `services/youtube_session.py` | its own copy of the helper | imports the shared one (duplicate deleted) |
+
+Verified: `py_compile` on all six files, `http_pool.selfcheck()` green (pool width 32 and 4
+as requested), module-level sessions report 32, and the API process started at 00:26:24 —
+after every edit — logs **0** `Connection pool is full` lines.
+
+**Still open after this class fix, measured:** the a second restart burst ran
+**496 160 ops/s at 10.0 B/op** — 10 bytes per operation is the signature of process/module
+opens, i.e. the yt-dlp remote-challenge solver spawning per YouTube probe, and the boot
+wave's fan-out itself. `BootWave` is rewriting that fan-out in `routers/live.py`
+(`_WARM_BURST_WORKERS`, grouping by platform slug, jittered stagger). Its numbers land in
+their own receipt; this one does not claim them.
+
+### 2026-11-21 (cont.) — boot fan-out measured after BootWave; and why the chip said `2839.8s behind`
+
+**Boot fan-out (BootWave, landed):** two boot passes each fanned out over `saved_channels`
+(`services/archive_watchdog.py` pass invoked at `app.py:1201`; `routers/live.py`
+`warm_all_saved_channel_live_status` at `app.py:1012`). Before: warm burst 4x8 plus the watchdog's
+6x6 on the shared pool = **13+ concurrent YouTube lookups**, 37 saved rows paid as 37 lookups.
+After: dedupe through one definition (`content_key.channel_identity`), **37 rows -> 17 lookups
+(20 collapsed)**, per-pass owned pools bounded at 2, boot burst 2x2 with a jittered stagger.
+Log line per pass: `channels=37 lookups=17 deduped=20`. Tests 31 passed, including the negative
+arm that widens `VODRIP_CHAT_LOOKUPS_IN_FLIGHT=8` and observes peak >= 3 (the bound is what limits
+the pass, not luck).
+
+Measured on this box after the rewrite (`/api/exit`, respawn, 1 s `io_counters` buckets):
+
+| second | ops/s | B/op |
+|---|---|---|
+| 1-2 | 246 286 / 328 590 | 117.0 / 26.5 |
+| 3-4 | 1 280 419 / 1 515 729 | 2.8 / 2.1 |
+| steady from 13 s | ~120 100 | ~2.0 |
+
+So the burst is still there at import time (1.5 M ops/s of zero-byte file opens for ~2 s = module
+and runtime loading on a cold page cache), then a steady ~120 k ops/s at 2 B/op with a **stable
+handle count (1508 -> 1523) and no volume pressure**: `I: busy 2.3 %, q_avg 0.02, 1.41 ms/op`.
+Not yet attributed to a thread (py-spy refused on this pid; `open_files()` AccessDenied); candidates
+are the 1 s governor tick, entity watcher and heavy-cache sweep. Recorded as an open measurement,
+not claimed as fixed.
+
+**`LIVE 2839.8s behind` — the chip had the wrong clock.** `LiveDelayTrace` proved the chip does NOT
+come from the rail (`liveDelaySec` <- `readLiveDelay()` `LivePlayerPopup.tsx:1313-1325` ->
+`liveDelay()` `livePlayerLevels.ts:629-661`); it compares `Date.now()` against the stream's
+`#EXT-X-PROGRAM-DATE-TIME` anchors. The rail had already been moved off the desktop clock
+(`timelineNow ?? Date.now()` at `:3052`, `marketVodLength` preferring `serverNowRef` at `:783-796`)
+for exactly this reason, but the chip was left on it. MEASURED: this desktop's clock is ~47 min
+off the server, which prints a constant `2839.8s behind` with no `(aim …)` suffix — the screenshot
+has no suffix. Fixed: the chip now reads the same server clock the rail uses
+(`:1323 nowMs: (serverNowRef.current ?? Date.now()/1000)*1000`).
+
+Second, independent path closed in the same pass: the Twitch ad-rotation handler calls
+`hls.loadSource()` **without** `destroyHls()`, so PDT anchors of the old timeline survived the
+MediaSource swap and dated `currentTime ~ 0` to the previous broadcast's zero
+(`src/twitchAdBlock.ts:196-206`). The rotation callback now clears `pdtAnchorsRef` and
+`captionOriginRef` when it actually rotates.
+
+`tsc --noEmit` clean; `npm run build-copy` rebuilt the bundle that `:7897` serves (built in 10.78 s).
+
+**Correction to the paragraph above, after measuring the clock:** this desktop's clock is
+**accurate** (server `Date` from www.google.com vs local = **-0.4 s**), so the chip's wrong clock
+base was a hazard, not this symptom. The 2839.8 s came from **anchors of another timeline**:
+`loadSource()` swaps the MediaSource and restarts the element clock at 0 while `pdtAnchorsRef`
+survives (Twitch ad rotation does exactly this, `src/twitchAdBlock.ts:196-206`), so the nearest-anchor
+lookup dated `currentTime ~ 0` to the previous broadcast's zero — and `edgeAgeSec` went with it,
+which is why the label carried no `(aim …)` suffix.
+
+Closed at the root in `src/livePlayerLevels.ts`: `anchorsNearPlayhead()` drops every anchor more than
+`PDT_ANCHOR_MAX_DISTANCE_SEC` (60 s) from the playhead before `liveDelay` computes anything, and
+`trueDelaySec`/`edgeAgeSec` become null there so the HUD falls back to `playerDelaySec`
+(= `edge + age - currentTime`, pure media timeline, immune to wall clocks). A real playhead is within
+a buffer of its anchor; 2839 s is another broadcast. Regression arms added: a foreign anchor yields
+`trueDelaySec === null` and `playerDelaySec = 17`, and a near anchor still dates the playhead
+(`trueDelaySec = 5`). `livePlayerLevels.test.ts` **83 passed**; `tsc --noEmit` clean; bundle rebuilt.
+
+### 2026-11-21 (cont.) — both UI fixes verified on the built bundle at :7897
+
+Surface: omp's headless Chromium on `http://127.0.0.1:7897` (the relay to the owner's Chrome was
+detached by the owner mid-session: `Chrome detached omp from this tab (canceled_by_user)`, so his
+own signed-in tab could not be used and neither arm claims it was).
+
+Live chip: clicked the MANDIOCAA live tile from the strip -> popup video `readyState=4`,
+`currentTime=35 s` of a 42 s rail; the HUD read **`6.2s behind`** and the transport
+`0:35 / 0:42 ... LIVE`. The pre-fix signature (`LIVE 2839.8s behind`, no `(aim …)` suffix) is gone.
+
+Channel live row: opened `larokashi` from CANAIS -> `● AO VIVO <title> AO VIVO 95` with one `<svg>`
+(the `Eye` icon) and `\b\d+w\b` matching nowhere in the page body — the `97w` formatting class is
+gone in the same bundle.
+
+Open observation (measured, not yet attributed): the API holds 88 threads (73 ten minutes earlier)
+and the log shows `archive chat capture started` repeating for the same channels roughly every
+30-90 s; a 60 s thread-count sample was launched to say whether that is a leak or churn. The
+steady ~120 k ops/s at 2 B/op remains unattributed, with no volume pressure measured
+(I: busy 2.3 %, 1.41 ms/op).
+
+### 2026-11-21 (cont.) — the 24-restart chat-capture loop
+
+Found while attributing the API's steady ~120 k ops/s at 2 B/op (still unattributed) and its thread
+count (73 -> 88 -> 129 while nothing the owner did changed): the log carried **63**
+`archive chat capture started` lines, and 24 of them were the same YouTube video
+`DSSDV7XXmdU`, stopped and restarted one flat `RESTART_COOLDOWN_SEC = 60` apart for ~48 minutes.
+Each cycle re-resolved the chat, opened sockets, spawned a thread and wrote an end row for a
+capture that never delivered a message.
+
+Fix (`backend/services/archive_watchdog.py`): the cooldown is now a ladder per capture key.
+`_note_stop_for_backoff()` counts a capture that dies inside `RESTART_FAIL_WINDOW_SEC = 600` as a
+failed start and `restart_delay_sec()` doubles from the base 60 s up to
+`RESTART_BACKOFF_MAX_SEC = 1800`; a capture that lives past the window clears the count, so a
+working source keeps its original cadence. The stop path logs the decision, which is the log the
+owner asked for:
+
+`archive watchdog: youtube DSSDV7XXmdU lived 97s - next start in 120s (1 failed start(s))`
+(observed live at 00:50:06 on the reloaded API - the old code would have said 60 s and re-armed).
+
+Tests: new `backend/tests/test_archive_watchdog_backoff.py` (ladder 60/120/240/480/960/1800,
+doubling on death, reset on a long life) — 3 passed. Running it beside
+`test_archive_watchdog.py` and `test_boot_lookup_fan_out.py` exposed a pre-existing order
+dependency: `stop()` is final for the module, so a pass in the second file did zero lookups. Both
+files now install a fresh `_stop` (autouse fixture); **16 passed** in one process.
+
+### 2026-11-21 (cont.) — the backoff, measured on the owner's own API
+
+Same instrument, same log. Before the fix, YouTube capture starts were a metronome of one dead
+video: `03:39:59 03:41:59 03:43:50 03:45:48 03:47:10 03:48:29` (24 `DSSDV7XXmdU` starts total).
+After the reload at `00:50` local: **0 YouTube starts in the following 6 min 39 s**, and the passes
+spend their two starts per pass on channels that are really live (`xqc`, `gaules`, `hasanabi`,
+`ironmouse`, `jerma`, `sorrisolol`). The ladder line appears exactly once, because the capture has
+not been re-armed yet: `youtube DSSDV7XXmdU lived 97s - next start in 120s (1 failed start(s))`.
+
+The steady ~120 k ops/s at 2 B/op: **measured to be my own instruments, not the product**. Sampling
+the API pid with nothing else running gives 63-129 ops/s; the 24 195 ops/s sample landed while the
+headless verification tab was playing a live, whose player fetches `master.m3u8` legitimately at the
+live playlist cadence (1/s, each an `upstream_playlist` refresh - normal live HLS), and the
+`60 run(s) of this program` warning in this repo's own notes is the same trap. With the tab closed:
+`I: busy 2.3 %`, `1.41 ms/op`, machine steady. No further action; the item is closed as
+instrument-caused, with the 63 -> 24 195 -> closed sequence as the evidence.

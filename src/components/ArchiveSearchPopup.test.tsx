@@ -649,6 +649,38 @@ describe('ArchiveSearchPopup', () => {
     );
   });
 
+  it('a NEW initialChannel retargets an already-open popup (magnifier click #2)', async () => {
+    // Owner report 2026-11-23: clicking the magnifier on another channel while
+    // the popup was already open did nothing. The seed must act on an update,
+    // not only at mount, and the new scope must reach the wire.
+    const first = mockFetch();
+    const { rerender } = render(
+      <ArchiveSearchPopup
+        zIndex={10}
+        initialChannel="gaveta"
+        onClose={() => {}}
+        onOpenHit={() => {}}
+      />,
+    );
+    await waitFor(() => expect(first).toHaveBeenCalled());
+    const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
+    await typeQuery(input, 'zebra');
+    await waitFor(() => expect(searchUrlWith(first, 'channel=gaveta')).toBeTruthy());
+
+    const second = mockFetch();
+    vi.stubGlobal('fetch', second);
+    rerender(
+      <ArchiveSearchPopup
+        zIndex={10}
+        initialChannel="cellbit"
+        onClose={() => {}}
+        onOpenHit={() => {}}
+      />,
+    );
+    await waitFor(() => expect(searchUrlWith(second, 'channel=cellbit')).toBeTruthy());
+    expect(searchUrlWith(second, 'channel=gaveta')).toBeFalsy();
+  });
+
   it('initialChannel seeds the channel filter; absent keeps the old behavior', async () => {
     const seeded = mockFetch();
     const first = render(

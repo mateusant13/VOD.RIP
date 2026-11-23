@@ -192,6 +192,31 @@ def test_dedupe_deep_pass_collapses_across_the_watermark() -> None:
     assert len(_stored()) == 1
 
 
+def test_dedupe_routine_pass_skips_an_oversized_window(monkeypatch) -> None:
+    """A routine pass with a huge gap since the last clean run is SKIPPED.
+
+    Measured 2026-11-19 on the 16.2 GB archive: the boot pass took 73.2 s of
+    reads while the owner's first clicks waited. A gap bigger than the ceiling
+    belongs to the weekly deep pass, not to a boot.
+    """
+    archive_db.insert_messages(PLATFORM, VIDEO, [
+        {"offset_sec": 1.0, "username": "alice", "text": "one"},
+    ])
+    assert archive_db.dedupe_messages() == 0, "establishes the watermark"
+    conn = archive_db.get_conn()
+    with archive_db._lock:
+        with conn:
+            for _ in range(2):
+                conn.execute(
+                    "INSERT INTO messages (platform, video_id, offset_sec,"
+                    " username, text) VALUES (?, ?, ?, ?, ?)",
+                    (PLATFORM, VIDEO, 1.0, "alice", "one"),
+                )
+    monkeypatch.setattr(archive_db, "_CHAT_DEDUPE_WINDOW_MAX_ROWS", 0)
+    assert archive_db.dedupe_messages() == 0, "the oversized window must be skipped"
+    assert len(_stored()) == 3, "skipping must not delete anything"
+
+
 def test_dedupe_messages_untouched_without_duplicates() -> None:
     archive_db.insert_messages(PLATFORM, VIDEO, [
         {"offset_sec": 1.0, "username": "alice", "text": "one"},

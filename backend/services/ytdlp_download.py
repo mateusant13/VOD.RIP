@@ -162,7 +162,6 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
     import asyncio
     full_url = build_url(url)
     platform = detect_platform(full_url)
-
     cache_dir = _get_cache_dir()
     max_cache_mb = 200
     cookies_file = None
@@ -1297,6 +1296,27 @@ def _download_twitch_clip_sync(
         progress_hook({"status": "finished"})
 
 
+# One mirror retry per download chain (see the DownloadError branch below).
+_mirror_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "_mirror_depth", default=0
+)
+
+
+def _wrapped_mirror_error(original: BaseException, mirror: dict, exc: BaseException) -> str:
+    """Say WHY the fallback did not save the download.
+
+    MEASURED 2026-11-23: YouTube began answering `@CellbitLives` with its bot
+    check ("Faça login para confirmar que você não é um bot") while the Twitch
+    wall was still there, and the user was shown the ORIGINAL
+    `subscriber-only` line — which reads as "the mirror feature is not wired"
+    when in fact the mirror was found, tried, and refused. Keep both facts.
+    """
+    return (
+        f"{original}\n"
+        f"Cross-platform fallback: {mirror.get('platform')} "
+        f"{mirror.get('video_id')} failed too: {exc}"
+    )
+
 def download_video_sync(
     url: str,
     output_path: str,
@@ -1324,6 +1344,27 @@ def download_video_sync(
     """
     full_url = build_url(url)
     platform = detect_platform(full_url)
+    # The mirror fallback (a subscriber wall on Twitch) needs to know WHICH
+    # channel the broadcast belongs to, because the live archive usually lives
+    # on a separate YouTube handle (`cellbit` -> `CellbitLives`). Read it from
+    # the URL now: by the time the wall is hit the original url string is the
+    # only thing still in scope.
+    _vod_id: Optional[str] = None
+    try:
+        from services.cross_platform import broadcast_id_of
+
+        _vod_id = broadcast_id_of(platform.lower(), full_url)
+    except Exception:
+        _vod_id = None
+    _vod_channel: Optional[str] = None
+    if platform in ("Twitch", "Kick"):
+        try:
+            from services.cross_platform import channel_of_broadcast
+
+            _vod_channel = channel_of_broadcast(platform.lower(), full_url)
+        except Exception:
+            _vod_channel = None
+
     progress_hook = _wrap_progress_hook(progress_hook, cancel_event, pause_event)
     encoder_setting = normalize_video_encoder_setting(
         video_encoder or (settings_mgr.get().video_encoder if settings_mgr else None),
@@ -1397,6 +1438,11 @@ def download_video_sync(
         logger.debug("YouTube duration probe failed: %s", exc)
         expected_duration = None
 
+    # The FULL broadcast length — before a trim overwrites `expected_duration`
+    # with the trim's own length. The mirror search compares whole broadcasts,
+    # so handing it a 60 s trim length filtered out the 40 195 s mirror on every
+    # trimmed download (measured 2026-11-23: `find_mirror(duration_sec=60.0)`).
+    _broadcast_duration = expected_duration
     trim = _normalize_crop_range(crop_start, crop_end)
     if trim:
         expected_duration = trim[1] - trim[0]
@@ -1473,6 +1519,44 @@ def download_video_sync(
     apply_ytdlp_cookie_opts(
         opts, yt_session, auto_auth=auto_auth, cookies_file=cookies_file,
     )
+    # TWITCH NEEDS THE OWNER'S OWN COOKIES TOO.
+    #
+    # `apply_ytdlp_cookie_opts` only ever wired YouTube (`cookies_file` comes
+    # from `settings.youtube_cookies_file`). MEASURED 2026-11-22: every download
+    # of cellbit's broadcast died with
+    #   DownloadError: [twitch:vod] 2936467645: You must be logged into an
+    #   account that has access to this subscriber-only content
+    # while the SAME box already held one live Twitch cookie
+    # (`GET /api/session/cookies/status` -> twitch count=1, expired 0) and the
+    # PREVIEW played that VOD fine (it resolves through the anonymous GQL +
+    # Usher path, which is a different lane from yt-dlp's).
+    #
+    # `cookie_store.pull_netscape` is the one serializer the app already owns;
+    # writing it to the download's temp dir keeps the file private to this run
+    # and deletes it with the rest of the temp tree.
+    if platform == "Twitch" and not opts.get("cookiefile"):
+        try:
+            from services import cookie_store
+
+            netscape = cookie_store.pull_netscape("twitch")
+            # Count REAL rows, not newlines: a single-cookie jar (the normal
+            # case — Twitch login is one `auth-token`) is the whole point, and
+            # a newline count silently skipped it.
+            rows = [
+                ln for ln in netscape.splitlines()
+                if ln and not ln.startswith("# https") and not ln.startswith("# This")
+                and ln != "# Netscape HTTP Cookie File"
+            ]
+            if rows:
+                jar = Path(cache_dir) / f"twitch-cookies-{os.getpid()}.txt"
+                jar.write_text(netscape, encoding="utf-8")
+                opts["cookiefile"] = str(jar)
+                logger.info(
+                    "twitch download: using %d stored cookie(s) from the app's store",
+                    len(rows),
+                )
+        except Exception:
+            logger.debug("twitch cookie export failed", exc_info=True)
     if platform == "YouTube":
         ext_args = ytdlp_extractor_args(yt_session, auto_auth=auto_auth)
         yt_args = opts.get("extractor_args") or {}
@@ -1504,12 +1588,26 @@ def download_video_sync(
     if platform == "YouTube":
         from services.ytdlp_hls import _youtube_info_use_clip_path, cached_extract_info
 
-        try:
-            probe = cached_extract_info(full_url, opts)
-            is_hls = _youtube_info_use_clip_path(probe)
-        except Exception as exc:
-            logger.debug("YouTube probe failed, preferring clip path over yt-dlp: %s", exc)
-            is_hls = True
+        # A TRIMMED YouTube download must NOT use the clip path.
+        #
+        # MEASURED 2026-11-23: a 60 s window at t=6800 s of an 11 h VOD through
+        # the clip path wrote a 262-byte file and "succeeded". Cause: itag 18
+        # is a PROGRESSIVE MP4 whose `moov` atom sits at the END of a 2.1 GB
+        # file, so a byte window taken from the middle has no index and no
+        # stream — `ffmpeg` reports "Output file does not contain any stream".
+        # yt-dlp's own `download_sections` drives ffmpeg's HTTP range requests
+        # and produced a valid 60 s clip in 11 s for the same window, so the
+        # section path is the one that works. Clip path stays for previews and
+        # for full downloads, where it does not need a remote seek.
+        if crop_start is not None or crop_end is not None:
+            is_hls = False
+        else:
+            try:
+                probe = cached_extract_info(full_url, opts)
+                is_hls = _youtube_info_use_clip_path(probe)
+            except Exception as exc:
+                logger.debug("YouTube probe failed, preferring clip path over yt-dlp: %s", exc)
+                is_hls = True
 
     # HLS downloads report their own 0→90% progress while segments are
     # fetched and muxed. The yt-dlp postprocessor poller only applies to
@@ -1544,8 +1642,9 @@ def download_video_sync(
             end_sec,
             quality,
         )
-        _download_hls_clip(
-            full_url, output_path, start_sec, end_sec, opts,
+        def _run_hls_clip():
+            _download_hls_clip(
+                full_url, output_path, start_sec, end_sec, opts,
             progress_hook=progress_hook,
             cancel_event=cancel_event,
             pause_event=pause_event,
@@ -1563,8 +1662,53 @@ def download_video_sync(
             # download-manager worker for both the worker and the
             # on-demand preview, so 'auto' stays the conservative default.
             platform=platform,
-            max_rate_bps=max_rate_bps,
-        )
+                max_rate_bps=max_rate_bps,
+            )
+
+
+        try:
+            _run_hls_clip()
+        except Exception as exc:
+            # THE SAME WALL CAN HIT THIS BRANCH: a Twitch VOD is HLS, so a
+            # subscriber wall surfaces here, not in the yt-dlp download above.
+            # MEASURED 2026-11-23: `/api/download/video` on cellbit answered
+            # `[twitch:vod] ... subscriber-only` straight from this path.
+            from services.cross_platform import find_mirror, is_access_wall
+
+            if not is_access_wall(exc) or _mirror_depth.get() > 0:
+                raise
+            mirror = find_mirror(
+                platform=platform,
+                channel=_vod_channel,
+                duration_sec=_broadcast_duration,
+                video_id=_vod_id,
+                title="",
+            )
+            if mirror is None:
+                raise
+            logger.warning(
+                "HLS download walled on %s; retrying the same broadcast from %s (%s)",
+                platform, mirror["platform"], mirror["video_id"],
+            )
+            _tok = _mirror_depth.set(_mirror_depth.get() + 1)
+            try:
+                return download_video_sync(
+                    url=mirror["url"], output_path=output_path, quality=quality,
+                    crop_start=crop_start, crop_end=crop_end,
+                    progress_hook=progress_hook, settings_mgr=settings_mgr,
+                    cancel_event=cancel_event, pause_event=pause_event,
+                    register_abort=register_abort,
+                    register_temp_dir=register_temp_dir,
+                    register_pp_state=register_pp_state,
+                    audio_only=audio_only, audio_codec=audio_codec,
+                )
+            except Exception as mirror_exc:
+                raise RuntimeError(
+                    _wrapped_mirror_error(exc, mirror, mirror_exc)
+                ) from mirror_exc
+            finally:
+                _mirror_depth.reset(_tok)
+
     else:
         crop = _normalize_crop_range(crop_start, crop_end)
         from services.youtube_diag import log as yt_log
@@ -1579,12 +1723,79 @@ def download_video_sync(
                 raise ValueError(
                     "Both crop_start and crop_end are required for trimmed downloads"
                 )
-            start = _format_ts(crop[0])
-            end = _format_ts(crop[1])
-            opts["download_sections"] = [f"*{start}-{end}"]
+            # `download_sections` IS A COMMAND-LINE-ONLY OPTION. The Python
+            # API ignores it silently: measured 2026-11-23, a 60 s trim of an
+            # 11 h VOD downloaded the entire 2 162 468 818-byte file and then
+            # reported success. The API key is `download_ranges`, a callable
+            # returning {start_time, end_time} dicts — `download_range_func`
+            # is yt-dlp's own implementation of exactly that.
+            from yt_dlp.utils import download_range_func
+
+            opts["download_ranges"] = download_range_func(
+                None, [(crop[0], crop[1])],
+            )
         _pp_token = _pp_state_ctx.set(pp_state)
         try:
             _ydl_download(full_url, opts, cancel_event, pause_event, register_abort)
+        except yt_dlp.utils.DownloadError as exc:
+            # A WALL IS NOT THE END OF THE DOWNLOAD.
+            #
+            # MEASURED 2026-11-22: every cellbit broadcast died with
+            #   [twitch:vod] 2936467645: You must be logged into an account
+            #   that has access to this subscriber-only content
+            # while the SAME broadcast was public on YouTube (`CellbitLives`,
+            # verified by audio fingerprint: chromaprint matched the Twitch clip
+            # at 2.59/32 bits, and the YouTube frame at that second is the same
+            # graffiti wall the clip shows).
+            #
+            # So before reporting failure, look for the mirror and try again.
+            # Only the WALL class is retried: an ordinary network error keeps
+            # its existing retry path, and a mirror of a genuinely broken URL
+            # would not help.
+            from services.cross_platform import find_mirror, is_access_wall
+
+            if not is_access_wall(exc) or _mirror_depth.get() > 0:
+                raise
+            mirror = find_mirror(
+                platform=platform,
+                channel=_vod_channel,
+                duration_sec=_broadcast_duration,
+                video_id=_vod_id,
+                title="",
+            )
+            if mirror is None:
+                raise
+            logger.warning(
+                "download walled on %s; retrying the same broadcast from %s (%s)",
+                platform, mirror["platform"], mirror["video_id"],
+            )
+            # Recurse ONCE with the mirror as the source. The depth guard stops
+            # a chain: a mirror that is ALSO walled must fail rather than
+            # ping-pong between platforms.
+            _tok = _mirror_depth.set(_mirror_depth.get() + 1)
+            try:
+                return download_video_sync(
+                    url=mirror["url"],
+                    output_path=output_path,
+                    quality=quality,
+                    crop_start=crop_start,
+                    crop_end=crop_end,
+                    progress_hook=progress_hook,
+                    settings_mgr=settings_mgr,
+                    cancel_event=cancel_event,
+                    pause_event=pause_event,
+                    register_abort=register_abort,
+                    register_temp_dir=register_temp_dir,
+                    register_pp_state=register_pp_state,
+                    audio_only=audio_only,
+                    audio_codec=audio_codec,
+                )
+            except Exception as mirror_exc:
+                raise RuntimeError(
+                    _wrapped_mirror_error(exc, mirror, mirror_exc)
+                ) from mirror_exc
+            finally:
+                _mirror_depth.reset(_tok)
         finally:
             _pp_state_ctx.reset(_pp_token)
 

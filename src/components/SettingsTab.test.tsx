@@ -459,10 +459,13 @@ describe("SettingsTab", () => {
     render(<Harness />);
     expandCard("Plugins");
     const totals = screen.getByTestId("plugins-totals");
-    expect(totals).toHaveTextContent("397 MB em disco · 2.0 GB de VRAM");
+    // 397 MB / 2.0 GB do modelo compartilhado + o live-preview, que é
+    // `defaultOn` e por isso já está na seleção: +0 MB / +400 MB de VRAM.
+    expect(totals).toHaveTextContent("397 MB em disco · 2.4 GB de VRAM");
     // RED ARM: some os plugins sem honrar shares_with e estes dois aparecem.
     expect(totals).not.toHaveTextContent("794 MB");
     expect(totals).not.toHaveTextContent("4.0 GB");
+    expect(totals).not.toHaveTextContent("4.4 GB");
   });
 
   it("lista os 8 alwaysOn como 'Sempre ligado', sem toggle", () => {

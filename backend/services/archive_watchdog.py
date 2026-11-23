@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
 from services.chat_sinks.base import ChatSink
-from services.content_key import canonical_key
+from services.content_key import CHANNEL_SLUG_KEYS, canonical_key, channel_identity
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,17 @@ POLL_INTERVAL_SEC = 60.0
 FLUSH_INTERVAL_SEC = 5.0
 FLUSH_MAX_ROWS = 100
 RESTART_COOLDOWN_SEC = 60.0
+# A capture that dies inside this window counts as a failed start.
+RESTART_FAIL_WINDOW_SEC = 600.0
+# Backoff ceiling: a source that keeps dying is retried every 30 min, not every
+# minute, and the owner still gets the stream the moment it really works.
+RESTART_BACKOFF_MAX_SEC = 1800.0
+
+def restart_delay_sec(fails: int, base: float = RESTART_COOLDOWN_SEC) -> float:
+    """Cooldown before the next start after ``fails`` consecutive short lives."""
+    if fails <= 0:
+        return base
+    return min(base * (2 ** min(fails, 6)), RESTART_BACKOFF_MAX_SEC)
 # Concurrent capture STARTS per reconcile pass.
 #
 # Measured 2026-10-26 in tmp/vodrip-devall-api.log: a single pass started six
@@ -64,8 +77,42 @@ def max_starts_per_pass() -> int:
     except (TypeError, ValueError):
         return MAX_STARTS_PER_PASS
 
-_PLATFORMS = ("twitch", "kick", "youtube")
-_SLUG_KEY = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
+
+# Concurrent live-status LOOKUPS a reconcile pass may have on the wire.
+#
+# MEASURED 2026-11-21 00:13:40-42 in tmp/vodrip-api-quiet.log: this pass runs
+# with NO grace at API start and submitted one live-status refresh per saved row
+# back-to-back (37 rows), abandoning each after
+# `routers.live._LIVE_REFRESH_WAIT_SEC` (1 s) - so every refresh kept running on
+# the shared pools while the next one was submitted. With the boot live-warm
+# burst holding its own pool at the same second, the log shows 20+
+# "urllib3 ... Connection pool is full, discarding connection: www.youtube.com"
+# lines and then three `services.rate_budget: youtube limit event`s. The same
+# rows named ~17 distinct channels, so 20 of those lookups were duplicates.
+#
+# Two is the bound, and it is structural: the pass submits its refreshes to
+# pools it owns (`_lookup_pools`), both two wide, so no settings file can put
+# more than two platform lookups in flight from this pass. Rows beyond the
+# bound queue instead of being dropped - every distinct channel is still
+# visited before the pass ends.
+MAX_LOOKUPS_IN_FLIGHT = 2
+# Jittered gap before each lookup the pass issues. The two boot drivers (this
+# pass and the live-warm burst) start in the same second; the jitter keeps
+# their submissions from reaching the platform in lockstep.
+LOOKUP_STAGGER_SEC = 0.15
+
+
+def max_lookups_in_flight() -> int:
+    """The lookup bound, env-overridable for tests and incident triage."""
+    try:
+        return max(1, int(os.environ.get("VODRIP_CHAT_LOOKUPS_IN_FLIGHT",
+                                         MAX_LOOKUPS_IN_FLIGHT)))
+    except (TypeError, ValueError):
+        return MAX_LOOKUPS_IN_FLIGHT
+
+
+_PLATFORMS = tuple(CHANNEL_SLUG_KEYS)
+_SLUG_KEY = CHANNEL_SLUG_KEYS
 
 
 class Capture:
@@ -87,6 +134,11 @@ class Capture:
 _lock = threading.Lock()
 _captures: dict[str, Capture] = {}     # key: f"{channel_id}:{platform}"
 _last_start: dict[str, float] = {}     # key → monotonic() of last sink start
+# Consecutive short-lived starts per key. A flat cooldown re-armed a capture that
+# cannot succeed on the same cadence forever: MEASURED 2026-11-21, youtube
+# `DSSDV7XXmdU` was started and stopped 24 times in ~48 min, one 60 s cooldown
+# apart, each cycle re-resolving the chat and paying new sockets and threads.
+_restart_fails: dict[str, int] = {}
 _stop = threading.Event()
 _thread: Optional[threading.Thread] = None
 
@@ -101,7 +153,7 @@ def _default_channels() -> list:
     return settings_mgr.get().saved_channels or []
 
 
-def _poll_live(channel: dict) -> list:
+def _poll_live(channel: dict, warm_pool=None, platform_pool=None) -> list:
     """Live entries for one saved channel — the live router's own poller.
 
     ``routers.live._fetch_or_cached_channel_live_payload`` reads the shared
@@ -110,6 +162,11 @@ def _poll_live(channel: dict) -> list:
     checks and never duplicates the warm pool / frontend poll's per-channel
     extracts (a 30s poll loop used to re-fetch every channel from scratch every
     cycle, burning quota). Entries are normalized to lowercase platform keys.
+
+    ``warm_pool``/``platform_pool`` route the refresh this poll submits onto the
+    PASS's pools (``_lookup_pools``), so the pass's own lookups are bounded no
+    matter how many rows the settings file carries; the router's steady pools
+    stay theirs.
 
     The age asked for is the CACHE's freshness (``_LIVE_STATUS_TTL_SEC``), never
     this loop's period: asking for anything younger makes the watchdog the
@@ -124,7 +181,8 @@ def _poll_live(channel: dict) -> list:
     )
 
     payload = _fetch_or_cached_channel_live_payload(
-        channel, max_age_sec=_LIVE_STATUS_TTL_SEC
+        channel, max_age_sec=_LIVE_STATUS_TTL_SEC,
+        warm_pool=warm_pool, platform_pool=platform_pool,
     )
     out: list = []
     for ent in payload.get("live") or []:
@@ -188,6 +246,7 @@ def start_archive_watchdog(*, poll: Optional[Callable] = None,
         orphans = list(_captures.values())
         _captures.clear()
         _last_start.clear()
+        _restart_fails.clear()
     for cap in orphans:
         try:
             cap.sink.stop()
@@ -240,31 +299,111 @@ def _run_loop(channels_provider, poll, sink_factory, poll_interval, restart_cool
         except Exception as exc:
             logger.debug("archive watchdog: channels unavailable: %s", exc)
             channels = []
-        # One budget for the whole pass, not one per channel: the burst that
-        # preceded every measured restart came from several channels being
-        # reconciled in the same pass.
-        budget = max_starts_per_pass()
-        budget_spent_logged = False
-        for ch in channels:
-            if _stop.is_set():
-                break
-            if not isinstance(ch, dict):
-                continue
-            try:
-                budget = _reconcile(ch, poll, sink_factory, restart_cooldown, budget)
-            except Exception as exc:
-                logger.debug("archive watchdog: reconcile failed for %s: %s",
-                             ch.get("id"), exc)
-            # A spent budget stops STARTS for the rest of the pass, but the loop
-            # keeps going so stream-ended / dead-sink STOPS are still applied:
-            # deferring a start by one pass is the point, leaking a capture past
-            # its stream end is not.
-            if budget <= 0 and not budget_spent_logged:
-                budget_spent_logged = True
-                logger.debug(
-                    "archive watchdog: start budget spent (%d/pass) - remaining "
-                    "channels start on the next pass", max_starts_per_pass())
+        _run_pass(channels, poll, sink_factory, restart_cooldown)
         _stop.wait(poll_interval)
+
+
+_pool_lock = threading.Lock()
+_pools: tuple = (None, None)  # (warm, platform), built on first default pass
+
+
+def _lookup_pools() -> tuple:
+    """The (warm, platform) pools this pass owns, ``max_lookups_in_flight()`` each.
+
+    Module-level and never shut down, like ``routers.live``'s own pools: a pool
+    per pass would put four fresh threads on this box every minute for a daemon
+    that is idle most of the time.
+    """
+    global _pools
+    with _pool_lock:
+        if _pools[0] is None:
+            n = max_lookups_in_flight()
+            _pools = (
+                ThreadPoolExecutor(max_workers=n, thread_name_prefix="watchdog-live-warm"),
+                ThreadPoolExecutor(max_workers=n, thread_name_prefix="watchdog-live-plat"),
+            )
+        return _pools
+
+
+def distinct_channels(channels) -> tuple:
+    """(one row per channel identity, number of rows collapsed as duplicates).
+
+    Order-preserving, and the dedupe is per PASS: the row that is kept is the
+    first saved one, which is also the one whose ``channel_id`` owns the chat
+    capture. The rest are the same channel, so looking them up again asks the
+    platform the same question twice - the 2026-11-21 boot log paid for 37
+    lookups on a settings file that named 17 channels.
+    """
+    seen: set = set()
+    out: list = []
+    deduped = 0
+    for ch in channels or []:
+        if not isinstance(ch, dict) or not str(ch.get("id") or ""):
+            continue
+        key = channel_identity(ch)
+        if key in seen:
+            deduped += 1
+            continue
+        seen.add(key)
+        out.append(ch)
+    return out, deduped
+
+
+def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
+    """Visit every DISTINCT saved channel once, then log the pass.
+
+    Returns ``{"channels", "lookups", "deduped", "ms"}``. The pass is
+    sequential; the lookups it issues are capped by ``_lookup_pools()`` (two
+    wide), so the bound holds on the wire even when the pass itself moves on
+    after ``_LIVE_REFRESH_WAIT_SEC`` and leaves a refresh behind.
+    """
+    started = time.monotonic()
+    rows = len(channels or [])
+    distinct, deduped = distinct_channels(channels)
+    budget = max_starts_per_pass()
+    budget_spent_logged = False
+    lookup = poll
+    if poll is _poll_live:
+        warm_pool, platform_pool = _lookup_pools()
+
+        def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool):
+            # Jittered gap before each lookup: the boot live-warm burst and the
+            # frontend strip are submitting in the same second, and the pool
+            # below still admits two at a time - the jitter only keeps the two
+            # from landing on the platform in lockstep.
+            time.sleep(random.uniform(0.0, LOOKUP_STAGGER_SEC))
+            return _poll_live(ch, warm_pool=_warm, platform_pool=_plat)
+
+        lookup = _pass_lookup
+
+    lookups = 0
+    for ch in distinct:
+        if _stop.is_set():
+            break
+        try:
+            budget = _reconcile(ch, lookup, sink_factory, restart_cooldown, budget)
+            lookups += 1
+        except Exception as exc:
+            logger.debug("archive watchdog: reconcile failed for %s: %s",
+                         ch.get("id"), exc)
+        # A spent budget stops STARTS for the rest of the pass, but the loop
+        # keeps going so stream-ended / dead-sink STOPS are still applied:
+        # deferring a start by one pass is the point, leaking a capture past
+        # its stream end is not.
+        if budget <= 0 and not budget_spent_logged:
+            budget_spent_logged = True
+            logger.debug(
+                "archive watchdog: start budget spent (%d/pass) - remaining "
+                "channels start on the next pass", max_starts_per_pass())
+    ms = int((time.monotonic() - started) * 1000)
+    stats = {"channels": rows, "lookups": lookups, "deduped": deduped, "ms": ms}
+    level = logging.INFO if rows else logging.DEBUG
+    logger.log(
+        level,
+        "archive watchdog pass: channels=%d lookups=%d deduped=%d ms=%d",
+        rows, lookups, deduped, ms,
+    )
+    return stats
 
 
 def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float,
@@ -291,7 +430,10 @@ def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float,
         with _lock:
             if key in _captures:
                 continue
-            cooldown_left = _last_start.get(key, 0.0) + restart_cooldown - time.monotonic()
+            delay = restart_delay_sec(
+                _restart_fails.get(key, 0), base=restart_cooldown,
+            )
+            cooldown_left = _last_start.get(key, 0.0) + delay - time.monotonic()
         if cooldown_left > 0:
             logger.debug("archive watchdog: %s restart cooldown %.0fs", key, cooldown_left)
             continue
@@ -346,10 +488,37 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> b
     return True
 
 
+def _note_stop_for_backoff(cap: Capture, key: str) -> None:
+    """Count a short-lived capture as a failed start, or clear the count.
+
+    A sink that dies within ``RESTART_FAIL_WINDOW_SEC`` of its start did not
+    deliver what it promised; the next attempt waits twice as long. A capture
+    that survived the window proves the source works and resets the ladder.
+    """
+    started = _last_start.get(key)
+    if started is None:
+        return
+    lived = time.monotonic() - started
+    with _lock:
+        if lived < RESTART_FAIL_WINDOW_SEC:
+            fails = _restart_fails.get(key, 0) + 1
+            _restart_fails[key] = fails
+            delay = restart_delay_sec(fails)
+        else:
+            _restart_fails.pop(key, None)
+            fails = 0
+            delay = RESTART_COOLDOWN_SEC
+    logger.info(
+        "archive watchdog: %s %s lived %.0fs - next start in %.0fs (%d failed start(s))",
+        cap.platform, cap.video_id, lived, delay, fails,
+    )
+
+
 def _stop_capture(cap: Capture, *, reason: str) -> None:
     key = f"{cap.channel_id}:{cap.platform}"
     with _lock:
         _captures.pop(key, None)
+    _note_stop_for_backoff(cap, key)
     try:
         cap.sink.stop()
     except Exception as exc:

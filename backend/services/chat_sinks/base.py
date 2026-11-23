@@ -63,6 +63,8 @@ class ChatSink(threading.Thread):
         # PURE INSERTION 2026-10-27: never JOIN on the event-loop thread.
         # Measured: live.py:_chat_sse_gen (finally) -> _ChatFanout.unsubscribe ->
         # sink.stop() -> join(timeout=10) + flush() ran on MainThread - py-spy
+        # (today that teardown runs from live_events.MuxSession.close/_drop;
+        # the same rule applies — never join on the loop thread.)
         # caught it idle in threading._wait_for_tstate_lock - and /api/health
         # timed out for the duration, so live#2/vod arms returned NO-VERDICT.
         # The shutdown itself is unchanged; only the thread that performs it moves.

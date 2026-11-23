@@ -339,7 +339,16 @@ _EXTRACT_FATAL_TTL_SEC = 300
 _YT_SOFT_NEG_MARKERS = (
     "sign in to confirm",
     "not a bot",
-    "preview unavailable for this video",
+    # NOT "preview unavailable for this video". That string is VOD.RIP's OWN
+    # wrapper for a single failed extract (see `services/yt_gate.py`), not a
+    # yt-dlp gate: treating it as a soft negative made the warm dead-skip the
+    # video for SIX HOURS and, once imported by `preview/warm.py`, armed the
+    # bot-gate pause from ordinary per-video failures. MEASURED 2026-11-22 during
+    # the owner's five-channel sweep: 0 "YouTube session snapshot ready" in a
+    # 10-minute window while the wave log read
+    # `YouTube warm dead-skip <vid> for 6h: YouTube preview unavailable for this
+    # video`, so every YouTube click paid the full cold resolve and
+    # `session_ready` reached 9 112 ms. A per-video failure is not a gate.
 )
 _EXTRACT_NEG_CACHE: dict[str, tuple[float, str]] = {}
 # Short TTL: transient YouTube bot-gates/rate-limits clear in seconds, but a 120s
@@ -808,7 +817,15 @@ def _reasons_detail(reasons: Optional[list[str]]) -> str:
 
 
 def _youtube_extract_preview_race(
-    url: str, opts: dict, reasons: Optional[list[str]] = None
+    url: str,
+    opts: dict,
+    reasons: Optional[list[str]] = None,
+    *,
+    interactive: bool = True,
+    # MEASURED 2026-11-20: the ladder this holds for lands at 10-14 s, so a
+    # longer grace buys the click nothing and costs it the frame. 0.8 s still
+    # lets a genuinely fast ladder win.
+    single_rung_grace_sec: float = 0.5,
 ) -> Optional[dict]:
     """Preview SLA: race InnerTube + yt-dlp (cookies + bare) — first playable wins.
 
@@ -842,6 +859,9 @@ def _youtube_extract_preview_race(
     # lane fails or the race runs out, never as an early winner.
     has_cookies = bool(opts.get("cookiefile") or opts.get("cookiesfrombrowser"))
     bare_fallback: Optional[dict] = None
+    # When the single-rung answer arrived. A person's click may hold it for
+    # `single_rung_grace_sec` and no longer (see `_grace_release`).
+    held_at: Optional[float] = None
 
     def _distinct_heights(info: dict) -> int:
         try:
@@ -882,8 +902,32 @@ def _youtube_extract_preview_race(
         # while the authenticated lanes were still working. The same rule as
         # the bare lane applies — hold it, keep waiting, return it only if
         # nothing better lands.
+        nonlocal held_at
         bare_fallback = info
+        if held_at is None:
+            held_at = time.monotonic()
         return False
+
+    def _grace_release() -> bool:
+        """Should a held single-rung answer win NOW?
+
+        MEASURED 2026-11-20 on the owner's larokashi clicks: a proven muxed 360
+        answer was in hand at 2.0 s and the session was created in 372 ms, yet
+        the picture only came at 35.9 s - the click was paying for a quality
+        ladder the person had not asked for yet. The first frame is the
+        preview's job (this file's own measurement: a muxed 360 answers in
+        1.4-1.5 s); the ladder stays reachable through the quality menu. So an
+        INTERACTIVE click holds a single-rung answer only for a short grace and
+        then paints. A background warm keeps the old rule (hold until the race
+        ends) - nothing is waiting on it, and the ladder is what it is for.
+        """
+        if not interactive or bare_fallback is None or held_at is None:
+            return False
+        if not bool((bare_fallback or {}).get("_preview_serves")):
+            # An UNPROVEN URL is how a 403 winner cancels the lane and the
+            # player never paints: only a proven answer may be released.
+            return False
+        return (time.monotonic() - held_at) >= single_rung_grace_sec
 
     def _inn() -> Optional[dict]:
         info = _try_innertube_info(
@@ -951,6 +995,11 @@ def _youtube_extract_preview_race(
                 reasons.append(f"{futures[fut]}:{'unplayable' if info else 'no-info'}")
             if winner or fatal:
                 break
+            if _grace_release():
+                winner = bare_fallback
+                winner["_preview_partial"] = True
+                source = "single_rung_grace"
+                break
         # long VOD yt-dlp often lands just after race deadline — brief grace
         if not winner and not fatal and pending:
             grace_deadline = time.monotonic() + min(
@@ -985,6 +1034,11 @@ def _youtube_extract_preview_race(
                         pending.clear()
                         break
                 if winner or fatal:
+                    break
+                if _grace_release():
+                    winner = bare_fallback
+                    winner["_preview_partial"] = True
+                    source = "single_rung_grace"
                     break
     finally:
         settled.set()
@@ -1120,7 +1174,12 @@ def _youtube_extract_pass(
     vid = extract_video_id(url) or url[:32]
     if opts.get("_preview_fast"):
         started = time.monotonic()
-        info = _youtube_extract_preview_race(url, opts, reasons)
+        info = _youtube_extract_preview_race(
+            url,
+            opts,
+            reasons,
+            interactive=bool(opts.get("_interactive_click", True)),
+        )
         if info:
             return info
         # ONE race per click, not two. The anon re-race below used to run
@@ -1137,7 +1196,12 @@ def _youtube_extract_pass(
             return None
         if _youtube_manual_auth_configured():
             anon_opts = _merge_fresh_youtube_session(_bare_ytdlp_opts(opts), url)
-            info = _youtube_extract_preview_race(url, anon_opts, reasons)
+            info = _youtube_extract_preview_race(
+                url,
+                anon_opts,
+                reasons,
+                interactive=bool(opts.get("_interactive_click", True)),
+            )
             if info:
                 return info
         return None
@@ -2136,9 +2200,21 @@ def _find_hls_format(info: dict, prefer_height: Optional[int] = None) -> dict:
 
 
 def _parse_prefer_height(quality: Optional[str], default: int = 1080) -> int:
-    if not quality or quality.lower() == "source":
+    """Height cap for HLS variant selection; 10_000 means "no cap".
+
+    `source`, empty AND `best` all mean "the top variant". `best` used to fall
+    through to `default` (1080), so an explicit "best" on a 1440p/4K Kick
+    stream silently downloaded 1080p while "source" got the real top - the same
+    user request answered two different ways. `worst` is deliberately NOT
+    handled here: it is a yt-dlp format id, resolved by the yt-dlp selector,
+    not by an HLS height cap.
+    """
+    if not quality:
         return 10_000
-    m = re.search(r"(\d+)", quality)
+    q = quality.strip().lower()
+    if q in ("source", "best"):
+        return 10_000
+    m = re.search(r"(\d+)", q)
     return int(m.group(1)) if m else default
 
 
@@ -3405,6 +3481,70 @@ def _ffmpeg_input_headers(headers: dict) -> list[str]:
     return ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
 
 
+def _refresh_progressive_url(
+    old_url: str, start_sec: float, end_sec: float,
+) -> Optional[tuple[str, dict]]:
+    """Re-extract a fresh muxed URL for the same video, or None.
+
+    googlevideo URLs carry `expire=` and are bound to the client IP, so a trim
+    started from an extraction older than the URL lives gets HTTP 403 on every
+    range. The only fix is a NEW extraction; `cached_extract_info` caches per
+    (video, client), so a cache hit would hand back the same dead URL — the
+    workaround is to extract with a fresh options dict that bypasses the cache.
+    """
+    vid = extract_video_id(old_url) if "extract_video_id" in globals() else None
+    if not vid:
+        try:
+            from services.youtube_innertube import extract_video_id as _ev
+
+            vid = _ev(old_url)
+        except Exception:
+            return None
+    if not vid:
+        return None
+    try:
+        from services.youtube_innertube import extract_video_id as _ev2
+
+        fresh_url = f"https://www.youtube.com/watch?v={vid}"
+        opts = youtube_preview_ytdl_opts(fresh_url)
+        # Bypass the process cache: the cached entry is what expired.
+        opts["_no_cache"] = True
+        info = _extract_hls_info(fresh_url, opts)
+        muxed = next(
+            (f for f in (info.get("formats") or [])
+             if _is_muxed_progressive(f) and f.get("url")),
+            None,
+        )
+        if not muxed:
+            return None
+        return muxed["url"], (muxed.get("http_headers") or info.get("http_headers") or {})
+    except Exception:
+        logger.debug("ytdlp_hls: progressive re-extract failed", exc_info=True)
+    return None
+
+
+def _fmt_int(fmt: dict, *keys: str) -> Optional[int]:
+    for k in keys:
+        v = (fmt or {}).get(k)
+        if v:
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _fmt_float(fmt: dict, *keys: str) -> Optional[float]:
+    for k in keys:
+        v = (fmt or {}).get(k)
+        if v:
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def _download_progressive_clip(
     media_url: str,
     output_path: str,
@@ -3423,6 +3563,10 @@ def _download_progressive_clip(
     force_copy: bool = False,
     ceiling: Optional[RateCeiling] = None,
     audio_codec: Optional[str] = None,
+    # The stream's own size/length. Without them the byte-range seek cannot be
+    # computed and ffmpeg seeks googlevideo directly (403 on a long VOD).
+    stream_bytes: Optional[int] = None,
+    stream_duration: Optional[float] = None,
 ) -> None:
     """Trim a direct MP4 URL (YouTube adaptiveFormats) via ffmpeg."""
     del prefer_height
@@ -3431,7 +3575,18 @@ def _download_progressive_clip(
     tmpdir: Optional[str] = None
     media_input = media_url
     ss = start_sec
-    media_rng = _googlevideo_byte_range(media_url, start_sec, end_sec)
+    # NAME the stream's own length and size, or the range path cannot help:
+    # without them `_googlevideo_byte_range` returns None and ffmpeg seeks the
+    # URL directly, which googlevideo refuses with 403 on a long VOD
+    # ("Output file does not contain any stream", measured 2026-11-23 on an
+    # 11 h YouTube VOD at t=6800s). The byte-range path fetches exactly the
+    # moof window that covers the trim instead.
+    # NAME the stream's own length/size when the caller has them, so the range
+    # path can compute the window; otherwise fall back to what the URL carries.
+    media_rng = _googlevideo_byte_range(
+        media_url, start_sec, end_sec,
+        clen_bytes=stream_bytes, duration_sec=stream_duration,
+    )
     if media_rng is not None:
         try:
             tmpdir = _tmpdir(prefix="prog_clip_")
@@ -3440,6 +3595,39 @@ def _download_progressive_clip(
                 media_url, start_sec, end_sec, headers, media_input, cancel_event,
                 ceiling=ceiling,
             )
+        except StaleGooglevideoUrl:
+            # GOOGLEVIDEO URLS EXPIRE (and are IP-bound). Re-extracting is the
+            # documented remedy — the exception exists to tell callers exactly
+            # that — but nothing on this path acted on it, so a long VOD trim
+            # died with "Output file does not contain any stream" whenever the
+            # extraction was a few minutes old (measured 2026-11-23).
+            logger.info(
+                "ytdlp_hls: googlevideo URL expired; re-extracting for the trim",
+            )
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                tmpdir = None
+            try:
+                fresh = _refresh_progressive_url(media_url, start_sec, end_sec)
+            except Exception:
+                logger.debug("ytdlp_hls: refresh failed", exc_info=True)
+                fresh = None
+            if fresh:
+                media_url, headers = fresh
+                media_rng = _googlevideo_byte_range(media_url, start_sec, end_sec)
+                if media_rng is not None:
+                    tmpdir = _tmpdir(prefix="prog_clip_")
+                    media_input = os.path.join(tmpdir, "in.mp4")
+                    try:
+                        ss = _fetch_googlevideo_window_local(
+                            media_url, start_sec, end_sec, headers, media_input,
+                            cancel_event, ceiling=ceiling,
+                        )
+                    except Exception:
+                        shutil.rmtree(tmpdir, ignore_errors=True)
+                        tmpdir = None
+                        media_input = media_url
+                        ss = start_sec
         except Exception:
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
@@ -4263,7 +4451,14 @@ def _local_dash_slice_valid(path: str, *, audio: bool = False) -> bool:
         with open(path, "rb") as handle:
             head = handle.read(32)
         if b"ftyp" in head:
-            return True
+            # AN ftp BOX IS NOT A STREAM. A mid-file byte window of a
+            # progressive MP4 carries `ftyp` at its head and nothing else,
+            # because the `moov` index lives at the END of the remote file:
+            # measured 2026-11-23, a 262-byte "success" was exactly that, and
+            # it was accepted here, handed to ffmpeg, and failed with "Output
+            # file does not contain any stream". Keep a floor that a header
+            # stub cannot reach but even a 2 s slice of real video passes.
+            return size >= 8192
         # YouTube DASH audio is often webm-wrapped (EBML) even when muxed to m4a.
         if audio and head[:4] == b"\x1aE\xdf\xa3":
             return True
@@ -5141,6 +5336,9 @@ def _download_hls_clip(
                     audio_only=audio_only,
                     force_copy=True,
                     ceiling=ceiling,
+                    stream_bytes=_fmt_int(video_fmt, "filesize", "filesize_approx"),
+                    stream_duration=_fmt_float(video_fmt, "duration")
+                    or float(info.get("duration") or 0) or None,
                 )
                 return
             audio_fmt = info.get("_preview_audio_format")

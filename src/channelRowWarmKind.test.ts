@@ -26,10 +26,13 @@ describe('channelRowWarmKind', () => {
     expect(channelRowWarmKind('Kick')).toBe('vod');
   });
 
-  it('warms nothing for a clip, a members-only row or a Short', () => {
+  it('warms nothing for a clip or a members-only row, but does warm a Short', () => {
     expect(channelRowWarmKind('YouTube', { clip: true })).toBe('none');
     expect(channelRowWarmKind('YouTube', { membersOnly: true })).toBe('none');
-    expect(channelRowWarmKind('YouTube', { short: true })).toBe('none');
+    // A Short IS warmed: it is a plain `/watch?v=` row and measured 20 726 ms
+    // cold on the same id, so refusing it was the defect, not the contract.
+    expect(channelRowWarmKind('YouTube', { short: true })).toBe('youtube');
+    expect(channelRowWarmKind('YouTube', { clip: true, short: true })).toBe('youtube');
     expect(channelRowWarmKind('Twitch', { clip: true })).toBe('none');
   });
 

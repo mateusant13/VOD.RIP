@@ -14,7 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -332,6 +332,18 @@ def preview_backfill_status(platform: str, video_id: str) -> tuple[str, float]:
     if archive_db.chat_covered("twitch", video_id):
         return "done", 1.0
     latest = archive_db.latest_job("twitch", video_id, kind="chat")
+    # A TERMINAL no-chat marker wins over any queued/running duplicate. A done
+    # job with no rows proved the API has nothing (purged / comments off); a
+    # stale "chat-<p>-<vid>" row still sitting queued beside it must not keep
+    # the panel polling "running" forever. MEASURED 2026-11-23: the same video
+    # carried tw-backfill-<vid> (done) AND chat-twitch-<vid> (queued for two
+    # days); latest_job picked the queued one and the panel never converged.
+    if not archive_db.has_chat("twitch", video_id) and archive_db.query(
+        "SELECT 1 FROM archive_jobs WHERE platform='twitch' AND video_id=? "
+        "AND kind='chat' AND status='done' LIMIT 1",
+        (video_id,),
+    ):
+        return "idle", 0.0
     if latest and latest["status"] in ("queued", "running"):
         return "running", 0.0  # a worker owns the fetch — panel stays bounded
     if latest and latest["status"] == "done" and not archive_db.has_chat("twitch", video_id):
@@ -860,7 +872,13 @@ def _semantic_refusal(state: dict[str, Any], reason: str) -> JSONResponse:
 
 @router.get("/api/archive/search")
 async def archive_search(
-    q: str = Query(""),
+    # Annotated + a plain Python default, NOT `= Query(...)`: the test suite
+    # awaits this handler directly, and a `Query` marker is truthy, so every
+    # omitted parameter arrived as an object. Measured 2026-11-19: a direct
+    # `await archive_search(q=..., source=...)` saw `semantic` as
+    # `Query(False)` (truthy) and the endpoint answered a 503 semantic
+    # refusal — a JSONResponse where the caller expected a dict.
+    q: Annotated[str, Query()] = "",
     platform: str | None = None,
     channel: str | None = None,
     date_from: str | None = None,
@@ -875,23 +893,21 @@ async def archive_search(
     # It used to be 100000, which made archive_db.fetch = limit*3 = 300k rows
     # PER TABLE per pass (a full bm25 rank + sort) and serialised the whole
     # thing as JSON on every keystroke.
-    limit: int = Query(20, ge=1, le=1000),
-    hint: bool = Query(True),
-    semantic: bool = Query(False),
+    limit: Annotated[int, Query(ge=1, le=1000)] = 20,
+    hint: Annotated[bool, Query()] = True,
+    semantic: Annotated[bool, Query()] = False,
     # Defaults mirror archive_db.search(): an omitted mode is 'broad' (fuzzy
     # expansion), NOT the old exact-phrase default.
-    mode: str = Query("broad"),
+    mode: Annotated[str, Query()] = "broad",
     # Opt-in (C-S5): how much of the archive the transcript index covers. The
     # UI asks once on mount, not per keystroke - the COUNT is cached for 60 s,
     # but it is still a 19k-row aggregate and does not belong in a typing path.
-    coverage: bool = Query(False),
+    coverage: Annotated[bool, Query()] = False,
 ):
     # Semantic (embedding) search is expensive per candidate — its cap stays
     # tight. Literal-word queries may page through every match ("infinite
     # results"): the frontend asks for a large limit and renders incrementally.
-    if not isinstance(mode, str):
-        mode = "broad"
-    mode = (mode or "broad").strip().lower()
+    mode = mode.strip().lower()
     if mode not in ("exact", "broad", "semantic"):
         mode = "broad"
     if mode == "semantic":
@@ -1248,7 +1264,7 @@ def archive_chat_window(
     video_id: str,
     offset: float = 0.0,
     half: float = 30.0,
-    limit: int = Query(archive_db.CHAT_FROM_OFFSET_LIMIT, ge=1, le=50_000),
+    limit: Annotated[int, Query(ge=1, le=50_000)] = archive_db.CHAT_FROM_OFFSET_LIMIT,
     offsets: str | None = None,
 ):
     """Chat for the video's whole canonical dedupe group, merged by offset.

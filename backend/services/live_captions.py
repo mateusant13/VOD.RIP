@@ -38,10 +38,13 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Optional
+
+import requests
 from services import hidden_spawn
 from services.http_fingerprint import BROWSER_USER_AGENT
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
 from urllib.parse import urljoin
+from services.http_pool import requests_session_with_pool
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +151,13 @@ _BACKOFF_MAX_SEC = 15.0
 _QUEUE_MAX = 8  # bounded subscriber queue — slow consumers drop blocks
 _TRANSLATE_QUEUE_MAX = 8  # bounded FIFO translate queue — drop-oldest on overflow
 _HTTP_TIMEOUT = 10.0
+
+# One Session for every segment fetch. A fresh `requests.get` per call builds a
+# NEW connection pool and throws the old one away — `services/live_capture.py`
+# documents that cost for the stream path, and a caption worker fetches a
+# segment per live per second, so the churn lands as TLS handshakes and tiny
+# socket reads exactly when the machine must stay interactive.
+_HTTP_SESSION = requests_session_with_pool()
 
 class _Offline(RuntimeError):
     """Channel confirmed offline or the stream ended."""
@@ -262,7 +272,6 @@ def _parse_media_playlist(text: str, base_url: str) -> tuple[list[dict], bool]:
 def _fetch(url: str, headers: dict) -> bytes:
     """GET *url* with the resolver's headers (+ a browser UA). Raises on any
     non-2xx — the worker treats that as a transient failure."""
-    import requests
 
     hdrs = dict(headers or {})
     # Same quirk the preview proxy handles (services/preview/session.py
@@ -278,7 +287,7 @@ def _fetch(url: str, headers: dict) -> bytes:
     if (host == "ttvnw.net" or host.endswith(".ttvnw.net")) and host != "usher.ttvnw.net":
         hdrs = {k: v for k, v in hdrs.items() if k.lower() != "origin"}
     hdrs.setdefault("User-Agent", BROWSER_USER_AGENT)
-    resp = requests.get(url, headers=hdrs, timeout=_HTTP_TIMEOUT)
+    resp = _HTTP_SESSION.get(url, headers=hdrs, timeout=_HTTP_TIMEOUT)
     resp.raise_for_status()
     return resp.content
 

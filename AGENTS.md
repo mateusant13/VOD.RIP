@@ -1662,3 +1662,32 @@ processo interativo.
 - **Um cache que vaza entre testes é um segundo defeito**: o cache é global ao processo por desenho, e
   um `C:\ffmpeg\bin` falso deixado por um teste quebrou um teste de settings não relacionado com
   `'NoneType' object is not subscriptable` — por isso `teardown_function` limpa os dois dicionários.
+
+## The measurement tab is a stutter you armed, and the floor is the number (owner order 2026-11-19)
+
+Three stutter DMs landed on this project's API in one session (`dm-7995b89d`, `dm-195f9cd3`,
+`dm-005fdee5`). Every one resolved the same way: a client **this lane** was driving — a relay
+browser tab, a curl ladder, a probe — made the API the top IO actor, and the API was then accused of
+its own peak.
+
+Measured 2026-11-19 on `python.exe(50304)` (`run.py`, :7897), psutil `io_counters()`, one pid, one box:
+
+| state | read | write | ops/s |
+|---|---|---|---|
+| relay tab `watch` on dead `:5173` open | 10.75 MB/s | 2.05 MB/s | 2 430 |
+| worst per-second tick | — | — | **960 920** |
+| tab closed | **1.06 MB/s** | 0.87 MB/s | **245** |
+
+The tell was 0 CPU seconds on all 148 threads while IO spiked: a hot loop cannot do that, a retrying
+client can.
+
+- **Close a probe tab in the same turn it stops being needed.** A tab on a port known to be dead
+  (`:5173` with `dev-all.mjs` not listening) retries forever and every retry is a request into the
+  API behind it.
+- **Drive `:7897`** — the built surface the owner actually clicks. `:5173` only when
+  `node scripts/dev-all.mjs` is confirmed listening.
+- **Report the FLOOR, never the peak.** A rate quoted while the lane's own browser and curl ladder
+  are running is a measurement of the measurement.
+- **`ceiling = NONE PROVED IN ARGV` on the dev API is correct and there is nothing to fix**: it is a
+  long-lived service, not a job. A Job Object cap on it would make the owner's own clicks slower.
+  The levers are: do not drive it from a probe loop, and do not leave a tab polling it.

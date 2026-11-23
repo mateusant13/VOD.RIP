@@ -33,12 +33,25 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# One session's ring. 256 MB ~ 20 min of a 1.4 Mbps live rung, which is the rung
-# the popup opens; a 1080p-only ladder would hold ~3 min instead of unbounded.
-LIVE_DVR_MAX_BYTES = int(os.environ.get("VODRIP_LIVE_DVR_MB", "256")) * 1024 * 1024
+# One session's ring. The OWNER'S WINDOW (2026-11-23) is the authority: "faça
+# máximo de 10 minutos... na melhor qualidade... é temporário". Ten minutes is
+# the retention, so a back-seek of seconds or minutes always lands in the ring.
+LIVE_DVR_MAX_SEC = int(os.environ.get("VODRIP_LIVE_DVR_SEC", "600"))
+# A byte ceiling stays as a safety net for an oversized ladder (a 1080p60 rung
+# is ~6 Mbps: 10 min is ~450 MB, so the byte cap is raised to hold that and the
+# TIME cap does the real work). 512 MB is the declared entitlement for ONE
+# session, and the oldest fragment goes first.
+LIVE_DVR_MAX_BYTES = int(os.environ.get("VODRIP_LIVE_DVR_MB", "512")) * 1024 * 1024
+# A ring whose newest fragment is older than this is not being refreshed (the
+# popup died, the session process was killed): delete it. Owner: "caso passe 3
+# minutos, o arquivo exclui se nao for atualizado".
+LIVE_DVR_STALE_SEC = float(os.environ.get("VODRIP_LIVE_DVR_STALE_SEC", "180"))
 # Segment metadata kept per session: the playlist window is 15 fragments, so 400
 # covers every live window comfortably while staying bounded.
 _META_LIMIT = 400
+
+# Stale-ring sweep cadence, so it never runs per fragment.
+_last_sweep = [0.0]
 
 _lock = threading.Lock()
 
@@ -164,6 +177,7 @@ def record(session, upstream_url: str, body: bytes) -> None:
     if meta is None:
         return
     start_wall, dur = meta
+    sweep_stale_rings()
     with _lock:
         if any(entry["start_wall"] == start_wall for entry in st["index"]):
             return
@@ -189,14 +203,62 @@ def record(session, upstream_url: str, body: bytes) -> None:
 
 
 def _trim(session, st, directory: Path) -> None:
-    """Drop oldest fragments until the ring fits its declared byte ceiling."""
-    while st["bytes"] > LIVE_DVR_MAX_BYTES and len(st["index"]) > 1:
+    """Drop the oldest fragments until the ring fits its BYTE ceiling and its
+    TEN-MINUTE window — the owner's retention, which is the real bound."""
+    newest_wall = st["index"][-1]["start_wall"] if st["index"] else 0.0
+    while len(st["index"]) > 1 and (
+        st["bytes"] > LIVE_DVR_MAX_BYTES
+        or newest_wall - st["index"][0]["start_wall"] > LIVE_DVR_MAX_SEC
+    ):
         oldest = st["index"].pop(0)
         st["bytes"] -= oldest["bytes"]
         try:
             (directory / oldest["name"]).unlink()
         except OSError:
             pass
+
+
+def sweep_stale_rings() -> int:
+    """Delete session rings nothing has written to for `LIVE_DVR_STALE_SEC`.
+
+    A ring is deleted with its session (`forget`), but a crashed popup or a
+    killed backend leaves its directory behind; without this sweep those are
+    the only part of this tier that would grow forever. Cheap: one scandir of a
+    temp subtree, at most once a minute.
+    """
+    now = time.time()
+    if now - _last_sweep[0] < 60.0:
+        return 0
+    _last_sweep[0] = now
+    root = Path(tempfile.gettempdir()) / "vodrip-live-dvr"
+    removed = 0
+    try:
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            newest = 0.0
+            try:
+                for entry in os.scandir(child):
+                    try:
+                        newest = max(newest, entry.stat().st_mtime)
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+            if newest and now - newest <= LIVE_DVR_STALE_SEC:
+                continue
+            try:
+                for entry in os.scandir(child):
+                    Path(entry.path).unlink(missing_ok=True)
+                child.rmdir()
+                removed += 1
+            except OSError:
+                continue
+    except OSError:
+        return removed
+    if removed:
+        logger.info("live_dvr: swept %d stale ring(s) from %s", removed, root)
+    return removed
 
 
 def stats(session) -> dict:
@@ -314,6 +376,27 @@ def _selfcheck() -> None:
         assert open_segment(sess, "seg-00002.ts") == b"C" * 10
     finally:
         LIVE_DVR_MAX_BYTES = saved
+    # THE TEN-MINUTE WINDOW is the real retention: with a 4 s cap, a 2 s
+    # fragment older than the window is dropped even though the bytes fit.
+    global LIVE_DVR_MAX_SEC
+    saved_sec, LIVE_DVR_MAX_SEC = LIVE_DVR_MAX_SEC, 4
+    try:
+        remember_segments(
+            sess,
+            "#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-11-19T03:00:06.000Z\n#EXTINF:2.000,\nsegD.ts\n",
+        )
+        record(sess, "segD.ts", b"D" * 10)
+        remember_segments(
+            sess,
+            "#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-11-19T03:00:12.000Z\n#EXTINF:2.000,\nsegE.ts\n",
+        )
+        record(sess, "segE.ts", b"E" * 10)
+        names = [e["name"] for e in sess._live_dvr["index"]]
+        # 03:00:06 … 03:00:14: everything older than the 4 s window is gone.
+        assert names and names[-1] == "seg-00004.ts", names
+        assert "seg-00003.ts" not in names, names
+    finally:
+        LIVE_DVR_MAX_SEC = saved_sec
     forget(sess)
     assert coverage(sess)["segments"] == 0
 

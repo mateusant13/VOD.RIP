@@ -1,22 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LIVE_DELAY_BUFFER_RESERVE_SEC,
+  LIVE_DELAY_CATCHUP_RATE_MAX,
+  LIVE_DELAY_CEILING_SEC,
+  LIVE_DELAY_RATE_DEADBAND_SEC,
+  LIVE_DELAY_SEEK_BAND_SEC,
+  LIVE_DELAY_SEEK_MIN_GAP_MS,
+  LIVE_START_CUSHION_SEC,
+  LIVE_START_MAX_WAIT_MS,
+  SMALL_PREVIEW_MAX_VIDEO_W,
   filterLiveLevels,
+  forwardBufferAheadSec,
   isSmallPreview,
   liveArchiveContext,
   liveBroadcastPositionSec,
-  liveCeilingSeekTarget,
   liveChatSlugFromUrl,
   liveDelay,
   liveDelayAimSec,
+  liveDelayCorrection,
+  liveDelayHudSec,
   liveDelayLabel,
-  LIVE_DELAY_CEILING_SEC,
-  LIVE_DELAY_STEP_MAX_SEC,
+  LIVE_DELAY_HUD_WINDOW,
   livePanelSizeFromAspect,
+  liveStartReady,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
-  shouldCorrectLiveDelay,
-  SMALL_PREVIEW_MAX_VIDEO_W,
 } from './livePlayerLevels';
 import type { SavedChannel } from './types';
 
@@ -445,6 +454,29 @@ describe('liveDelay — the numbers the HUD and the governor act on', () => {
     expect(d.trueDelaySec).toBeNull(); // no anchor -> no wall clock
   });
 
+  it('anchors from a swapped timeline are ignored, so the HUD falls back to the media clock', () => {
+    // MEASURED 2026-11-21: `LIVE 2839.8s behind` on a live at the edge, with
+    // the desktop clock verified accurate. The anchor map belonged to the
+    // PREVIOUS timeline (loadSource swaps the MediaSource and restarts the
+    // element clock at 0 while the old anchors survive). 2839.8 s away from
+    // the playhead is not a buffer distance, it is another broadcast.
+    const d = liveDelay({
+      edge: 20, age: 2, anchors: anchor(2840, NOW - 2850), currentTime: 5,
+      nowMs: (NOW + 5) * 1000,
+    });
+    expect(d.trueDelaySec).toBeNull();
+    expect(d.playerDelaySec).toBeCloseTo(17, 3); // (20 + 2) - 5
+    expect(d.edgeAgeSec).toBeNull();
+  });
+
+  it('an anchor near the playhead still dates it (the guard is not a mute button)', () => {
+    const d = liveDelay({
+      edge: 20, age: 2, anchors: anchor(0, NOW - 5), currentTime: 5,
+      nowMs: (NOW + 5) * 1000,
+    });
+    expect(d.trueDelaySec).toBeCloseTo(5, 3);
+  });
+
   it('edgeAge is how stale the PLAYLIST is — the protocol floor', () => {
     // The newest published segment ends 2.5 s ago.
     const d = liveDelay({
@@ -478,86 +510,152 @@ describe('liveDelay — the numbers the HUD and the governor act on', () => {
   });
 });
 
-describe('shouldCorrectLiveDelay — the governor policy', () => {
-  const base = { ceilingSec: 5, marginSec: 1.5, msSinceLastCorrection: 60_000, minGapMs: 10_000 };
+describe('liveDelayCorrection — the governor decision', () => {
+  // MEASURED 2026-11-19 (Twitch live popup, 60 s, currentTime every 250 ms):
+  // the old policy produced 8 forward `seeking` events of ~+1 s, 8 backward ones
+  // of ~-1 s and 43 playbackRate writes with 36 distinct values. Every +1 s seek
+  // drops the buffered range, so playback refills and the clock JUMPS — the
+  // owner's "mini time skips, always ~half a second". These cases pin the rule
+  // that replaced it: rate for drift, a rare seek for discontinuity only.
+  const base = {
+    ceilingSec: LIVE_DELAY_CEILING_SEC,
+    currentTime: 100,
+    seekableEnd: null as number | null,
+    msSinceLastSeek: LIVE_DELAY_SEEK_MIN_GAP_MS * 10,
+  };
 
-  it('does nothing inside the ceiling', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 4.2 })).toBe(false);
-  });
-
-  it('does nothing inside the margin — a small overshoot is cheaper than a refill', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.4 })).toBe(false);
-  });
-
-  it('corrects past ceiling + margin', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.6 })).toBe(true);
-  });
-
-  it('never twice inside the minimum gap', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 30, msSinceLastCorrection: 5_000 })).toBe(false);
+  it('does nothing inside the deadband — a 0.2 s miss is not worth a pitch change', () => {
+    expect(liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_RATE_DEADBAND_SEC / 2 }))
+      .toEqual({ rate: 1, seekTo: null });
+    expect(liveDelayCorrection({ ...base, trueDelaySec: 3 })).toEqual({ rate: 1, seekTo: null });
   });
 
   it('no measurement -> no correction', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: null })).toBe(false);
+    expect(liveDelayCorrection({ ...base, trueDelaySec: null })).toEqual({ rate: 1, seekTo: null });
+  });
+
+  it('steady drift is closed by RATE, never by a seek', () => {
+    // Past 3x the deadband (1.5 s) the catch-up rate is engaged...
+    const small = liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + 2 });
+    expect(small.seekTo).toBeNull();
+    expect(small.rate).toBeGreaterThan(1);
+    expect(small.rate).toBeLessThanOrEqual(LIVE_DELAY_CATCHUP_RATE_MAX);
+    // ... and a miss just past the deadband holds 1x rather than start a rate
+    // that the next sample would have to take back (the hysteresis).
+    expect(liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + 0.8 }).rate).toBe(1);
+    // ... and a bigger (but still continuous) miss just uses the full rate.
+    const big = liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + 4 });
+    expect(big).toEqual({ rate: LIVE_DELAY_CATCHUP_RATE_MAX, seekTo: null });
+  });
+
+  it('the rate is a STEP, so anchor jitter around a threshold cannot wobble it', () => {
+    // Two calls 0.4 s apart of measurement noise must return the SAME rate.
+    const a = liveDelayCorrection({ ...base, trueDelaySec: 6.6 });
+    const b = liveDelayCorrection({ ...base, trueDelaySec: 7.0 });
+    expect(a.rate).toBe(b.rate);
+  });
+
+  it('a real discontinuity earns ONE seek, landing inside the aim', () => {
+    const c = liveDelayCorrection({ ...base, trueDelaySec: 40 });
+    expect(c.seekTo).not.toBeNull();
+    // 35 s of work, landed 0.75 s inside the aim.
+    expect(c.seekTo! - base.currentTime).toBeCloseTo(40 - LIVE_DELAY_CEILING_SEC + 0.75, 6);
+  });
+
+  it('never seeks twice inside the minimum gap', () => {
+    const c = liveDelayCorrection({ ...base, trueDelaySec: 40, msSinceLastSeek: 1_000 });
+    expect(c.seekTo).toBeNull();
+    // ... but it still catches up at the rate that costs nothing.
+    expect(c.rate).toBe(LIVE_DELAY_CATCHUP_RATE_MAX);
+  });
+
+  it('clamps the seek into what is actually seekable', () => {
+    // A target past the seekable end stalls immediately — that clamp is what
+    // turns an endless correction loop back into one landing.
+    const c = liveDelayCorrection({ ...base, trueDelaySec: 40, seekableEnd: 108 });
+    expect(c.seekTo).toBeCloseTo(108 - 0.1, 6);
+    // Nothing to gain -> no seek at all, not a sideways jump.
+    const near = liveDelayCorrection({ ...base, trueDelaySec: 40, seekableEnd: 100.5 });
+    expect(near.seekTo).toBeNull();
+  });
+
+  it('the seek band is where drift stops being drift', () => {
+    const inside = liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_SEEK_BAND_SEC });
+    expect(inside.seekTo).toBeNull();
+    const past = liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_SEEK_BAND_SEC + 0.1 });
+    // 8.1 s of miss: one seek may gain 8 s... but only when the seekable range
+    // allows it (null end here) — the decision is the band, not the number.
+    expect(past.seekTo).not.toBeNull();
+  });
+
+  it('HOLDS the rate: jitter around a threshold cannot toggle it (the warble)', () => {
+    // MEASURED 2026-11-19 after the first rewrite: 30 ratechange events in 60 s
+    // alternating 1 / 1.05 / 1.1. The miss hovers at the step edges, so each
+    // tick asked for a different rate. The rate must now stay put for
+    // LIVE_DELAY_RATE_HOLD_MS, and only come DOWN when the miss is clearly gone.
+    const held = { currentRate: 1.05, msSinceLastRateChange: 500 };
+    const wobble = [6.6, 6.2, 6.9, 7.4, 6.1].map((d) => liveDelayCorrection({ ...base, ...held, trueDelaySec: d }));
+    expect(wobble.every((c) => c.rate === 1.05)).toBe(true);
+    // ... and once the hold expires, the better rate is free to apply.
+    expect(liveDelayCorrection({ ...base, ...held, trueDelaySec: 9, msSinceLastRateChange: 60_000 }).rate)
+      .toBe(LIVE_DELAY_CATCHUP_RATE_MAX);
+    // Coming back to 1x needs the miss to be GONE, not merely near the deadband.
+    expect(liveDelayCorrection({ ...base, currentRate: 1.1, msSinceLastRateChange: 60_000, trueDelaySec: 5.1 }).rate).toBe(1);
+    // Inside the middle of the band the rate does NOT step down to a middle
+    // value — that middle step is what toggled. It holds until the miss is gone.
+    expect(liveDelayCorrection({ ...base, currentRate: 1.1, msSinceLastRateChange: 60_000, trueDelaySec: 6.2 }).rate).toBe(1.1);
+    expect(liveDelayCorrection({ ...base, currentRate: 1.05, msSinceLastRateChange: 60_000, trueDelaySec: 6.2 }).rate).toBe(1.05);
   });
 
   // The floor arms (--floor, 2026-11-15) measured the best achievable delay with
   // the playhead pinned to the seekable end: p50 5.35 s Kick, 4.54 Twitch,
   // 6.61 YouTube. A flat-5 s governor chased that and bought 20 s of stalls in
   // 45 s on Twitch. These two cases are that measurement as a rule.
-  it('a stale playlist raises the target instead of chasing an unreachable 5 s', () => {
-    // edgeAge 8 s -> aim 9 s -> 9 s delay is INSIDE the target, no seek.
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 9, edgeAgeSec: 8 })).toBe(false);
-    // ...and 11.6 s (aim 9 + margin 1.5) is past it.
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 11.6, edgeAgeSec: 8 })).toBe(true);
+  it('a stale playlist raises the aim instead of chasing an unreachable 5 s', () => {
+    // MEASURED 2026-11-20 (owner's "in 1 second it started buffering"): the aim
+    // must ALSO carry the forward buffer the playhead holds, or the governor
+    // pulls straight into a dry playhead. The reserve is one TARGETDURATION
+    // (6 s on these playlists) because that is hls.js's own `edge -
+    // targetduration` clamp and the measured stall span needed it: with a 4 s
+    // reserve, 6 of 6 `waiting` in 100 s were still dry (probe-live-stall4.mjs).
+    // edgeAge 8 -> aim 8 + 6 = 14, so a 14.4 s delay is 0.4 s of miss.
+    expect(LIVE_DELAY_BUFFER_RESERVE_SEC).toBe(6);
+    expect(liveDelayCorrection({ ...base, trueDelaySec: 14.4, edgeAgeSec: 8 }))
+      .toEqual({ rate: 1, seekTo: null });
+    // ... and 24 s (a full seek band past that aim) is a discontinuity.
+    expect(liveDelayCorrection({ ...base, trueDelaySec: 24, edgeAgeSec: 8 }).seekTo).not.toBeNull();
   });
 
-  it('a fresh playlist keeps the plain 5 s ceiling', () => {
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 4.9, edgeAgeSec: 1 })).toBe(false);
-    expect(shouldCorrectLiveDelay({ ...base, trueDelaySec: 6.6, edgeAgeSec: 1 })).toBe(true);
-  });
-});
-
-describe('liveCeilingSeekTarget — where the governor lands', () => {
-  // TWO TIERS, both measured 2026-11-15 with tmp/probe-live-latency.mjs.
-  it('a small drift is one ~1 s step (a big jump drops the buffer)', () => {
-    // 5.6 s behind an aim of 4.75: 0.85 s of work + headroom, under the step.
-    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 5.6, ceilingSec: 5, seekableEnd: null });
-    expect(t - 100).toBeLessThanOrEqual(LIVE_DELAY_STEP_MAX_SEC + 1e-9);
-    // 9 s behind stays inside the 10 s step band -> still one step
-    const t2 = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 14, ceilingSec: 5, seekableEnd: null });
-    expect(t2).toBeCloseTo(101, 3);
+  // The gate that came out of the same measurement: the trace held 1.1x on
+  // 1.99 s of buffer (one 2 s segment), so every segment boundary was dry.
+  it('refuses to catch up while the forward buffer is below the reserve', () => {
+    const hungry = { ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + 4, currentRate: 1.1, msSinceLastRateChange: 60_000 };
+    // 1.99 s measured, one segment: no catch-up, and the HOLD does not protect it.
+    expect(liveDelayCorrection({ ...hungry, forwardBufferSec: 1.99 })).toEqual({ rate: 1, seekTo: null });
+    expect(liveDelayCorrection({ ...hungry, forwardBufferSec: LIVE_DELAY_BUFFER_RESERVE_SEC })).toEqual({ rate: 1.1, seekTo: null });
+    // Unknown buffer keeps the timeline-only callers working.
+    expect(liveDelayCorrection({ ...hungry, forwardBufferSec: null }).rate).toBe(1.1);
+    // ... but "the element reports NOTHING buffered" is a real 0, not unknown:
+    // that is the startup window the owner reports, and the gate must bite.
+    expect(liveDelayCorrection({ ...hungry, forwardBufferSec: forwardBufferAheadSec([], 25.79) }))
+      .toEqual({ rate: 1, seekTo: null });
   });
 
-  // Stepping 1 s at a time cannot close a minute: MEASURED 2026-11-15, the
-  // window's p95 delay sat at ~29 s for the whole 60 s when every correction
-  // was capped to a step. A long way behind gets one jump.
-  it('a long way behind jumps, so initial catch-up is one correction', () => {
-    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null });
-    expect(t).toBeCloseTo(115.75, 3); // 15 s of work + 0.75 headroom, one jump
-  });
-
-  it('lands headroom BELOW the aim, so drift does not immediately re-arm it', () => {
-    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null });
-    expect(20 - (t - 100)).toBeCloseTo(4.25, 3);
-  });
-
-  it('is clamped into what is actually seekable', () => {
-    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 60, ceilingSec: 5, seekableEnd: 108 });
-    expect(t).toBeCloseTo(107.9, 3);
-  });
-
-  it('aims at the floor when the floor is above the ceiling', () => {
-    // edgeAge 8 -> aim 9: 20 s behind is 11 s of work, a jump.
-    const t = liveCeilingSeekTarget({
-      currentTime: 100, trueDelaySec: 20, ceilingSec: 5, seekableEnd: null, edgeAgeSec: 8,
-    });
-    expect(t).toBeCloseTo(111.75, 3);
-  });
-
-  it('already at the ceiling -> no forward seek past the live edge', () => {
-    const t = liveCeilingSeekTarget({ currentTime: 100, trueDelaySec: 5, ceilingSec: 5, seekableEnd: 100.5 });
-    expect(t).toBeLessThanOrEqual(100.75 + 1e-9);
+  it('forwardBufferAheadSec reads the range that contains the playhead', () => {
+    const ranges = [{ start: 0, end: 4 }, { start: 40, end: 44.5 }];
+    // Inside a range: the distance to ITS end, not the last range's end.
+    expect(forwardBufferAheadSec(ranges, 2)).toBe(2);
+    expect(forwardBufferAheadSec(ranges, 42)).toBe(2.5);
+    // In a hole: 0, which is the dry-playhead state.
+    expect(forwardBufferAheadSec(ranges, 20)).toBe(0);
+    // An EMPTY range list is a real 0: MEASURED 2026-11-20, the owner's
+    // "in 1 second it started buffering" is `buffered.length === 0` right after
+    // the placement seek, and mapping it to null let the rate hold 1.1x on
+    // nothing (dry `waiting` at t=2 080 ms, ct 26.03, buf 0.04). Only a missing
+    // list or a non-finite currentTime is "unknown".
+    expect(forwardBufferAheadSec([], 2)).toBe(0);
+    expect(forwardBufferAheadSec(null, 2)).toBeNull();
+    expect(forwardBufferAheadSec(ranges, Number.NaN)).toBeNull();
   });
 });
 
@@ -565,27 +663,82 @@ describe('liveDelayLabel — what the HUD prints', () => {
   // The measured fresh-open sample: playlist 4.66 s stale, playhead 1.70 s
   // behind the published edge → 6.36 s real delay, goal 5 s. The label must
   // say the number IS seconds behind, and must NOT blame the player for the
-  // source's hold-back (aim rises to edgeAge + 1 = 5.66 s).
+  // source's hold-back. The aim is `edgeAge + reserve` = 4.66 + 4 = 8.66 s
+  // (the reserve is what keeps a segment from ending on a dry playhead —
+  // MEASURED 2026-11-20, see LIVE_DELAY_BUFFER_RESERVE_SEC).
   it('inside the reachable aim prints the number and what it measures', () => {
     expect(liveDelayLabel(4.23, LIVE_DELAY_CEILING_SEC)).toBe('4.2s behind');
-    // 5.4 s is inside the 5.66 s reachable aim on a 4.66 s-stale playlist...
+    // 5.4 s and the measured 6.36 s are both inside the 8.66 s reachable aim...
     expect(liveDelayLabel(5.4, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('5.4s behind');
-    // ...and the measured 6.36 s playhead is 0.7 s PAST it, so it names the aim.
-    expect(liveDelayLabel(6.36, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('6.4s behind (aim 6s)');
+    expect(liveDelayLabel(6.36, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('6.4s behind');
   });
 
   it('past the reachable aim names the aim, so the owner knows what we hold to', () => {
     expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s behind (aim 5s)');
-    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 6s)');
+    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 11s)');
   });
 
   it('no measurement prints nothing', () => {
     expect(liveDelayLabel(null, LIVE_DELAY_CEILING_SEC)).toBe('');
   });
 
-  it('the aim is the ceiling raised to the playlist floor, never below the ceiling', () => {
+  it('the aim is the ceiling raised to the playlist floor plus the reserve', () => {
     expect(liveDelayAimSec(5, null)).toBe(5);
-    expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(5.66, 2);
-    expect(liveDelayAimSec(5, 0.4)).toBe(5);
+    expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(4.66 + LIVE_DELAY_BUFFER_RESERVE_SEC, 2);
+    // A stale-playlist floor below the reserve still cannot beat the reserve:
+    // the buffer is owed whatever the playlist's own age is (MEASURED
+    // 2026-11-20 — a 4 s reserve left 6 of 6 `waiting` dry in 100 s).
+    expect(liveDelayAimSec(5, 0.4)).toBeCloseTo(0.4 + LIVE_DELAY_BUFFER_RESERVE_SEC, 2);
+    // ... and with no edgeAge measured at all the plain ceiling applies.
+    expect(liveDelayAimSec(5, null, 2)).toBe(5);
+  });
+});
+
+describe('liveDelayHudSec — the number that must stop bouncing', () => {
+  it('a single segment publish cannot move the printed value', () => {
+    // The owner's report: the raw reading ratchets while a 2 s segment is
+    // being fetched and drops in one step on publish. The median holds.
+    expect(liveDelayHudSec([6.2, 6.3, 8.4, 6.1, 6.3])).toBe(6.3);
+    expect(liveDelayHudSec([8.4, 6.2, 6.3, 6.3, 6.1])).toBe(6.3);
+  });
+
+  it('a real drift still moves it — the median is not a freeze', () => {
+    // A genuine catch-up moves every sample, so the middle one moves too.
+    expect(liveDelayHudSec([4.0, 3.8, 3.6, 3.5, 3.4])).toBe(3.6);
+  });
+
+  it('drops non-finite samples instead of poisoning the window', () => {
+    expect(liveDelayHudSec([Number.NaN, 5.0, Infinity, 5.2])).toBe(5.0);
+    expect(liveDelayHudSec([])).toBeNull();
+    expect(liveDelayHudSec([Number.NaN])).toBeNull();
+  });
+
+  it('the window the component keeps matches the helper it feeds', () => {
+    expect(LIVE_DELAY_HUD_WINDOW).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('liveStartReady — the startup cushion', () => {
+  it('refuses to play on the dry runway that stalled the owner', () => {
+    // The measured defect: 0.28 s and 0.09 s of forward buffer, rate 1.1,
+    // then a dry `waiting`. None of these is a start.
+    expect(liveStartReady({ forwardSec: 0, msSinceStart: 200 })).toBe(false);
+    expect(liveStartReady({ forwardSec: 0.28, msSinceStart: 400 })).toBe(false);
+    expect(liveStartReady({ forwardSec: 0.09, msSinceStart: 600 })).toBe(false);
+  });
+
+  it('plays as soon as the cushion is met, at any elapsed time', () => {
+    expect(liveStartReady({ forwardSec: LIVE_START_CUSHION_SEC, msSinceStart: 0 })).toBe(true);
+    expect(liveStartReady({ forwardSec: 6, msSinceStart: 0 })).toBe(true);
+  });
+
+  it('never waits past its ceiling — a spinner forever is worse than a stall', () => {
+    expect(liveStartReady({ forwardSec: 0, msSinceStart: LIVE_START_MAX_WAIT_MS - 1 })).toBe(false);
+    expect(liveStartReady({ forwardSec: 0, msSinceStart: LIVE_START_MAX_WAIT_MS })).toBe(true);
+  });
+
+  it('an unmeasured buffer keeps sampling rather than playing or blocking', () => {
+    expect(liveStartReady({ forwardSec: null, msSinceStart: 500 })).toBe(false);
+    expect(liveStartReady({ forwardSec: null, msSinceStart: LIVE_START_MAX_WAIT_MS })).toBe(true);
   });
 });

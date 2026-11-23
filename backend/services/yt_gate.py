@@ -37,13 +37,28 @@ except ValueError:
     _GATE_FREEZE_SEC = 1800.0
 
 # yt-dlp error markers meaning the IP/session is gated (not the video). The
-# first three mirror ytdlp_hls._YT_SOFT_NEG_MARKERS; the last two are the
-# archive path's rate-limit spellings (session rate-limited for up to an
-# hour / plain 429).
+# first two mirror ytdlp_hls._YT_SOFT_NEG_MARKERS; the rest are the archive
+# path's rate-limit spellings (session rate-limited for up to an hour / plain
+# 429).
+#
+# "preview unavailable for this video" USED to be in this list and that was a
+# 30-minute outage per dead row. It is not a yt-dlp spelling at all: it is the
+# PREFIX VOD.RIP itself writes in `_youtube_extract_with_retries`, so matching
+# it makes the wrapper text — not the upstream cause — decide the verdict.
+# Measured 2026-11-22 on this box: YouTube served the video fine (bare yt-dlp:
+# 70 formats, heights 27-720, 7.9 s), yet the preview answered
+# `RuntimeError: YouTube preview unavailable for this video: lanes=ytdlp:ERROR:
+# [youtube] <id>: Esse conteúdo não está disponível.` for every row, because
+# `instant_preview._note_gate_if_youtube` classified that wrapper as a gate and
+# armed the freeze with origin='user' — the one origin that DISABLES the
+# interactive bypass in `session.gate_user_bypass`. One members-only row
+# therefore refused all YouTube previews for 30 min, longest-wins over the
+# background arms. Same rule `preview/warm.py::_warm_gate_signal` already
+# states: this string is a PER-VIDEO outcome; only IP-level challenge markers
+# may arm the global freeze.
 _GATE_MARKERS = (
     "sign in to confirm",
     "not a bot",
-    "preview unavailable for this video",
     "rate-limited by youtube",
     "too many requests",
     # yt-dlp's "The page needs to be refreshed" family. Measured 2026-10-26:
@@ -203,16 +218,15 @@ def clear_youtube_gate() -> None:
 
 
 def classify_youtube_gate_error(exc: BaseException) -> bool:
-    """True when the exception text signals the IP-level YouTube gate."""
-    msg = (str(exc) or "").lower()
-    if any(m in msg for m in _GATE_MARKERS):
-        return True
-    try:
-        # Canonical soft-negative classifier lives in ytdlp_hls (edited by
-        # the HLS-fix owner) — reuse, don't duplicate. Lazy: ytdlp_hls is a
-        # heavy import and the gate fires rarely.
-        from services.ytdlp_hls import _youtube_soft_neg_error
+    """True when the exception text signals the IP-level YouTube gate.
 
-        return _youtube_soft_neg_error(exc)
-    except Exception:
-        return False
+    Deliberately narrower than `ytdlp_hls._youtube_soft_neg_error`. That
+    classifier answers "is this error worth a short negative cache?", which
+    includes the PREVIEW-UNAVAILABLE wrapper; this one answers "is the IP
+    walled?", and the wrapper only says one video failed. Delegating to it (as
+    this function did until 2026-11-22) re-admitted the per-video string the
+    marker list above just rejected, because the soft-negative list contains
+    it. Keep the two questions separate.
+    """
+    msg = (str(exc) or "").lower()
+    return any(m in msg for m in _GATE_MARKERS)

@@ -51,6 +51,7 @@ import {
   pinHlsToLowestLevel,
   playPreviewWithAudio,
   resolvePreviewPlayback,
+  waitForPreviewSessionReady,
 } from '../previewPlayerUtils';
 import { fracToSec, secToFrac, trimButtonDeltaForEndpoint } from '../trimUtils';
 import { directApiUrl } from '../lib/directApi';
@@ -348,7 +349,7 @@ function TwitchClipPopupBody({
       const cachedSid = _clipSessionCache.get(cacheKey);
       if (cachedSid && await adoptSession(cachedSid)) return;
       try {
-        const res = await createPreviewSessionWithRetry({
+        const created = await createPreviewSessionWithRetry({
           url,
           crop_start: win.start,
           crop_end: win.end,
@@ -358,13 +359,26 @@ function TwitchClipPopupBody({
           // StrictMode double-invoke — both runs share the SAME
           // session (inflight dedup in createPreviewSessionWithRetry). Only
           // delete when the applied run used a different session.
-          const orphanSid = res.session_id;
+          const orphanSid = created.session_id;
           window.setTimeout(() => {
             if (sessionIdRef.current !== orphanSid) {
               void apiDelete(`/api/preview/session/${orphanSid}`).catch(() => {});
             }
           }, 5000);
           return;
+        }
+        // INSTANT CREATE: the POST answers with `resolving=true` and a shell
+        // (`kind=hls`, no ladder); attaching it makes this popup wait on a
+        // master that answers 409 until the resolve lands. The poll hands back
+        // the RESOLVED body — same contract App.tsx:2233 uses.
+        let res = created;
+        if (created.resolving === true) {
+          const resolved = await waitForPreviewSessionReady(created.session_id, apiGet);
+          if (cancelled) return;
+          if (!resolved.ok || !resolved.session) {
+            throw new Error(resolved.error || t('Preview failed — retry'));
+          }
+          res = resolved.session;
         }
         sessionIdRef.current = res.session_id;
         _cacheClipSession(_clipSessionKey(url, win.start, win.end), res.session_id);

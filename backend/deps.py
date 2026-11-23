@@ -90,6 +90,28 @@ USER_CHANNEL_EXECUTOR = ThreadPoolExecutor(
     max_workers=max(1, int(os.environ.get("VODRIP_USER_CHANNEL_WORKERS", "6") or "6")),
     thread_name_prefix="channel-user",
 )
+# The clips click gets a THIRD pool, and this one exists because a probe
+# falsified the first two.
+#
+# USER_CHANNEL_EXECUTOR removed the background crawl from the click's path, but
+# the grid wave rides the SAME routes (`runIncrementalChannelSync`, src/App.tsx:
+# 3 requests per saved channel — vods, clips, streams — capped at 2-6 in flight,
+# 51 channels = 117-153 requests). Measured 2026-11-20 with 10 channels forced
+# cold (runs/probe-channel-under-load.py): `channel-user: {queued: 24, busy: 6}`
+# while the background pool sat at `queued: 0`. The wave does not arrive as
+# "background work" on a different code path — it IS `/api/channel/clips` and
+# `/api/channel/videos` — so no amount of server-side pool splitting separates
+# it from the click except splitting the CLIPS route from the VODS route.
+#
+# It is a small pool on purpose: a clips fetch is 1-3 platform tasks per request
+# (Twitch clips 3 645 ms, Kick clips 375 ms, YouTube shorts 4 847 ms warm), and
+# CHANNEL_RESPONSE_BUDGET_SEC caps how long any of them can hold the answer, so
+# 4 workers drain a wave's clip share without ever approaching the box's core
+# budget.
+CLIP_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, int(os.environ.get("VODRIP_CLIP_WORKERS", "4") or "4")),
+    thread_name_prefix="channel-clip",
+)
 # Preview operations (session create/seek/quality/stream) run on their own
 # pool so the user's click is never queued behind batch warm tasks.
 PREVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=12, thread_name_prefix="preview")
@@ -114,7 +136,15 @@ PREVIEW_STREAM_EXECUTOR = ThreadPoolExecutor(
 # Preview panel reads may wait on SQLite's 10s busy timeout while archive
 # backfill writes are active. Keep that wait isolated from metadata and
 # user-facing preview pools; the FastAPI event loop must never run panel DB IO.
-PANEL_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="panel")
+#
+# 16, not 4. The panel is a GRID: one channel selection opens ~6 lists at once
+# (one per filter x platform) and each list can wait up to the 10 s SQLite busy
+# timeout. Measured 2026-11-22 with the owner's 5-popup load running: the owner's
+# sweep saw `GET /api/channel/videos` hit its 20 s client timeout twice on rows
+# whose own cost is 0.5-1.1 s, and a probe that filled all 4 workers measured the
+# next queued panel task starting only after the blockers finished. The work is
+# DB-read + one upstream list fetch, so extra workers cost memory, not CPU.
+PANEL_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="panel")
 # Live preview sessions (POST /api/preview/live + rotate) run on their own
 # small pool: the live POST must never queue behind slow/stuck VOD
 # create_session extracts on PREVIEW_EXECUTOR — the popup's stall budget is
@@ -268,6 +298,7 @@ _POOLS: tuple[tuple[str, "ThreadPoolExecutor"], ...] = (
     ("info", INFO_EXECUTOR),
     ("channel", CHANNEL_EXECUTOR),
     ("channel-user", USER_CHANNEL_EXECUTOR),
+    ("channel-clip", CLIP_EXECUTOR),
     ("preview", PREVIEW_EXECUTOR),
     ("preview-stream", PREVIEW_STREAM_EXECUTOR),
     ("panel", PANEL_EXECUTOR),

@@ -89,21 +89,38 @@ def _await_pot_readiness_once(timeout_sec: float = 2.0) -> None:
     global _pot_wait_attempted
     if _pot_wait_attempted:
         return
-    _pot_wait_attempted = True
     try:
         from services.youtube_auth import pot_minting_enabled
 
         if not pot_minting_enabled():
+            # No POT in this configuration: nothing will ever become ready, so
+            # the once-per-process latch is correct here.
+            _pot_wait_attempted = True
             return
         from services.youtube_pot_service import pot_service_is_ready, pot_service_ping
 
         if pot_service_is_ready() or pot_service_ping():
+            _pot_wait_attempted = True
             return
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             time.sleep(0.1)
             if pot_service_ping():
+                _pot_wait_attempted = True
                 return
+        # NOT READY INSIDE THE BUDGET: DO NOT LATCH. The old code set
+        # `_pot_wait_attempted` BEFORE waiting, so the readiest moment of the
+        # process lifetime - the very first warm, fired by the startup wave -
+        # spent its 2 s, found the node POT server still cold, and latched
+        # "already tried". Every warm after that ran WITHOUT a PO token.
+        # MEASURED 2026-11-22 on this box, five consecutive reloads: the light
+        # batch path reached `extract` while the log still said
+        # `POT warm complete ready=False`, InnerTube answered LOGIN_REQUIRED,
+        # and `bot-gate cooldown until +1800s` armed within ~150 ms of the
+        # first extract - every reload. `extract ok video=` was 0 for the whole
+        # window afterwards. Leaving the flag clear makes the NEXT warm wait
+        # again, so a slow node cold start costs one warm instead of the
+        # process's entire 30 min window.
     except Exception:
         logger.debug("warm: swallowed in a best-effort path", exc_info=True)
 
@@ -320,6 +337,7 @@ def kickoff_youtube_batch_warm(
     cookies_file: Optional[str] = None,
     prefer_height: int = 360,
     channel_key: str = "",
+    source: str = "auto",
 ) -> str:
     """Lightweight warm for batch (startup) use — returns one of
     `YOUTUBE_QUEUE_OUTCOME_COUNTER`'s keys, so the caller can say WHY.
@@ -350,6 +368,26 @@ def kickoff_youtube_batch_warm(
     if time.monotonic() < _warm_bot_gate_pause_until:
         return "paused"
     if _warm_rate_limit_check():
+        return "rate_limited"
+    # THE BUDGET IS THE INTAKE. `_warm_rate_limit_check` above is a 3-failure
+    # circuit breaker - it only fires AFTER YouTube has already answered with
+    # the bot gate. The learned ceiling (`services.rate_budget`, cold start
+    # 20 rpm for YouTube) is the instrument that exists to be asked BEFORE, and
+    # this path never asked it. MEASURED 2026-11-22: the client's own warm plan
+    # is 59 channels x up to 3 platforms x 8 rows - ~1 400 URLs, pumped 8 per
+    # POST with a 60-400 ms gap. Every one of them reached `extract`, the
+    # governor logged `youtube limit event #1 ... ceiling held at 18.9 rpm
+    # (trip 27.0 rpm)`, and `LOGIN_REQUIRED` armed the 30 min gate - so clicks
+    # in that window answered `preview resolve skipped: YouTube gate armed`
+    # and every YouTube preview in the sweep went cold (0 `session snapshot
+    # ready` between 14:15 and 14:25 against 274 before it).
+    #
+    # AUTO-only, like every other scheduler leg: a hover/`wave` warm is a
+    # gesture the person made, and it must still work when the sweep has spent
+    # the background share. `auto_exhausted` reports exactly that pool.
+    from services.rate_budget import auto_exhausted
+
+    if (source or "auto") == "auto" and auto_exhausted("youtube"):
         return "rate_limited"
     # Register in-flight at ENQUEUE time (not run start) so create_session's
     # 1.5s + 3.0s wait can join a queued-but-not-running warm (startup storm
@@ -1547,6 +1585,24 @@ def warm_youtube_resolve_only(
 
     if _warm_vid_dead(_warm_evid((url or "").strip()) or ""):
         return False
+    # POT BEFORE THE FIRST EXTRACT. Only the FULL resolve path
+    # (`_resolve_and_cache_youtube_snapshot`) waited for the POT server; the
+    # light batch path below never did, and every batch warm is this path.
+    # MEASURED 2026-11-22: right after `API reloaded (warm.py)` the startup
+    # wave reached `extract` while `POT warm complete ready=False` was still
+    # pending, InnerTube answered `LOGIN_REQUIRED`, and
+    # `rate_budget: youtube limit event #4 - ceiling held at 6.9 rpm
+    # (trip 19.4 rpm)` armed a 1 794 s backoff. That one ordering burned the
+    # IP's whole window at boot, so nothing a person clicked afterwards could
+    # ever be warmed. The wait is the same once-per-process 2 s cap the full
+    # path uses, so it costs at most 2 s on the very first warm of a process
+    # and nothing at all afterwards.
+    # BACKGROUND warm: POT's own spawn budget (`_POT_STARTUP_TIMEOUT_S`, 8 s),
+    # not the 2 s click cap. This runs on WARM_EXECUTOR behind
+    # WARM_WORK_SEMAPHORE, so the wait costs a background slot, never a click.
+    from services.youtube_pot_service import _POT_STARTUP_TIMEOUT_S as _pot_budget
+
+    _await_pot_readiness_once(timeout_sec=_pot_budget)
     try:
         resolve_result = resolve_stream_info(
             url, prefer_height=prefer_height, warm_light=True, priority="background"

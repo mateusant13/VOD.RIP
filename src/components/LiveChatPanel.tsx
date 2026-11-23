@@ -3,8 +3,8 @@
  * the stream's chat, docked to the right of the video (same visual language
  * as PreviewChatPanel rows). On open it pre-fills a Chatterino-style backlog
  * from GET /api/chat/history (chat captured BEFORE this session by the
- * archive watchdog), then rows stream in live over SSE from the per-viewer
- * chat stream endpoint (/api/live/chat/stream), which reuses the app's
+ * archive watchdog), then rows stream in live over the page's single
+ * multiplexed SSE stream (src/lib/liveEvents.ts), which reuses the app's
  * existing chat sinks (Twitch anon IRC / Kick Pusher / yt-dlp live_chat)
  * with a flush callback that forwards rows instead of archiving. The
  * backlog fetch is best-effort: async, silent on failure (no backlog ≠ no
@@ -16,8 +16,8 @@
  * the chips only render when `sources.length > 1`. Single-platform channels
  * keep the original single-stream behavior, no chips.
  *
- * Connection is EventSource (auto-reconnects); jsdom lacks EventSource, so
- * the panel degrades to an "unavailable" status there (tests).
+ * Connection is the shared live stream (auto-reconnects); jsdom lacks
+ * EventSource, so the panel degrades to an "unavailable" status there (tests).
  */
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
@@ -25,6 +25,7 @@ import { useI18n } from '../i18n';
 import { resolveChatColor } from '../chatColors';
 import { KICK_COLOR, NEUTRAL_COLOR, TWITCH_COLOR, YOUTUBE_COLOR } from '../platformColors';
 import { ChatEmoteText, useChatEmotes, type EmoteMap } from '../chatEmotes';
+import { subscribeLive, subscribeLiveStatus } from '../lib/liveEvents';
 import { TWITCH_GLYPH_PATH } from './TwitchLogoIcon';
 
 export interface LiveChatRow {
@@ -125,7 +126,7 @@ const ChatRow = memo(function ChatRow({
 type ChatStatus = 'connecting' | 'live' | 'reconnecting' | 'unsupported' | 'offline';
 
 interface LiveChatPanelProps {
-  /** Chat rooms to merge — one EventSource per source. */
+  /** Chat rooms to merge — one subscription per source on the shared stream. */
   sources: LiveChatSource[];
   /** Close (collapse) the docked panel. */
   onClose: () => void;
@@ -137,7 +138,6 @@ export default function LiveChatPanel({ sources, onClose }: LiveChatPanelProps) 
   const [status, setStatus] = useState<ChatStatus>('connecting');
   const [filter, setFilter] = useState('all');
   const scrollRef = useRef<HTMLDivElement>(null);
-  const esRefs = useRef<EventSource[]>([]);
   // Armed while the panel should sit at the live edge: starts true (the panel
   // opens on the newest messages once the backlog prefill lands), and is
   // disarmed by any user scroll away from the bottom so a late prefill never
@@ -165,36 +165,36 @@ export default function LiveChatPanel({ sources, onClose }: LiveChatPanelProps) 
     }
     setRows([]);
     setStatus('connecting');
-    const esList: EventSource[] = [];
-    for (const src of sources) {
-      const q = new URLSearchParams({ platform: src.platform, slug: src.slug });
-      const es = new EventSource(`/api/live/chat/stream?${q.toString()}`);
-      es.onopen = () => setStatus('live');
-      es.onmessage = (ev: MessageEvent) => {
-        try {
-          const row = JSON.parse(ev.data) as LiveChatRow;
-          if (!row || typeof row.username !== 'string') return;
-          const tagged = { ...row, platform: src.platform };
-          setRows((prev) =>
-            prev.length >= MAX_ROWS ? [...prev.slice(prev.length - MAX_ROWS + 1), tagged] : [...prev, tagged],
-          );
-        } catch {
-          // Ignore malformed frames — keep the stream alive.
+
+    // Chips can filter by platform inside one merged stream; a chat frame
+    // names its own platform, so no per-source connection is needed.
+    const offs = sources.map((src) =>
+      subscribeLive({ kind: 'chat', platform: src.platform, channel: src.slug }, (event, frame) => {
+        if (event !== 'chat' || !frame.rows) return;
+        const tagged: (LiveChatRow & { platform: string })[] = [];
+        for (const raw of frame.rows) {
+          const row = raw as unknown as LiveChatRow;
+          if (!row || typeof row.username !== 'string') continue;
+          tagged.push({ ...row, platform: frame.platform });
         }
-      };
-      es.onerror = () => {
-        // EventSource auto-reconnects; surface the flap without killing the panel.
-        // if the status is 'connecting' and the EventSource errors before
-        // it ever opened, nudge to 'reconnecting' so the user sees activity instead
-        // of a frozen "Connecting…" label (EventSource's own retry is invisible).
-        setStatus((prev) => (prev === 'live' || prev === 'connecting' ? 'reconnecting' : prev));
-      };
-      esList.push(es);
-    }
-    esRefs.current = esList;
+        if (tagged.length === 0) return;
+        setRows((prev) => {
+          const next = [...prev, ...tagged];
+          return next.length > MAX_ROWS ? next.slice(next.length - MAX_ROWS) : next;
+        });
+      }),
+    );
+    const offStatus = subscribeLiveStatus((state) => {
+      setStatus((prev) => {
+        if (state === 'open') return 'live';
+        if (state === 'error') return 'reconnecting';
+        // 'closed' only happens with no subscribers, which this panel is not.
+        return prev;
+      });
+    });
     return () => {
-      esList.forEach((es) => es.close());
-      esRefs.current = [];
+      offs.forEach((off) => off());
+      offStatus();
     };
   }, [sources]);
 

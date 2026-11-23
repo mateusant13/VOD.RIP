@@ -289,10 +289,9 @@ if (HLS_MODE) {
         // normal segment refresh (measured: 0.04-0.888s buffered on jynxzi).
         // Full-segment live sync gives the hidden/visible clean player runway.
         lowLatencyMode: false,
-        // Start on the lowest rendition. A cold standby on the native master
-        // otherwise races a 1080p segment download before the preroll lands;
-        // ABR can step up after the first clean frame.
-        startLevel: 0,
+        // Start level chosen on MANIFEST_PARSED from the lowest-bitrate rung:
+        // index 0 is not guaranteed to be the bottom rendition. ABR still steps up.
+        startLevel: -1,
         pLoader: TwitchAdFilterLoader,
       }
     : {
@@ -312,6 +311,7 @@ if (HLS_MODE) {
   // it stalled on the first refresh. A deliberate user seek later is not
   // overridden because the flag is only reset by a new load.
   let liveJumped = false;
+  let standbyLevelLogged = false;
   const LIVE_TARGET_SEC = 3; // = hlsConfig.liveSyncDuration for the Twitch surface
   const jumpToLiveEdge = () => {
     if (liveJumped) return;
@@ -333,7 +333,28 @@ if (HLS_MODE) {
       V.play().catch(() => { /* autoplay policy */ });
     } catch { /* not ready */ }
   };
-  h.on(Hls.Events.MANIFEST_PARSED, jumpToLiveEdge);
+  h.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
+    if (TWITCH_HLS && !standbyLevelLogged) {
+      const levels = (data && data.levels) || h.levels || [];
+      if (levels.length) {
+        let chosen = 0;
+        let best = Infinity;
+        for (let i = 0; i < levels.length; i++) {
+          const l = levels[i] || {};
+          const br = Number(l.bitrate);
+          const v = Number.isFinite(br) ? br : Infinity;
+          if (v < best) { best = v; chosen = i; }
+        }
+        h.startLevel = chosen;
+        const l = levels[chosen] || {};
+        const name = l.height ? `${l.height}p` : (l.width ? `${l.width}w` : String(chosen));
+        const bitrate = Number(l.bitrate);
+        post({ t: 'ev', e: 'standby-level', d: { chosen, name, bitrate: Number.isFinite(bitrate) ? bitrate : null, count: levels.length } });
+      }
+      standbyLevelLogged = true;
+    }
+    jumpToLiveEdge();
+  });
   h.on(Hls.Events.LEVEL_LOADED, jumpToLiveEdge);
   const st = () => {
     let dur = 0;
@@ -377,9 +398,13 @@ if (HLS_MODE) {
     if (!isFinite(lat) || lat < 0) lat = 0;
     const levels = h.levels || [];
     let q = null;
+    let bw = null;
+    const lv = h.currentLevel >= 0 ? h.currentLevel : null;
     if (h.currentLevel >= 0 && levels[h.currentLevel]) {
       const l = levels[h.currentLevel];
       q = { name: l.height ? `${l.height}p` : `${l.width || ''}w`, w: l.width, h: l.height };
+      const br = Number(l.bitrate);
+      bw = Number.isFinite(br) ? br : null;
     }
     const qualities = levels.map((l, i) => ({
       id: i,
@@ -427,6 +452,8 @@ if (HLS_MODE) {
       q,
       qcount: qualities.length,
       qualities,
+      lv,
+      bw,
     };
   };
   const sendSt = () => post({ t: 'st', st: st() });
@@ -449,6 +476,7 @@ if (HLS_MODE) {
           currentUrl = m.url;
           reloaded = false;
           liveJumped = false;
+          standbyLevelLogged = false;
           h.loadSource(m.url);
           h.attachMedia(V);
           V.play().catch(() => { /* autoplay policy — unlock via gesture */ });
@@ -568,22 +596,6 @@ if (HLS_MODE) {
     try { V.addEventListener(ev, sendStSoon); } catch { /* not ready */ }
   }
   setInterval(sendSt, 1000);
-  // The frame covers the whole player, so a pointer over the picture never
-  // reaches the page: the page's own hover listener is blind exactly where the
-  // user moves the mouse ("passar o mouse e fazer hover pra mostrar o player
-  // tambem e inconsistente", owner 2026-11-11). Report pointer activity upward,
-  // coalesced, and let the page arm its bar from it.
-  let ptrAt = 0;
-  const ptrTick = () => {
-    const now = Date.now();
-    if (now - ptrAt < 120) return;
-    ptrAt = now;
-    post({ t: 'ptr' });
-  };
-  try {
-    for (const ev of ['pointermove', 'pointerdown']) document.addEventListener(ev, ptrTick, { capture: true, passive: true });
-    document.addEventListener('pointerleave', () => { ptrAt = 0; }, { passive: true });
-  } catch { /* a document without pointer events */ }
   // Report the first real frame immediately. The 1/s `st` heartbeat can lag
   // up to a second; the content script uses this to swap surfaces exactly when
   // the clean player can paint, not on a fixed timeout.
@@ -691,6 +703,21 @@ function sendSt() {
       if (isFinite(ws) && isFinite(we) && we > ws && we < 1e15) win = we - ws;
     }
   } catch { /* not ready */ }
+  // The SAME measurement from the buffer, which is the number that decides an
+  // in-place rewind. `V.seekable` is useless for that on a live IVS element:
+  // it reports [0, 1073741824] (a sentinel) or nothing at all, while the
+  // element really holds `pos - buffered.start(0)` seconds behind the
+  // playhead (measured 2026-11-20: at pos 1934 with buffered 1908.6.. the
+  // element held 25.4s, and a seek 12s back landed but STOPPED - paused=true,
+  // readyState 1 - which is the owner's "flashes and the live gets in the way").
+  // `hold` is what an arrow step may spend without reloading the source.
+  let hold = 0;
+  try {
+    if (pos > 0 && V.buffered && V.buffered.length) {
+      const bs = V.buffered.start(0);
+      if (isFinite(bs)) hold = Math.max(0, pos - bs);
+    }
+  } catch { /* not ready */ }
   // Retry a pending rewind seek every poll until it lands, capped — IVS
   // drops a seekTo issued before the loaded media is seekable (first
   // Playing can fire with an empty seekable range), but a target that
@@ -725,6 +752,7 @@ function sendSt() {
       lat,
       dur,
       win,
+      hold,
       q,
       qcount: qualities.length,
       qualities,
@@ -923,3 +951,27 @@ try {
 setInterval(sendSt, 1000);
 post({ t: 'ready' });
 } // /else (IVS engine)
+
+// ---- pointer relay (BOTH engines) ---------------------------------------
+// The frame covers the whole player, so a pointer over the picture never
+// reaches the page: the page's own hover listener is blind exactly where the
+// user moves the mouse ("passar o mouse e fazer hover pra mostrar o player
+// tambem e inconsistente", owner 2026-11-11). This relay used to live INSIDE
+// the hls.js branch, so the kick layer -- which runs on IVS -- never posted a
+// single `ptr`: its bar could only be re-armed by the page's own rectangle
+// hit-test, and the frame swallows exactly those events (owner 2026-11-16:
+// "hover nao mostrava o player"). Installed once, for whichever engine loaded,
+// and it says which engine it is under so the row is not a guess.
+try {
+  let ptrAt = 0;
+  let engine = 'hls';
+  try { engine = window.IVSPlayerModule ? 'ivs' : 'hls'; } catch { /* unknown */ }
+  const ptrTick = () => {
+    const now = Date.now();
+    if (now - ptrAt < 120) return;
+    ptrAt = now;
+    post({ t: 'ptr', engine });
+  };
+  for (const ev of ['pointermove', 'pointerdown']) document.addEventListener(ev, ptrTick, { capture: true, passive: true });
+  document.addEventListener('pointerleave', () => { ptrAt = 0; }, { passive: true });
+} catch { /* a document without pointer events */ }

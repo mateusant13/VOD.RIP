@@ -194,3 +194,148 @@ def test_a_cold_youtube_session_keeps_the_retryable_503(monkeypatch):
     )
     with pytest.raises(PreviewMasterUnavailable):
         hls.proxy_master("probe")
+
+
+def test_warmed_head_height_reports_the_rung_on_disk(head_dir):
+    _write_head(head_dir, height=360)
+    assert vod_head.warmed_head_height(KICK_URL, "Kick") == 360
+
+
+def test_warmed_head_height_is_zero_without_a_head(head_dir):
+    assert vod_head.warmed_head_height(KICK_URL, "Kick") == 0
+
+
+def _warm_head_session():
+    """The session `create_warm_session`/`_warm_head_session` registers."""
+    from services.preview.session import PreviewSession
+
+    return PreviewSession(
+        session_id="probe",
+        vod_url=KICK_URL,
+        master_url="/api/preview/hls/probe/master.m3u8",
+        entry_url=KICK_URL,  # provenance: the head answers the playlist
+        platform="Kick",
+    )
+
+
+def test_a_warm_head_session_reports_its_single_rung(head_dir):
+    """`variant_heights=[]` made the client infer height 0 and POST /quality."""
+    from services.preview.session import session_active_height, session_variant_heights
+
+    _write_head(head_dir, height=360)
+    session = _warm_head_session()
+    assert session_variant_heights(session) == [360]
+    assert session_active_height(session) == 360
+
+
+def test_a_warm_head_session_accepts_a_quality_preference_without_raising(head_dir):
+    """The 400 turned a playing preview into `preview_failed reason=playback`."""
+    from services.preview.session import _manager, set_session_prefer_height
+
+    _write_head(head_dir, height=360)
+    session = _warm_head_session()
+    with _manager._lock:
+        _manager._sessions["probe"] = session
+    try:
+        out = set_session_prefer_height("probe", 720)
+        assert out is session
+        assert out.prefer_height == 720, "the accepted preference must stick"
+        assert out.entry_url == KICK_URL, "a one-rung head never re-points the entry"
+    finally:
+        _manager.delete_session("probe")
+
+
+def test_a_session_with_no_ladder_and_no_head_still_refuses_a_quality_switch():
+    """The 400 stays for a session that truly has nothing to serve."""
+    from services.preview.session import (
+        PreviewSession,
+        _manager,
+        set_session_prefer_height,
+    )
+
+    session = PreviewSession(
+        session_id="probe-empty",
+        vod_url=KICK_URL,
+        master_url="",
+        entry_url="",
+        platform="Kick",
+    )
+    with _manager._lock:
+        _manager._sessions["probe-empty"] = session
+    try:
+        with pytest.raises(ValueError, match="no quality variants"):
+            set_session_prefer_height("probe-empty", 720)
+        assert session.prefer_height == 0, "a failed switch must not mutate state"
+    finally:
+        _manager.delete_session("probe-empty")
+
+
+def test_a_missing_session_is_404_not_400_on_the_quality_route():
+    """The client must be able to tell "gone" from "no such tier".
+
+    MEASURED 2026-11-22: a popup bound to an expired session sent
+    ``POST /api/preview/session/0ad8fce3d33cf9fe/quality`` 1 518 times in
+    16 minutes, every answer a 400. The route is the only session endpoint in
+    this tree that answered 400 for a missing session while every sibling
+    (``hls.py``, ``proxy.py``, the other ``routers/preview.py`` handlers)
+    answers 404 - so a client had no way to stop retrying.
+    """
+    from fastapi import HTTPException
+    from routers import preview as preview_router
+
+    try:
+        preview_router.preview_set_quality  # noqa: B018 - surface exists
+    except AttributeError:  # pragma: no cover - route renamed
+        pytest.skip("quality route renamed")
+    import asyncio
+
+    req = preview_router.PreviewQualityUpdateRequest(prefer_height=720)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(preview_router.preview_set_quality("does-not-exist", req))
+    assert caught.value.status_code == 404, (
+        "a missing session must be 404 so the client stops retrying; "
+        f"got {caught.value.status_code} {caught.value.detail!r}"
+    )
+    assert "not found or expired" in caught.value.detail
+
+
+def test_a_one_rung_youtube_session_records_the_preference_without_a_resolve(
+    monkeypatch,
+):
+    """A label update must not cost a network re-resolve — nor a 500.
+
+    MEASURED 2026-11-22T14:07:53Z on the live app: a warm-head YouTube session
+    (heights=[360]) answered ``POST .../quality`` with
+    ``500 "YouTube preview unavailable for this video"`` because the YouTube
+    branch paid ``_refresh_youtube_preview_urls(force_fresh=True)`` for a ladder
+    that does not exist. The popup was already playing off the disk head, so a
+    quality LABEL turned into an error the UI shows.
+    """
+    import services.preview.session as sess
+
+    calls = []
+
+    def _forbidden(*a, **k):
+        calls.append((a, k))
+        raise AssertionError("a one-rung session must not re-resolve")
+
+    monkeypatch.setattr(sess, "_refresh_youtube_preview_urls", _forbidden)
+
+    session = sess.PreviewSession(
+        session_id="probe-yt-1",
+        vod_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        master_url="",
+        entry_url="https://rr1---sn-x.googlevideo.com/videoplayback?id=x",
+        platform="YouTube",
+    )
+    session.variant_entries = []
+    session.kind = "progressive"
+    with sess._manager._lock:
+        sess._manager._sessions["probe-yt-1"] = session
+    try:
+        out = sess.set_session_prefer_height("probe-yt-1", 720)
+        assert out is session
+        assert out.prefer_height == 720, "the preference is still recorded"
+        assert not calls, "no re-resolve for a session with nothing to re-sign"
+    finally:
+        sess._manager.delete_session("probe-yt-1")

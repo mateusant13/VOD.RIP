@@ -21,6 +21,13 @@ from fastapi import APIRouter, HTTPException
 # write connection (busy_timeout 10 s). Measured 2026-10-13: three of them
 # occupied the default pool while /api/channel/videos timed out at 280 s.
 _PRIORITY_MARK_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="prio-mark")
+# Channel-INDEX writes (one row per listed video) run here, never on the event
+# loop and never on a fetch pool. MEASURED 2026-11-20 on a scratch DB: 300
+# per-row upserts = 175 ms, so a 3-platform page blocked the loop for ~526 ms;
+# several pages at once is the owner's "acabei de testar varias coisas ao mesmo
+# tempo. muitas travaram". The bulk writer is 16x cheaper (11 ms for 300), and
+# a 2-worker pool keeps index writes from queueing behind 25 s yt-dlp extracts.
+_INDEX_WRITE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="idx-write")
 # Strong refs: a Future with no reference may be collected mid-flight.
 _PRIORITY_MARK_PENDING: set = set()
 # Same reason, for clip fetches that outlive the answer they no longer gate
@@ -43,11 +50,13 @@ from deps import (
     YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC,
     YOUTUBE_CHANNEL_FRESH_SEC,
     USER_CHANNEL_EXECUTOR,
+    CLIP_EXECUTOR,
 )
 from models.schemas import ChannelOutcomeReleaseRequest
 from services import youtube_service
 from services import ytdlp_outcomes
 from services.preview.warm_refresher import note_channel_view
+from services import archive_db
 from services.archive_db import (
     channel_outcome_snapshot,
     channel_snapshot_age_sec,
@@ -55,7 +64,7 @@ from services.archive_db import (
     mark_channel_priority,
     query,
     touch_channel_snapshot,
-    upsert_channel_video,
+    upsert_channel_videos_bulk,
 )
 from services.channel_cache import get_cached, make_channel_cache_key, set_cached
 from services.kick_api_service import (
@@ -274,7 +283,7 @@ async def _gather_channel_clips(
             from functools import partial
             fetched = await asyncio.wait_for(
                 loop.run_in_executor(
-                    CHANNEL_EXECUTOR,
+                    CLIP_EXECUTOR,
                     partial(
                         youtube_list_channel_videos_sync,
                         youtube_ref,
@@ -317,7 +326,7 @@ async def _gather_channel_clips(
         try:
             vids = await asyncio.wait_for(
                 loop.run_in_executor(
-                    CHANNEL_EXECUTOR,
+                    CLIP_EXECUTOR,
                     functools.partial(
                         twitch_list_channel_clips_sync,
                         twitch_login,
@@ -367,7 +376,7 @@ async def _gather_channel_clips(
         try:
             vids = await asyncio.wait_for(
                 loop.run_in_executor(
-                    CHANNEL_EXECUTOR,
+                    CLIP_EXECUTOR,
                     functools.partial(
                         kick_list_channel_clips_sync,
                         f"https://kick.com/{kick_slug}/clips",
@@ -623,7 +632,7 @@ async def channel_videos(
                     from functools import partial
                     fetched = await asyncio.wait_for(
                         loop.run_in_executor(
-                            CHANNEL_EXECUTOR,
+                            USER_CHANNEL_EXECUTOR,
                             partial(
                                 youtube_list_channel_videos_sync,
                                 youtube_ch,
@@ -682,7 +691,9 @@ async def channel_videos(
         _LABEL_TO_ARCHIVE = {label: spec[0] for label, spec in platform_specs.items()}
         _ARCHIVE_TO_LABEL = {p: label for label, (p, _, _) in platform_specs.items()}
 
-        async def _fetch_one(label: str, fetch_limit: int, errors: dict) -> tuple:
+        async def _fetch_one(
+            label: str, fetch_limit: int, errors: dict, pool: ThreadPoolExecutor,
+        ) -> tuple:
             """Fetch one platform's VOD list + its language clue + saturation.
 
             Returns (items, clue, has_more) — clue is the WS-3 platform
@@ -710,7 +721,7 @@ async def channel_videos(
                 # and a list failure is still fatal, exactly as before.
                 list_fut = asyncio.wait_for(
                     loop.run_in_executor(
-                        CHANNEL_EXECUTOR,
+                        pool,
                         kick_list_channel_videos_sync,
                         f"https://kick.com/{slug}/videos",
                         fetch_limit,
@@ -719,7 +730,7 @@ async def channel_videos(
                 )
                 clue_fut = asyncio.wait_for(
                     loop.run_in_executor(
-                        CHANNEL_EXECUTOR,
+                        pool,
                         kick_get_channel_language_sync,
                         slug,
                     ),
@@ -760,7 +771,7 @@ async def channel_videos(
                 try:
                     fetched = await asyncio.wait_for(
                         loop.run_in_executor(
-                            CHANNEL_EXECUTOR,
+                            pool,
                             functools.partial(
                                 twitch_list_channel_videos_sync,
                                 login,
@@ -813,7 +824,7 @@ async def channel_videos(
             try:
                 fetched = await asyncio.wait_for(
                     loop.run_in_executor(
-                        CHANNEL_EXECUTOR,
+                        pool,
                         functools.partial(
                             youtube_list_channel_videos_sync,
                             ref,
@@ -850,7 +861,7 @@ async def channel_videos(
                 fetched_s, clue = await asyncio.wait_for(
                     asyncio.gather(
                         loop.run_in_executor(
-                            CHANNEL_EXECUTOR,
+                            pool,
                             functools.partial(
                                 youtube_list_channel_videos_sync,
                                 ref,
@@ -861,7 +872,7 @@ async def channel_videos(
                             ),
                         ),
                         loop.run_in_executor(
-                            CHANNEL_EXECUTOR,
+                            pool,
                             innertube_channel_language,
                             [str(v.get("id") or "") for v in vids],
                         ),
@@ -892,8 +903,29 @@ async def channel_videos(
             never clobbered by a list refresh. A non-null language clue
             stamps videos.channel_language (WS-3 platform-clue path)."""
             archive_platform, snap_key, _ = platform_specs[label]
+            requested = youtube_service._channel_handle(channel)
+            batch: list[dict] = []
             for v in items:
-                upsert_channel_video({
+                # IDENTITY BOUNDARY: never stamp the requested channel onto a row
+                # that names a different one. The index is upsert-only, so one bad
+                # listing row is served forever - measured 2026-11-20: Flow /
+                # Ticaracaticast / Golden Joystick titles sat under
+                # `channel='titiltei'` since 2026-11-11. A row that names nobody
+                # is kept; only a CONTRADICTION is refused.
+                own = youtube_service._channel_handle(
+                    v.get("channel") or v.get("uploader") or v.get("channel_url") or ""
+                )
+                if own and requested and own != requested:
+                    logger.warning(
+                        "channel index: refusing %s/%s row %s owned by %r (requested %r)",
+                        archive_platform,
+                        label,
+                        v.get("id"),
+                        own,
+                        requested,
+                    )
+                    continue
+                batch.append({
                     "platform": archive_platform,
                     "video_id": str(v.get("id") or ""),
                     "channel": channel,
@@ -906,6 +938,11 @@ async def channel_videos(
                     "thumbnail_url": v.get("thumbnail_url") or v.get("thumbnail"),
                     "broadcast_type": v.get("broadcast_type"),
                 })
+            if batch:
+                # ONE transaction for the page instead of one round-trip per
+                # row: measured 300 rows 175 ms -> 11 ms, and the caller runs
+                # this on _INDEX_WRITE_POOL instead of the event loop.
+                archive_db.upsert_channel_videos_bulk(batch)
             if archive_platform == "twitch":
                 # Ingest-time chat backfill: fire-and-forget kick for the
                 # chat-less VODs just persisted (sync + fast; the helper
@@ -916,10 +953,20 @@ async def channel_videos(
             if items and snap_key:
                 touch_channel_snapshot(archive_platform, snap_key)
 
-        async def _fetch_platforms(labels: List[str], fetch_limit: int, errors: dict) -> tuple:
-            """Parallel fetch of a subset of platforms; returns (items, clues, has_more)."""
+        async def _fetch_platforms(
+            labels: List[str],
+            fetch_limit: int,
+            errors: dict,
+            pool: ThreadPoolExecutor,
+        ) -> tuple:
+            """Parallel fetch of a subset of platforms; returns (items, clues, has_more).
+
+            ``pool`` is explicit because this helper serves BOTH callers: the
+            route itself (a person is waiting -> USER_CHANNEL_EXECUTOR) and the
+            fire-and-forget delta refresh below (background -> CHANNEL_EXECUTOR,
+            where it cannot queue a click behind a crawl)."""
             tasks = [
-                asyncio.create_task(_fetch_one(label, fetch_limit, errors))
+                asyncio.create_task(_fetch_one(label, fetch_limit, errors, pool))
                 for label in labels
             ]
             if not tasks:
@@ -1124,7 +1171,9 @@ async def channel_videos(
             fetched_count[label] = len(items)
             if more:
                 fetched_more[label] = True
-            _persist_platform(label, items, clues.get(label))
+            await loop.run_in_executor(
+                _INDEX_WRITE_POOL, _persist_platform, label, items, clues.get(label)
+            )
 
         # Merge fetched (wins) over accumulated index rows, keyed per
         # (platform label, video id).
@@ -1304,7 +1353,9 @@ async def channel_videos(
                                 bg_items.extend(it)
                                 bg_clues.update(cl)
                             for label in bg_set:
-                                _persist_platform(
+                                await asyncio.get_running_loop().run_in_executor(
+                                    _INDEX_WRITE_POOL,
+                                    _persist_platform,
                                     label,
                                     [v for v in bg_items if v.get("platform") == label],
                                     bg_clues.get(label),

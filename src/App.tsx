@@ -24,6 +24,7 @@ import {
   AlertCircle, RefreshCw, Plus,
   ExternalLink,
   MessageSquare,
+  Activity,
 } from 'lucide-react';
 import { twitchClipDownloadRequest, clipSlugFromUrl, type TwitchClipRecord } from './twitchClip';
 import { EMPTY_CHAT_MARKERS, type ChatMarkers } from './components/ChatRangeMarkers';
@@ -130,12 +131,19 @@ import {
   selectChannelContent,
   type ChannelContentFilter,
 } from './channelContentFilter';
+import {
+  clipEraFetchWindow,
+  filterClipsByEra,
+  resolveClipEra,
+  tallyClipEras,
+} from './clipEra';
 import { newWindowId } from './windowId';
 import { platformAccentColor, platformStyleKey } from './platformColors';
 import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDelta, zoomWindowFromView, fracToSec, zoomTrimViewAround, resolveTimestampSeek, TRIM_ZOOM_STEP, type TrimRangeOpts, type TrimViewWindow } from './trimUtils';
 import { setPreviewTime, resetPreviewTime, getPreviewTime } from './hooks/usePreviewTime';
 import PreviewTimelineBar from './components/PreviewTimelineBar';
 import PreviewStage, { PreviewTransportBar } from './components/PreviewStage';
+import VodHeatmap from './components/VodHeatmap';
 import { panelMaxW, layoutMaxPanelHeight, layoutMaxPanelWidthAtSiblingMins, clampPanelSizeForLayout, clampAllLayoutPanels, clampPreviewPanelWidth, previewContainerHeight, previewPlayerColumnWidth, resizeLayoutGivingWidthTo, layoutRowEdgeInsets, layoutRowHasMultiplePanels as layoutHasMultiplePanels, applyPanelSize, startPanelResizeDrag, applyPanelWidth, startPanelWidthResize, defaultPanelLayout, loadPanelLayout, persistPanelLayout, clampLayoutNumber, sanitizeStoredPanelSize, effectiveLayoutFromPreferred, userOwnedWidthsFrom, healSqueezedPanelLayout, repairInconsistentPanelLayout, rowPanelHeightFromPreview, ownedPanelHeightSeed, type EffectivePanelLayout, PREVIEW_KEY_SKIP_SEC, PREVIEW_FS_CONTROLS_HIDE_MS, PREVIEW_DEFAULT_VOLUME, PREVIEW_PANEL_MIN_W, PREVIEW_PANEL_CHROME_H_EST, PREVIEW_VIDEO_ASPECT_DEFAULT, PANEL_MIN, EXPLORE_POPUP_Z, SEARCH_POPUP_Z, MAX_EXPLORE_POPUPS } from './layoutUtils';
 import ChannelListIndexBadge from './components/ChannelListIndexBadge';
 import ChannelParkedOutcomes from './components/ChannelParkedOutcomes';
@@ -468,6 +476,10 @@ export default function App() {
    *  tracked. Starts closed; reset on close so the next preview also starts
    *  closed. */
   const [previewChatOpen, setPreviewChatOpen] = useState(PREVIEW_CHAT_DEFAULT_OPEN);
+  // The whole-broadcast chat heatmap sits under the player when open: it is
+  // the fastest way from an 11 h VOD to its 20 interesting minutes, and it is
+  // opt-in so the URL card keeps its space for people who don't want it.
+  const [previewHeatmapOpen, setPreviewHeatmapOpen] = useState(false);
   /** Load start of the current preview session — any user unpause at/after
    *  this timestamp suppresses the load-complete auto-pause. */
   const previewLoadSinceRef = useRef(0);
@@ -772,9 +784,16 @@ export default function App() {
    *  by the per-channel Search action in the channel list row. */
   const [archiveSearchChannel, setArchiveSearchChannel] = useState<string | null>(null);
   const openChannelSearch = useCallback((ch: SavedChannel) => {
+    // The dropdown options carry LOWERCASED slugs (ArchiveSearchPopup's
+    // channelOptions), so the seed must be lowercased too or the <select>
+    // matches no option and paints "ALL CHANNELS" while the filter state is
+    // actually scoped — the owner's "abre em todos os canais".
     const slugs = [ch.twitchSlug, ch.kickSlug, ch.youtubeSlug]
-      .map((s) => (s || '').trim())
+      .map((s) => (s || '').trim().toLowerCase())
       .filter(Boolean);
+    // A channel search is not a video search: a leftover SEARCH THIS VIDEO
+    // scope would keep the popup pinned to one video and hide the channel.
+    setArchiveSearchScope(null);
     setArchiveSearchChannel(slugs.join(',') || null);
     setArchiveSearchOpen(true);
     bringPopupToFront(ARCHIVE_SEARCH_POPUP_ID);
@@ -1087,12 +1106,9 @@ export default function App() {
   const [clipSort, setClipSort] = useState<'date' | 'views'>('date');
 
   // Era window: each Range option covers (previous step, selected step] —
-  // e.g. 1mo shows clips 14–30 days old, NOT "up to 1 month old".
-  const clipRangeMinDays = useMemo(() => {
-    const steps = [1, 7, 14, 30, 180, 365];
-    const idx = steps.indexOf(clipRangeDays);
-    return idx > 0 ? steps[idx - 1] : 0;
-  }, [clipRangeDays]);
+  // e.g. 1mo shows clips 14–30 days old, NOT "up to 1 month old". The ladder
+  // and its window arithmetic live in `clipEra.ts` (shared with the fetch,
+  // the visible list and the buttons) so no second copy can drift.
 
   const selectedChannel = useMemo(
     () => savedChannels.find((c) => c.id === selectedChannelId) ?? null,
@@ -1173,12 +1189,6 @@ export default function App() {
 
   const visibleChannelVideos = useMemo(() => {
     const clips = channelContentFilter === 'clips';
-    // Era-window guard: clipVideos is MERGED across range changes, so clips
-    // from a previously-selected era linger in state. Re-apply the current
-    // window client-side so the list only ever shows the selected era.
-    const clipWindow = clips && clipRangeDays > 0
-      ? { minMs: clipRangeMinDays * 86_400_000, maxMs: clipRangeDays * 86_400_000 }
-      : null;
     const items: ChannelVideo[] = [];
     if (effectiveKickEnabled && channelHasKick) {
       items.push(...channelPlatformVisibleSlice(
@@ -1204,14 +1214,11 @@ export default function App() {
         clips,
       ));
     }
-    const windowed = clipWindow
-      ? items.filter((v) => {
-          const ts = parseVideoTs(v.created_at);
-          if (!ts) return true; // keep undated — hiding makes sparse platforms look empty
-          const age = Date.now() - ts;
-          return age >= clipWindow.minMs && age <= clipWindow.maxMs;
-        })
-      : items;
+    // Era-window guard: clipVideos is MERGED across range changes, so clips
+    // from a previously-selected era linger in state. Re-apply the current
+    // window with the SAME predicate the buttons count with (clipEra.ts), so a
+    // button can never show a count for rows this list then hides.
+    const windowed = clips ? filterClipsByEra(items, clipRangeDays) : items;
     const sorted = [...windowed].sort((a, b) => {
       // Clips "Most Views": keep the server's views ordering — re-sorting by
       // date here silently undoes the sort=views fetch.
@@ -1247,7 +1254,6 @@ export default function App() {
     youtubeVisibleLimit,
     channelContentFilter,
     clipRangeDays,
-    clipRangeMinDays,
     clipSort,
     channelHasKick,
     channelHasTwitch,
@@ -1255,39 +1261,44 @@ export default function App() {
     channelBeyondRecent,
   ]);
 
-  // Clip era auto-advance (TASK4): when the selected window has no clips,
-  // step to the next wider window. The pending flag blocks advancing BEFORE
-  // the current range's fetch settles — otherwise an empty cache would skip
-  // Hoje/1–7d on first paint even when the server has clips there.
+  // Clip era selection — "se não tem nada, vai pro próximo filtro
+  // automaticamente, até ter" (owner, 2026-11-19).
   //
-  // THE LADDER IS BOUNDED BY SUCCESS, NOT BY THE ERA LIST. A fetch that came
-  // back with an ERROR says nothing about whether the era held clips, so
-  // walking the remaining windows re-asks six times and (on the clipped
-  // 30 s-per-request path measured 2026-11-15) pins the spinner for ~3 min —
-  // exactly the owner's "refreshing forever". An error ends the walk; the user
-  // can click another Range once the cause is fixed.
+  // This used to WALK the ladder one window at a time with one `/api/channel/clips`
+  // request per step, so an empty channel cost seven serial round trips:
+  // measured on this box 2026-11-19, `kaicenat` 26.1 s and `jynxzi` 24.4 s for a
+  // walk that found nothing. Every month-sized era (Today … 14d-1mo) is now ONE
+  // request (`clipEraFetchWindow`), and the era is a local filter over those
+  // rows — so the walk below costs zero network calls and resolves in a single
+  // render instead of one effect pass per step.
+  //
+  // The walk is bounded by SETTLED DATA, not by the era list: `channelsLoading`
+  // means the fetch is still in flight (an empty cache is not evidence of an
+  // empty era), and an errored fetch says nothing about whether the era held
+  // clips — walking on it re-asks and pins the spinner, exactly the owner's
+  // "refreshing forever" of 2026-11-15. Both end the walk.
   const channelsLoading = selectedChannel?.loading ?? false;
-  const clipRangeFetchPendingRef = useRef(false);
+  // ONE tally, used by BOTH the auto-advance and the buttons. Two copies of this
+  // arithmetic is what shows a count next to an empty list (or, measured
+  // 2026-11-19, an auto-selected era reading "Sem clipes" while 25 clips sat in
+  // the cached page): the walk advanced on a raw array instead of the tally.
+  //
+  // `complete` is the crawl's own answer: the page ran dry (no `has_more`). A
+  // short page is NOT proof an era is empty, so an unproven empty era stops the
+  // walk instead of being skipped.
+  const clipEraTally = useMemo(
+    () => (channelContentFilter === 'clips'
+      ? tallyClipEras(allChannelVideos, { complete: !selectedChannel?.clipHasMore })
+      : { counts: {}, proven: {} }),
+    [channelContentFilter, allChannelVideos, selectedChannel?.clipHasMore],
+  );
   useEffect(() => {
     if (channelContentFilter !== 'clips') return;
-    const steps = [1, 7, 14, 30, 180, 365, 0];
-    const idx = steps.indexOf(clipRangeDays);
-    const next = idx >= 0 && idx < steps.length - 1 ? steps[idx + 1] : null;
-    if (next == null) return;
-    if (visibleChannelVideos.length > 0) {
-      clipRangeFetchPendingRef.current = false;
-      return;
-    }
-    if (channelsLoading) {
-      clipRangeFetchPendingRef.current = true;
-      return;
-    }
-    if (!clipRangeFetchPendingRef.current) return;
-    clipRangeFetchPendingRef.current = false;
-    // An errored fetch is not evidence of an empty era — see the comment above.
+    if (channelsLoading) return;
     if (Object.keys(selectedChannel?.clipErrors ?? {}).length > 0) return;
+    const next = resolveClipEra(clipRangeDays, clipEraTally);
     if (next !== clipRangeDays) setClipRangeDays(next);
-  }, [channelContentFilter, clipRangeDays, visibleChannelVideos.length, channelsLoading, selectedChannel?.clipErrors]);
+  }, [channelContentFilter, clipRangeDays, clipEraTally, channelsLoading, selectedChannel?.clipErrors]);
 
   const bulkDownloadPlatforms = useMemo(() => {
     const platforms = new Set<PlatformStyleKey>();
@@ -2261,9 +2272,17 @@ export default function App() {
       void clipInfoPromise.then((info) => {
         if (!info?.qualities?.length) return;
         if (previewLoadedUrlRef.current !== trimmedUrl) return; // superseded
-        setPreviewPlayback((prev) =>
-          prev ? { ...prev, qualityLabels: info.qualities } : prev,
-        );
+        // THE MENU, NOT THE BINDING. This used to `setPreviewPlayback({...prev,
+        // qualityLabels})` and that object is a dependency of the attach effect
+        // (below), so a label arriving late TORE DOWN A PLAYING ELEMENT and
+        // re-attached it from 0. Measured 2026-11-22 on the clip card: frame at
+        // 839 ms, `detachProgressivePreview` at 2 925 ms, fresh attach at 2 928,
+        // `paused=true currentTime=0` — the preview the user came for, killed by
+        // its own quality labels. The labels only rename menu entries; the
+        // heights come from `variant_heights` and the clip fallback inside
+        // `resolveProgressivePreviewLevelsAsync` (which fetches them itself when
+        // the menu is still empty). So they land in the meta the menu reads and
+        // the playback binding is left alone.
         if (previewSessionMetaRef.current) {
           previewSessionMetaRef.current.qualityLabels = info.qualities;
         }
@@ -5458,7 +5477,6 @@ export default function App() {
     updateChannel,
     channelContentFilter,
     clipRangeDays,
-    clipRangeMinDays,
     clipSort,
     resetChannelListPaging,
   });
@@ -5507,7 +5525,23 @@ export default function App() {
     // fetch and launch a duplicate channel-list request — doubling the backend
     // yt-dlp work and lock wait for a brand-new channel. The add path sets
     // loading:true and clears it once its fetch lands.
-    if (ch.loading) return;
+    //
+    // A `loading` flag with NO fetch behind it is a DEADLOCK, not a reason to
+    // wait: the panel renders the spinner on `loading && no rows`, and this
+    // effect is the only thing that would populate those rows, so it waited on
+    // itself forever. MEASURED 2026-11-20 on the owner's Chrome tab: clicked
+    // CLIP on alanzoka with 71 clips already cached, spinner ran 55 s+ with no
+    // `/api/channel/clips` request in the log at all, and F5 cleared it —
+    // a reload resets `loading`, which is the signature of a stale flag.
+    // A stale flag is cleared and the fetch proceeds; a real in-flight fetch
+    // still bails (its own answer populates the cache this effect asks about).
+    if (ch.loading) {
+      const anyFlight = isChannelRefreshInFlightRef.current(selectedChannelId, 'vods')
+        || isChannelRefreshInFlightRef.current(selectedChannelId, 'clips')
+        || isChannelRefreshInFlightRef.current(selectedChannelId, 'streams');
+      if (anyFlight) return;
+      updateChannel(selectedChannelId, { loading: false });
+    }
     // Same reason, generalised: `force: !hasCache` CLEARS the flight key, so a
     // request already running for this channel+mode is silently duplicated
     // instead of joined. Measured 2026-11-15 (NecrosOW): two byte-identical
@@ -5522,24 +5556,30 @@ export default function App() {
       force: !hasCache,
       incremental: hasCache,
     });
-  }, [channelContentFilter, effectiveKickEnabled, effectiveTwitchEnabled, effectiveYoutubeEnabled, selectedChannelId]);
+  }, [channelContentFilter, effectiveKickEnabled, effectiveTwitchEnabled, effectiveYoutubeEnabled, selectedChannelId, updateChannel]);
 
   // Re-fetch when the user picks a new clip range or sort — only on the Clips tab.
   //
-  // Keyed on what the user actually CHANGED (the era window + sort), not on the
-  // tab: this effect used to fire on every `channelContentFilter` change as well
-  // as the missing-content effect above, and since it passes `force: true` it
-  // cleared the flight the other one had just registered and issued a SECOND
-  // identical request. Measured 2026-11-15 on NecrosOW (Twitch+YouTube, clips
-  // cache empty): THREE identical `/api/channel/clips` requests per era window,
-  // 19 requests in 97 s for one click on Clips, spinner up for the whole window
-  // — the owner's "channel refreshing forever when I change the content or
-  // filter". The era ladder still steps because `clipRangeDays` is in the key.
+  // Keyed on what the user actually CHANGED (the window actually REQUESTED +
+  // sort), not on the tab: this effect used to fire on every
+  // `channelContentFilter` change as well as the missing-content effect above,
+  // and since it passes `force: true` it cleared the flight the other one had
+  // just registered and issued a SECOND identical request. Measured 2026-11-15
+  // on NecrosOW (Twitch+YouTube, clips cache empty): THREE identical
+  // `/api/channel/clips` requests per era window, 19 requests in 97 s for one
+  // click on Clips, spinner up for the whole window — the owner's "channel
+  // refreshing forever when I change the content or filter".
+  //
+  // The key is the FETCH window, not the era: Today/1–7d/7–14d/14d–1mo all map
+  // to ONE month-wide request, so stepping those buttons no longer re-asks the
+  // backend at all. Wider eras map to themselves and still fetch (that is the
+  // only way to know what a 1–6mo probe holds).
   const lastClipQueryRef = useRef<{ channel: string; query: string } | null>(null);
   useEffect(() => {
     if (channelContentFilter !== 'clips') return;
     if (!channelUiPersistReadyRef.current || !selectedChannelId) return;
-    const query = `${clipRangeDays}:${clipRangeMinDays}:${clipSort}`;
+    const eraWindow = clipEraFetchWindow(clipRangeDays);
+    const query = `${eraWindow.days}:${eraWindow.minDays}:${clipSort}`;
     const prev = lastClipQueryRef.current;
     lastClipQueryRef.current = { channel: selectedChannelId, query };
     // A NEW CHANNEL or a tab switch is the missing-content effect's job (it asks
@@ -5552,7 +5592,7 @@ export default function App() {
       silent: false,
       force: true,
     });
-  }, [clipRangeDays, clipRangeMinDays, clipSort, channelContentFilter, selectedChannelId]);
+  }, [clipRangeDays, clipSort, channelContentFilter, selectedChannelId]);
 
   // prefetch YouTube stream-tab VODs while user is on Videos/Shorts
   useEffect(() => {
@@ -5571,17 +5611,18 @@ export default function App() {
     //    2026-11-15) and its tab is not rendered on a YouTube-only view, so a
     //    persisted `clips` would leave the panel showing a filter with no
     //    button and no rows. It falls back to Videos.
-    // `shorts` is platform-bound too, but the OTHER way: it is a YouTube-only
-    // concept in this UI (owner, 2026-11-20), so its button exists only on a
-    // YouTube-only view OR on a multi-platform view with the YouTube filter
-    // OFF. When YouTube becomes visible on a multi-platform channel the tab is
-    // gone, and a persisted `shorts` would otherwise keep the panel on a filter
-    // with no button — same defect class as `clips` above.
+    // `shorts` is platform-bound too: SHORTS ARE YouTube rows, so the button
+    // exists exactly while YouTube is among the visible platforms (owner,
+    // 2026-11-20: "EM LIVE COM MAIS DE UMA PLATAFORMA, CASO YOUTUBE NAO ESTEJA
+    // FILTRADO, NAO E PRA TER O FILTRO CHAMADO 'SHORTS'"). When YouTube is
+    // filtered OUT on a multi-platform channel the tab is gone, and a persisted
+    // `shorts` would otherwise keep the panel on a filter with no button and no
+    // possible rows — same defect class as `clips` above.
     if (channelContentFilter === 'streams' && !youtubePlatformOnly) {
       setChannelContentFilter('vods');
     } else if (channelContentFilter === 'clips' && youtubePlatformOnly) {
       setChannelContentFilter('vods');
-    } else if (channelContentFilter === 'shorts' && youtubeVisible && !youtubePlatformOnly) {
+    } else if (channelContentFilter === 'shorts' && !youtubeVisible && !youtubePlatformOnly) {
       setChannelContentFilter('vods');
     }
   }, [channelContentFilter, youtubePlatformOnly, youtubeVisible]);
@@ -6291,10 +6332,11 @@ export default function App() {
    *  with progress, pause, resume and cancel like any other.
    */
   const handleRecordLive = useCallback(async (entry: { url: string; title?: string; platform?: string; headers?: Record<string, string> }) => {
-    if (!(await ensureDownloadFolder())) {
-      setError('Choose a download folder to continue.');
-      return;
-    }
+    // NO FOLDER PROMPT. The backend already resolves the configured download
+    // folder (`utils.download_dir`, defaulting to ~/Downloads) and writes a
+    // live recording under its `Live/` kind folder — the same place every other
+    // VOD.RIP download goes. Owner order 2026-11-23: "o botao de record this
+    // livestream to disk nao deveria pedir uma pasta promptada".
     const platform = entry.platform ?? detectUrlPlatform(entry.url) ?? 'Unknown';
     const pendingId = `pending_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     setQueueDownloads((prev) => [...prev, {
@@ -6325,7 +6367,7 @@ export default function App() {
     } finally {
       void refreshDownloads();
     }
-  }, [ensureDownloadFolder, refreshDownloads, t]);
+  }, [refreshDownloads, t]);
 
   const closeLivePopup = useCallback((id: number) => {
     dropPopupZ(String(id));
@@ -7251,6 +7293,8 @@ export default function App() {
       setChannelContentFilter={setChannelContentFilter}
       clipRangeDays={clipRangeDays}
       setClipRangeDays={setClipRangeDays}
+      clipEraCounts={clipEraTally.counts}
+      clipEraProven={clipEraTally.proven}
       clipSort={clipSort}
       setClipSort={setClipSort}
       editingSlug={editingSlug}
@@ -7377,6 +7421,21 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setPreviewHeatmapOpen((o) => !o)}
+                aria-pressed={previewHeatmapOpen}
+                disabled={!previewArchiveVideoId}
+                title={t('Chat heatmap of the whole broadcast')}
+                className={`flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  previewHeatmapOpen
+                    ? 'bg-white text-black border-white'
+                    : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
+                }`}
+              >
+                <Activity size={10} className="shrink-0" />
+                {t('Heatmap')}
+              </button>
+              <button
+                type="button"
                 onClick={() => setPreviewChatOpen((o) => !o)}
                 aria-pressed={previewChatOpen}
                 title={previewChatOpen ? t('Close preview chat panel') : t('Open preview chat panel')}
@@ -7455,6 +7514,17 @@ export default function App() {
               onMarkersChange: handleChatMarkersChange,
             }}
           />
+          {previewHeatmapOpen && !previewFullscreen && previewArchiveVideoId && (
+            <div className="mt-2 border-2 border-zinc-700 bg-zinc-900/60 p-2">
+              <VodHeatmap
+                platform={activePlatform}
+                videoId={previewArchiveVideoId}
+                durationSec={videoInfo?.duration ?? null}
+                videoRef={previewVideoRef}
+                onSeek={handlePreviewChatSeek}
+              />
+            </div>
+          )}
           {!previewFullscreen && (
             <PanelResizeHandles onPointerDown={onPreviewPanelResize} />
           )}

@@ -153,9 +153,18 @@ const doc = {
   getElementById: (id) => (id === 'ko-yt' && fakeFrame ? fakeFrame : byId.get(id) || null),
   querySelector: (sel) => pageSel.get(sel) || null,
   querySelectorAll: (sel) => (sel === 'video' ? fakeVideos : []),
-  addEventListener() {},
-  removeEventListener() {},
+  // Document listeners are RECORDED, not dropped: an arm that must prove a
+  // boundary (visibilitychange, keydown) has to dispatch the real event into
+  // the real handler, or it can only assert against source text — the shape
+  // that let the 2026-11-13 freeze pass a green suite.
+  addEventListener(t, fn) { (docListeners[t] = docListeners[t] || []).push(fn); },
+  removeEventListener(t, fn) {
+    const l = docListeners[t];
+    if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
+  },
 };
+const docListeners = Object.create(null);
+const fireDoc = (t, ev) => (docListeners[t] || []).forEach((fn) => fn(ev || { type: t, target: doc }));
 
 let manifestVersion = require('./manifest.json').version;
 const reloads = [];
@@ -229,11 +238,16 @@ const bridgeSrc = fs.readFileSync('player-bridge.js', 'utf8');
 const scope = {};
 const fn = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, probe, apply, ensureYtHls, injectStyles, teardown, setPlayer, saveState, ' +
   'loadState, rectTick, rectFromHost, currentSlug, resolveYtPageKick, ensureYtIframe, ensureKick, showKickLayer, showYtLayer, hideWrap, hideWrapForProbe, ' +
-  'renderQualityMenu, mount, updateKickBar, seekOverlayStep, onOverlayKeydown, syncMute, overlayOwnsPicture, visibleSurface};');
+  'renderQualityMenu, mount, updateKickBar, seekOverlayStep, onOverlayKeydown, syncMute, overlayOwnsPicture, visibleSurface, dispSample};');
 const api = fn(global, doc, global.location, global.navigator);
 const KO = api.KO;
 
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+// Every console.log is recorded: the anti-vacuity check at the end of the run
+// proves each expected arm actually executed.
+const armLog = [];
+const realLog = console.log.bind(console);
+console.log = (...a) => { armLog.push(a.join(' ')); realLog(...a); };
 // The last badge emission. setBadge() ALWAYS sets the colour first, so the
 // pair is the exact call (0.8.2 carries the phase in the colour, not in text).
 const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
@@ -890,7 +904,7 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
     addEventListener() {},
     removeEventListener() {},
   };
-  const mountApi = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, mount, updateKickBar, teardown, injectStyles, rectTick, syncMute, setupHotBar, teardownHotBar, renderQualityMenu, overlayOwnsPicture, overlayHasPicture, visibleSurface, syncOwner, recoverStale, kickSeekTo, kickBackToLive};')(
+  const mountApi = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, mount, updateKickBar, teardown, injectStyles, rectTick, syncMute, setupHotBar, teardownHotBar, renderQualityMenu, overlayOwnsPicture, overlayHasPicture, visibleSurface, syncOwner, recoverStale, koHbTick, kickSeekTo, kickBackToLive};')(
     global, mountDoc, global.location, global.navigator,
   );
   const mKO = mountApi.KO;
@@ -980,10 +994,25 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   assert.ok(goliveP3.classList.contains('ko-show'), 'kick leg: pill shows while lat ≥ ARROW_SEEK_SEC (and on DVR)');
   assert.ok(goliveP3.textContent.match(/LIVE\s*−\s*18s/), 'kick leg: pill labelled with the live throttle (LIVE −18s at lat=18)');
   p3posts.length = 0;
+  // Go live MINTS a fresh token instead of reloading the one this page minted at
+  // mount: measured 2026-11-13 in two live runs, the stale url loaded as a dead
+  // element that reported `Playing` over a frozen clock (`stall {ct:10529}` x3,
+  // then `owner-regress {from:10529, to:46}`).
+  mKO.kickSlug = 'p3channel'; // the mint needs a plausible slug, exactly like a real page
+  mKO.enabled = true; // and the overlay has to be the enabled layer
+  const realFetchP3 = global.fetch;
+  global.fetch = () => Promise.resolve({
+    ok: true,
+    json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/live-p3-fresh', id: 'p3' } }),
+  });
   goliveP3._ev.click();
+  await settle(40);
+  global.fetch = realFetchP3;
   const p3kickPosts = p3posts.filter((m) => m && m.__koKick && m.__koKick.t === 'load');
-  assert.strictEqual(p3kickPosts.length, 1, 'kick leg DVR: pill click loads the live url to go live (kickBackToLive)');
-  assert.strictEqual(p3kickPosts[0].__koKick.url, 'https://ivs.example/live-p3', 'kick leg: reload targets activeUrl');
+  assert.strictEqual(p3kickPosts.length, 1, 'kick leg DVR: pill click loads a live url to go live (kickGoLive)');
+  assert.strictEqual(p3kickPosts[0].__koKick.url, 'https://ivs.example/live-p3-fresh', 'kick leg: go live targets a FRESH mint, never the stale activeUrl');
+  assert.strictEqual(mKO.kickOnDvr, false, 'kick leg: leaving the DVR clears the flag');
+  assert.strictEqual(mKO.activeUrl, 'https://ivs.example/live-p3-fresh', 'kick leg: the fresh url becomes the live source');
   // kick leg at edge (not DVR, lat 0) hides the pill
   mKO.kickOnDvr = false;
   mKO.kickState = { state: 'Playing', pos: 100, lat: 0, dur: 3600, qualities: [] , ts: Date.now() };
@@ -1755,6 +1784,301 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   framePosts.length = 0;
   console.log('P1c hidden gate: overlay answers arrows while the wrap is hidden (display-agnostic) — OK');
 
+  // ---- A3: the arrow contract, driven through the REAL seekOverlayStep and
+  // onOverlayKeydown. Owner 2026-11-20: "ta HORRIVEL de usar a setinha pros
+  // lados, no player da kick... deveria acontecer igual no youtube, que volta 5
+  // segundos, mas o play continua" + "apertar varias vezes rapido nao deveria
+  // bugar". His ring showed each press moving ~5s back with `playing:true`, and
+  // then the IVS element re-basing to pos 0 and reloading at the live edge -
+  // the whole rewind destroyed - while one press emitted NO row at all (the old
+  // `if (lat >= 25) return;` swallowed it). Each limb below runs a mutation that
+  // restores the pre-fix line and turns it RED.
+  {
+    const kickRows = (from) => swCalls.slice(from).filter((m) => m && m.__koDiag && m.__koDiag.ev === 'arrow-step').map((m) => m.__koDiag.data);
+    const sentSince = (from, t) => framePosts.slice(from).filter((m) => m && m.__koKick && m.__koKick.t === t).map((m) => m.__koKick);
+    // A live kick player that reports the element's own back-buffer (`hold`),
+    // which is the number that decides an in-place rewind.
+    const liveKick = (over) => {
+      KO.player = 'kick';
+      KO.wrap = wrap;
+      KO.kickOnDvr = false;
+      KO.kickDvrUrl = 'https://dvr.example/a3';
+      KO.activeUrl = 'https://ivs.example/live-a3';
+      KO.kickDur = 0;
+      KO.kickStep = null;
+      KO.kickStreamStart = null;
+      KO.kickDvrFetchedAt = 0;
+      Object.assign(KO, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 40, ts: Date.now() } }, over || {});
+      fakeFrame = { ...el('iframe'), dataset: { koToken: 'a3' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
+      KO.kickFrame = fakeFrame; KO.kickWin = fakeFrame.contentWindow;
+    };
+    const press = (key) => api.onOverlayKeydown({
+      key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+      target: wrap, preventDefault() {}, stopImmediatePropagation() {},
+    });
+    const mkA3 = (from, to) => {
+      assert.ok(src.includes(from), `A3 RED: the mutation target is gone: ${from.slice(0, 60)}`);
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0;
+      try {
+        return new Function('window', 'document', 'location', 'navigator', src.replace(from, to)
+          + '\n;return {KO, seekOverlayStep, onOverlayKeydown};')(global, doc, global.location, global.navigator);
+      } finally { global.setInterval = realSetInterval; }
+    };
+    const prepA3 = (mod, over) => {
+      const K = mod.KO;
+      K.player = 'kick';
+      K.wrap = wrap;
+      K.kickOnDvr = false;
+      K.kickDvrUrl = 'https://dvr.example/a3';
+      K.activeUrl = 'https://ivs.example/live-a3';
+      K.kickDur = 0;
+      K.kickStep = null;
+      K.kickStreamStart = null;
+      K.kickDvrFetchedAt = 0;
+      Object.assign(K, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 40, ts: Date.now() } }, over || {});
+      const posts = [];
+      K.kickFrame = { dataset: { koToken: 'a3red' } };
+      K.kickWin = { postMessage: (m) => posts.push(m) };
+      return posts;
+    };
+
+    // A3a: ONE press is exactly one step, in place, with no reload of the
+    // source (the reload is the visible stop the owner hears as "flica").
+    liveKick();
+    let b = swCalls.length;
+    let p = framePosts.length;
+    press('ArrowLeft');
+    let rows1 = kickRows(b);
+    let seeks1 = sentSince(p, 'seek');
+    assert.strictEqual(rows1.length, 1, `A3a: one press must emit exactly one row (got ${JSON.stringify(rows1)})`);
+    assert.strictEqual(rows1[0].act, 'seek', `A3a: a rewind inside the hold must seek in place (got ${rows1[0].act})`);
+    assert.strictEqual(rows1[0].dir, 'back', 'A3a: the row names the direction');
+    assert.strictEqual(rows1[0].engine, 'kick', 'A3a: the row names the engine');
+    assert.strictEqual(seeks1.length, 1, `A3a: exactly one seek (got ${seeks1.length})`);
+    assert.strictEqual(seeks1[0].s, 995, `A3a: one press is 5s back from 1000 (got ${seeks1[0].s})`);
+    assert.strictEqual(sentSince(p, 'load').length, 0, 'A3a: a 5s step inside the hold must not reload the source');
+    assert.strictEqual(rows1[0].hold, 40, 'A3a: the row carries the back-buffer it compared against');
+    assert.strictEqual(rows1[0].lat, 3, 'A3a: the row carries the latency it compared against');
+    {
+      const red = mkA3('  const room = Math.max(0, (held > 0 ? held : lat) - KICK_STEP_MARGIN_SEC);', '  const room = 0; // RED: hold ignored');
+      const posts = prepA3(red);
+      red.seekOverlayStep(-5);
+      assert.strictEqual(posts.filter((m) => m.__koKick && m.__koKick.t === 'load').length, 1, 'A3a RED: without the hold budget a 5s step reloads the source');
+    }
+    console.log('A3a arrow hold: one press = 5s back, seek in place, no reload, row names hold/lat - OK');
+
+    // A3b: THREE presses inside one 1s report are 3 x 5s, composed from local
+    // pending state - never from a `st` report the player has not answered yet.
+    liveKick();
+    b = swCalls.length;
+    p = framePosts.length;
+    press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft');
+    const rows3 = kickRows(b);
+    const seeks3 = sentSince(p, 'seek').map((m) => m.s);
+    assert.strictEqual(rows3.length, 3, `A3b: three presses, three rows (got ${rows3.length})`);
+    assert.deepStrictEqual(seeks3, [995, 990, 985], `A3b: rapid presses compose 5s each (got ${JSON.stringify(seeks3)})`);
+    assert.strictEqual(rows3[2].from, 990, 'A3b: the third press starts from the pending target, not the stale report');
+    assert.strictEqual(sentSince(p, 'load').length, 0, 'A3b: three presses inside the hold never reload');
+    {
+      const red = mkA3("  const anchor = !burst ? pos : (delta < 0 ? Math.min(pos, burst.target) : Math.max(pos, burst.target));", '  const anchor = pos; // RED: no local pending state');
+      const posts = prepA3(red);
+      red.seekOverlayStep(-5); red.seekOverlayStep(-5); red.seekOverlayStep(-5);
+      const got = posts.map((m) => m.__koKick && m.__koKick.s);
+      assert.deepStrictEqual(got, [995, 995, 995], `A3b RED: composing from the stale report collapses the burst (got ${JSON.stringify(got)})`);
+    }
+    console.log('A3b arrow burst: 3 rapid presses = 15s from local pending, never from a stale report - OK');
+
+    // A3c: a burst that leaves what the element holds is HANDED OFF to the
+    // replay at the broadcast offset and keeps playing - it is never reloaded
+    // to the live edge (his ring: pos 540.15 -> 0 -> 27375.85, rewind lost).
+    liveKick({ kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 12, ts: Date.now() } });
+    b = swCalls.length;
+    p = framePosts.length;
+    press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft');
+    const rowsH = kickRows(b);
+    const loads = sentSince(p, 'load');
+    assert.strictEqual(rowsH[2].act, 'handoff-dvr', `A3c: the press past the hold hands off (got ${rowsH[2].act})`);
+    assert.strictEqual(loads.length, 1, `A3c: the handoff loads the replay once (got ${loads.length})`);
+    assert.strictEqual(sentSince(p, 'seekToLive').length, 0, 'A3c: a rewind past the hold never reloads to the live edge');
+    assert.strictEqual(KO.kickOnDvr, true, 'A3c: the source is now the replay');
+    assert.ok(KO.kickStep && KO.kickStep.onDvr === true, 'A3c: the burst continues on the replay clock, so the next press composes');
+    {
+      const red = mkA3("(KO.kickDvrUrl && bcastRoom > 0 ? 'handoff-dvr' : 'blocked')", "('blocked' /* RED: no handoff */)");
+      const posts = prepA3(red, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 12, ts: Date.now() } });
+      red.seekOverlayStep(-5); red.seekOverlayStep(-5); red.seekOverlayStep(-5);
+      assert.strictEqual(posts.filter((m) => m.__koKick && m.__koKick.t === 'load').length, 0, 'A3c RED: without the handoff the rewind past the hold never reaches the replay');
+    }
+    console.log('A3c arrow handoff: past the live hold the rewind continues on the replay source, never the live edge - OK');
+
+    // A3d: every refused press names itself - a guard that returns without a
+    // row is the class that made his report unanswerable. No replay source and
+    // no hold room means the press cannot be honoured; it must say so.
+    liveKick({ kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 12, ts: Date.now() }, kickDvrUrl: null });
+    b = swCalls.length;
+    press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft');
+    const rowsB = kickRows(b);
+    assert.strictEqual(rowsB.length, 3, 'A3d: a refused press still emits its row');
+    assert.strictEqual(rowsB[2].act, 'blocked', `A3d: the press past the hold with no replay is blocked (got ${rowsB[2].act})`);
+    assert.strictEqual(rowsB[2].why, 'no-replay-source', `A3d: the refusal names the reason (got ${JSON.stringify(rowsB[2].why)})`);
+    assert.strictEqual(sentSince(p = framePosts.length, 'seekToLive').length, 0, 'A3d: a blocked rewind never becomes an implicit go-live');
+    // no wrap at all: the pre-fix silent return, now a row with a reason
+    KO.wrap = null;
+    b = swCalls.length;
+    api.seekOverlayStep(-5);
+    const rowsNW = kickRows(b);
+    assert.strictEqual(rowsNW.length, 1, 'A3d: no-wrap press still emits a row');
+    assert.strictEqual(rowsNW[0].why, 'no-wrap', 'A3d: the no-wrap refusal names its reason');
+    {
+      const red = mkA3("    arrowStepRow('refused', { delta, why: !KO.wrap ? 'no-wrap' : 'player-twitch' });\n    return;", '    return; // RED: silent refusal');
+      const posts = prepA3(red);
+      red.KO.wrap = null;
+      red.seekOverlayStep(-5);
+      assert.strictEqual(posts.length, 0, 'A3d RED: a silent refusal sends nothing AND logs nothing');
+    }
+    console.log('A3d arrow refusals: a refused press names itself, never a silent return - OK');
+
+    // A3e: ArrowRight stays the mirror - one step forward behind the edge, and
+    // go-live within a step of it (the distance is the LATENCY domain, not the
+    // broadcast clock that `pos` carries).
+    liveKick({ kickState: { state: 'Playing', paused: false, pos: 1000, lat: 20, dur: 0, win: 0, hold: 40, ts: Date.now() } });
+    p = framePosts.length;
+    press('ArrowRight');
+    assert.deepStrictEqual(sentSince(p, 'seek').map((m) => m.s), [1005], 'A3e: behind the edge ArrowRight advances one step');
+    assert.strictEqual(sentSince(p, 'seekToLive').length, 0, 'A3e: a step forward from 20s behind is not a go-live');
+    liveKick({ kickState: { state: 'Playing', paused: false, pos: 1000, lat: 2, dur: 0, win: 0, hold: 40, ts: Date.now() } });
+    p = framePosts.length;
+    press('ArrowRight');
+    assert.strictEqual(sentSince(p, 'seekToLive').length, 1, 'A3e: at the edge ArrowRight means go live');
+    {
+      const red = mkA3("    const edgeDist = KO.kickOnDvr ? Infinity : lat + (pos - anchor);", "    const edgeDist = KO.kickOnDvr ? Infinity : pos + lat; // RED: broadcast clock read as latency");
+      const posts = prepA3(red);
+      red.seekOverlayStep(5);
+      assert.strictEqual(posts.filter((m) => m.__koKick && m.__koKick.t === 'seekToLive').length, 0, 'A3e RED: reading pos+lat as the edge distance sends a seek where the edge means go-live');
+    }
+    KO.wrap = wrap;
+    framePosts.length = 0;
+    console.log('A3e arrow mirror: ArrowRight steps forward behind the edge and goes live at it - OK');
+
+    // A3f: THE REPORT IN THE MIDDLE. The frame posts `st` between two rapid
+    // presses (it does: every seek flushes one), and that report still
+    // describes the PRE-seek playhead - the seek takes a frame or two to
+    // land. The burst must therefore compose onto the deepest INTENT, not
+    // onto whatever the report says: measured 0.8.108 on the replay source,
+    // three presses inside 1s all composed to the SAME target and the owner
+    // lost 10 of the 15 seconds ("volta 1-2s e a live atrapalha").
+    liveKick({ kickState: { state: 'Playing', paused: false, pos: 1000, lat: 1, dur: 5000, win: 5000, hold: 3, ts: Date.now() } });
+    KO.kickOnDvr = true; // the replay source: `pos` is the broadcast clock
+    b = swCalls.length;
+    p = framePosts.length;
+    press('ArrowLeft');
+    // The report the player emits while the seek is still travelling: it
+    // landed 4s short of the target the burst asked for.
+    KO.kickState = { state: 'Playing', paused: false, pos: 999, lat: 1, dur: 5000, win: 5000, hold: 3, ts: Date.now() };
+    press('ArrowLeft');
+    KO.kickState = { state: 'Playing', paused: false, pos: 999, lat: 1, dur: 5000, win: 5000, hold: 3, ts: Date.now() };
+    press('ArrowLeft');
+    const rowsF = kickRows(b);
+    assert.strictEqual(rowsF.length, 3, `A3f: three presses, three rows (got ${rowsF.length})`);
+    assert.deepStrictEqual(
+      sentSince(p, 'seek').map((m) => m.s),
+      [995, 990, 985],
+      `A3f: a stale report between presses must not re-compose to the same target (got ${JSON.stringify(sentSince(p, 'seek').map((m) => m.s))})`,
+    );
+    // `pending` is measured against the report the press was judged on, so it
+    // deepens only as far as the report lags the intent - and the INTENT is
+    // the sum: 1000 - 985 = 15s over three presses.
+    assert.deepStrictEqual(rowsF.map((r) => r.pending), [-5, -9, -14], `A3f: each row states how deep its own intent sits behind the report it saw (got ${JSON.stringify(rowsF.map((r) => r.pending))})`);
+    assert.strictEqual(rowsF[0].to - rowsF[2].to, 10, 'A3f: three presses advance the intent 10s past the first target');
+    assert.strictEqual(rowsF[0].from - rowsF[2].to, 15, 'A3f: the burst walks the full 15s from the playhead the first press saw');
+    assert.strictEqual(sentSince(p, 'load').length, 0, 'A3f: a rewind the replay can hold never reloads it');
+    {
+      // RED: the pre-fix report handler, which cleared the burst as soon as a
+      // report was within the absorb window of its target (0.8.108's rule).
+      // RED: the pre-fix anchor, which composed onto a report the seek had not
+      // reached yet instead of onto the intent the burst already holds.
+      const redClear = mkA3(
+        "  const anchor = !burst ? pos : (delta < 0 ? Math.min(pos, burst.target) : Math.max(pos, burst.target));",
+        "  const anchor = (burst && Math.abs(pos - burst.target) > KICK_STEP_ABSORB_SEC) ? burst.target : pos; // RED: a report near the intent retires the burst (0.8.108)",
+      );
+      const posts = prepA3(redClear, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 1, dur: 5000, win: 5000, hold: 3, ts: Date.now() } });
+      const R = redClear.KO;
+      R.kickOnDvr = true;
+      redClear.seekOverlayStep(-5);
+      // The seek landed 1s short of its target (IVS lands on a segment
+      // boundary); the next press must still add a full step to the INTENT.
+      R.kickState = { state: 'Playing', paused: false, pos: 996, lat: 1, dur: 5000, win: 5000, hold: 3, ts: Date.now() };
+      redClear.seekOverlayStep(-5);
+      const got = posts.map((m) => m.__koKick && m.__koKick.s).filter((v) => v !== undefined);
+      assert.deepStrictEqual(got, [995, 991], `A3f RED: an intent the player has not reached yet collapses the next step onto it (got ${JSON.stringify(got)})`);
+    }
+    console.log('A3f arrow coalesced report: a stale st between presses never swallows a step - OK');
+
+    // A3g: A BURST MAY ONLY CLAIM WHAT THE ELEMENT DELIVERED. The frame drops
+    // a seek issued while another is still travelling (measured live 2026-11-20
+    // on the replay: three presses 124/130 ms apart reached `pending` -15 while
+    // the element moved 9.43 s). The element's own report is the only evidence
+    // of delivery, so the burst verifies against it: one re-issue of the SAME
+    // target, then - if the element still has not arrived - the claim is
+    // withdrawn and the loss named instead of carried into the next press.
+    const relaySt = (frame, st) => msgListeners.forEach((listener) => listener({
+      source: frame.contentWindow,
+      origin: new URL(chromeStub.runtime.getURL('player.html')).origin,
+      data: { __koKick: { t: 'st', st, _koToken: frame.dataset.koToken } },
+    }));
+    const replaySt = (pos) => ({ state: 'Playing', paused: false, pos, lat: 0, dur: 5000, win: 5000, hold: 3 });
+    // The page's yt-element lookup must not claim this frame (an earlier arm
+    // leaves `getElementById('ko-yt')` pointing at the shared fakeFrame).
+    doc.getElementById = () => null;
+    liveKick({ kickState: replaySt(1000) });
+    KO.kickOnDvr = true; // the replay: `pos` is the broadcast clock, `win` its seekable span
+    b = swCalls.length;
+    p = framePosts.length;
+    press('ArrowLeft'); press('ArrowLeft'); press('ArrowLeft');
+    let rowsG = kickRows(b);
+    assert.strictEqual(rowsG.length, 3, `A3g: three presses, three rows (got ${rowsG.length})`);
+    assert.deepStrictEqual(sentSince(p, 'seek').map((m) => m.s), [995, 990, 985], 'A3g: three composed seeks leave the page, one per press');
+    assert.strictEqual(rowsG[2].room, 1000, `A3g: the replay row carries the seekability it compared against (got ${rowsG[2].room})`);
+    assert.strictEqual(rowsG[2].roomSrc, 'replay-window', `A3g: ... and NAMES the quantity (got ${rowsG[2].roomSrc})`);
+    // The frame answered only the FIRST seek: its report says 991 - nine of the
+    // fifteen seconds the burst asked for.
+    KO.kickStep.sentAt = Date.now() - 5000; // the settle window has elapsed
+    p = framePosts.length;
+    relaySt(KO.kickFrame, replaySt(991));
+    rowsG = kickRows(b);
+    assert.strictEqual(rowsG.length, 4, `A3g: the undelivered step gets its own row (got ${rowsG.length})`);
+    assert.strictEqual(rowsG[3].act, 'catch-up', `A3g: the lost step is re-asked once (got ${rowsG[3].act})`);
+    assert.strictEqual(rowsG[3].why, 'pending-dropped', `A3g: ... and the row names why (got ${rowsG[3].why})`);
+    assert.deepStrictEqual(sentSince(p, 'seek').map((m) => m.s), [985], 'A3g: the re-issue asks for the burst OWN target, never a new intent');
+    // The element still does not take it: the claim is withdrawn rather than
+    // reported as if the picture had moved.
+    KO.kickStep.sentAt = Date.now() - 5000;
+    p = framePosts.length;
+    relaySt(KO.kickFrame, replaySt(991));
+    rowsG = kickRows(b);
+    assert.strictEqual(rowsG.length, 5, `A3g: the dropped claim emits its own row (got ${rowsG.length})`);
+    assert.strictEqual(rowsG[4].act, 'blocked', `A3g: a step the element will not deliver is refused (got ${rowsG[4].act})`);
+    assert.strictEqual(rowsG[4].why, 'pending-dropped', `A3g: ... named (got ${rowsG[4].why})`);
+    assert.strictEqual(rowsG[4].pending, 0, `A3g: a refused row claims no depth (got ${rowsG[4].pending})`);
+    assert.strictEqual(KO.kickStep, null, 'A3g: the burst is spent; the next press starts from the report, not the lost intent');
+    {
+      // RED: the pre-fix code verified nothing - a report proving the steps
+      // were dropped left the burst claiming 15s and never re-asked them.
+      const red = mkA3('} else if (age >= KICK_STEP_SETTLE_MS) {', '} else if (false) { // RED: delivery never verified');
+      const posts = prepA3(red, { kickState: replaySt(1000) });
+      const R = red.KO;
+      R.kickOnDvr = true;
+      R.kickFrame.contentWindow = R.kickWin;
+      red.seekOverlayStep(-5); red.seekOverlayStep(-5); red.seekOverlayStep(-5);
+      R.kickStep.sentAt = Date.now() - 5000;
+      relaySt(R.kickFrame, replaySt(991));
+      assert.ok(R.kickStep, 'A3g RED: without the delivery check the burst survives a report that proves nothing landed');
+      assert.strictEqual(R.kickStep.target, 985, 'A3g RED: ... and keeps claiming the full 15s the element never delivered');
+      assert.strictEqual(posts.filter((m) => m.__koKick && m.__koKick.t === 'seek').length, 3, 'A3g RED: no catch-up seek is ever issued');
+    }
+    console.log('A3g arrow delivery: an undelivered step is re-asked once, then the claim is withdrawn - OK');
+  }
+
   // ---- P2a: bridge relays iframe-focus overlay keys (pain 2 — "player not
   // keyboard-controllable"). The extension-page bridge (both HLS and IVS
   // branches) addEventListener('keydown') for f/arrows, preventDefaults, and
@@ -2089,6 +2413,62 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     };
     await run();
   }
+  // P2q: THE EDGE IS NOT THE ONLY CLOCK. `recoverStale()` ran at boot and on
+  // `visibilitychange`, and a visibilitychange only fires when visibility
+  // CHANGES - so the tab that sat in the background across the update was
+  // exactly the one that never asked again, which is the opposite of the intent
+  // (hidden is the only state it may heal in). Measured 2026-11-19 in his own
+  // ring: `boot {version:"0.8.104"}` and `hb {ver:"0.8.104"}` for 226 s against
+  // an installed 0.8.106, every heartbeat `hidden:true`. The heartbeat asks the
+  // same question, and the RED removes that one call.
+  {
+    const run = async () => {
+      manifestVersion = '0.9.1';
+      reloads.length = 0;
+      mountDoc.hidden = true;
+      mountApi.koHbTick(); // a tick on a tab hidden BEFORE the update landed
+      await new Promise((r) => setTimeout(r, 900));
+      assert.strictEqual(reloads.length, 1, 'a tab hidden across the update never healed: the heartbeat did not ask');
+      mountApi.koHbTick();
+      mountApi.koHbTick();
+      await new Promise((r) => setTimeout(r, 900));
+      assert.strictEqual(reloads.length, 1, 'the heartbeat reloaded the same version again (a loop)');
+      manifestVersion = '0.9.2';
+      mountDoc.hidden = false;
+      mountApi.koHbTick();
+      await new Promise((r) => setTimeout(r, 900));
+      assert.strictEqual(reloads.length, 1, 'a VISIBLE page was reloaded under the user by the heartbeat');
+      // RED: the same driver against a module without the heartbeat's question.
+      // The mutant's own `init()` boots as well, so the BOOT call is neutralized
+      // too - otherwise the mutation would be "proved" by a path the arm is not
+      // about, and the arm would pass on a file that never asks at the heartbeat.
+      const hb = "    recoverStale();\n    diag('hb', {";
+      const from = "  recoverStale();\n  diag('hb', {";
+      const bootFrom = "  recoverStale();\n  document.addEventListener('visibilitychange', () => recoverStale(), true);";
+      assert.ok(src.includes(from) || src.includes(hb), 'P2q RED: the heartbeat no longer asks where the arm expects it');
+      assert.ok(src.includes(bootFrom), 'P2q RED: the boot call the mutant must silence is not in the source');
+      const mutated = src
+        .replace(from, "  diag('hb', {")
+        .replace(bootFrom, "  document.addEventListener('visibilitychange', () => {}, true);");
+      assert.notStrictEqual(mutated, src, 'P2q RED: the mutation (drop the heartbeat call) did not apply');
+      const noAsk = new Function('window', 'document', 'location', 'navigator', mutated + '\n;return {koHbTick};')(
+        global,
+        mountDoc,
+        global.location,
+        global.navigator,
+      );
+      const before = reloads.length;
+      manifestVersion = '0.9.3';
+      mountDoc.hidden = true;
+      noAsk.koHbTick();
+      await new Promise((r) => setTimeout(r, 900));
+      assert.strictEqual(reloads.length, before, 'the RED mutant healed the tab anyway, so the arm proves nothing');
+      mountDoc.hidden = false;
+      manifestVersion = '0.8.82';
+      console.log('P2q stale-tab: the heartbeat heals a tab hidden across the update - OK');
+    };
+    await run();
+  }
   // P2j: the LOG must answer the owner's questions. Every report of 2026-11-11/12
   // (an ad/player fight, a switch that lost the mute, a native left paused) asked
   // "who had the screen, what changed, and why" - and content.js sent those
@@ -2151,10 +2531,24 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     assert.strictEqual(hid.paused, true, 'a visible tab no longer pauses the native (the ownership path broke)');
     assert.strictEqual(doc.documentElement.attrs['data-ko-owner'], 'kick', 'ownership is not published when visible again');
     // The alt-tab boundary restarts the watchdog clocks: a gap spent hidden is
-    // not evidence that the bridge died.
-    const visSrc = src.slice(src.indexOf("'visibilitychange'"), src.indexOf("'visibilitychange'") + 1600);
-    assert.ok(/lastKickSt = 0/.test(visSrc) && /lastYtSt = 0/.test(visSrc), 'the visibility boundary does not reset the frame watchdogs');
-    assert.ok(/picSeenAt = Date.now\(\)/.test(visSrc), 'the visibility boundary does not preserve the pre-hide ownership');
+    // not evidence that the bridge died. Driven through the REAL listener the
+    // page installed (source-text matching cannot notice a handler that is
+    // never called at all).
+    const vK = KO;
+    vK.lastKickSt = Date.now() - 120000;
+    vK.lastYtSt = Date.now() - 120000;
+    vK.stallTicks = 40;
+    vK.ownerAttr = 'kick';
+    vK.picSeenAt = 0;
+    vK.picLostAt = 0;
+    doc.hidden = false;
+    assert.ok((docListeners.visibilitychange || []).length > 0, 'the page never installed a visibilitychange listener');
+    fireDoc('visibilitychange');
+    assert.strictEqual(vK.lastKickSt, 0, 'the visibility boundary must reset the kick watchdog clock');
+    assert.strictEqual(vK.lastYtSt, 0, 'the visibility boundary must reset the yt watchdog clock');
+    assert.strictEqual(vK.stallTicks, 0, 'the visibility boundary must reset the stall counter');
+    assert.ok(vK.picSeenAt > 0, 'the visibility boundary must preserve the pre-hide ownership');
+    vK.ownerAttr = '';
     console.log('P2k alt-tab: a hidden tab changes nothing, and the boundary resets the clocks - OK');
   }
   // P2f: HYSTERESIS. A re-buffer reports Buffering/Ready between segments; a raw
@@ -2221,35 +2615,963 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     assert.strictEqual(loads[0].url, 'https://ivs.example/frozen', 'the forced reload must target the same url');
     console.log('W1 stall recovery: a frozen Playing player is reloaded, a healthy one is not - OK');
   }
+  // The reconnect BUDGET and the DVR source, driven through the REAL handlers.
+  // Both were source-text assertions before (matching a regex against
+  // content.js), which cannot fail when the handler stops being called at all —
+  // exactly how the 2026-11-13 freeze survived a green suite.
   {
-    // The reconnect BUDGET: a frozen clock is not a stable run.
-    const S = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO};')(
-      global,
-      doc,
-      global.location,
-      global.navigator,
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, ensureKick, reconnect, kickGoLive, updateKickBar};')(
+      global, doc, global.location, global.navigator,
     );
     const K = S.KO;
+    const posted = [];
+    const frame = { ...el('iframe'), dataset: { koToken: 'tok-w2' }, contentWindow: { postMessage: (p) => posted.push(p && p.__koKick) } };
+    doc.getElementById = () => null;
+    K.wrap = el('div');
+    K.wrap.style.display = 'block';
+    K.kickFrame = frame;
+    K.kickWin = frame.contentWindow;
+    K.kickReady = true;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'w2channel';
+    K.activeUrl = 'https://ivs.example/live-w2';
+    K.kickOnDvr = false;
     K.reconnectCount = 3;
     K.stableSince = Date.now() - 60000;
     K.stablePos = 10262.7;
-    // The handler is reached through the page's own message event; drive the
-    // same bookkeeping by emitting the st message the way the bridge does.
-    const fireSt = (stObj) => {
-      doc.dispatchEvent(Object.assign(new global.Event('message'), {}));
-      void stObj;
+    // The bridge's own message shape, delivered to the listener the page
+    // installed (identical envelope to the frame's `sendSt`).
+    const sendSt = (st) => {
+      const before = msgListeners.length;
+      void before;
+      msgListeners.forEach((listener) => listener({
+        source: frame.contentWindow,
+        origin: new URL(chromeStub.runtime.getURL('player.html')).origin,
+        data: { __koKick: { t: 'st', st, _koToken: 'tok-w2' } },
+      }));
     };
-    // No document event plumbing in this harness: assert the SOURCE rule the
-    // handler applies, so a revert of the advancing-clock test is caught.
-    const a0 = src.indexOf('const nowPos = Number(m.st.pos) || 0;');
-    const a1 = src.indexOf('if (KO.kickOnDvr && m.st', a0);
-    const body = a0 > 0 && a1 > a0 ? src.slice(a0, a1) : '';
-    assert(/nowPos > \(KO\.stablePos \|\| 0\) \+ 0\.1/.test(body), 'the budget must require an ADVANCING clock, not just Playing');
-    assert(/KO\.stablePos = nowPos/.test(body), 'the advancing sample must be recorded');
-    void fireSt;
-    console.log('W2 stall budget: Playing over a frozen clock does not replenish the reconnect budget - OK');
+    // A FROZEN clock: same pos, repeated. The budget must not refill.
+    sendSt({ state: 'Playing', pos: 10262.7, lat: 1.3, dur: 0 });
+    // Prime the run: the first sample always starts a stretch, so one more
+    // frozen sample is needed before the "advancing" test can be judged.
+    K.stableSince = Date.now() - 60000;
+    sendSt({ state: 'Playing', pos: 10262.7, lat: 1.3, dur: 0 });
+    assert.strictEqual(K.reconnectCount, 3, 'a frozen clock must NOT replenish the reconnect budget');
+    // An ADVANCING clock is progress.
+    sendSt({ state: 'Playing', pos: 10262.7 + 0.5, lat: 1.3, dur: 0 });
+    K.stableSince = Date.now() - 60000;
+    sendSt({ state: 'Playing', pos: 10262.7 + 1.0, lat: 1.3, dur: 0 });
+    assert.strictEqual(K.reconnectCount, 0, 'an advancing clock past 15 s must replenish the budget');
+    console.log('W2 stall budget: a frozen clock never replenishes the reconnect budget, an advancing one does - OK');
+  }
+  {
+    // A stall ON THE REPLAY must reload the REPLAY at the same offset. Measured
+    // 2026-11-13: the forced reload used the live url, so a DVR freeze
+    // teleported him to the edge (`owner-regress {from:10529.4, to:46.2}`).
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, ensureKick, kickStallRecover};')(
+      global, doc, global.location, global.navigator,
+    );
+    const K = S.KO;
+    const posted = [];
+    const frame = { ...el('iframe'), dataset: { koToken: 'tok-w3' }, contentWindow: { postMessage: (p) => posted.push(p && p.__koKick) } };
+    doc.getElementById = () => null;
+    K.wrap = el('div');
+    K.kickFrame = frame;
+    K.kickWin = frame.contentWindow;
+    K.kickReady = true;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'w3channel';
+    K.activeUrl = 'https://ivs.example/live-w3';
+    K.kickDvrUrl = 'https://ivs.example/replay-w3';
+    K.kickOnDvr = true;
+    K.kickDvrTarget = 900;
+    K.kickState = { state: 'Playing', pos: 10529.42, lat: 1.5, dur: 21523 };
+    const which = S.kickStallRecover('https://ivs.example/live-w3-FRESH');
+    const loads = posted.filter((m) => m && m.t === 'load');
+    assert.strictEqual(which, 'dvr', 'a DVR stall is a DVR recovery');
+    assert.strictEqual(loads.length, 1, `a DVR stall reloads exactly once (posted ${JSON.stringify(posted.map((m) => m && m.t))})`);
+    assert.strictEqual(loads[0].url, 'https://ivs.example/replay-w3', 'a DVR stall reloads the REPLAY source, never the live one');
+    assert.strictEqual(loads[0].seekTo, 10529.42, 'a DVR stall resumes at the offset he was watching');
+    assert.strictEqual(K.kickOnDvr, true, 'a DVR stall stays on the DVR');
+    // The live half: the same door reloads the LIVE source.
+    posted.length = 0;
+    K.kickOnDvr = false;
+    K.activeUrl = 'https://ivs.example/live-w3-FRESH';
+    assert.strictEqual(S.kickStallRecover('https://ivs.example/live-w3-FRESH'), 'live', 'a live stall is a live recovery');
+    assert.strictEqual(posted.filter((m) => m && m.t === 'load').length, 1, 'a live stall reloads once');
+    assert.strictEqual(posted.find((m) => m && m.t === 'load').url, 'https://ivs.example/live-w3-FRESH', 'a live stall reloads the LIVE source');
+    assert.strictEqual(posted.find((m) => m && m.t === 'load').seekTo, undefined, 'a live stall seeks nowhere: the live url starts at the edge');
+    console.log('W3 stall source: the replay reloads itself at the same offset, the live reloads live - OK');
+  }
+  {
+    // An EXHAUSTED DVR budget goes to the live edge instead of tearing the
+    // layer down: a replay that will not reload is not a dead channel. The
+    // reconnect's own 2 s backoff races the page's poll timer, so this arm
+    // drives the DECISION (`kickGoLive` mints through `kickPlaybackUrl`) and
+    // not the reconnect wrapper.
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, kickGoLive};')(
+      global, doc, global.location, global.navigator,
+    );
+    const K = S.KO;
+    const posted = [];
+    const frame = { ...el('iframe'), dataset: { koToken: 'tok-w4' }, contentWindow: { postMessage: (p) => posted.push(p && p.__koKick) } };
+    doc.getElementById = () => null;
+    K.wrap = el('div');
+    K.wrap.style.display = 'block';
+    K.kickFrame = frame;
+    K.kickWin = frame.contentWindow;
+    K.kickReady = true;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'w4channel';
+    K.activeUrl = 'https://ivs.example/live-w4';
+    K.kickDvrUrl = 'https://ivs.example/replay-w4';
+    K.kickOnDvr = true;
+    K.kickState = { state: 'Playing', pos: 500, lat: 2, dur: 2000 };
+    K.ytState = { ready: false, playing: false, live: false, muted: true, dur: 0, ct: 0, error: 0 };
+    const realFetch = global.fetch;
+    global.fetch = () => Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/live-w4-FRESH', id: 'w4' } }),
+    });
+    await S.kickGoLive();
+    global.fetch = realFetch;
+    const loads = posted.filter((m) => m && m.t === 'load');
+    assert.strictEqual(K.kickOnDvr, false, 'go live leaves the DVR');
+    assert.strictEqual(loads.length, 1, `go live loads exactly once (posted ${JSON.stringify(posted.map((m) => m && m.t))})`);
+    assert.strictEqual(loads[0].url, 'https://ivs.example/live-w4-FRESH', 'go live loads a FRESH mint, never the stale activeUrl');
+    assert.strictEqual(loads[0].seekTo, undefined, 'go live seeks nowhere: the live url starts at the edge');
+    assert.strictEqual(K.kickState.dur, 0, 'the replay clock is not carried onto the live url');
+    console.log('W4 go live: a fresh token, one load, and no replay clock left behind - OK');
   }
 
+  {
+    // A POLL THAT LEARNED NOTHING IS NOT NEWS. Measured in the owner's own ring
+    // on 2026-11-16 (0.8.94, 1200 entries): `kick_probe {at:"poll"}` 114 times
+    // and `kick_offline` 114 times for one channel, plus 20 `{api:"v2/…",404}`
+    // and 20 `{api:"v1/…",404}` — 268 of 1200 rows for a single unchanging
+    // fact. That is the class that buried the ad chronology he asked the log to
+    // answer ("TUDO ISSO deveria estar nos logs"). The single `kickMintSig` slot
+    // could not dedupe the mint probes either: a channel that 404s on BOTH
+    // endpoints makes v2 and v1 alternate the value, so each poll looked new.
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, probeKickLayer};')(
+      global, doc, global.location, global.navigator,
+    );
+    const K = S.KO;
+    doc.getElementById = () => null;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'w6channel';
+    K.activeUrl = '';
+    K.kickState = null;
+    K.kickUrlT = 0;
+    K.kickEverPlayed = false;
+    K.kickWrap = null;
+    K.wrap = null;
+    K.kickFrame = null;
+
+    const rows = () => swCalls.filter((m) => m && m.__koDiag).map((m) => m.__koDiag);
+    let mode = 'both404';
+    const realFetch = global.fetch;
+    global.fetch = (url) => {
+      if (mode === 'both404') return Promise.resolve({ ok: false, status: 404 });
+      // v2 answers with no livestream (channel offline), v1 never asked.
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ livestream: null }) });
+    };
+    try {
+      swCalls.length = 0;
+      await S.probeKickLayer();
+      const first = rows();
+      assert.strictEqual(first.filter((r) => r.ev === 'kick_probe' && r.data.at === 'poll').length, 1, 'the first poll must log its outcome');
+      assert.strictEqual(first.filter((r) => r.ev === 'kick_offline').length, 1, 'the first offline poll must log once');
+
+      swCalls.length = 0;
+      await S.probeKickLayer();
+      assert.deepStrictEqual(rows(), [], `an identical poll logged ${rows().length} row(s); a sample is not a transition`);
+
+      swCalls.length = 0;
+      mode = 'noLs'; // same channel, DIFFERENT outcome: this is news
+      await S.probeKickLayer();
+      const changed = rows();
+      assert.ok(changed.some((r) => r.ev === 'kick_probe' && r.data.at === 'poll'), 'a changed outcome must log its poll row');
+      assert.ok(changed.some((r) => r.ev === 'kick_offline'), 'a changed outcome must log its offline row');
+
+      swCalls.length = 0;
+      await S.probeKickLayer();
+      assert.deepStrictEqual(rows(), [], 'the same NEW outcome logged twice; the guard only suppressed the first state');
+    } finally {
+      global.fetch = realFetch;
+    }
+    console.log('W6 kick log: an unchanged poll is silent, a changed outcome is news - OK');
+  }
+
+  {
+    // A SOURCE SWITCH IN FLIGHT IS NOT A STALL. Measured 2026-11-13 (0.8.88): the
+    // go-live mint landed 460 ms after the click, the frame took ~10 s to apply
+    // it, and the stall watchdog fired at 9.8 s on the OLD state — three
+    // reconnects and a teardown for a load that was already working. The
+    // watchdog and the grace must agree, or one undoes the other.
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, rectTick};')(
+      global, doc, global.location, global.navigator,
+    );
+    const K = S.KO;
+    const posted = [];
+    const frame = { ...el('iframe'), dataset: { koToken: 'tok-w5' }, contentWindow: { postMessage: (p) => posted.push(p && p.__koKick) } };
+    doc.getElementById = () => null;
+    K.wrap = el('div');
+    K.wrap.style.display = 'block';
+    K.kickFrame = frame;
+    K.kickWin = frame.contentWindow;
+    K.kickReady = true;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'w5channel';
+    K.activeUrl = 'https://ivs.example/live-w5';
+    K.kickOnDvr = false;
+    K.kickState = { state: 'Playing', pos: 900, lat: 1, dur: 0, ts: Date.now() };
+    K.ytState = { ready: false, playing: false, live: false, muted: true, dur: 0, ct: 0, error: 0 };
+    K.reconnectCount = 0;
+    // A load was just issued: the OLD state is still frozen at the replay offset.
+    K.kickUrlT = Date.now();
+    K.stallTicks = 0;
+    K.lastTickT = 900;
+    // Drive the rect loop enough times that a 21-tick stall would have fired.
+    for (let i = 0; i < 26; i++) {
+      K.kickState = { state: 'Playing', pos: 900, lat: 1, dur: 0, ts: Date.now() };
+      S.rectTick();
+    }
+    assert.strictEqual(K.reconnectCount, 0, 'a stall watchdog fired inside a source switch that was still loading');
+    // Past the grace, the SAME frozen state is a real stall.
+    K.kickUrlT = Date.now() - 30000;
+    for (let i = 0; i < 26; i++) {
+      K.kickState = { state: 'Playing', pos: 900, lat: 1, dur: 0, ts: Date.now() };
+      S.rectTick();
+    }
+    assert.ok(K.reconnectCount > 0, 'past the load grace a frozen Playing element must still be recovered');
+    console.log('W5 stall grace: a source switch in flight is not a stall, a frozen element past it still is - OK');
+  }
+
+  // ---- D1: the clock the owner can SEE -------------------------------------
+  // Owner 2026-11-16: "tu entende literalmente tudo que acontece? quando o
+  // player volta, quando o player lag behind, quando a live ta em x tempo em
+  // tempo real mas o display ta y tempo atras? e quando repeticoes acontecem".
+  // The ring could name the clean player's own `lat` and the native element's
+  // `ct`, and nothing compared them or named a repeat. These four verdicts are
+  // the answer, and each one is driven through the real sampler.
+  {
+    const rows = () => swCalls.filter((m) => m && m.__koDiag && m.__koDiag.ev === 'display-clock').map((m) => m.__koDiag.data);
+    const reps = () => swCalls.filter((m) => m && m.__koDiag && m.__koDiag.ev === 'display-repeat').map((m) => m.__koDiag.data);
+    KO.player = 'kick';
+    KO.disp = null;
+    const base = rows().length;
+    // The sampler keeps its own clock in KO.disp; the arm drives it the way a
+    // fake clock would instead of spending seconds of real time, so the suite
+    // still finishes in the window its other arms were tuned for.
+    KO.kickState = { state: 'Playing', pos: 100, lat: 3 };
+    api.dispSample();
+    KO.kickState = { state: 'Playing', pos: 101.2, lat: 3 };
+    api.dispSample();
+    const live = KO.disp.last; // two identical LIVE samples emit no row by design
+    assert.strictEqual(live.verdict, 'LIVE', `a playing surface at lat 3 is not LIVE: ${JSON.stringify(live)}`);
+    assert.ok(live.delta > 0.5, `the sample did not measure the advance: ${JSON.stringify(live)}`);
+    assert.strictEqual(live.latSrc, 'frame', `latSrc=${live.latSrc} (the frame reports its own edge)`);
+    assert.ok(rows().slice(base).some((r) => r.verdict === 'LIVE'), 'the surface change did not emit a clock row');
+    // the picture steps BACK 11 s: those seconds are shown again
+    KO.kickState = { state: 'Playing', pos: 90, lat: 3 };
+    api.dispSample();
+    const back = KO.disp.last;
+    assert.strictEqual(back.verdict, 'REPEAT', `an 11 s backwards step is not named REPEAT: ${JSON.stringify(back)}`);
+    assert.ok(reps().some((r) => r.back >= 11), `no display-repeat row carrying the size: ${JSON.stringify(reps())}`);
+    // still claims Playing, has not moved for longer than the freeze floor
+    KO.disp.movedAt = Date.now() - 3000;
+    api.dispSample();
+    assert.strictEqual(KO.disp.last.verdict, 'FROZEN', 'a Playing surface that has not moved is not named FROZEN');
+    assert.ok(rows().slice(base).some((r) => r.verdict === 'FROZEN'), 'the freeze did not emit a clock row');
+    // a paused surface is not a frozen one
+    KO.kickState = { state: 'Paused', pos: 90, lat: 3 };
+    api.dispSample();
+    assert.strictEqual(KO.disp.last.verdict, 'PAUSED', 'a paused surface must not read FROZEN');
+    // and the floor has to DECIDE: a step smaller than DISP_REPEAT_SEC is not a
+    // repeat, or every frame-time jitter would be reported as one.
+    KO.disp.movedAt = Date.now();
+    KO.kickState = { state: 'Playing', pos: 89.6, lat: 3 };
+    api.dispSample();
+    const jitter = KO.disp.last;
+    assert.notStrictEqual(jitter.verdict, 'REPEAT', `a ${Math.abs(jitter.delta)} s step is below the floor and must not be REPEAT: ${JSON.stringify(jitter)}`);
+    console.log('D1 display clock: LIVE, REPEAT, FROZEN and PAUSED are named per sample - OK');
+  }
+
+  // ---- N1: the page's own player gets a bounded recovery --------------------
+  // Owner 2026-11-18: *"travou do nada e nao quer destravar. com certeza destrava
+  // se eu clicar pause despause."* His ring shows the page pausing its own
+  // starved element and the extension doing nothing (0.8.101). These limbs drive
+  // the REAL sampler and the REAL recovery over a fake page element, one
+  // boundary each: healthy, frozen, page-pause-starved, user pause, hidden tab,
+  // overlay ownership, ad-path ownership, and a DVR it must never reload.
+  {
+    const mkVideo = () => {
+      const v = videoEl('nativeStall');
+      v.paused = false;
+      v.readyState = 4;
+      v.currentTime = 100;
+      v.duration = Infinity;
+      v.playCount = 0;
+      v.loadCount = 0;
+      v.buffered = { length: 1, start: () => 90, end: (i) => (i === 0 ? 103 : 0) };
+      v.play = function () { this.playCount += 1; this.paused = false; return Promise.resolve(); };
+      v.load = function () { this.loadCount += 1; this.readyState = 1; this.currentTime = 0; };
+      fakeVideos.length = 0;
+      fakeVideos.push(v);
+      return v;
+    };
+    let armBase = 0;
+    const rows = (ev) => swCalls.slice(armBase).filter((m) => m && m.__koDiag && m.__koDiag.ev === ev).map((m) => m.__koDiag.data);
+    const reset = () => {
+      armBase = swCalls.length;
+      KO.nat = null;
+      KO.disp = null;
+      KO.natPause = null;
+      KO.lastInputAt = 0;
+      KO.ownerAttr = null;
+      KO.wrap = null;
+      KO.enabled = true;
+      doc.hidden = false;
+      KO.player = 'kick';
+    };
+    const frozen = (v, ms) => {
+      KO.disp = { srf: 'twitch', pos: v.currentTime, movedAt: Date.now() - ms, verdict: 'LIVE', loggedAt: 0, last: null };
+    };
+    // The episode object is created by the first sample, and a pre-fix copy of
+    // the file may never create it at all - then the arm would crash on a null
+    // fixture instead of failing on the assertion it guards.
+    const seedNat = () => {
+      KO.nat = Object.assign({ since: 0, tries: 0, lastAt: 0, why: '', logged: false, failed: false, from: null, refuse: '' }, KO.nat || {});
+      return KO.nat;
+    };
+
+    // (a) healthy: nothing to say and nothing to touch
+    reset();
+    let v = mkVideo();
+    api.dispSample();
+    assert.strictEqual(rows('native-stall').length, 0, 'a healthy playing element was named a stall');
+    assert.strictEqual(v.playCount, 0, 'a healthy playing element was played again');
+
+    // (a2) HIS MEASURED HEALTHY ROW, which the fixture above did not reproduce.
+    // hls.js keeps the playhead 3 s behind the edge, so a live Twitch element
+    // runs at 1.3-1.6 s of forward runway while advancing 1.00 s per second.
+    // 0.8.102 read that thin buffer as a stall: `display-clock {delta:5.99,
+    // verdict:LIVE}` then `native-stall {why:"clock-frozen", rs:4, buf:1.43}` in
+    // the same millisecond, `play()` on a playing element, and a source reload
+    // on the second step. The buffer alone may never be the trigger.
+    reset();
+    v = mkVideo();
+    v.currentTime = 77.15;
+    v.buffered = { length: 1, start: () => 77.15, end: () => 78.58 }; // 1.43 s, exactly his reading
+    frozen(v, 0); // the clock JUST advanced: this is the picture he is watching
+    // Seed an OLD episode, as the (h) limb does: `nativeStallWatch` legitimately
+    // declines to act on a stall that started this millisecond, and an arm that
+    // cannot reach the decision would pass with the defect restored. `KO.nat` is
+    // created by the first sample, so the episode is backdated on the second.
+    api.dispSample();
+    seedNat();
+    KO.nat.since = Date.now() - 60000;
+    KO.nat.tries = 0;
+    KO.nat.lastAt = Date.now() - 60000;
+    api.dispSample();
+    const a2Rows = rows('native-stall');
+    assert.strictEqual(a2Rows.length, 0, `a THIN BUFFER on an advancing live element was named a stall: ${JSON.stringify(a2Rows)}`);
+    assert.strictEqual(v.playCount, 0, 'a healthy live element was play()ed again because its buffer was thin');
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    for (let i = 0; i < 3; i++) {
+      v.currentTime += 1;
+      KO.disp.movedAt = Date.now();
+      seedNat().lastAt = Date.now() - 60000; // past the recovery gap: a re-trigger would act now
+      api.dispSample();
+    }
+    assert.strictEqual(rows('native-stall-reload').length, 0, 'a healthy live element had its source reloaded');
+    assert.strictEqual(v.loadCount, 0, 'the source of a healthy live element was reloaded');
+
+    // (b) the freeze he reports: claims to play, the clock has not moved, and the
+    //     forward runway is gone. This is 42.8s of his ring.
+    reset();
+    v = mkVideo();
+    v.readyState = 2;
+    v.buffered = { length: 1, start: () => 90, end: () => 100.15 };
+    frozen(v, 5000);
+    api.dispSample();
+    const bRows = rows('native-stall');
+    assert.strictEqual(bRows.length, 1, `a starved frozen element did not name itself: ${JSON.stringify(bRows)}`);
+    assert.strictEqual(bRows[0].why, 'no-future-data', `the stall row named the wrong cause: ${JSON.stringify(bRows[0])}`);
+    assert.ok(bRows[0].rs < 3 && bRows[0].buf < 1.5, `the stall row did not carry rs/buf: ${JSON.stringify(bRows[0])}`);
+    const bResume = rows('native-stall-resume');
+    assert.strictEqual(bResume.length, 1, `the first recovery step did not run: ${JSON.stringify(bResume)}`);
+    assert.strictEqual(v.playCount, 1, 'the recovery did not attempt play()');
+    // the clock comes back: one transition row, and the episode closes
+    v.currentTime = 104;
+    v.readyState = 4;
+    v.buffered = { length: 1, start: () => 90, end: () => 106 };
+    api.dispSample();
+    assert.strictEqual(rows('native-stall-recovered').length, 1, 'the recovery did not say the picture came back');
+
+    // (c) his exact state at 45.6s: the PAGE parked a starved element, no input
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 1;
+    v.currentTime = 29.98;
+    v.buffered = { length: 1, start: () => 29.9, end: () => 30.03 };
+    KO.natPause = { el: v, at: Date.now() - 6000, ct: 30, rs: 1, hidden: false, inputAgeMs: null, input: null, ours: false };
+    frozen(v, 11000);
+    api.dispSample();
+    const cRows = rows('native-stall');
+    assert.strictEqual(cRows.length, 1, `a page-parked starved element was not recovered: ${JSON.stringify(cRows)}`);
+    assert.strictEqual(cRows[0].why, 'page-pause-starved', `the row did not name the PAGE as the parker: ${JSON.stringify(cRows[0])}`);
+    assert.strictEqual(v.playCount, 1, 'the stalled element was never resumed');
+
+    // (d) a USER pause: a trusted key just before it, even on a starved element
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 4;
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    KO.lastInputAt = Date.now() - 200;
+    KO.lastInputWhat = 'keydown';
+    KO.natPause = { el: v, at: Date.now() - 6000, ct: 100, rs: 4, hidden: false, inputAgeMs: 200, input: 'keydown', ours: false };
+    frozen(v, 12000);
+    api.dispSample();
+    assert.strictEqual(rows('native-stall').length, 0, 'a pause the owner made was treated as a stall');
+    assert.strictEqual(v.playCount, 0, 'the owner\'s own pause was overridden');
+
+    // (e) hidden tab: the sampler must not even run
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 1;
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    KO.natPause = { el: v, at: Date.now() - 9000, ct: 1, rs: 1, hidden: false, inputAgeMs: null, ours: false };
+    doc.hidden = true;
+    frozen(v, 12000);
+    api.dispSample();
+    doc.hidden = false;
+    assert.strictEqual(rows('native-stall').length, 0, 'a hidden tab was recovered (that is the alt-tab sound he reported)');
+    assert.strictEqual(v.playCount, 0, 'a hidden tab had play() called on it');
+
+    // (f) an overlay owns the picture
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 1;
+    KO.wrap = { style: {} };
+    KO.kickState = { state: 'Playing', pos: 500, lat: 3, ts: Date.now() };
+    KO.natPause = { el: v, at: Date.now() - 9000, ct: 1, rs: 1, hidden: false, inputAgeMs: null, ours: false };
+    api.dispSample();
+    assert.strictEqual(rows('native-stall').length, 0, 'the native was recovered while our layer owned the picture');
+    assert.strictEqual(v.playCount, 0, 'the native was played while our layer owned the picture');
+
+    // (g) the ad path owns the screen only when it SHOWS it. Measured on the
+    //     guest 2026-11-18: both nodes stay mounted with no pod (standby preload
+    //     at 1% opacity, cover `display:none`), so presence must not block.
+    const parkStarved = () => {
+      reset();
+      v = mkVideo();
+      v.paused = true;
+      v.readyState = 1;
+      v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+      KO.natPause = { el: v, at: Date.now() - 9000, ct: 1, rs: 1, hidden: false, inputAgeMs: null, ours: false };
+      frozen(v, 12000);
+    };
+    const withDom = (nodes, vis, fn) => {
+      const prevGet = doc.getElementById;
+      const prevGcs = global.getComputedStyle;
+      doc.getElementById = (id) => nodes[id] || null;
+      global.getComputedStyle = (n) => ({ display: (n && n.__disp) || 'block', opacity: (n && n.__op) || '0.01', height: '', maxHeight: '', position: 'static' });
+      const prevVis = doc.documentElement.getAttribute('data-ko-audio-vis');
+      if (vis == null) doc.documentElement.attrs['data-ko-audio-vis'] = '';
+      else doc.documentElement.attrs['data-ko-audio-vis'] = vis;
+      try {
+        fn();
+      } finally {
+        doc.getElementById = prevGet;
+        global.getComputedStyle = prevGcs;
+        if (prevVis == null) delete doc.documentElement.attrs['data-ko-audio-vis'];
+        else doc.documentElement.attrs['data-ko-audio-vis'] = prevVis;
+      }
+    };
+    // g1: the standby preload exists but nothing is shown: recover.
+    parkStarved();
+    {
+      const frame = el('iframe');
+      frame.__op = '0.01';
+      const cover = el('div');
+      cover.__disp = 'none';
+      withDom({ 'ko-adfix': frame, 'ko-adfix-cover': cover }, '', () => api.dispSample());
+    }
+    assert.strictEqual(rows('native-stall').length, 1, 'a mounted standby frame blocked the recovery (measured guest defect)');
+    assert.strictEqual(v.playCount, 1, 'the native was left parked because a hidden frame existed');
+    // g2: the ad frame is revealed: do not touch the native.
+    parkStarved();
+    {
+      const frame = el('iframe');
+      frame.__op = '1';
+      withDom({ 'ko-adfix': frame }, '', () => api.dispSample());
+    }
+    assert.strictEqual(rows('native-stall').length, 0, 'the native was recovered while the clean player was on screen');
+    assert.strictEqual(v.playCount, 0, 'the native was played under the clean player');
+    // g3: the cover is painted: a pod must not be watched, so no recovery.
+    parkStarved();
+    {
+      const cover = el('div');
+      cover.__disp = 'flex';
+      withDom({ 'ko-adfix-cover': cover }, '', () => api.dispSample());
+    }
+    assert.strictEqual(rows('native-stall').length, 0, 'the native was recovered under a painted ad cover');
+    // g4: the authority says the clean player is the visible surface.
+    parkStarved();
+    withDom({}, 'ad', () => api.dispSample());
+    assert.strictEqual(rows('native-stall').length, 0, 'the native was recovered while the audio authority had the ad surface visible');
+    assert.strictEqual(v.playCount, 0, 'the native was played while ad was the visible surface');
+
+    // (h) a DVR position is never reloaded: the rebuild lands at the start of the
+    //     timeline, not at the edge, so the second step must refuse and say why.
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 1;
+    v.duration = 3600;
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    KO.natPause = { el: v, at: Date.now() - 9000, ct: 1, rs: 1, hidden: false, inputAgeMs: null, ours: false };
+    frozen(v, 12000);
+    api.dispSample();
+    seedNat().lastAt = Date.now() - 60000; // the resume is spent and its gap has passed
+    KO.nat.tries = 1;
+    KO.nat.since = Date.now() - 60000;
+    api.dispSample();
+    const hSkip = rows('native-stall-skipped');
+    assert.strictEqual(hSkip.length, 1, `a DVR position was not refused with a reason: ${JSON.stringify(hSkip)}`);
+    assert.strictEqual(hSkip[0].why, 'not-live', 'the refusal did not name the reason');
+    assert.strictEqual(v.loadCount, 0, 'a DVR position was reloaded to the live edge (that is the jump he reports)');
+
+    // (i) a pause stamped while HIDDEN must not disqualify the element for the
+    //     rest of the page load. His 0.8.101 ring: `video-pause {..., "hidden":
+    //     true}` at ms 938668, then 70+ s of `hb {ct:2511, paused:true, rs:1}`
+    //     and NOT ONE recovery row, cured by hand ("destrava se eu clicar pause
+    //     despause"). The stamp is written once by the `pause` listener and used
+    //     to be permanent, so the watchdog took its early return forever.
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 1;
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    KO.natPause = { el: v, at: Date.now() - 9000, ct: 1, rs: 1, hidden: true, inputAgeMs: null, ours: false };
+    doc.hidden = false;
+    fireDoc('visibilitychange');
+    frozen(v, 12000);
+    api.dispSample();
+    const iRows = rows('native-stall');
+    assert.strictEqual(iRows.length, 1, `a pause from a hidden tab was never recovered after the tab came back: ${JSON.stringify(iRows)}`);
+    assert.strictEqual(v.playCount, 1, 'the element stayed parked for the rest of the page load');
+    // ...and the STAMP survives: clearing it whole would drop the `at` that still
+    // owes the page its own beat before we touch a picture he is watching.
+    assert.ok(KO.natPause && KO.natPause.el === v, 'the pause record was destroyed instead of its hidden flag');
+
+    reset();
+    console.log('N1 native stall: page pause, freeze, user pause, hidden tab, ownership and DVR - OK');
+  }
+
+  // ---- N2: the DECISION is in the log, and the budget is a number -----------
+  // The watchdog refuses far more often than it acts (his pause, a hidden tab, a
+  // layer that owns the picture, a spent budget). Every one of those returns used
+  // to be silent, so a ring could read as "the extension did nothing" when it had
+  // chosen not to - and the report could only be answered by reading this file.
+  // These limbs drive the REAL sampler and a REAL mutated copy of the file, one
+  // boundary each, and each mutation restores the pre-fix behaviour it guards.
+  {
+    const mkVideo = () => {
+      const v = videoEl('nativeStall2');
+      v.paused = false;
+      v.readyState = 4;
+      v.currentTime = 100;
+      v.duration = Infinity;
+      v.playCount = 0;
+      v.loadCount = 0;
+      v.buffered = { length: 1, start: () => 90, end: (i) => (i === 0 ? 103 : 0) };
+      v.play = function () { this.playCount += 1; this.paused = false; return Promise.resolve(); };
+      v.load = function () { this.loadCount += 1; this.readyState = 1; this.currentTime = 0; };
+      fakeVideos.length = 0;
+      fakeVideos.push(v);
+      return v;
+    };
+    let base = 0;
+    const rows = (ev) => swCalls.slice(base).filter((m) => m && m.__koDiag && m.__koDiag.ev === ev).map((m) => m.__koDiag.data);
+    const refuses = () => rows('native-stall-refused');
+    const seedKo = (K) => {
+      K.nat = null;
+      K.disp = null;
+      K.natPause = null;
+      K.lastInputAt = 0;
+      K.lastInputWhat = '';
+      K.ownerAttr = null;
+      K.wrap = null;
+      K.enabled = true;
+      K.player = 'kick';
+      K.kickState = null;
+      K.twPaused.clear();
+    };
+    const reset = () => {
+      base = swCalls.length;
+      seedKo(KO);
+      doc.hidden = false;
+    };
+    // The measured state, one field from his ring each: `{ct:30, rs:1,
+    // paused:true}`, 0.05 s of forward media, and a pause nobody claimed. `K` is
+    // the module's OWN `KO`: a mutated copy of the file has its own state, and
+    // seeding the outer one would test a module that was never driven.
+    const parkStarvedMeasured = (v, K = KO) => {
+      v.paused = true;
+      v.readyState = 1;
+      v.currentTime = 29.98;
+      v.buffered = { length: 1, start: () => 29.9, end: () => 30.03 };
+      K.natPause = { el: v, at: Date.now() - 9000, ct: 30, rs: 1, hidden: false, inputAgeMs: null, input: null, ours: false };
+      K.disp = { srf: 'twitch', pos: v.currentTime, movedAt: Date.now() - 12000, verdict: 'LIVE', loggedAt: 0, last: null };
+    };
+    // A REAL mutated copy of the file: the same harness globals, one string
+    // replaced. Behaviour is then observed by driving its own sampler. Its
+    // timers are disabled: a mutated module must not sample this suite's page
+    // on its own thousandth millisecond and turn a later arm's numbers into
+    // someone else's.
+    const mk = (source) => {
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0;
+      try {
+        return new Function('window', 'document', 'location', 'navigator', source
+          + '\n;return {KO, dispSample, twitchVideo};')(global, doc, global.location, global.navigator);
+      } finally {
+        global.setInterval = realSetInterval;
+      }
+    };
+    const red = (from, to) => {
+      assert.ok(src.includes(from), `N2 RED: the mutation target is not in the source any more: ${from.slice(0, 60)}`);
+      return mk(src.replace(from, to));
+    };
+    const redSample = (mod) => {
+      const b = swCalls.length;
+      mod.dispSample();
+      return swCalls.slice(b).filter((m) => m && m.__koDiag).map((m) => m.__koDiag);
+    };
+    const evOf = (calls, ev) => calls.filter((c) => c.ev === ev).map((c) => c.data);
+    // Red limbs run a mutated copy: seed ITS state, park the measured element and
+    // sample it, with the population swapped so only that element is visible.
+    const prep = (mod, over) => {
+      const mv = mkVideo();
+      seedKo(mod.KO);
+      if (over) over(mv, mod.KO);
+      fakeVideos.length = 0;
+      fakeVideos.push(mv);
+      return { v: mv, calls: redSample(mod) };
+    };
+
+    // N2a: the measured case - the PLAYER parked its own element after a buffer
+    //      drain, and the cheapest action that can work is `play()`.
+    reset();
+    let v = mkVideo();
+    parkStarvedMeasured(v);
+    api.dispSample();
+    const aStall = rows('native-stall');
+    assert.strictEqual(aStall.length, 1, `the measured park was not named: ${JSON.stringify(aStall)}`);
+    assert.strictEqual(aStall[0].why, 'page-pause-starved', `wrong cause: ${JSON.stringify(aStall[0])}`);
+    assert.ok(aStall[0].rs === 1 && aStall[0].buf < 0.1, `the decision row lost the numbers that justified it: ${JSON.stringify(aStall[0])}`);
+    const aAct = rows('native-stall-resume');
+    assert.strictEqual(aAct.length, 1, `the measured park was not recovered: ${JSON.stringify(aAct)}`);
+    assert.strictEqual(aAct[0].action, 'play', `a merely parked element got the heavier action: ${JSON.stringify(aAct[0])}`);
+    assert.strictEqual(aAct[0].from, aAct[0].to, 'a paused element had its playhead moved (not the cheapest action)');
+    assert.strictEqual(v.playCount, 1, 'the measured park was never resumed');
+    assert.strictEqual(v.loadCount, 0, 'the measured park had its source reloaded (the preroll/jump risk)');
+    {
+      // Pre-fix: the sampler never handed the page's element to any recovery.
+      const m = red(
+        "        nativeStallWatch(pageVideo, now, { frozen: verdict === 'FROZEN', movedMs: d.movedAt ? now - d.movedAt : 0 });",
+        '        /* RED: no recovery of the page element */',
+      );
+      const r = prep(m, (mv, K) => parkStarvedMeasured(mv, K));
+      assert.strictEqual(evOf(r.calls, 'native-stall').length, 0, 'N2a RED: the pre-fix sampler named no stall at all');
+      assert.strictEqual(r.v.playCount, 0, 'N2a RED: without the watchdog the parked element stays parked (pre-fix)');
+    }
+
+    // N2b: HIS pause is not a stall, and the refusal says which of the two it
+    //      was - the same distinction `resumeRefusedByUser` makes on the pod path.
+    reset();
+    v = mkVideo();
+    v.paused = true;
+    v.readyState = 4;
+    v.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+    KO.natPause = { el: v, at: Date.now() - 30000, ct: 100, rs: 4, hidden: false, inputAgeMs: 300, input: 'pointerdown', ours: false };
+    KO.disp = { srf: 'twitch', pos: 100, movedAt: Date.now() - 30000, verdict: 'LIVE', loggedAt: 0, last: null };
+    api.dispSample();
+    assert.strictEqual(v.playCount, 0, "the owner's own 30 s pause was overridden");
+    let bRef = refuses();
+    assert.strictEqual(bRef.length, 1, `the user-pause refusal is not in the log: ${JSON.stringify(bRef)}`);
+    assert.strictEqual(bRef[0].why, 'user-paused', `the refusal named the wrong reason: ${JSON.stringify(bRef[0])}`);
+    assert.strictEqual(bRef[0].inputAgeMs, 300, `the refusal did not carry the input distance: ${JSON.stringify(bRef[0])}`);
+    api.dispSample();
+    api.dispSample();
+    assert.strictEqual(refuses().length, 1, 'the refusal was written once per tick (a site that fires on unchanged state)');
+    {
+      const m = red('    const fresh = p.inputAgeMs != null && p.inputAgeMs <= NATIVE_USER_PAUSE_MS;', '    const fresh = false; // RED: pre-fix');
+      const r = prep(m, (mv, K) => {
+        mv.paused = true;
+        mv.readyState = 4;
+        mv.buffered = { length: 1, start: () => 0, end: () => 100.1 };
+        K.natPause = { el: mv, at: Date.now() - 30000, ct: 100, rs: 4, hidden: false, inputAgeMs: 300, input: 'pointerdown', ours: false };
+        K.disp = { srf: 'twitch', pos: 100, movedAt: Date.now() - 30000, verdict: 'LIVE', loggedAt: 0, last: null };
+      });
+      assert.strictEqual(r.v.playCount, 1, "N2b RED: ignoring the input distance resumes the owner's own pause (pre-fix)");
+      assert.strictEqual(evOf(r.calls, 'native-stall-refused').length, 0, 'N2b RED: no refusal row when the guard is gone');
+    }
+
+    // N2c: a hidden tab resumes nothing - and says so. The sampler returns before
+    //      it MEASURES anything there, so the row has to come from its own guard;
+    //      a pause stamped while hidden is refused by the watchdog.
+    reset();
+    v = mkVideo();
+    parkStarvedMeasured(v);
+    v.paused = true;
+    KO.natPause.hidden = false;
+    doc.hidden = true;
+    api.dispSample();
+    doc.hidden = false;
+    assert.strictEqual(v.playCount, 0, 'a hidden tab had play() called on it');
+    let cRef = refuses();
+    assert.strictEqual(cRef.length, 1, `the hidden-tab refusal is not in the log: ${JSON.stringify(cRef)}`);
+    assert.strictEqual(cRef[0].why, 'hidden', `the refusal named the wrong reason: ${JSON.stringify(cRef[0])}`);
+    {
+      const m = red('      nativeStallHiddenRefuse();\n      return;', '      return; // RED: pre-fix');
+      doc.hidden = true;
+      let calls;
+      let mv;
+      try {
+        const r = prep(m, (x, K) => parkStarvedMeasured(x, K));
+        mv = r.v;
+        calls = r.calls;
+      } finally {
+        doc.hidden = false;
+      }
+      assert.strictEqual(mv.playCount, 0, 'N2c RED: a hidden tab still resumes nothing (the guard is the row)');
+      assert.strictEqual(evOf(calls, 'native-stall-refused').length, 0, 'N2c RED: a hidden tab decides silently again (pre-fix)');
+    }
+    // ...and the stamp written HIDDEN is the other entry: the tab is visible now,
+    // so the sampler runs, and the watchdog must still refuse that pause.
+    reset();
+    v = mkVideo();
+    parkStarvedMeasured(v);
+    KO.natPause.hidden = true;
+    api.dispSample();
+    assert.strictEqual(v.playCount, 0, 'a pause stamped while hidden was resumed on the first visible tick');
+    cRef = refuses();
+    assert.strictEqual(cRef.length, 1, `the hidden-stamp refusal is not in the log: ${JSON.stringify(cRef)}`);
+    assert.strictEqual(cRef[0].why, 'hidden', `the hidden-stamp refusal named the wrong reason: ${JSON.stringify(cRef[0])}`);
+    {
+      const m = red("    if (p.hidden) return nativeStallRefuse('hidden', { ct, rs, buf: runway });", '    if (false) return nativeStallRefuse(\'hidden\', { ct, rs, buf: runway }); // RED');
+      const r = prep(m, (mv, K) => {
+        parkStarvedMeasured(mv, K);
+        K.natPause.hidden = true;
+      });
+      assert.strictEqual(r.v.playCount, 1, 'N2c RED: without the hidden check the throttle pause is resumed (pre-fix)');
+    }
+
+    // N2d: a layer owns the picture - the layer's own watchdog owns the native.
+    reset();
+    v = mkVideo();
+    parkStarvedMeasured(v);
+    KO.natPause = { el: v, at: Date.now() - 9000, ct: 30, rs: 1, hidden: false, inputAgeMs: null, input: null, ours: false };
+    KO.wrap = { style: {} };
+    KO.kickState = { state: 'Playing', pos: 500, lat: 3, ts: Date.now() };
+    api.dispSample();
+    assert.strictEqual(v.playCount, 0, 'the native was played while our layer owned the picture');
+    assert.strictEqual(v.loadCount, 0, 'the native source was reloaded while our layer owned the picture');
+    const dRef = refuses();
+    assert.strictEqual(dRef.length, 1, `the overlay-owned refusal is not in the log: ${JSON.stringify(dRef)}`);
+    assert.strictEqual(dRef[0].why, 'overlay-owned', `the refusal named the wrong reason: ${JSON.stringify(dRef[0])}`);
+    api.dispSample();
+    assert.strictEqual(refuses().length, 1, 'the overlay-owned refusal repeats on every tick');
+    {
+      // Two guards hold this case: the surface predicate, and the watchdog's own
+      // ownership check. Removing both is what restores the pre-fix recovery.
+      const src2 = src
+        .replace("  if (overlayOwnsPicture()) return KO.player === 'youtube' ? 'youtube' : 'kick';", "  if (false && overlayOwnsPicture()) return KO.player === 'youtube' ? 'youtube' : 'kick'; // RED")
+        .replace("  const screenOwner = coldHoldActive() ? 'cold-hold' : overlayOwnsPicture() ? 'overlay-owned' : adPathOwnsScreen() ? 'ad-owned' : '';", "  const screenOwner = ''; // RED: surface guards removed")
+        .replace("  if (KO.twPaused.has(v)) {\n    // We parked it ourselves for a layer: by design, no episode, no row.\n    return nativeStallIdle();\n  }", '')
+        .replace("      nativeStallOwnedRefuse();", '      nativeStallIdle(); // RED');
+      assert.notStrictEqual(src2, src, 'N2d RED: the ownership guards are not in the source any more');
+      assert.ok(!src2.includes('We parked it ourselves'), 'N2d RED: the twPaused guard is still in the source');
+      const m2 = mk(src2);
+      const r = prep(m2, (mv, K) => {
+        parkStarvedMeasured(mv, K);
+        K.wrap = { style: {} };
+        K.kickState = { state: 'Playing', pos: 500, lat: 3, ts: Date.now() };
+        // The layer has painted (the ticket's page: the picture is the layer's),
+        // so the cold hold is closed and ownership is the only guard left.
+        K.picSeenAt = Date.now();
+        K.picLostAt = 0;
+      });
+      assert.strictEqual(r.v.playCount, 1, 'N2d RED: without the ownership guards the native is recovered under our layer');
+      assert.strictEqual(evOf(r.calls, 'native-stall-refused').length, 0, 'N2d RED: no refusal row under an owned picture');
+    }
+
+    // N2e: THE CEILING. Two actions per episode, then a row that names the
+    //      number it stopped at - and no further attempt, ever, for that episode.
+    reset();
+    v = mkVideo();
+    parkStarvedMeasured(v);
+    const ladder = () => {
+      KO.nat.lastAt = Date.now() - 60000; // the 10 s gap has passed
+      KO.disp.movedAt = Date.now() - 12000;
+      api.dispSample();
+    };
+    api.dispSample();
+    assert.strictEqual(v.playCount, 1, 'the first step did not run');
+    ladder();
+    assert.strictEqual(v.loadCount, 1, 'the second step did not refresh the source');
+    const eReload = rows('native-stall-reload');
+    assert.strictEqual(eReload.length, 1, `the reload step was not named: ${JSON.stringify(eReload)}`);
+    assert.strictEqual(eReload[0].step, 2, `the reload row named the wrong step: ${JSON.stringify(eReload[0])}`);
+    // The reload step also calls play() on the fresh source; from here on NOTHING
+    // may act again.
+    const acted = { play: v.playCount, load: v.loadCount };
+    ladder();
+    ladder();
+    ladder();
+    const eFail = rows('native-stall-failed');
+    assert.strictEqual(eFail.length, 1, `the spent budget is not in the log, once: ${JSON.stringify(eFail)}`);
+    assert.strictEqual(eFail[0].tries, 2, `the ceiling row carried the wrong count: ${JSON.stringify(eFail[0])}`);
+    assert.strictEqual(eFail[0].max, 2, `the ceiling row must NAME the ceiling it stopped at: ${JSON.stringify(eFail[0])}`);
+    assert.strictEqual(v.playCount, acted.play, 'an attempt ran after the budget was spent');
+    assert.strictEqual(v.loadCount, acted.load, 'the source was reloaded after the budget was spent');
+    {
+      const m = red('const NATIVE_RECOVER_MAX = 2; // resume inside held media, then ONE source refresh', 'const NATIVE_RECOVER_MAX = 99; // RED: unbounded');
+      const b = swCalls.length;
+      const mv = mkVideo();
+      seedKo(m.KO);
+      parkStarvedMeasured(mv, m.KO);
+      fakeVideos.length = 0;
+      fakeVideos.push(mv);
+      m.dispSample();
+      for (let i = 0; i < 3; i++) {
+        m.KO.nat.lastAt = Date.now() - 60000;
+        m.KO.disp.movedAt = Date.now() - 12000;
+        m.dispSample();
+      }
+      assert.ok(mv.playCount > 1, 'N2e RED: without the ceiling the episode keeps acting (pre-fix retry loop)');
+      assert.strictEqual(swCalls.slice(b).filter((x) => x && x.__koDiag && x.__koDiag.ev === 'native-stall-failed').length, 0, 'N2e RED: an unbounded budget never spends anything, so no failed row');
+    }
+
+    reset();
+    console.log('N2 native decisions: resumed/refused rows, hidden tab, owned picture and the ceiling - OK');
+  }
+
+  // ---- O1: the DEATH PATH publishes the loss of the picture ----------------
+  // Measured 2026-11-19 in the owner's own Chrome, twitch.tv/alanzoka (a
+  // channel with NO kick counterpart, so the layer dies on the first offline
+  // probe): his ring holds ONE `owner` row for the whole 1200-entry window -
+  // `{pick:"kick", pic:true, to:"kick"}` - and `ad-ui-on` fires 29.7 s later
+  // with `ad-ui-hold` nowhere. The live page still reads
+  // `data-ko-owner="kick"` while `#ko-wrap` is absent. `syncOwner()` publishes
+  // from `syncMute()`, which the rect loop only reaches below `if (!KO.wrap)`,
+  // so nulling the wrap here froze the attribute at `kick` forever: the MAIN
+  // world's `overlayOwnsPlayback()` (twitch-adblock.js:1301) read "the native
+  // is covered" on a page whose picture was Twitch's, and `adUiHold` returned
+  // at line 1297 before it ever looked at the ad.
+  {
+    const owner = (D) => D.documentElement.attrs['data-ko-owner'] || '';
+    const mk = (source) => new Function('window', 'document', 'location', 'navigator', source
+      + '\n;return {KO, teardown, syncMute, overlayOwnsPicture};')(global, doc, global.location, global.navigator);
+    // The state the layer is in when it dies: selected, playing, published.
+    const seed = (K) => {
+      K.player = 'kick';
+      K.wrap = el('div');
+      K.wrap.style.display = 'block';
+      K.kickState = { state: 'Playing', paused: false, muted: false, pos: 10, lat: 2, dur: 120, ts: Date.now() };
+      K.picSeenAt = Date.now();
+      K.picLostAt = 0;
+      K.bootAt = performance.now() - 10000;
+      K.ownerAttr = undefined;
+    };
+    const shipped = mk(src);
+    seed(shipped.KO);
+    fakeVideos.length = 0;
+    shipped.syncMute();
+    assert.strictEqual(owner(doc), 'kick', 'O1 setup: a playing layer publishes data-ko-owner=kick');
+    assert.strictEqual(shipped.overlayOwnsPicture(), true, 'O1 setup: the layer owns the picture before it dies');
+    shipped.teardown();
+    assert.strictEqual(shipped.KO.wrap, null, 'O1: teardown drops the wrap');
+    assert.strictEqual(owner(doc), '', 'O1: the death path publishes data-ko-owner="" (a dead layer must not keep claiming the screen)');
+    assert.strictEqual(shipped.overlayOwnsPicture(), false, 'O1: no wrap means no ownership, so the ad path may hold again');
+    // The reachability half, in the shape the ring recorded: the attribute was
+    // published and the wrap vanished, and the ONLY writer must still be able
+    // to clear it with no wrap and no rect loop running.
+    doc.documentElement.attrs['data-ko-owner'] = 'kick'; // the frozen state measured live
+    shipped.KO.ownerAttr = 'kick';
+    shipped.syncMute();
+    assert.strictEqual(owner(doc), '', 'O1: syncMute with no wrap republishes the loss (this is what the rect loop never reached)');
+    // RED: the pre-fix file, with the death-path call removed. The attribute
+    // must stay `kick` - that IS the defect the ring measured.
+    const pre = src.replace(
+      `  syncOwner();\n  // the frame dies with the removed iframe; no ytCmd('destroy') exists\n`,
+      `  // the frame dies with the removed iframe; no ytCmd('destroy') exists\n`,
+    );
+    assert.notStrictEqual(pre, src, 'O1 RED: the mutation (drop the death-path syncOwner call) applied to the shipped file');
+    const before = mk(pre);
+    seed(before.KO);
+    fakeVideos.length = 0;
+    before.syncMute();
+    assert.strictEqual(owner(doc), 'kick', 'O1 RED setup: the pre-fix layer publishes kick too');
+    before.teardown();
+    assert.strictEqual(before.KO.wrap, null, 'O1 RED: the pre-fix teardown also drops the wrap');
+    assert.strictEqual(
+      owner(doc),
+      'kick',
+      'O1 RED: without the death-path call the attribute is frozen at kick with no layer (the measured defect)',
+    );
+    fakeVideos.length = 0;
+    // O1b: the writer's BASELINE is the published value, so a cold page that
+    // tears down before any picture publishes nothing and logs nothing. With
+    // `undefined` here the new unconditional publish reads as a transition and
+    // every cold teardown writes `owner {from:null, to:null}` into his ring.
+    const cold = mk(src);
+    doc.documentElement.attrs['data-ko-owner'] = ''; // a cold page: nothing was ever published
+    assert.strictEqual(cold.KO.ownerAttr, '', 'O1b: the attribute writer starts at the value a page actually publishes');
+    cold.teardown();
+    assert.strictEqual(owner(doc), '', 'O1b: a cold teardown publishes nothing (the page already said "")');
+    const coldPre = mk(src.replace("  ownerAttr: '', // last value published to data-ko-owner\n", ''));
+    assert.strictEqual(
+      coldPre.KO.ownerAttr,
+      undefined,
+      'O1b RED: without the declared baseline the first publish is a phantom transition',
+    );
+    console.log('O1 owner death: teardown publishes the loss (RED: the attribute stays kick with no wrap) - OK');
+  }
+
+  // ANTI-VACUITY. Every arm above prints one "<label> - OK" line, and a suite
+  // whose arms silently stopped running still exits 0 today (that is how a
+  // regression gets a green receipt). The expected labels are listed HERE, in
+  // the same file, so an arm deleted or skipped without its label is a FAILURE
+  // rather than a quieter green. Appending an arm means appending its label.
+  const ARMS = [
+    'P1b2', 'P2e', 'P2f', 'P2g', 'P2h', 'P2i', 'P2k', 'P2n', 'P2o', 'P2p', 'P2q', 'P3', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6',
+    'U mute', 'V quality', 'X per-player', 'X2 manual sw', 'X3 stale liv', 'Z hover', 'D1', 'N1', 'N2', 'O1 owner death',
+    'A3a arrow hold', 'A3b arrow burst', 'A3c arrow handoff', 'A3d arrow refusals', 'A3e arrow mirror',
+    'A3f arrow coalesced report', 'A3g arrow delivery',
+  ];
+  const printed = armLog.map((l) => String(l).trim());
+  const missing = ARMS.filter((a) => !printed.some((l) => l.startsWith(a)));
+  assert.deepStrictEqual(missing, [], `arms that never printed their OK line: ${missing.join(', ')}`);
+  console.log(`ARMS ${ARMS.length}/${ARMS.length} present`);
   console.log('\nALL CONTENT.JS FIX CHECKS PASSED');
   process.exit(0);
 })().catch((e) => { console.error('HARNESS FAIL:', e); process.exit(1); });

@@ -201,7 +201,6 @@ def _ingest_one(
     job_id = f"kick-{v.id}"
     _ensure_job(job_id, v.id)
 
-    action, blocker = dedupe_decision(key, archive_db.dedupe_view())
     action, blocker = dedupe_decision(
         key, groups if groups is not None else archive_db.dedupe_view()
     )

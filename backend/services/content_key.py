@@ -80,6 +80,33 @@ def canonical_key(title: Optional[str], started_at: Any) -> str:
     return f"{slug}|{day}" if day else slug
 
 
+#: Saved-channel field that carries each platform's handle. The boot passes
+#: (`services.archive_watchdog`, `routers.live`) read the same saved rows, so
+#: the field names live here once instead of once per pass.
+CHANNEL_SLUG_KEYS = {"twitch": "twitchSlug", "kick": "kickSlug", "youtube": "youtubeSlug"}
+
+
+def channel_identity(channel: Any) -> tuple:
+    """What makes two saved-channel rows the SAME channel: the handles they use.
+
+    A settings file that names one channel twice (re-add, import, a rename that
+    left the old row behind) must not become two platform lookups: both rows
+    ask the platform for exactly the same answer. The boot passes key their
+    per-pass dedupe on this, so the identity is one definition rather than a
+    dict-building loop copied per pass. Handles are case-folded because
+    `@Gaules` and `@gaules` are one channel. A row with no handle at all falls
+    back to its saved id, which cannot be deduped safely.
+    """
+    if not isinstance(channel, dict):
+        return ("id", "")
+    handles = tuple(
+        (platform, str(channel.get(field) or "").strip().lower())
+        for platform, field in CHANNEL_SLUG_KEYS.items()
+        if str(channel.get(field) or "").strip()
+    )
+    return handles or ("id", str(channel.get("id") or "").strip().lower())
+
+
 # Module self-check: the union of every caller's assert case, plus the shapes
 # that used to diverge (see the table above).
 def _selfcheck() -> None:
@@ -107,6 +134,14 @@ def _selfcheck() -> None:
     assert canonical_key("Title", "2026-08-01T22:30:00-03:00") == "title|2026-08-02"
     assert canonical_key("Title", "2026-08-01T22:30:00+02:00") == "title|2026-08-01"
     assert utc_date("garbage") is None and utc_date(None) is None and utc_date("") is None
+    # Two rows naming the same handles ARE one channel; case and padding do not
+    # make them different, a different handle on any platform does.
+    assert channel_identity({"id": "a", "youtubeSlug": "@Gaules "}) == \
+        channel_identity({"id": "b", "youtubeSlug": "@gaules"})
+    assert channel_identity({"id": "a", "twitchSlug": "x"}) != \
+        channel_identity({"id": "b", "twitchSlug": "x", "kickSlug": "y"})
+    assert channel_identity({"id": "a"}) == ("id", "a")
+    assert channel_identity(None) == ("id", "")
 
 
 _selfcheck()

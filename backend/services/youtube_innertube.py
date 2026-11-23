@@ -500,7 +500,56 @@ def anon_answer_serves_bytes(info: dict[str, Any], timeout: float = 1.5) -> bool
         # An OBSERVED refusal: the CDN answered, and the answer was no. This is
         # the case the proof exists for (403 `c=ANDROID_VR` with no `n=`, while
         # the yt-dlp-minted `c=WEB&n=...` answered 206 for the same video).
-        logger.info("anonymous ladder URL REFUSED: HTTP %s", exc.code)
+        #
+        # ONE REFUSAL IS NOT THE VERDICT. Measured 2026-11-22 on this box: a
+        # single freshly signed googlevideo URL answered 403 on its first
+        # attempt and 206 on the next eleven. Acting on the first answer made
+        # `progressive-first declined: the muxed URL was REFUSED` fire on a
+        # playable URL, so the click fell back to the window-HLS lane and paid
+        # an extra extract (measured: `open→playable=4391 ms` on a 360p row
+        # whose progressive file was serving bytes). The same rule as
+        # `preview.proxy`: reopen the SAME url once before believing a refusal.
+        logger.info("anonymous ladder URL REFUSED: HTTP %s (reopening once)", exc.code)
+        try:
+            req2 = urllib.request.Request(
+                url, headers={k: v for k, v in headers.items() if isinstance(v, str)}
+            )
+            with http_opener.open_url(req2, timeout=timeout) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                head = resp.read(7)
+                _hdrs = getattr(resp, "headers", None) or {}
+                ctype = ((_hdrs.get("Content-Type") if hasattr(_hdrs, "get") else None) or "").lower()
+                ok = status in (200, 206) and not (
+                    "mpegurl" in ctype or head.startswith(b"#EXTM3U")
+                )
+            logger.info("anonymous ladder reopen answered %s: ok=%s", status, ok)
+        except urllib.error.HTTPError as exc2:
+            # A SECOND observed refusal is the verdict. This arm is why the
+            # reopen must distinguish a refusal from a blip: an `except Exception`
+            # here read the reopen's own HTTPError as "unproven" and answered
+            # `True` for a URL that refused twice.
+            logger.info(
+                "anonymous ladder URL refused twice (HTTP %s, then %s): dead",
+                exc.code,
+                exc2.code,
+            )
+            _anon_verdict_put(url, False)
+            return False
+        except Exception as exc2:  # noqa: BLE001 - a blip is not a refusal
+            logger.info(
+                "anonymous ladder URL refused once (HTTP %s), reopen failed (%s) - unproven",
+                exc.code,
+                str(exc2)[:60],
+            )
+            # NOT CACHED as "healthy": an unproven URL gets the benefit of the
+            # doubt (the caller only cancels a lane on a proven refusal), but a
+            # later call must re-probe rather than inherit this doubt.
+            return True
+        if ok:
+            _anon_verdict_put(url, True)
+            return True
+        # REFUSED TWICE: that is an observed answer, and it is the verdict.
+        logger.info("anonymous ladder URL refused twice: dead")
         _anon_verdict_put(url, False)
         return False
     except Exception as exc:  # noqa: BLE001 - a blip is not a refusal

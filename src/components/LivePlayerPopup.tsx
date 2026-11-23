@@ -42,20 +42,22 @@ import {
   filterLiveLevels,
   isSmallPreview,
   liveBroadcastPositionSec,
-  liveCeilingSeekTarget,
   liveChatSlugFromUrl,
   liveDelay,
   liveDelayAimSec,
+  liveDelayCorrection,
+  liveStartReady,
   liveDelayLabel,
+  liveDelayHudSec,
+  LIVE_DELAY_HUD_WINDOW,
+  forwardBufferAheadSec,
   LIVE_DELAY_CEILING_SEC,
-  LIVE_DELAY_CORRECT_MARGIN_SEC,
-  LIVE_DELAY_CORRECT_MIN_GAP_MS,
   LIVE_DELAY_HUD_MS,
+  LIVE_DELAY_MAX_LATENCY_SEC,
   livePanelSizeFromAspect,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
-  shouldCorrectLiveDelay,
   type LivePanelAspectClamp,
 } from '../livePlayerLevels';
 import LiveChatPanel, { LIVE_CHAT_PANEL_W } from './LiveChatPanel';
@@ -71,6 +73,7 @@ import { PreviewTiming } from '../previewTiming';
 import { claimAudioFocus, noteUserUnpause, registerPreviewPlayback } from '../previewPlaybackBus';
 import { nextLiveEntry } from '../liveEntryFallback';
 import { liveRailScale, type LiveRailKind, type LiveRailScale } from '../liveRailScale';
+import { subscribeLive } from '../lib/liveEvents';
 import { fmtDuration } from '../formatters';
 import { createFullscreenGate, nativeFullscreenAdapter, type FullscreenGate } from '../utils/fullscreenGate';
 // hls.js is ~900KB and the original file deliberately code-splits it out of the
@@ -714,6 +717,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   /** Latest server wall clock from the timeline poll — the only clock the rail
    *  is allowed to grow by. */
   const serverNowRef = useRef<number | null>(null);
+  /** `server - local` in seconds, refreshed by each timeline poll. The REF
+   *  above lands once per 2 s poll, so a HUD that read it directly froze its
+   *  clock between polls: `trueDelaySec` fell smoothly for ~2 s and then jumped
+   *  back the same 2 s on the next poll. Owner report 2026-11-23: "the seconds
+   *  behind keep changing the number up and down. does not make sense to me."
+   *  The offset, applied to `Date.now()` every tick, is continuous. */
+  const serverClockOffsetRef = useRef<number | null>(null);
   const archiveReadyRef = useRef(false); // lazy archive resolved (replay rail usable)
   const [archiveReady, setArchiveReady] = useState(false);
   const [snapshotDuration, setSnapshotDuration] = useState(0); // replay: video.duration
@@ -1104,14 +1114,68 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // jsdom has no EventSource — the chat panel degrades the same way; the
     // tests stub it and drive the handlers directly.
     if (typeof EventSource === 'undefined') return;
-    const params = new URLSearchParams(captionSource);
-    // Per-session translate-target override — the backend captioner follows
-    // the selector's family instead of the app language.
-    if (captionLang) params.set('lang', captionLang);
-    const es = new EventSource(`/api/live/captions?${params}`);
-    let heardCaption = false;
-    /** Bounded backoff reconnect: a fresh SSE connection restarts the
-     *  backend captioner worker (get_captioner → acquire), so an ASR /
+    // Captions ride the page's single multiplexed live stream: one EventSource
+    // for every popup's chat+captions. A per-popup stream per channel held an
+    // HTTP/1.1 socket open forever and three popups starved the origin
+    // (measured 2026-11-19 — see src/lib/liveEvents.ts).
+    const offLive = subscribeLive(
+      {
+        kind: 'caption',
+        platform: captionSource.platform,
+        channel: captionSource.channel,
+        // Per-session translate-target override — the backend captioner
+        // follows the selector's family instead of the app language.
+        lang: captionLang || null,
+      },
+      (event, frame) => {
+        if (frame.platform !== captionSource.platform || frame.channel !== captionSource.channel) return;
+        if (event === 'caption' && frame.block) {
+          setCaptionsHeard(true);
+          captionRetryRef.current.attempt = 0; // healthy frame — reset the retry budget
+          const data = frame.block as unknown as CaptionBlock;
+          const video = videoRef.current;
+          // First block on a no-anchor LIVE timeline calibrates the fallback
+          // origin — the video sits at the block's due point when it arrives
+          // (the transcript trails the video by design). Runs BEFORE epochOf:
+          // epoch is NaN until the origin exists, and the calibration itself
+          // is what makes the mapping finite. Replay is excluded: the video
+          // sits at a dragged/stale position, so arrival-due would anchor the
+          // whole replay timeline wrong (replay snapshots carry PDT and get
+          // real anchors instead).
+          if (video && modeRef.current === 'live'
+            && pdtAnchorsRef.current.length === 0 && captionOriginRef.current === null) {
+            const b = liveBroadcastPositionSec(
+              archiveDurationRef.current,
+              captionEdgeRef.current,
+              video.currentTime,
+            );
+            if (Number.isFinite(b)) captionOriginRef.current = data.end - CAPTION_LEAD_SEC - b;
+          }
+          const epoch = video ? captionEpochOf(video.currentTime) : Number.NaN;
+          if (Number.isFinite(epoch)) {
+            // The player already live-synced past the window — skip the stale
+            // block (never render text the video has finished).
+            if (data.end < epoch - CAPTION_STALE_SKIP_SEC) return;
+          }
+          // Hold the block until the video clock reaches its window
+          // (captionClockSync promotes it; stalls pause the overlay).
+          pendingCaptionsRef.current.push(data);
+          captionClockSync();
+          return;
+        }
+        if (event === 'offline' || event === 'sub-error') {
+          // Pipeline failure (ASR crash / confirmed offline / translate break)
+          // or a gate refusal — reconnect with backoff. The mux DROPS the dead
+          // sub, so the resend below builds a fresh captioner instead of a
+          // diff-to-nothing against the dead one. Bounded budget: never an
+          // endless reconnect storm.
+          offLive();
+          armReconnect();
+        }
+      },
+    );
+    /** Bounded backoff reconnect: re-subscribing the topic makes the mux
+     *  build a fresh captioner worker (the dead sub was dropped), so an ASR /
      *  translate pipeline failure self-heals WITHOUT user action. After the
      *  budget is exhausted the stream is truly dead → hide the CC cluster. */
     const armReconnect = () => {
@@ -1119,7 +1183,6 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (st.timer != null) return;
       if (st.attempt >= CAPTION_RECONNECT_MAX) {
         setCaptionsAvailable(false);
-        es.close();
         return;
       }
       st.attempt += 1;
@@ -1133,69 +1196,18 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             if (body?.available === true || body?.pending === true) {
               setCaptionTranslationAvailable(body?.translation_available === true);
               setCaptionSseTick((n) => n + 1);
-            } else setCaptionsAvailable(false);
+            } else {
+              // Gate says no: release the subscription now, and let the tick
+              // re-open it if the gate flips later.
+              setCaptionsAvailable(false);
+              offLive();
+            }
           })
           .catch(() => setCaptionSseTick((n) => n + 1)); // transient probe failure — still retry
       }, CAPTION_RECONNECT_BASE_MS * 2 ** (st.attempt - 1));
     };
-    es.addEventListener('caption', (ev) => {
-      heardCaption = true;
-      setCaptionsHeard(true);
-      captionRetryRef.current.attempt = 0; // healthy frame — reset the retry budget
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as CaptionBlock;
-        const video = videoRef.current;
-        // First block on a no-anchor LIVE timeline calibrates the fallback
-        // origin — the video sits at the block's due point when it arrives
-        // (the transcript trails the video by design). Runs BEFORE epochOf:
-        // epoch is NaN until the origin exists, and the calibration itself
-        // is what makes the mapping finite. Replay is excluded: the video
-        // sits at a dragged/stale position, so arrival-due would anchor the
-        // whole replay timeline wrong (replay snapshots carry PDT and get
-        // real anchors instead).
-        if (video && modeRef.current === 'live'
-          && pdtAnchorsRef.current.length === 0 && captionOriginRef.current === null) {
-          const b = liveBroadcastPositionSec(
-            archiveDurationRef.current,
-            captionEdgeRef.current,
-            video.currentTime,
-          );
-          if (Number.isFinite(b)) captionOriginRef.current = data.end - CAPTION_LEAD_SEC - b;
-        }
-        const epoch = video ? captionEpochOf(video.currentTime) : Number.NaN;
-        if (Number.isFinite(epoch)) {
-          // The player already live-synced past the window — skip the stale
-          // block (never render text the video has finished).
-          if (data.end < epoch - CAPTION_STALE_SKIP_SEC) return;
-        }
-        // Hold the block until the video clock reaches its window
-        // (captionClockSync promotes it; stalls pause the overlay).
-        pendingCaptionsRef.current.push(data);
-        captionClockSync();
-      } catch {
-        // malformed frame — keep the last caption
-      }
-    });
-    es.addEventListener('offline', () => {
-      // Pipeline failure (ASR crash / confirmed offline / translate break) —
-      // close and reconnect with backoff; a fresh connection restarts the
-      // captioner. Never a silent dead stream, never an endless reconnect
-      // storm (bounded budget above).
-      es.close();
-      armReconnect();
-    });
-    es.addEventListener('error', () => {
-      // Before the first caption: likely a gate 503 (models missing) or a
-      // connect failure — own the retry (bounded) instead of EventSource's
-      // unbounded native auto-reconnect. After the first caption: a
-      // transient network blip — the native auto-reconnect handles it.
-      if (!heardCaption) {
-        es.close();
-        armReconnect();
-      }
-    });
     return () => {
-      es.close();
+      offLive();
       const st = captionRetryRef.current;
       if (st.timer != null) {
         window.clearTimeout(st.timer);
@@ -1241,6 +1253,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // pin once the forward buffer crosses QUALITY_PIN_BUFFER_SEC.
   const qualityPinArmedRef = useRef(false);
   const qualityPinTimerRef = useRef<number | null>(null);
+  /** The last level this session PLAYED in live mode (index + height). A short
+   *  replay round-trip must return to it, not to the lowest rung and then a
+   *  slow up-switch: owner report 2026-11-23 — "se eu volto uns 3 segundos,
+   *  depois volto ao vivo de novo, ele renderiza na resolucao mais baixa
+   *  primeiro, pra depois trocar... eu nao quero que o ao vivo seja
+   *  descartado". Height is the durable identity (a fresh manifest may reorder
+   *  the ladder); the index is the fallback. */
+  const lastLiveLevelRef = useRef<{ idx: number; height: number } | null>(null);
+  // A different broadcast is a different ladder: drop the remembered level when
+  // the popup switches channel/stream (a replay round-trip does NOT change the
+  // entry, which is exactly what must keep it).
+  useEffect(() => {
+    lastLiveLevelRef.current = null;
+  }, [entry.url]);
   /** True while the VIDEO area is "the small preview" (see
    *  SMALL_PREVIEW_MAX_VIDEO_W). Read inside applyQualityPolicy through a ref so
    *  the callback stays reference-stable — it is in createHlsPlayer's dep list,
@@ -1259,6 +1285,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (idx < 0) return;
     hls.currentLevel = idx;
     setCurrentLevel(idx);
+    lastLiveLevelRef.current = { idx, height: hls.levels[idx]?.height || 0 };
   }, []);
 
   /** Arm + apply the quality-policy level. Called from FRAG_BUFFERED once
@@ -1293,14 +1320,21 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // no-ops until its manifest parses), unregister on unmount (reverts the
   // remaining players to their policy for the lower count).
   useEffect(() => registerLivePlayer(() => { applyQualityPolicy(); }), [applyQualityPolicy]);
-  /** RECENT corrections — a seek costs a refill, so the governor is rate
-   *  limited (see LIVE_DELAY_CORRECT_MIN_GAP_MS). */
-  const lastCorrectionMsRef = useRef(0);
+  /** The last time the governor moved the playhead. A seek is a discontinuity
+   *  (it drops the buffer), so it is rare and spaced — see
+   *  LIVE_DELAY_SEEK_MIN_GAP_MS. */
+  const lastSeekMsRef = useRef(0);
+  /** The rate the governor applied last, and when — see LIVE_DELAY_RATE_HOLD_MS. */
+  const rateHoldRef = useRef<{ rate: number; at: number }>({ rate: 1, at: 0 });
   /** Latest measured real delay, for the HUD. null = not measured yet. */
   const [liveDelaySec, setLiveDelaySec] = useState<number | null>(null);
   /** How stale the playlist itself is (`edgeAgeSec`) — the floor the governor
    *  cannot beat, so the HUD does not colour the source's hold-back as our miss. */
   const [liveEdgeAgeSec, setLiveEdgeAgeSec] = useState<number | null>(null);
+  /** The last few raw delay samples, so the HUD prints their median: the raw
+   *  value ratchets on every segment publish and would otherwise flicker
+   *  between two numbers a second apart. See `liveDelayHudSec`. */
+  const delaySamplesRef = useRef<number[]>([]);
 
   /** Every live-delay instrument, read from the state the player already holds
    *  (frag PDT anchors + hls.js level details). Cheap enough for a HUD tick. */
@@ -1314,60 +1348,52 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       age: typeof details?.age === 'number' ? details.age : null,
       anchors: pdtAnchorsRef.current,
       currentTime: video.currentTime,
-      nowMs: Date.now(),
+      // The SERVER clock, not the desktop one. `trueDelaySec` compares a wall
+      // clock against the stream's PDT epoch, and the rail already refuses the
+      // desktop clock for exactly this reason (`timelineNow ?? Date.now()` at
+      // :3052, `marktVodLength`'s `serverNowRef` preference at :783-796).
+      // MEASURED 2026-11-21: a desktop clock ~47 min off printed
+      // `LIVE 2839.8s behind` on a live playing at the edge, with no `(aim …)`
+      // suffix, while every other surface of the app agreed.
+      //
+      // The OFFSET advances with the local monotonic-ish clock between polls:
+      // reading the last poll's absolute value froze it for 2 s, which is the
+      // number that "kept changing up and down".
+      nowMs: (() => {
+        const offset = serverClockOffsetRef.current;
+        if (offset != null) return (Date.now() / 1000 + offset) * 1000;
+        return (serverNowRef.current ?? Date.now() / 1000) * 1000;
+      })(),
     });
   }, []);
 
-  /** HOLD THE CEILING.
+  /** HOLD THE PLAYHEAD NEAR THE LIVE EDGE — WITHOUT TOUCHING THE CLOCK.
    *
-   * MEASURED 2026-11-15 (tmp/probe-live-latency.mjs, 60 s per platform), the
-   * relation that decides this design: `trueDelay = edgeAge + (edge - current)`
-   * — the playlist's own staleness plus the playhead's distance from the edge.
-   * With `liveSyncDurationCount: 3` on a 6 s-target playlist the second term was
-   * ~15 s on its own, and hls.js's own catch-up could not close it: its
-   * playbackRate path only runs when `lowLatencyMode` is true, which is
-   * deliberately off here (LL-HLS parts stalled playback behind this proxy).
+   * Owner report 2026-11-19: "a livestream da stutter/mini time skips. talvez
+   * ela sempre avanca meio segundo."
    *
-   * So the correction is driven HERE, in two sizes:
-   *  - a playbackRate nudge (costs nothing) while the drift is small;
-   *  - one seek, at most once per LIVE_DELAY_CORRECT_MIN_GAP_MS, when it is
-   *    large — a seek drops the buffer, measured at 10.3 s of `waiting` across
-   *    6 corrections, so it must be rare.
+   * MEASURED on a live Twitch popup, 60 s, `currentTime` every 250 ms:
+   * 8 forward `seeking` events of ~+1 s, 8 backward ones of ~-1 s, and 43
+   * `playbackRate` writes with 36 distinct values. Every forward seek drops the
+   * buffered range, so playback refills and the clock jumps: that IS the
+   * stutter, and it is the correction itself doing it.
+   *
+   * So this applies `liveDelayCorrection` — a rate STEP for small drift and a
+   * rare, rate-limited seek only for a real discontinuity (a stall) — and writes
+   * `playbackRate` ONLY when the value actually changes. Nothing here runs while
+   * the user is parked in replay or paused, and nothing here re-fires a pending
+   * rail seek.
    */
   const correctLiveDelay = useCallback(() => {
     const hls = hlsRef.current;
     const video = videoRef.current;
     if (!hls || !video || modeRef.current !== 'live' || video.paused) return;
+    // A rail drag/replay switch in flight owns the clock — never race it.
+    if (pendingReplaySeekRef.current != null) return;
     const d = readLiveDelay();
     if (!d) return;
     const delay = d.trueDelaySec ?? d.playerDelaySec;
     if (delay == null) return;
-    // The protocol floor: no player can show anything younger than the newest
-    // published segment, and MEASURED 2026-11-15 that alone is p50 5.35 s Kick /
-    // 4.54 Twitch / 6.61 YouTube. Aim at the ceiling only when it is reachable;
-    // a flat 5 s target chased the floor and bought 20 s of stalls in 45 s.
-    const edgeAgeSec = d.edgeAgeSec;
-    const aimSec = Math.max(
-      LIVE_DELAY_CEILING_SEC,
-      typeof edgeAgeSec === 'number' ? edgeAgeSec + 1 : 0,
-    );
-    const over = delay - aimSec;
-    // Fine correction: bounded-rate playback, no refill. 1.15x is the fast end
-    // of what reads as normal speed (1.2-1.5x is audible as "running").
-    const wantRate = over > 0.15 && over <= 3
-      ? Math.min(1.15, 1 + over * 0.05)
-      : 1;
-    if (Math.abs(video.playbackRate - wantRate) > 0.01) video.playbackRate = wantRate;
-    // Coarse correction: only a large drift earns a seek.
-    const shouldCorrect = shouldCorrectLiveDelay({
-      trueDelaySec: delay,
-      ceilingSec: LIVE_DELAY_CEILING_SEC,
-      marginSec: LIVE_DELAY_CORRECT_MARGIN_SEC,
-      msSinceLastCorrection: Date.now() - lastCorrectionMsRef.current,
-      minGapMs: LIVE_DELAY_CORRECT_MIN_GAP_MS,
-      edgeAgeSec,
-    });
-    if (!shouldCorrect) return;
     let seekableEnd: number | null = null;
     try {
       const s = video.seekable;
@@ -1375,20 +1401,29 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     } catch {
       seekableEnd = null;
     }
-    const target = liveCeilingSeekTarget({
-      currentTime: video.currentTime,
+    const held = rateHoldRef.current;
+    const { rate, seekTo } = liveDelayCorrection({
       trueDelaySec: delay,
       ceilingSec: LIVE_DELAY_CEILING_SEC,
+      currentTime: video.currentTime,
       seekableEnd,
-      edgeAgeSec,
+      msSinceLastSeek: Date.now() - lastSeekMsRef.current,
+      edgeAgeSec: d.edgeAgeSec,
+      currentRate: video.playbackRate,
+      msSinceLastRateChange: held.rate === video.playbackRate ? Date.now() - held.at : Infinity,
       // The buffer the playhead actually has ahead of it. MEASURED 2026-11-20:
       // without it the governor held 1.1x on a 1.99 s buffer (one segment) and
       // every segment boundary was a dry `waiting`.
       forwardBufferSec: forwardBufferSec(video),
     });
-    if (target - video.currentTime <= 0.2) return;
-    video.currentTime = target;
-    lastCorrectionMsRef.current = Date.now();
+    if (Math.abs(video.playbackRate - rate) > 0.001) {
+      video.playbackRate = rate;
+      rateHoldRef.current = { rate, at: Date.now() };
+    }
+    if (seekTo != null) {
+      video.currentTime = seekTo;
+      lastSeekMsRef.current = Date.now();
+    }
   }, [readLiveDelay]);
 
   // One tick drives the HUD and the governor. 500 ms is finer than the 1 s HUD
@@ -1398,7 +1433,12 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const timer = window.setInterval(() => {
       const d = readLiveDelay();
       const delay = d ? (d.trueDelaySec ?? d.playerDelaySec) : null;
-      setLiveDelaySec(delay);
+      if (delay != null && Number.isFinite(delay)) {
+        const ring = delaySamplesRef.current;
+        ring.push(delay);
+        if (ring.length > LIVE_DELAY_HUD_WINDOW) ring.shift();
+      }
+      setLiveDelaySec(liveDelayHudSec(delaySamplesRef.current));
       setLiveEdgeAgeSec(d ? d.edgeAgeSec : null);
       // The rail's right edge IS the live edge; this is the wall instant it
       // corresponds to, which is how the recorded/gap zones are placed on it.
@@ -1422,8 +1462,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       getSessionId: () => sessionIdRef.current,
       getHls: () => hlsRef.current,
       getVideo: () => videoRef.current,
-      requestRotation: (sid) =>
-        apiPost<{ ok?: boolean; master_url?: string }>(`/api/preview/live/rotate/${sid}`, {}),
+      requestRotation: async (sid) => {
+        const r = await apiPost<{ ok?: boolean; master_url?: string }>(
+          `/api/preview/live/rotate/${sid}`,
+          {},
+        );
+        // `loadSource` swaps the MediaSource and restarts the element clock at
+        // 0, but this path does NOT go through `destroyHls()`, so the PDT
+        // anchors of the OLD timeline survive. The nearest-anchor lookup then
+        // dates `currentTime ≈ 0` to the old timeline's zero and the chip
+        // reports the broadcast's whole age as our delay.
+        if (r?.ok && r.master_url) {
+          pdtAnchorsRef.current = [];
+          captionOriginRef.current = null;
+        }
+        return r;
+      },
     }),
     [],
   );
@@ -1724,10 +1778,21 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // clamps itself to `edge - targetduration`, so the knob only has to
       // describe the ceiling — the closed-loop correction in
       // `correctLiveDelay` does the rest.
+      //
+      // AND IT IS THE FLOOR, NOT THE AIM: it is deliberately left at the 5 s
+      // ceiling while `LIVE_DELAY_BUFFER_RESERVE_SEC` is 6 s, because this knob
+      // only weights hls.js's `liveSyncPosition` (its own force-seek target),
+      // and everything below `edge - targetduration` is clamped away anyway.
+      // Raising it would make hls.js's force-seek land 6 s back from the edge
+      // as a VISIBLE backward jump; the reserve belongs to the governor's aim
+      // (`liveDelayAimSec`) and to the buffer gate, not to this knob.
       liveSyncDuration: LIVE_DELAY_CEILING_SEC,
-      // hls.js REQUIRES liveMaxLatencyDuration > liveSyncDuration; 2x leaves
-      // room for a playlist refresh's own staleness before it force-seeks.
-      liveMaxLatencyDuration: LIVE_DELAY_CEILING_SEC * 2,
+      // hls.js's own force-seek threshold. MEASURED 2026-11-19: at 2x (10 s) it
+      // fired `synchronizeToLiveEdge` mid-playback, and its target is
+      // `edge - targetduration` (~6 s back on Twitch/Kick) — a backward jump the
+      // viewer sees as a time skip. Held well above the governor's own seek band
+      // so the smooth rate catch-up is the only thing closing steady-state drift.
+      liveMaxLatencyDuration: LIVE_DELAY_MAX_LATENCY_SEC,
       // twitchAdBlockHlsConfig injects the COUNT variants for the mini preview;
       // hls.js throws on mixing count + duration variants, so null them — the
       // duration knobs above are the popup's only live-sync geometry.
@@ -1800,12 +1865,35 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         // level here switches while the live-edge buffer is ~1-2s deep and
         // stalls playback ~3s in. The FRAG_BUFFERED handler applies it once
         // the forward buffer is deep; the safety timer covers slow networks.
-        qualityPinArmedRef.current = false;
+        //
+        // EXCEPT when this session already PLAYED a live level a moment ago (a
+        // short replay round-trip): restore it right here. Waiting for the
+        // deferred pin means the first frames render at the LOWEST rung and
+        // then up-switch, which is the jump the owner reported. The level is
+        // known-good for this broadcast, so it is not the risky cold switch the
+        // deferral exists for.
+        const remembered = lastLiveLevelRef.current;
+        let restore = -1;
+        if (remembered && hls.levels.length > 0) {
+          if (remembered.height > 0) {
+            restore = hls.levels.findIndex((l) => (l.height || 0) === remembered.height);
+          }
+          if (restore < 0 && remembered.idx >= 0 && remembered.idx < hls.levels.length) {
+            restore = remembered.idx;
+          }
+        }
         if (qualityPinTimerRef.current != null) {
           window.clearTimeout(qualityPinTimerRef.current);
           qualityPinTimerRef.current = null;
         }
-        qualityPinTimerRef.current = window.setTimeout(armQualityPin, QUALITY_PIN_SAFETY_MS);
+        if (restore >= 0) {
+          hls.currentLevel = restore;
+          setCurrentLevel(restore);
+          qualityPinArmedRef.current = true;
+        } else {
+          qualityPinArmedRef.current = false;
+          qualityPinTimerRef.current = window.setTimeout(armQualityPin, QUALITY_PIN_SAFETY_MS);
+        }
       } else {
         // REPLAY: single-level ENDLIST snapshot — hls.js reports the duration.
         if (Number.isFinite(video.duration)) {
@@ -1826,7 +1914,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
       // Guard -1 (auto): ABR switches report -1 and would highlight nothing.
       if (modeRef.current === 'replay') return;
-      if (typeof data?.level === 'number' && data.level >= 0) setCurrentLevel(data.level);
+      if (typeof data?.level === 'number' && data.level >= 0) {
+        setCurrentLevel(data.level);
+        lastLiveLevelRef.current = {
+          idx: data.level,
+          height: hls.levels[data.level]?.height || 0,
+        };
+      }
     });
 
     // Caption clock anchor: every buffered fragment carries its program date
@@ -2262,6 +2356,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       setVodMeasured(null);
       setVodStartAnchorWall(null);
       serverNowRef.current = null;
+      serverClockOffsetRef.current = null;
+      delaySamplesRef.current = [];
       markVodLength(res.archive_duration ?? 0);
 
       // Warm the LIVE rail: the backend resolves the DVR archive lazily on
@@ -2317,7 +2413,23 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         setLoading(false);
       }
 
-      video.play().catch(() => {});
+      // STARTUP CUSHION: hls.js places the playhead 0.28 s inside the last
+      // buffered fragment, so an immediate play() drains that runway on the
+      // first 841 ms fetch and stalls (measured 2026-11-20, KAICENAT: rate 1.1x
+      // on a 0.28->0.09 s buffer, then a dry `waiting` at ct 26.00). Wait for
+      // a real runway, bounded by LIVE_START_MAX_WAIT_MS so a dead CDN shows a
+      // spinner for 4 s, never forever.
+      const playFrom = performance.now();
+      const playWhenCushioned = () => {
+        if (isCancelled || !videoRef.current) return;
+        const ahead = forwardBufferSec(video);
+        if (liveStartReady({ forwardSec: ahead, msSinceStart: performance.now() - playFrom })) {
+          video.play().catch(() => {});
+          return;
+        }
+        window.setTimeout(playWhenCushioned, 120);
+      };
+      playWhenCushioned();
     }
 
     return () => {
@@ -2661,8 +2773,12 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // which some media stacks resolve to an unbuffered position and stall on.
     video.currentTime = Math.max(0, target - LIVE_EDGE_SEEK_SAFETY_SEC);
     // A manual snap supersedes the governor's own spacing, so a press is always
-    // honoured instead of waiting out LIVE_DELAY_CORRECT_MIN_GAP_MS.
-    lastCorrectionMsRef.current = Date.now();
+    // honoured instead of waiting out LIVE_DELAY_SEEK_MIN_GAP_MS.
+    lastSeekMsRef.current = Date.now();
+    // Real time means real-time speed: a manual snap is not a catch-up, and an
+    // explicit press re-arms the rate hold (a user action outranks the ladder).
+    if (video.playbackRate !== 1) video.playbackRate = 1;
+    rateHoldRef.current = { rate: 1, at: Date.now() };
   }, []);
 
   // --- DVR mode switching ---
@@ -2684,6 +2800,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // platform VOD to replay; the cyan zone needs that archive.
     if (source === 'dvr' ? !(dvrCovRef.current?.segments) : !archiveReadyRef.current) return;
     replaySourceRef.current = source;
+    // A replay is watched at 1x: the live governor's catch-up rate must not
+    // leak into it (it would keep "catching up" a snapshot with no live edge).
+    if (video.playbackRate !== 1) video.playbackRate = 1;
+    rateHoldRef.current = { rate: 1, at: Date.now() };
     // Set the ref synchronously — createHlsPlayer reads modeRef.current and
     // the state effect would not have flushed by the time it runs.
     modeRef.current = 'replay';
@@ -2761,12 +2881,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     setError(null);
     const src = directApiUrl(sess.master_url || sess.playback_url);
     if (!src) { setLoading(false); return; }
-    void createHlsPlayer(src, -1).then((hls) => {
-      if (hls && modeRef.current === 'live') {
-        const livePos = hls.liveSyncPosition;
-        if (typeof livePos === 'number' && isFinite(livePos)) video.currentTime = livePos;
-      }
-    });
+    // NO manual currentTime write here: hls.js already starts a live stream at
+    // `liveSyncPosition` (= liveSyncDuration, our 5 s ceiling) and a write this
+    // early — before the manifest parses — lands on an empty seekable range and
+    // stalls. The governor closes the rest by rate, so switching back to LIVE
+    // costs no jump at all.
+    lastSeekMsRef.current = Date.now();
+    void createHlsPlayer(src, -1);
     video.play().catch(() => {});
   }, [createHlsPlayer]);
 
@@ -2968,7 +3089,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       return { w: Math.max(1, inner.w), h: Math.max(1, inner.h) };
     },
     onPin: (next) => setSize(next),
-    repinKey: isFullscreen ? null : headerRef.current?.offsetHeight ?? 0,
+    // The pin only depends on the CELL and on the fit math, and `fit` fills the
+    // cell outright — so the header's measured height must NOT be part of this
+    // key. It used to be `headerRef.current?.offsetHeight`, read during render:
+    // the delay chip's text changes every second, a height change re-pinned the
+    // window, the new width re-wrapped the header, and the popup grew and
+    // shrank forever ("the player keeps growing the size and coming back"). The
+    // key now changes only when the shape of the content does.
+    repinKey: isFullscreen ? null : chatOpen ? 'chat' : 'solo',
   });
 
   // Leaving a cell restores a free-floating size: the pin wrote the cell-fit
@@ -3067,6 +3195,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         const serverNow = typeof data.now === 'number' && Number.isFinite(data.now) ? data.now : null;
         if (serverNow != null) {
           serverNowRef.current = serverNow;
+          serverClockOffsetRef.current = serverNow - Date.now() / 1000;
           setTimelineNow(serverNow);
           // A measurement taken before this poll (session creation) carries only
           // the browser's stamp. The poll runs the moment the session exists, so
@@ -3388,7 +3517,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         ref={headerRef}
         data-live-header
         onPointerDown={beginDrag}
-        className={`flex items-start justify-between gap-2 px-2 py-1.5 bg-zinc-900 border-b-2 border-zinc-800 select-none shrink-0 transition-opacity duration-300 ${
+        className={`flex items-start justify-between gap-2 px-2 py-1.5 overflow-hidden bg-zinc-900 border-b-2 border-zinc-800 select-none shrink-0 transition-opacity duration-300 ${
           controlsHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
         style={{ cursor: 'grab' }}
@@ -3420,7 +3549,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                         m: liveEdgeAgeSec != null ? liveEdgeAgeSec.toFixed(1) : '0',
                       },
                     )}
-                    className={`text-[10px] font-mono tabular-nums ${
+                    className={`min-w-0 truncate text-[10px] font-mono tabular-nums ${
                       liveDelaySec != null &&
                       liveDelaySec > liveDelayAimSec(LIVE_DELAY_CEILING_SEC, liveEdgeAgeSec)
                         ? 'text-amber-400'
@@ -3738,7 +3867,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 {fmtDuration(displayTotal)}
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-1.5">
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
               <button
                 type="button"
                 onClick={togglePlay}

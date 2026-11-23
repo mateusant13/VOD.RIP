@@ -817,6 +817,32 @@ def lookup_playlist(session: "PreviewSession", upstream_url: str) -> Optional[by
     return rewritten.encode("utf-8")
 
 
+def _warmed_head_record(
+    url: str, platform: str = ""
+) -> Optional[Tuple[str, str, dict]]:
+    """(platform, vid, meta) for a warm head WHOSE MEDIA PLAYLIST IS ON DISK.
+
+    The one on-disk contract both warm readers share: a head whose playlist
+    body is missing cannot serve a master, so it is not a record at all.
+    """
+    ident = vod_identity(url or "", platform or "")
+    if not ident:
+        return None
+    plat, vid = ident
+    meta = _best_vod_head(plat, vid)
+    if not meta:
+        return None
+    media = meta.get("media_playlist")
+    if not isinstance(media, str) or "://" not in media:
+        return None
+    try:
+        if not _playlist_path(plat, vid, media).is_file():
+            return None
+    except OSError:
+        return None
+    return plat, vid, meta
+
+
 def warmed_media_playlist(url: str, platform: str = "") -> Optional[Tuple[str, int]]:
     """(media playlist upstream URL, bandwidth) for a warmed VOD, from disk only.
 
@@ -840,25 +866,40 @@ def warmed_media_playlist(url: str, platform: str = "") -> Optional[Tuple[str, i
     Returns None when there is no usable head, and the caller keeps its old
     error path.
     """
-    ident = vod_identity(url or "", platform or "")
-    if not ident:
+    record = _warmed_head_record(url, platform)
+    if not record:
         return None
-    plat, vid = ident
-    meta = _best_vod_head(plat, vid)
-    if not meta:
-        return None
-    media = meta.get("media_playlist")
-    if not isinstance(media, str) or "://" not in media:
-        return None
-    try:
-        if not _playlist_path(plat, vid, media).is_file():
-            return None
-    except OSError:
-        return None
+    _plat, _vid, meta = record
+    media = meta["media_playlist"]
     seconds = float(meta.get("head_seconds") or 0.0)
     total = float(meta.get("total") or meta.get("bytes") or 0.0)
     bandwidth = int(total * 8 / seconds) if seconds > 0 and total > 0 else 800_000
     return media, bandwidth
+
+
+def warmed_head_height(url: str, platform: str = "") -> int:
+    """Height of the warmed rendition on disk, or 0 when there is no head.
+
+    A head holds ONE rendition (the fleet-lowest tier, see `_HEAD_LOWEST_HEIGHT`)
+    and that tier's real height is in its meta — the same record `_best_vod_head`
+    already reads for `warmed_media_playlist`. Disk only: a 2 s directory-name
+    index + one stat + one ~500 B JSON.
+
+    The session built from a warm head has NO ladder (`resolve_stream_info`
+    answers `("", {}, platform, [], "hls", None)`), so without this the server
+    reports `variant_heights=[]`, the client's single HLS level infers height 0,
+    and every viewport sync POSTs `/quality` — which the server refused with
+    400 "Preview session has no quality variants" and the player surfaced as a
+    playback error. Reporting the warmed rung is the truth the master is
+    actually serving.
+    """
+    record = _warmed_head_record(url, platform)
+    if not record:
+        return 0
+    try:
+        return int(record[2].get("height") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def playlist_cached(platform: str, vid: str) -> bool:

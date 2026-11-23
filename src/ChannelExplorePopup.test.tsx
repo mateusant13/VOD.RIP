@@ -487,3 +487,70 @@ describe("ChannelExplorePopup session create", () => {
     expect(creates()).toBe(1);
   });
 });
+
+/**
+ * AN INSTANT-CREATE SHELL IS NOT PLAYABLE — POLL FOR THE RESOLVED BODY.
+ *
+ * Measured 2026-11-11 (owner's ledger, `8780f12c`): the popup attached the
+ * `resolving=true` shell (`kind=hls`, no ladder), hls.js asked a master that
+ * answered 409 until the resolve landed, and the click died at
+ * `preview_failed open_ms=60880 reason=start_timeout:playback` while the
+ * resolved progressive MP4 had been ready seconds earlier. App.tsx already
+ * polls (`waitForPreviewSessionReady`); this popup did not.
+ *
+ * RED before the fix: the shell's HLS master was requested and the resolved
+ * session was never read.
+ */
+describe("ChannelExplorePopup instant create", () => {
+  it("polls the session and attaches the RESOLVED body, never the shell", async () => {
+    const SHELL = {
+      ...SESSION,
+      session_id: "s-shell",
+      kind: "hls",
+      playback_url: "/api/preview/hls/s-shell/master.m3u8",
+      resolving: true,
+    };
+    const RESOLVED = {
+      ...SESSION,
+      session_id: "s-shell",
+      kind: "progressive",
+      playback_url: "https://example.com/resolved.mp4",
+      resolving: false,
+    };
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        seen.push(url);
+        if (url === "/api/preview/session" && init?.method === "POST") {
+          return new Response(JSON.stringify(SHELL), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url === "/api/preview/session/s-shell") {
+          return new Response(JSON.stringify(RESOLVED), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    setPlugins({ ...ALL_PLUGINS_ON });
+    renderPopup();
+
+    await waitFor(() => expect(seen).toContain("/api/preview/session/s-shell"));
+    // The shell's master must never be attached: it is the 409-forever shape.
+    expect(seen.some((u) => u.includes("/api/preview/hls/s-shell/master.m3u8"))).toBe(false);
+    // And the resolved body is what the player got.
+    await waitFor(() => {
+      const source = document.querySelector("video source");
+      expect(source?.getAttribute("src") ?? "").toContain("resolved.mp4");
+    });
+  });
+});

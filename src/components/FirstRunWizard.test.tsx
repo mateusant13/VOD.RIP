@@ -105,13 +105,19 @@ describe('FirstRunWizard — seletor de plugins (pt-BR)', () => {
     );
   });
 
-  it('"SÓ O ESSENCIAL" desliga todos os plugins (o app always-on fica)', async () => {
+  it('"SÓ O ESSENCIAL" desliga os plugins, mantendo só os da manchete (o app always-on fica)', async () => {
     const fn = stubApi();
     render(<FirstRunWizard />);
     await click(screen.getByRole('button', { name: /só o essencial/i }));
     await waitFor(() => expect(pluginPosts(fn)).toHaveLength(4));
-    expect(pluginPosts(fn).every((p) => p.enabled === false)).toBe(true);
-    for (const p of PLUGINS) expect(isPluginEnabled(p.id)).toBe(false);
+    // coreOnlyPatch() keeps `defaultOn` plugins (live-preview) ON: the 2026-11-11
+    // measurement showed an all-off preset leaves a fresh install with no live
+    // strip and an EnablePluginPrompt where the preview should open — the one
+    // thing the app exists for. Every OTHER plugin is off.
+    for (const p of pluginPosts(fn)) {
+      expect(p.enabled).toBe(PLUGINS.find((d) => d.id === p.id)?.defaultOn === true);
+    }
+    for (const p of PLUGINS) expect(isPluginEnabled(p.id)).toBe(p.defaultOn === true);
     // O que NÃO é plugin continua ligado — é o app.
     expect(isPluginEnabled('channels')).toBe(true);
     expect(isPluginEnabled('link-download')).toBe(true);
@@ -129,17 +135,20 @@ describe('FirstRunWizard — seletor de plugins (pt-BR)', () => {
   it('resume o total do selecionado sem contar o mesmo modelo duas vezes', async () => {
     stubApi();
     render(<FirstRunWizard />);
-    // Nada ligado -> total zerado.
-    expect(screen.getByTestId('wizard-totals')).toHaveTextContent('0 MB em disco · 0 MB de VRAM');
+    // The baseline is the `defaultOn` set, not zero: live-preview is on from a
+    // fresh install (0 MB disk / 400 MB VRAM), so that is the starting total.
+    expect(screen.getByTestId('wizard-totals')).toHaveTextContent('0 MB em disco · 400 MB de VRAM');
     // Transcrever e legendar usam o MESMO modelo de 397 MB / 2.0 GB de VRAM.
     // Os presets fecham o modal, então o total vivo é observado por toggle.
     await click(screen.getByRole('checkbox', { name: 'Transcrição' }));
     await click(screen.getByRole('checkbox', { name: 'Legendas ao vivo' }));
-    // RED ARM: soma ingênua (sem shares_with) dobraria para 794 MB / 4.0 GB.
+    // RED ARM: soma ingênua (sem shares_with) dobraria o modelo e ainda somaria
+    // o live-preview duas vezes: 397 MB / 2.4 GB seria sem dedupe nenhum.
     const totals = screen.getByTestId('wizard-totals');
-    expect(totals).toHaveTextContent('397 MB em disco · 2.0 GB de VRAM');
+    expect(totals).toHaveTextContent('397 MB em disco · 2.4 GB de VRAM');
     expect(totals).not.toHaveTextContent('794 MB');
     expect(totals).not.toHaveTextContent('4.0 GB');
+    expect(totals).not.toHaveTextContent('4.4 GB');
   });
 
   it('lista os 8 alwaysOn como "Sempre ligado", sem toggle', () => {

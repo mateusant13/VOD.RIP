@@ -140,22 +140,33 @@ export function tallyClipEras(
  * This is the owner's order — "se não tem nada, vai pro próximo filtro
  * automaticamente, até ter" — resolved in ONE render instead of one effect
  * pass per step, and it never asks the network for eras the month-wide answer
- * already covers. The returned era is only a DEFAULT: clicking a button still
- * wins.
+ * already covers.
  *
- * The walk stops at the first era whose emptiness is UNPROVEN: guessing
- * forward from a truncated page is how a user lands on "All" while clips sat
- * one button back.
+ * AN EMPTY LIST IS THE ONE OUTCOME THIS MAY NOT RETURN (owner, 2026-11-23:
+ * "when a clip is not found in the selected range, it should not show none. it
+ * should auto select the next range that does found something"). The old walk
+ * PARKED on the first era whose emptiness was unproven, which is right when
+ * nothing else is known — but a truncated page routinely holds rows in ONE era
+ * and none in the selected one (measured 2026-11-19, jynxzi: six rows aged
+ * 0.7-6.3 d and the walk parked on 7-14 d, a blank list with six clips in
+ * hand). So an unproven-empty era is only a FALLBACK: the scan keeps going and
+ * takes the first era with rows. Guessing a *populated* era is never a guess —
+ * those rows are already in hand.
  */
 export function resolveClipEra(eraDays: number, tally: ClipEraTally): number {
   const idx = (CLIP_ERA_STEPS as readonly number[]).indexOf(eraDays);
   const start = idx < 0 ? 0 : idx;
+  let unprovenEmpty: number | null = null;
   for (let i = start; i < CLIP_ERA_STEPS.length; i += 1) {
     const step = CLIP_ERA_STEPS[i];
     if ((tally.counts[step] ?? 0) > 0) return step;
-    if (!tally.proven[step]) return step;
+    if (!tally.proven[step] && unprovenEmpty === null) unprovenEmpty = step;
   }
-  // Nothing anywhere (as far as we know): the widest era is the honest answer,
-  // and it is also the one that can still turn up clips the month page missed.
+  // No known row at or after the selection. The first unproven era is the
+  // honest answer: its emptiness was never proven, so it stays selected rather
+  // than confessing "no clips" for a window the page could not reach.
+  if (unprovenEmpty !== null) return unprovenEmpty;
+  // Nothing anywhere: the widest era is the honest answer, and it is also the
+  // one that can still turn up clips the month page missed.
   return CLIP_ERA_STEPS[CLIP_ERA_STEPS.length - 1];
 }

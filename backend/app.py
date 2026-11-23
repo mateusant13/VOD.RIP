@@ -392,9 +392,15 @@ async def _app_lifespan(_app: FastAPI):
         # reaches it inside the request. One call here moves it off the click;
         # it is best-effort, so a cookie store that is not ready just skips.
         try:
-            from services.twitch_gql_service import _gql_headers
+            from services.twitch_gql_service import _gql_headers, warm_transport
 
             _gql_headers()
+            # ...and the SOCKET: _gql_headers decrypts cookies but opens nothing,
+            # so the first GQL call still paid the OS cert-store load + DNS + TLS
+            # (the cold 3 197 ms get_clip_signed_variants_sync the owner hit on
+            # the first clip after a launch). One handshake here moves it off the
+            # click. Best-effort; a blocked network just skips it.
+            warm_transport()
         except Exception:
             logger.debug("gql header warm skipped", exc_info=True)
 

@@ -1017,6 +1017,32 @@ def _gql_headers() -> Dict[str, str]:
     return headers
 
 
+def warm_transport(timeout: float = 5.0) -> bool:
+    """Prime DNS + TLS + the OS certificate store off the click path.
+
+    `_gql_headers()` only decrypts the cookie bridge; it opens no socket. So
+    the FIRST real GQL call in a fresh process still paid
+    `_load_windows_store_certs` + `create_default_context` (the 1.3 s stack
+    quoted at the top of this module) plus DNS and the TLS handshake - which
+    is the cold `get_clip_signed_variants_sync` the owner hit on the first
+    clip after a launch (measured 2026-11-23: 3 197 ms cold vs 342-356 ms
+    warm). One throwaway handshake at boot moves that off the click.
+
+    Best-effort: a blocked network or a missing gql host just returns False.
+    """
+    try:
+        import socket
+        import ssl
+
+        ctx = ssl.create_default_context()
+        with socket.create_connection(("gql.twitch.tv", 443), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname="gql.twitch.tv"):
+                return True
+    except Exception:  # noqa: BLE001 - warm-up only, never a failure mode
+        logger.debug("twitch_gql_service: transport warm skipped", exc_info=True)
+        return False
+
+
 def _governor_admit(source: str, kind: str) -> None:
     """Pace one Twitch GQL call against the learned budget. Never raises.
 

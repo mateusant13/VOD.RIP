@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 import requests
 
+from services.http_pool import requests_session_with_pool
 from services.youtube_fingerprint import YT_USER_AGENT, youtube_http_headers
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def http_session_for(session: Optional[YouTubeSession]) -> requests.Session:
         cached = _ANON_CACHE.get("http_session")
         if isinstance(cached, requests.Session):
             return cached
-        http = requests.Session()
+        http = requests_session_with_pool()
         http.headers.update(youtube_http_headers())
         _ANON_CACHE["http_session"] = http
         return http
@@ -161,12 +162,15 @@ def _new_youtube_http_session():
     try:
         from curl_cffi import requests as cffi_requests
 
-        return cffi_requests.Session(impersonate="chrome")
+        try:
+            return cffi_requests.Session(impersonate="chrome", max_clients=32)
+        except TypeError:  # older curl_cffi without the knob
+            return cffi_requests.Session(impersonate="chrome")
     except ImportError:
         logger.warning(
             "curl_cffi unavailable — YouTube HTTP using plain requests (higher bot-gate risk)",
         )
-        http = requests.Session()
+        http = requests_session_with_pool()
         http.headers.update(youtube_http_headers())
         return http
 

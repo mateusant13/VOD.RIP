@@ -5,7 +5,6 @@ Download routes — start, cancel, pause, resume, SSE streaming.
 import asyncio
 import json
 import logging
-import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -68,7 +67,6 @@ async def _resolve_queue_meta(req: DownloadRequest, platform: str) -> dict:
         logger.debug("Queue meta fetch timed out for %s", req.url[:80])
         return {}
 
-MAX_DOWNLOAD_BYTES = int(os.environ.get("VODRIP_MAX_DOWNLOAD_BYTES", "1073741824"))
 
 
 def _sidecar_kwargs(req: DownloadRequest, opts) -> dict:
@@ -88,38 +86,6 @@ def _sidecar_kwargs(req: DownloadRequest, opts) -> dict:
 
 # validate URL is a supported Kick/Twitch URL before starting download
 # This prevents "not-a-url" entries from polluting the queue/history
-def _cap_estimated_bytes(
-    estimated_bytes: int | None,
-    duration: float | None,
-    crop_start: float | None,
-    crop_end: float | None,
-) -> tuple[int | None, float | None, float | None, str]:
-    """Enforce a 1 GB cap on downloads by auto-adjusting the trim window.
-
-    Returns (capped_bytes, adjusted_crop_start, adjusted_crop_end, warning_msg).
-    """
-    if estimated_bytes is None or estimated_bytes <= 0:
-        return estimated_bytes, crop_start, crop_end, ""
-    if estimated_bytes <= MAX_DOWNLOAD_BYTES:
-        return estimated_bytes, crop_start, crop_end, ""
-    if not duration or duration <= 0 or crop_start is None or crop_end is None:
-        return None, crop_start, crop_end, ""
-    clip_sec = crop_end - crop_start
-    if clip_sec <= 0:
-        return None, crop_start, crop_end, ""
-    ratio = MAX_DOWNLOAD_BYTES / float(estimated_bytes)
-    new_clip_sec = clip_sec * ratio
-    new_crop_end = crop_start + new_clip_sec
-    if new_crop_end <= crop_start:
-        return None, crop_start, crop_end, ""
-    capped = int(estimated_bytes * ratio)
-    gb = estimated_bytes / (1024 * 1024 * 1024)
-    return (
-        capped, crop_start, new_crop_end,
-        f"Download capped at 1 GB (was {gb:.1f} GB). Trim adjusted to {new_clip_sec:.0f}s.",
-    )
-
-
 def _estimate_raw_bytes(
     meta: dict,
     quality: str | None,
@@ -198,16 +164,11 @@ async def download_video(req: DownloadRequest):
     if platform == "Kick":
         from services.kick_api_service import download_vod_sync as kick_download_vod
         download_func = kick_download_vod
-    # 1GB download cap: auto-adjust trim if estimated size exceeds limit
-    raw_estimated = _estimate_raw_bytes(meta, req.quality or opts.quality, req.audio_only)
-    capped_bytes, adj_start, adj_end, cap_warning = _cap_estimated_bytes(
-        raw_estimated, meta.get("duration"), req.crop_start, req.crop_end,
-    )
-    if cap_warning:
-        req.crop_start = adj_start
-        req.crop_end = adj_end
-        logger.info("Download capped: %s", cap_warning)
-    est = capped_bytes if cap_warning else raw_estimated
+        # NO SILENT TRIM. download_video and download_clip used to shorten the
+    # requested crop to fit a 1 GB cap, so a 30-minute 1080p window silently
+    # became a shorter one. What the user asked for is what downloads;
+    # estimated_bytes is only the progress bar's denominator.
+    est = _estimate_raw_bytes(meta, req.quality or opts.quality, req.audio_only)
     download_id = download_mgr.start_download(
         url=req.url,
         output_file=output,
@@ -228,7 +189,7 @@ async def download_video(req: DownloadRequest):
         **_sidecar_kwargs(req, opts),
     )
     _log_download_api_ok(download_id, platform, req.url, kind="video")
-    return {"download_id": download_id, "status": "started", "cap_warning": cap_warning or None}
+    return {"download_id": download_id, "status": "started"}
 
 
 @router.post("/api/download/clip")
@@ -242,16 +203,7 @@ async def download_clip(req: DownloadRequest):
     crop_end = req.crop_end
     if crop_start is not None and crop_end is not None and crop_end <= crop_start:
         raise HTTPException(status_code=400, detail="crop_end must be after crop_start")
-    # 1GB download cap for clips
-    raw_estimated = _estimate_raw_bytes(meta, req.quality or opts.quality, req.audio_only)
-    capped_bytes, adj_start, adj_end, cap_warning = _cap_estimated_bytes(
-        raw_estimated, meta.get("duration"), crop_start, crop_end,
-    )
-    if cap_warning:
-        crop_start = adj_start
-        crop_end = adj_end
-        logger.info("Clip download capped: %s", cap_warning)
-    est = capped_bytes if cap_warning else raw_estimated
+        est = _estimate_raw_bytes(meta, req.quality or opts.quality, req.audio_only)
     # Kick clips are HLS streams — route through kick_download_vod
     # (same proven path as Kick VODs) instead of yt-dlp.
     download_func = None
@@ -278,7 +230,7 @@ async def download_clip(req: DownloadRequest):
         **_sidecar_kwargs(req, opts),
     )
     _log_download_api_ok(download_id, platform, req.url, kind="clip")
-    return {"download_id": download_id, "status": "started", "cap_warning": cap_warning or None}
+    return {"download_id": download_id, "status": "started"}
 
 
 class LiveDownloadRequest(BaseModel):

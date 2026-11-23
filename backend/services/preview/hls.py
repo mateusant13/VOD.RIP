@@ -69,6 +69,7 @@ from services.preview.proxy import (
 )
 from services.preview._state import _validate_proxy_url
 from services.preview import long_vod_window
+from services.http_pool import requests_session_with_pool
 # Twitch CloudFront URLs handed out at preview-start can turn 403 mid-stream
 # (token TTL elapsed, manifest URL expired, new edges promoted). Single-flight
 # re-fetch from PlaybackAccessToken + remap to the nearest-height variant
@@ -366,7 +367,7 @@ def _get_upstream_session():
             _upstream_session = Session(impersonate="chrome")
         except ImportError:
             import requests
-            _upstream_session = requests.Session()
+            _upstream_session = requests_session_with_pool()
     return _upstream_session
 
 
@@ -1006,6 +1007,22 @@ def _http_get_bytes(
         timing["ttfb_ms"] = (time.monotonic() - _open_t0) * 1000.0
 
     if resp.status_code in _AUTH_ERROR_CODES:
+        if not _retried and session.platform == "YouTube":
+            # SAME RULE AS `proxy._open_upstream_stream`: a signed googlevideo
+            # URL is refused on its FIRST attempt and served after (measured
+            # 2026-11-22: 1 of 12 attempts refused, the other 11 answered 206).
+            # A re-resolve returns a different signature that repeats the
+            # refusal, so it pays ~1 s and reproduces the failure. One reopen
+            # of the same URL is the retry the CDN wants.
+            fetch.abandon()
+            return _http_get_bytes(
+                session,
+                url,
+                range_header,
+                _retried=True,
+                timing=timing,
+                allow_refresh=allow_refresh,
+            )
         new_url = None
         if not _retried and allow_refresh and session.platform == "YouTube":
             new_url = _youtube_refresh_and_remap(session, url)

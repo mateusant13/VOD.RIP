@@ -684,58 +684,9 @@ async def test_captioner_pdt_with_zone_offset_parses_to_utc_epoch(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Endpoints (gate 503 + SSE shape)
+# Endpoint shapes (/available; the caption BLOCK stream is multiplexed in
+# tests/test_live_events_mux.py)
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.anyio
-async def test_captions_stream_validates_platform(monkeypatch):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "bogus", "channel": "x"})
-        assert res.status_code == 400
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": ""})
-        assert res.status_code == 400
-        res = await client.get("/api/live/captions/available", params={"platform": "facebook", "channel": "x"})
-        assert res.status_code == 400
-
-
-@pytest.mark.anyio
-async def test_captions_stream_proceeds_when_parakeet_pending(monkeypatch):
-    """A pending parakeet model (runtime installed, model still downloading)
-    must NOT block the explicit caption stream — the ASR worker downloads the
-    model on first use. The feature gate stays enforced; only validation/feature
-    gates may reject."""
-    from pathlib import Path
-    from services import asr_runtime
-    from services import live_captions
-    from services.feature_registry import is_enabled as _orig_enabled
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: True if fid == "live-captions" else _orig_enabled(fid))
-    # Runtime present, parakeet model NOT yet downloaded (pending probe False).
-    monkeypatch.setattr(asr_runtime, "ensure_runtime", lambda progress=None: Path("stub-runtime"))
-    monkeypatch.setattr(live_captions, "captions_available", lambda plat: (False, "parakeet model is not downloaded yet — start a caption stream to download it"))
-
-    class _StubCaptioner:
-        def acquire(self, lang=None):
-            pass
-        def subscribe(self):
-            return asyncio.Queue()
-        def unsubscribe(self, queue):
-            pass
-        def release(self):
-            pass
-
-    monkeypatch.setattr(live_captions, "get_captioner", lambda p, c, loop: _StubCaptioner())
-
-    async def _fake_gen(request, captioner, queue):
-        return
-        yield  # pragma: no cover — keeps this an async generator
-
-    from routers import live as live_router
-    monkeypatch.setattr(live_router, "_captions_sse_gen", _fake_gen)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": "srdogg"})
-        assert res.status_code == 200, f"pending model must not 503, got {res.status_code}: {res.text}"
 
 
 @pytest.mark.anyio
@@ -760,58 +711,6 @@ async def test_available_endpoint_shape(monkeypatch):
         assert body["available"] is False
         assert body["reason"] == "model missing"
 
-
-@pytest.mark.anyio
-async def test_captions_stream_lang_param_reaches_captioner(monkeypatch):
-    """?lang=es on the SSE request flows into captioner.acquire — the
-    per-session translate-target override. Absent lang -> acquire(None)
-    (app-language default); a bad lang is rejected 400 before any stream."""
-    from routers import live as live_router
-    from services import live_captions
-    from services import asr_runtime
-    from services.feature_registry import is_enabled as _orig_enabled
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: True if fid == "live-captions" else _orig_enabled(fid))
-    monkeypatch.setattr(live_captions, "captions_available", lambda plat: (True, ""))
-    # The SSE path calls asr_runtime.ensure_runtime, which DOWNLOADS the ASR
-    # runtime when missing. Stub it (same seam as
-    # test_captions_stream_proceeds_when_parakeet_pending) — otherwise this unit
-    # test reaches the network and 503s on any box without the runtime.
-    from pathlib import Path
-    monkeypatch.setattr(asr_runtime, "ensure_runtime", lambda progress=None: Path("stub-runtime"))
-    acquired: list = []
-
-    class _StubCaptioner:
-
-        def acquire(self, lang=None):
-            acquired.append(lang)
-
-        def subscribe(self):
-            return asyncio.Queue()
-
-        def unsubscribe(self, queue):
-            pass
-
-        def release(self):
-            pass
-
-    monkeypatch.setattr(live_captions, "get_captioner", lambda p, c, loop: _StubCaptioner())
-
-    async def _fake_gen(request, captioner, queue):
-        return
-        yield  # pragma: no cover — keeps this an async generator
-
-    monkeypatch.setattr(live_router, "_captions_sse_gen", _fake_gen)
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": "srdogg", "lang": "es"})
-        assert res.status_code == 200
-        assert acquired == ["es"]
-        res = await client.get("/api/live/captions", params={"platform": "kick", "channel": "srdoglol"})
-        assert res.status_code == 200
-        assert acquired == ["es", None]
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": "srdogg", "lang": "de"})
-        assert res.status_code == 400
-        assert "lang" in res.json()["detail"]
 
 @pytest.mark.anyio
 async def test_captioner_acquire_lang_sets_target_family(monkeypatch):
@@ -900,72 +799,6 @@ async def test_maybe_translate_uses_session_target_family(monkeypatch):
     assert out == "[pt] hello"
 
 
-class _FakeRequest:
-    async def is_disconnected(self):
-        return False
-
-
-class _FakeCaptioner:
-    """Subscribe + release stub for the SSE generator (mirrors _ChatFanout)."""
-
-    def __init__(self):
-        self.released = 0
-
-    def subscribe(self):
-        return asyncio.Queue()
-
-    def unsubscribe(self, queue):
-        pass
-
-    def release(self):
-        self.released += 1
-
-
-@pytest.mark.anyio
-async def test_captions_sse_gen_forwards_blocks_and_releases():
-    """The generator emits caption + offline frames and releases the captioner
-    refcount when the connection closes."""
-    from routers import live as live_router
-
-    fake = _FakeCaptioner()
-    queue = fake.subscribe()
-    queue.put_nowait(("caption", {"text": "olá pessoal", "start": 10.0, "end": 13.0, "latency_ms": 812}))
-    queue.put_nowait(("offline", {}))
-
-    frames: list[str] = []
-    async for frame in live_router._captions_sse_gen(_FakeRequest(), fake, queue):
-        frames.append(frame)
-
-    # the full block — text/start/end AND latency_ms — is forwarded verbatim
-    assert frames[0] == "event: caption\ndata: " + json.dumps(
-        {"text": "olá pessoal", "start": 10.0, "end": 13.0, "latency_ms": 812},
-        ensure_ascii=False,
-    ) + "\n\n"
-    assert frames[1] == "event: offline\ndata: {}\n\n"
-    assert fake.released == 1
-
-
-@pytest.mark.anyio
-async def test_captions_sse_gen_releases_on_disconnect():
-    """A disconnected client stops the generator and releases the refcount
-    (no caption frames pending)."""
-    from routers import live as live_router
-
-    fake = _FakeCaptioner()
-
-    class _Disconnected:
-        async def is_disconnected(self):
-            return True
-
-    queue = fake.subscribe()
-    frames = [f async for f in live_router._captions_sse_gen(_Disconnected(), fake, queue)]
-    assert frames == []
-    assert fake.released == 1
-
-
-# ---------------------------------------------------------------------------
-# New: lowest-bandwidth fallback
-# ---------------------------------------------------------------------------
 
 
 def test_parse_master_falls_back_to_lowest_bandwidth():
@@ -1199,38 +1032,6 @@ async def test_fast_live_clip_ffmpeg_failure_returns_available_false(monkeypatch
         assert "ffmpeg" in body["reason"].lower() or "timeout" in body["reason"].lower() or "failed" in body["reason"].lower()
 
 
-# ---------------------------------------------------------------------------
-# P2-3: live-caption gate fail-closed path
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.anyio
-async def test_captions_stream_503_when_feature_gate_off(monkeypatch):
-    """When feature_registry.is_enabled('live-captions') is False, SSE returns 503 fail-closed."""
-    from httpx import ASGITransport, AsyncClient
-    from app import app as _app
-
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: False)
-
-    async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": "srdogg"})
-        assert res.status_code == 503
-
-
-@pytest.mark.anyio
-async def test_captions_stream_503_when_feature_gate_raises(monkeypatch):
-    """When feature_registry.is_enabled raises, SSE returns 503 fail-closed."""
-    from httpx import ASGITransport, AsyncClient
-    from app import app as _app
-
-    def _boom(fid):
-        raise RuntimeError("db unavailable")
-
-    monkeypatch.setattr("services.feature_registry.is_enabled", _boom)
-
-    async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "twitch", "channel": "srdogg"})
-        assert res.status_code == 503
 
 
 @pytest.mark.anyio
@@ -1297,40 +1098,6 @@ def test_captions_available_youtube_false_when_model_missing(monkeypatch):
     assert ok is False
     assert "parakeet" in reason.lower() or "model" in reason.lower()
 
-
-@pytest.mark.anyio
-async def test_captions_stream_accepts_youtube_platform(monkeypatch):
-    """platform=youtube is not rejected 400 on /api/live/captions (feature + parakeet gated only)."""
-    from services import live_captions
-    from services.feature_registry import is_enabled as _orig_enabled
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: True if fid == "live-captions" else _orig_enabled(fid))
-    monkeypatch.setattr(live_captions, "captions_available", lambda plat: (True, ""))
-
-    class _StubCaptioner:
-        def acquire(self, lang=None):
-            pass
-        def subscribe(self):
-            return asyncio.Queue()
-        def unsubscribe(self, queue):
-            pass
-        def release(self):
-            pass
-
-    monkeypatch.setattr(live_captions, "get_captioner", lambda p, c, loop: _StubCaptioner())
-    from routers import live as live_router
-
-    async def _fake_gen(request, captioner, queue):
-        return
-        yield
-
-    monkeypatch.setattr(live_router, "_captions_sse_gen", _fake_gen)
-    from httpx import ASGITransport, AsyncClient
-    from app import app as _app
-
-    async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions", params={"platform": "youtube", "channel": "@srdogg"})
-        # Should NOT be 400 platform error — either 200 (SSE) or 429 or 503 parakeet, but not 400
-        assert res.status_code != 400, f"youtube platform should not be 400, got {res.status_code}: {res.text}"
 
 
 # ---------------------------------------------------------------------------

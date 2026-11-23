@@ -21,6 +21,7 @@ _POOLS = {
     # The 2026-11-20 split: user-initiated channel browsing must not share a
     # pool with the background crawl that lives on "channel" (see deps.py).
     "channel-user",
+    "channel-clip",
     "preview",
     "preview-stream",
     "panel",

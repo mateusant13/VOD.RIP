@@ -940,6 +940,10 @@ async function reclaimApiPort(port) {
   return false;
 }
 let apiRestartScheduled = false;
+// True while a live owner IS serving :apiPort and our own spawns exit 75
+// ("another API owns this data dir"). Standing by here is what stops a
+// respawn loop that can never succeed.
+let apiStoodBy = false;
 
 function scheduleApiRestart(reason) {
   if (shuttingDown || reloading || apiRestartScheduled) return;
@@ -1126,6 +1130,27 @@ function start(label, command, args, cwd, extraEnv = {}) {
       if (!webRestartBudgetSpent()) {
         scheduleWebRestart(`exited with code ${code} but :${vitePort} is unserved`);
       }
+      return;
+    }
+    if (label === "api" && code === 75) {
+      // 75 is run.py's "I am not the owner" exit. MEASURED 2026-11-20: a live
+      // owner served :7897 while this supervisor respawned every 30 s —
+      // `attempt 20, never giving up` — and every attempt imported the whole
+      // backend on a box the governor had clamped to 5.5 % CPU. When the port
+      // answers, the owner is real: stand by once, and let the always-on
+      // watchdog re-arm recovery the moment :apiPort stops answering. run.py's
+      // claim then takes the dir, because an exited or listener-less owner is
+      // stale and only a SERVING one is a duplicate.
+      if (await apiListening(apiPort)) {
+        if (!apiStoodBy) {
+          apiStoodBy = true;
+          console.error(
+            `[dev] another VOD.RIP API owns :${apiPort} — standing by (not respawning)`,
+          );
+        }
+        return;
+      }
+      scheduleApiRestart(`could not claim the data dir (code 75) and :${apiPort} is unserved`);
       return;
     }
     if (code !== 0 && code !== null) {
@@ -1382,8 +1407,20 @@ function startBackendWatcher() {
  * function (single respawn point) while `reloading` is set. The anti-hang
  * watchdog is paused so the down-time during reload never counts strikes. */
 async function reloadApi(changedFile) {
-  if (shuttingDown || !apiProcess || apiProcess.exitCode !== null) return;
-  if (!apiSpec) return;
+  if (shuttingDown || !apiSpec) return;
+  if (!apiProcess || apiProcess.exitCode !== null) {
+    // Our own child lost the data-dir claim (exit 75) or was never ours, yet
+    // :apiPort still answers — the serving process is this repo's API and
+    // /api/exit is addressed to the PORT, not to a child handle. Returning
+    // here instead (the old behaviour) made the dev server serve PRE-FIX code
+    // forever: MEASURED 2026-11-20 — child 42884 exited 75 at 12:43Z, orphan
+    // 5096 kept the dir, and touches to backend/run.py produced no reload for
+    // the rest of the session while "[dev] API healthy for 60s" kept printing.
+    if (!(await apiHealthy(apiPort))) return;
+    console.log(
+      `[dev] reload with no owned child: :${apiPort} answers — asking it to exit`,
+    );
+  }
   console.log(
     `[dev] backend changed: ${path.relative(root, changedFile)} — reloading API`,
   );
@@ -1398,6 +1435,7 @@ async function reloadApi(changedFile) {
   // proves the reload happened by another route.
   restartAttempts = 0;
   const killTree = () => {
+    if (!apiProcess || apiProcess.exitCode !== null) return;
     if (process.platform === "win32") {
       spawn("taskkill", ["/PID", String(apiProcess.pid), "/T", "/F"], {
         stdio: "ignore",
@@ -1861,10 +1899,15 @@ async function main() {
     const warmHost =
       (await firstListeningHost(["localhost", "127.0.0.1", "::1"], vitePort)) ||
       "127.0.0.1";
+    // An IPv6 literal is NOT a valid URL host un-bracketed: `http://::1:5173/`
+    // throws ERR_INVALID_URL and killed the whole dev supervisor at startup
+    // (measured 2026-11-23: Vite answered on ::1, the warm-up crashed right
+    // after "prewarmed 232 source files", and no API came up at all).
+    const hostForUrl = warmHost.includes(":") ? `[${warmHost}]` : warmHost;
     const warmTargets = [
-      `http://${warmHost}:${vitePort}/`,
-      `http://${warmHost}:${vitePort}/src/main.tsx`,
-      `http://${warmHost}:${vitePort}/src/index.css`,
+      `http://${hostForUrl}:${vitePort}/`,
+      `http://${hostForUrl}:${vitePort}/src/main.tsx`,
+      `http://${hostForUrl}:${vitePort}/src/index.css`,
     ];
     console.log(`[dev] warming first-load modules (host ${warmHost})\u2026`);
     for (const u of warmTargets) {

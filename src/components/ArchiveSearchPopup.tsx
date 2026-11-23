@@ -52,6 +52,7 @@ import {
   type ArchiveLang,
   type ArchiveOpenTarget,
   type ArchiveSearchHit,
+  type ArchiveSearchMoment,
   type ArchiveSearchResponse,
   type ArchiveSemanticStatus,
   type ArchiveSource,
@@ -257,6 +258,9 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   const [status, setStatus] = useState<SearchStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<ArchiveSearchHit[]>([]);
+  /** Backend clue-bag moments for the current query (see
+   *  ArchiveSearchMoment). Empty for single-word queries. */
+  const [moments, setMoments] = useState<ArchiveSearchMoment[]>([]);
   /** How many hits are actually in the DOM — grows as the user scrolls, so
    *  an uncapped result set never mounts thousands of rows at once. */
   const [visibleCount, setVisibleCount] = useState(HITS_RENDER_CHUNK);
@@ -292,6 +296,18 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   const [enriching, setEnriching] = useState<ArchiveEnrichEntry[]>([]);
   /** Channel the backend auto-scoped this query to (first token matched a slug). */
   const [channelHint, setChannelHint] = useState<string | null>(null);
+  // The magnifier on ANOTHER channel row while this popup is open must retarget
+  // it: `initialChannel` only seeds state at mount, so without this the click
+  // was a no-op on an open popup (owner report 2026-11-23). A changed seed is
+  // an explicit channel pick, so the backend's implicit hint is dropped too.
+  const seededChannelRef = useRef(initialChannel ?? '');
+  useEffect(() => {
+    const next = initialChannel ?? '';
+    if (next === seededChannelRef.current) return;
+    seededChannelRef.current = next;
+    setChannelFilter(next);
+    setChannelHint(null);
+  }, [initialChannel]);
   /** User dismissed the hint chip — next request opts out (hint=0). */
   const [hintDisabled, setHintDisabled] = useState(false);
   /** Remote YouTube channel-title search (kind='youtube' hits). */
@@ -704,6 +720,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         // error banner instead of an empty result list.
         if (res.error) {
           setHits([]);
+          setMoments([]);
           setEnriching([]);
           setSemanticStatus(null);
           setError(res.error);
@@ -711,6 +728,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
           return;
         }
         setHits(res.hits ?? []);
+        setMoments(res.moments ?? []);
         setVisibleCount(HITS_RENDER_CHUNK);
         if (hitsScrollRef.current) hitsScrollRef.current.scrollTop = 0;
         setEnriching(res.enriching ?? []);
@@ -721,6 +739,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       .catch((err: unknown) => {
         if (!mountedRef.current || gen !== searchGenRef.current) return;
         setHits([]);
+        setMoments([]);
         setSemanticStatus(null);
         setError(err instanceof Error ? err.message : t('Archive search is unavailable — is the backend running?'));
         setStatus('error');
@@ -1429,6 +1448,37 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                 : t('No results for "{query}" — nothing archived matches yet.', { query }))
             : t('No archived messages from {users}.', { users: userFilter.trim().split(',').map((u) => `@${u.trim()}`).join(', ') })}
         </p>
+      )}
+
+      {/* Clue-bag moments: the stretches where several query words land
+          together, best first. This is the answer to "I remember roughly
+          what was said" — clicking one opens the best row of that stretch,
+          so a 5-hour VOD reduces to a handful of jump targets instead of a
+          flat wall of matching rows. */}
+      {status === 'done' && moments.length > 0 && (
+        <div className="shrink-0 flex flex-col gap-1 border border-zinc-800 bg-zinc-900/40 p-1.5">
+          <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-500">
+            {moments.length === 1 ? t('Moment') : t('Moments')} · {t('where several words land together')}
+          </span>
+          <div className="flex flex-wrap gap-1">
+            {moments.slice(0, 6).map((m) => {
+              const video = videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`];
+              return (
+                <button
+                  key={`${m.platform}:${m.video_id}:${m.start_sec}`}
+                  type="button"
+                  onClick={() => selectHit(m.hit)}
+                  title={`${videoTitle(video, m.hit)} — ${formatArchiveOffset(m.start_sec)}–${formatArchiveOffset(m.end_sec)} (${m.hits} ${m.hits === 1 ? t('match') : t('matches')})`}
+                  className="flex items-center gap-1 border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-[10px] font-mono text-zinc-300 hover:border-zinc-500 hover:text-white"
+                >
+                  <span className="text-zinc-100">{formatArchiveOffset(m.hit.offset_sec)}</span>
+                  <span className="text-zinc-600">·</span>
+                  <span className="truncate max-w-[9rem]">{m.terms.join(' + ')}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {/* Result count + coverage note. Every hit is a partial word match

@@ -294,7 +294,13 @@ export function channelContentTabs(
       { key: 'shorts', label: 'Shorts' },
     ];
   }
-  if (youtubeVisible) {
+  // Shorts ARE YouTube rows. Showing the button while YouTube is excluded
+  // offers a tab that can never hold anything, and it is exactly what the
+  // owner rejected (2026-11-20): "EM LIVE COM MAIS DE UMA PLATAFORMA, CASO
+  // YOUTUBE NAO ESTEJA FILTRADO, NAO E PRA TER O FILTRO CHAMADO 'SHORTS'".
+  // So the button follows YouTube's visibility: present when its rows can
+  // appear, absent when they cannot.
+  if (!youtubeVisible) {
     return [
       { key: 'vods', label: 'VODs' },
       { key: 'clips', label: 'Clips' },

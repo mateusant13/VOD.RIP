@@ -47,6 +47,44 @@ def test_gate_classify_markers():
     assert not yt_gate.classify_youtube_gate_error(RuntimeError("members-only content"))
 
 
+def test_preview_unavailable_wrapper_is_not_a_gate():
+    """RED arm for the 2026-11-22 outage: one dead row froze YouTube for 30 min.
+
+    The wrapper VOD.RIP writes on exhaust ("YouTube preview unavailable for this
+    video: lanes=...") names ONE video, so it must never arm the IP-level
+    freeze. It was shadowed twice — in the marker tuple AND by delegating to
+    `_youtube_soft_neg_error`, whose list contains the same string — so both
+    paths are asserted here. Measured live: every YouTube preview answered
+    `preview resolve skipped: YouTube gate armed (LOGIN_REQUIRED)` while bare
+    yt-dlp resolved the same ids in 7.9 s / 70 formats.
+    """
+    per_video = RuntimeError(
+        "YouTube preview unavailable for this video: lanes=ytdlp:ERROR: "
+        "[youtube] z-28k-pUn38: Esse conteúdo não está disponível. Tente de novo "
+        "mais tarde."
+    )
+    assert not yt_gate.classify_youtube_gate_error(per_video)
+    # NEITHER CLASSIFIER MAY CLAIM IT NOW. The soft-negative list was the second
+    # shadow of the same string: `preview/warm.py` classifies with it, so a
+    # per-video failure dead-skipped the warm for 6 h. Keeping the assertion
+    # here (inverted) is the alarm: if the string ever returns to that list the
+    # six-hour dead-skip comes back with it.
+    from services.ytdlp_hls import _youtube_soft_neg_error
+
+    assert not _youtube_soft_neg_error(per_video), (
+        "the per-video wrapper must not be a soft negative — it dead-skips the "
+        "warm for 6 h and the click then pays a full cold resolve"
+    )
+    # And the classification must not arm the freeze in practice.
+    _reset_gate()
+    from services.instant_preview import _note_gate_if_youtube
+
+    _note_gate_if_youtube(per_video)
+    assert not yt_gate.youtube_gate_active(), (
+        "a single unplayable video armed the process-wide YouTube freeze"
+    )
+
+
 def test_gate_lifecycle_and_extend():
     _reset_gate()
     assert not yt_gate.youtube_gate_active()
@@ -310,3 +348,29 @@ def test_worker_backfill_retries_429(monkeypatch):
     )
     assert row["attempts"] == 1, "one prior failure recorded"
     assert row["next_retry_at"] is not None, "retry scheduled after the gate clears"
+
+
+def test_the_preview_wrapper_is_not_a_soft_negative_either():
+    """A per-video failure must not dead-skip the warm for six hours.
+
+    `preview/warm.py._note_soft_neg_failure` classifies with
+    `ytdlp_hls._youtube_soft_neg_error`, whose marker list used to contain
+    VOD.RIP's OWN wrapper string. MEASURED 2026-11-22 14:15-14:25 during the
+    owner's five-channel sweep: ZERO "YouTube session snapshot ready" lines in
+    the window, `YouTube warm dead-skip <vid> for 6h: YouTube preview
+    unavailable for this video` on every row, and every YouTube click paid the
+    full cold resolve (`session_ready` 9 112 ms).
+    """
+    from services import ytdlp_hls
+
+    assert not ytdlp_hls._youtube_soft_neg_error(
+        RuntimeError(
+            "YouTube preview unavailable for this video: lanes=innertube_race:"
+            "pending | ytdlp_bare:pending"
+        )
+    ), "the per-video wrapper is not a bot gate"
+
+    # The real gate strings still classify.
+    assert ytdlp_hls._youtube_soft_neg_error(
+        RuntimeError("Sign in to confirm you're not a bot. Use --cookies")
+    )

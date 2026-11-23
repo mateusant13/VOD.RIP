@@ -327,9 +327,9 @@ def test_anon_serves_bytes_proves_once_per_URL():
     from unittest.mock import patch as _patch
 
     with _patch("services.http_opener.open_url", side_effect=fake_open):
-        assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID")) is True
+        assert mod.anon_answer_serves_bytes(info_for_client("ANDROID")) is True
         # The SAME url inside the TTL is free.
-        assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID")) is True
+        assert mod.anon_answer_serves_bytes(info_for_client("ANDROID")) is True
         assert len(calls) == 1, f"the second click must reuse the verdict: {calls}"
         # A DIFFERENT client's URL for the same video needs its own proof.
         assert mod.anon_answer_serves_bytes(info_for("dQw4w9WgXcQ", "ANDROID_VR")) is True
@@ -382,7 +382,12 @@ def test_anon_serves_bytes_false_for_one_client_does_not_poison_the_next():
         alive = mod.anon_answer_serves_bytes(info_for_client("ANDROID_VR"))
     assert dead is False, "the 403 client must be reported dead"
     assert alive is True, "the next client's URL must be PROBED, not inherited as dead"
-    assert len(probed) == 2, f"both URLs must reach the network: {probed}"
+    # The dead client's URL is asked TWICE now (a single refusal is reopened
+    # before it becomes the verdict — see the reopen test below); the alive
+    # client's URL is still probed on its own.
+    assert len(probed) == 3, f"each URL must reach the network: {probed}"
+    assert probed[0] == probed[1], "the refused url is reopened before being dropped"
+    assert "ANDROID_VR" in probed[2]
     mod._ANON_SERVE_VERDICT.clear()
 
 
@@ -401,3 +406,79 @@ def info_for_client(client: str) -> dict:
             },
         ],
     }
+
+
+def test_a_single_refusal_is_reopened_before_it_becomes_the_verdict():
+    """RED before the reopen: one 403 made the ladder URL dead immediately."""
+
+    """One 403 is the CDN's first-attempt answer, not a dead ladder URL.
+
+    Measured 2026-11-22 on this box: one freshly signed googlevideo URL answered
+    403 on its first attempt and 206 on the next eleven. Believing the first
+    answer made `progressive-first declined: the muxed URL was REFUSED` fire on
+    a playable URL, so the click paid an extra extract and landed at
+    `open→playable=4391 ms` on a 360p row.
+    """
+    import urllib.error
+
+    import services.youtube_innertube as mod
+
+    mod._ANON_SERVE_VERDICT.clear()
+    probed: list[str] = []
+    answers = [403, 206]
+
+    class _Resp:
+        status = 206
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n=1):
+            return b"\x00" * 7
+
+        def getcode(self):
+            return 206
+
+    def fake_open(req, timeout=None):
+        probed.append(req.full_url)
+        code = answers.pop(0)
+        if code == 403:
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+        return _Resp()
+
+    from unittest.mock import patch as _patch
+
+    url = info_for_client("ANDROID")["formats"][0]["url"]
+    with _patch("services.http_opener.open_url", side_effect=fake_open):
+        assert mod.anon_answer_serves_bytes(info_for_client("ANDROID")) is True
+    assert len(probed) == 2, f"the refusal must be reopened once: {probed}"
+    assert probed[0] == probed[1], "the reopen must ask for the SAME url"
+    # And the recovered verdict is cached, so the next click is free.
+    assert mod._anon_verdict_get(url) is True
+    mod._ANON_SERVE_VERDICT.clear()
+
+
+def test_two_refusals_are_the_verdict_and_are_cached():
+    """The control: a URL that refuses twice is dead, and remembered as dead."""
+    import urllib.error
+
+    import services.youtube_innertube as mod
+
+    mod._ANON_SERVE_VERDICT.clear()
+    probed: list[str] = []
+
+    def fake_open(req, timeout=None):
+        probed.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+    from unittest.mock import patch as _patch
+
+    url = info_for_client("ANDROID")["formats"][0]["url"]
+    with _patch("services.http_opener.open_url", side_effect=fake_open):
+        assert mod.anon_answer_serves_bytes(info_for_client("ANDROID")) is False
+    assert len(probed) == 2
+    assert mod._anon_verdict_get(url) is False
+    mod._ANON_SERVE_VERDICT.clear()

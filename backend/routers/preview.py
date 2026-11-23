@@ -443,6 +443,49 @@ _PANEL_VIDEO_ID_MAX = 256
 # instead of running the upstream resolution again.
 _LIVE_CREATE_INFLIGHT: dict[str, "asyncio.Future"] = {}
 
+# PANEL POLL MEMO. The preview panel is a pushed payload polled on a timer
+# (`PANEL_POLL_MS = 2500` in src/components/PreviewChatPanel.tsx) for as long as
+# a preview is open, and every arrival re-ran four archive reads in
+# `_preview_panel_sync`. MEASURED 2026-11-22 15:10:47-15:11:46: the SAME key
+# (`twitch/2936467645?limit=2000&offset_sec=0`) arrived 25 times in 59 s, while
+# the API server was billed 6 362 IO ops/s and the watcher attributed a
+# sustained H: read pressure to it (`dm-08c633c466a880371f22`).
+#
+# The TTL is DELIBERATELY SHORTER than two poll intervals: the client polls to
+# see a backfill advance ("polls must always hit the network to see the
+# backfill's progress", same file), so a longer window would freeze that
+# progress bar. 2 s collapses the duplicate bursts an open popup issues (a
+# re-render, a layout pass, a second popup on the same video) without ever
+# hiding a backfill tick. Every query-changing input is in the key, so a seek
+# or another video can never read a stale payload.
+_PANEL_MEMO_TTL_SEC = 2.0
+_PANEL_MEMO_MAX = 64
+_PANEL_MEMO: dict[tuple, tuple[float, dict]] = {}
+_PANEL_MEMO_LOCK = threading.Lock()
+
+
+def _panel_memo_get(key: tuple) -> Optional[dict]:
+    now = time.monotonic()
+    with _PANEL_MEMO_LOCK:
+        hit = _PANEL_MEMO.get(key)
+        if hit is None:
+            return None
+        if now - hit[0] > _PANEL_MEMO_TTL_SEC:
+            _PANEL_MEMO.pop(key, None)
+            return None
+        return hit[1]
+
+
+def _panel_memo_put(key: tuple, payload: dict) -> None:
+    now = time.monotonic()
+    with _PANEL_MEMO_LOCK:
+        if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
+            for k in [k for k, (ts, _) in _PANEL_MEMO.items() if now - ts > _PANEL_MEMO_TTL_SEC]:
+                _PANEL_MEMO.pop(k, None)
+            if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
+                _PANEL_MEMO.clear()
+        _PANEL_MEMO[key] = (now, payload)
+
 
 def _preview_panel_sync(
     platform: str,
@@ -457,6 +500,10 @@ def _preview_panel_sync(
     from starving health probes. Payload rows are explicitly capped so a
     single request cannot materialize an unbounded timeline or event list.
     """
+    memo_key = (platform, video_id, limit, offset_sec)
+    memoized = _panel_memo_get(memo_key)
+    if memoized is not None:
+        return dict(memoized)
     backfill, backfill_progress = "idle", 0.0
     if platform == "twitch":
         try:
@@ -478,7 +525,10 @@ def _preview_panel_sync(
             if len(chat) < limit
             else archive_db.count_messages(platform, video_id)
         )
-    return {
+    # A RUNNING BACKFILL IS NEVER MEMOIZED: its whole purpose is that the next
+    # poll shows it advanced (`backfill_progress`), and the client polls
+    # exactly to watch that number move.
+    payload = {
         "transcript": archive_db.transcript_offsets(platform, video_id, limit),
         "chat": chat,
         "events": [
@@ -499,6 +549,9 @@ def _preview_panel_sync(
         "total_rows": total_rows,
         "chat_truncated": len(chat) < total_rows,
     }
+    if backfill != "running":
+        _panel_memo_put(memo_key, payload)
+    return payload
 
 
 @router.get("/api/preview/panel/{platform}/{video_id}")
@@ -1293,34 +1346,76 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
     # had already claimed them. `warmed` is the number of jobs that WILL run
     # now; a row whose platform is frozen is `skipped` (the client's own
     # "not warmed, retry later"), and the reason is logged once.
-    from services.yt_gate import gate_remaining_sec, youtube_gate_active
+    from services.yt_gate import (
+        gate_remaining_sec,
+        youtube_gate_active,
+        user_attempt_allowed,
+    )
 
-    if youtube_gate_active():
+    # A FREEZE ARMED BY BACKGROUND WORK MAY NOT REFUSE A GESTURE. The chat
+    # capture and the archive downloader keep re-arming this gate every few
+    # seconds on their own failures (`yt_gate.note_youtube_gate(origin="auto")`),
+    # and this route used to honour the freeze unconditionally - so a `wave`
+    # batch, which exists only because the person opened/ hovered a channel, was
+    # refused while a background job it has nothing to do with held the gate.
+    # MEASURED 2026-11-22 15:04: `Batch warm skipped 1 YouTube URL(s): bot-gate
+    # armed for 1797s more` on a `wave:true` request, repeated every few
+    # seconds; `WarmStatus` says the same. `user_attempt_allowed()` is the
+    # existing predicate for exactly this ("a freeze armed by background work
+    # is a guess about the IP, not a verdict on the click"), and the click's own
+    # resolve already uses it (`preview/session.py gate_user_bypass`). A real
+    # user refusal still freezes the gesture lane, because it arms origin=user.
+    _wave = bool(getattr(req, "wave", False))
+    if youtube_gate_active() and not (_wave and user_attempt_allowed()):
         frozen = list(urls)
         urls = []
         skipped.extend(frozen)
         logger.info(
-            "Batch warm skipped %d YouTube URL(s): bot-gate armed for %.0fs more",
-            len(frozen), gate_remaining_sec(),
+            "Batch warm skipped %d YouTube URL(s): bot-gate armed for %.0fs more%s",
+            len(frozen),
+            gate_remaining_sec(),
+            " (armed by background work)" if user_attempt_allowed() else "",
         )
     sem = asyncio.Semaphore(min(2, max(1, len(urls))))
+    # A `wave` batch carries the channel the person just OPENED: its rows are a
+    # gesture, so they draw on the USER share of the learned budget instead of
+    # being refused when the background sweep has already spent AUTO. Every
+    # other batch is the sweep, and `kickoff_youtube_batch_warm` now asks
+    # `auto_exhausted` before enqueueing - the intake that used to be missing.
+    warm_source = "user" if getattr(req, "wave", False) else "auto"
 
     async def _warm_one(url: str) -> None:
         async with sem:
             try:
                 loop = asyncio.get_running_loop()
-                await loop.run_in_executor(
+                outcome = await loop.run_in_executor(
                     INFO_EXECUTOR,
                     lambda u=url: kickoff_youtube_batch_warm(
-                        u, prefer_height=req.prefer_height or 360,
+                        u,
+                        prefer_height=req.prefer_height or 360,
+                        source=warm_source,
                     ),
                 )
+                # A REFUSAL IS NOT A WARM. `rate_limited` means the learned
+                # budget had no AUTO token, so nothing was queued; naming it in
+                # `skipped` keeps the client's contract ("not warmed, offer it
+                # again later") instead of writing the row off for the session.
+                if outcome == "rate_limited":
+                    refused_limited.append(url)
             except Exception:
                 logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
+    refused_limited: list[str] = []
     tasks = [asyncio.create_task(_warm_one(u)) for u in urls]
     await asyncio.gather(*tasks, return_exceptions=True)
-    log_total = len(urls)
+    log_total = len(urls) - len(refused_limited)
+    if refused_limited:
+        skipped.extend(refused_limited)
+        logger.info(
+            "Batch warm held %d YouTube URL(s) for the rate budget "
+            "(AUTO pool dry) - named in skipped",
+            len(refused_limited),
+        )
     # Fire-and-forget: jobs are queued on WARM_EXECUTOR, resolves happen later.
     # Logging "warmed" here claimed success before any extract actually ran.
     logger.info("Batch warm queued: %d URLs (h=%d)", log_total, req.prefer_height or 360)
@@ -1332,6 +1427,66 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
         "vod": len(vod_urls) + kick_queued,
         "skipped": skipped,
     }
+
+
+@router.get("/api/preview/heatmap/{platform}/{video_id}")
+async def preview_heatmap(
+    platform: str,
+    video_id: str,
+    bucket_sec: float = Query(10.0, ge=1.0, le=120.0),
+    duration_sec: Optional[float] = Query(None, ge=0),
+    platforms: Optional[str] = Query(None, description="Comma-joined platform filter (twitch,kick,youtube)"),
+):
+    """Chat heatmap for the whole broadcast: per-bucket counts, a 60 s smoothed
+    curve, and the viral moments the same threshold produces.
+
+    CROSS-PLATFORM BY DEFAULT (owner order 2026-11-23). A simulcast shares one
+    `canonical_key` across its Twitch/Kick/YouTube rows, and the curve sums all
+    of their chat; `platforms` narrows it back to what the user ticked. Works on
+    a broadcast whose chat lives under its live-capture sibling, since
+    `chat_heatmap` resolves through `chat_row_id` — that is exactly the cellbit
+    case (112 825 rows filed under `twitch-live-cellbit-…`).
+    """
+    p = (platform or "").strip().lower()
+    if p not in archive_db.PLATFORMS:
+        raise HTTPException(status_code=400, detail="Unknown platform")
+    if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
+        raise HTTPException(status_code=400, detail="Invalid video ID")
+    wanted = [
+        tok.strip().lower()
+        for tok in (platforms or "").split(",")
+        if tok.strip()
+    ]
+    bad = [w for w in wanted if w not in archive_db.PLATFORMS]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Unknown platform in platforms: {bad[0]}")
+    loop = asyncio.get_running_loop()
+
+    def _heatmap() -> dict:
+        payload = archive_db.chat_heatmap(
+            p, video_id, bucket_sec, duration_sec, platforms=wanted or None
+        )
+        # AN EMPTY HEATMAP IS NOT THE SAME AS "NO CHAT EXISTS". This route used
+        # to answer only the buckets, so the UI rendered "No chat recorded for
+        # this broadcast yet" while a chat backfill was actively running (or
+        # merely owed, i.e. kickable) — measured 2026-11-23 on the owner's own
+        # twitch/2935500902: `total_rows: 0`, and the panel route in the same
+        # second answered `backfill: "running"`. The envelope carries the
+        # panel's own status word so both surfaces say the same true thing.
+        if payload["total_rows"] == 0 and p == "twitch":
+            from routers.archive import preview_backfill_status
+
+            status, progress = preview_backfill_status(p, video_id)
+            payload["backfill"] = status
+            payload["backfill_progress"] = progress
+        else:
+            payload["backfill"] = "idle"
+            payload["backfill_progress"] = 1.0 if payload["total_rows"] else 0.0
+        return payload
+
+    return await loop.run_in_executor(
+        PANEL_EXECUTOR, _heatmap
+    )
 
 
 @router.get("/api/preview/cache/stats")
@@ -2321,7 +2476,14 @@ async def preview_set_quality(session_id: str, req: PreviewQualityUpdateRequest)
         )
         return _preview_session_response(session)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        # A MISSING SESSION IS 404, LIKE EVERY OTHER SESSION ROUTE IN THIS TREE.
+        # This one alone answered 400, so a client could not tell "the tier you
+        # asked for does not exist" (never retry — the ladder is fixed) from
+        # "this session id is gone" (stop, the id will never be valid again).
+        # MEASURED 2026-11-22: one popup treated the 400 as a transient tier
+        # error and re-aimed itself 1 518 times over 16 minutes.
+        code = 404 if "not found or expired" in str(e) else 400
+        raise HTTPException(status_code=code, detail=str(e))
     except Exception as e:
     # best-effort — network errors only
         raise HTTPException(status_code=500, detail=str(e))

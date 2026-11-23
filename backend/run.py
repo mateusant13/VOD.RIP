@@ -3,6 +3,7 @@ import atexit
 import errno
 import faulthandler
 import logging
+import math
 import socket
 import sys
 import os
@@ -459,7 +460,7 @@ def _boot_station_bind(host: str, port: int, attempts: int = 3) -> socket.socket
     raise AssertionError("unreachable: _boot_station_bind exhausted its loop")
 
 
-def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event) -> None:
+def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event):
     """Run uvicorn on an ALREADY-BOUND socket and mark it owned once serving.
 
     ``Server.startup`` is where uvicorn turns that socket into an accept loop
@@ -487,7 +488,9 @@ def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event) -> 
                 )
                 owned.set()
 
-    _OwnedServer(config).run(sockets=[sock])
+    server = _OwnedServer(config)
+    server.run(sockets=[sock])
+    return server
 
 
 # Every listener watchdog this process started, with the Event that disarms it.
@@ -678,6 +681,197 @@ def _install_shutdown_hook() -> None:
     atexit.register(_atexit_shutdown)
 
 
+_PID_STARTUP_GRACE_SEC = 45.0
+
+
+def _claim_pid_file(port: int) -> None:
+    """One API per data dir, and its pid is readable from the filesystem.
+
+    MEASURED 2026-11-19 (`tmp/vodrip-devall-api.log`): one launch produced FIVE
+    server starts in 44 s - `03:28:06`, `03:28:20`, `03:28:36`, `03:28:49`,
+    each printing `48 channel(s) burst launched (4x8)`, and only the fifth
+    discovered the duplicate at `03:29:50` (`already serving :7897 - exiting`).
+    Four complete warm storms for one app, and the same channel sinks opened
+    twice (`IRC joined #cellbit` at 00:28:39 and 00:28:52). The port guard is
+    the last line; this file is the first, before a single warm job starts.
+
+    Live owner of this record -> log the named reason and exit 75 (the project's
+    duplicate convention). A record whose process is gone, or whose number now
+    belongs to a DIFFERENT process (creation time is the discriminator, never
+    the argv) -> say so and take the file.
+
+    ALIVE IS NOT ENOUGH: THE OWNER MUST BE SERVING. MEASURED 2026-11-20: pid
+    47244 was alive (`python.exe run.py`, 364 MB, 4 h 35 m) with NO LISTEN
+    socket, 73 CLOSE_WAIT sockets and 175 threads - uvicorn's listener was gone
+    while the process lived on. Every restart was refused as a duplicate (516
+    attempts, `attempt 516, never giving up`), :7897 stayed down, and the
+    owner's app loaded forever. Liveness alone cannot tell "serving" from
+    "wedged", so this guard now requires the recorded pid to ACCEPT a
+    connection on its recorded port. A record younger than
+    `_PID_STARTUP_GRACE_SEC` is exempt because a claim is written before uvicorn
+    binds. A record that is alive but refuses a connection past that grace is a
+    dead-serving owner: log it, terminate it (create time already matched, so
+    this is our own wedged process and two-writers is the alternative), and
+    take the file.
+
+    EVERY parse failure refuses. The record is read as BYTES: a non-UTF-8 byte,
+    a `nan` create_time, a non-positive pid, a truncated field list - each one
+    is `exit 75` with the raw bytes logged, because a guard that fails open
+    reports success while two writes share one archive. Decoding is part of
+    parsing, and this is where that lesson was paid for.
+
+    The write is temp + `os.replace`, with the temp name derived from the FULL
+    name (`api.pid.tmp<pid>`, not `Path.with_suffix`, which replaces `.pid`).
+    """
+    try:
+        from services.disk_hygiene import data_dir
+
+        path = data_dir() / "api.pid"
+    except Exception:
+        logger.exception("api pid file path unresolved - cannot prove one instance")
+        return
+    try:
+        if path.exists():
+            raw = path.read_bytes()
+            try:
+                fields = raw.decode("utf-8", "replace").split()
+                old = int(fields[0])
+                created_at = float(fields[3])
+                if old <= 0:
+                    raise ValueError("non-positive pid")
+                # A record cannot carry a non-finite or negative epoch unless it
+                # was corrupted, and every such value makes `abs(real - recorded)
+                # < 30` False - which declares a LIVE owner stale and starts a
+                # second copy. `nan` was one token of this hole; inf/-inf/-1 are
+                # the same hole.
+                if not (created_at > 0 and math.isfinite(created_at)):
+                    raise ValueError("non-finite create_time")
+            except (IndexError, ValueError) as exc:
+                logger.error(
+                    "api pid file %s is unreadable (%r, %s) - refusing to start: "
+                    "delete it if no VOD.RIP API is running",
+                    path,
+                    raw[:80],
+                    exc,
+                )
+                sys.exit(75)
+            if old != os.getpid():
+                import psutil
+
+                alive = False
+                if psutil.pid_exists(old):
+                    # PID REUSE is the discriminator: a reused number belongs to
+                    # someone else entirely, and a lane that launched the app
+                    # through a wrapper carries no "run.py" in its cmdline. The
+                    # window covers the coarse clock the record stores.
+                    #
+                    # `pid_exists` IS NOT LIVENESS on Windows. MEASURED
+                    # 2026-11-20: pid 46936 had already exited with code 0 (its
+                    # `status()` read `stopped`, i.e. exit code 0) while a handle
+                    # kept its PID entry - and its LISTEN entry - readable. The
+                    # guard called that a live owner and refused every restart.
+                    # `is_running()` asks the exit code (`wait(0)`), so an
+                    # exited-but-unreaped child reads False and the data dir is
+                    # taken over instead of blocked.
+                    try:
+                        _owner = psutil.Process(old)
+                        alive = _owner.is_running() and (
+                            abs(_owner.create_time() - created_at) < 30.0
+                        )
+                    except psutil.Error:
+                        alive = False
+                if alive:
+                    # SAME PID + SAME CREATE TIME does not mean it still serves.
+                    #
+                    # MEASURED 2026-11-20, two dead-serving owners:
+                    #  - pid 47244: alive, 364 MB, ZERO LISTEN sockets, 73
+                    #    CLOSE_WAIT, 175 threads, 1 % CPU;
+                    #  - pid 20532: alive, 126 threads, 0 % CPU, the kernel's
+                    #    LISTEN entry STILL PRESENT - and every connect ACTIVELY
+                    #    REFUSED (WinError 10061). uvicorn's listener was shut
+                    #    down; the process lived on and the table kept the ghost.
+                    #
+                    # Therefore the kernel LISTEN table is NOT the presence test
+                    # (a stale entry hides a dead loop) and a connect that
+                    # SUCCEEDS is not one either (measured on the exited pid
+                    # 46936). The decision that holds for every measured case:
+                    #   1. exited            -> stale (handled above, is_running)
+                    #   2. alive + REFUSED   -> wedged: terminate, take the dir
+                    #   3. alive + ACCEPTED  -> someone owns it, even when busy or
+                    #      governor-suspended (a suspended app accepts into its
+                    #      backlog and never answers; killing it would fight the
+                    #      governor and duplicate the archive)
+                    try:
+                        recorded_port = int(fields[1])
+                    except (IndexError, ValueError):
+                        recorded_port = 0
+                    age = max(0.0, time.time() - float(fields[2])) if len(fields) > 2 else 0.0
+                    serving = False
+                    if recorded_port > 0 and age >= _PID_STARTUP_GRACE_SEC:
+                        try:
+                            with socket.create_connection(
+                                ("127.0.0.1", recorded_port), timeout=2.0
+                            ):
+                                serving = True
+                        except OSError:
+                            serving = False
+                    elif recorded_port > 0:
+                        # Within the grace window the claim is fresh: assume the
+                        # owner is binding rather than start a second writer.
+                        serving = True
+                    if serving:
+                        logger.error(
+                            "another VOD.RIP API owns this data dir: pid %d "
+                            "(port %s, started %s) - refusing to start a second",
+                            old,
+                            fields[1] if len(fields) > 1 else "?",
+                            fields[2] if len(fields) > 2 else "?",
+                        )
+                        sys.exit(75)
+                    logger.error(
+                        "api pid file: pid %d is alive but NOT serving port %d "
+                        "after %.0fs (no listener) - wedged owner, terminating it "
+                        "and taking the data dir",
+                        old,
+                        recorded_port,
+                        age,
+                    )
+                    try:
+                        _wedged = psutil.Process(old)
+                        _wedged.terminate()
+                        _wedged.wait(timeout=20)
+                    except psutil.Error:
+                        logger.warning(
+                            "api pid file: could not terminate wedged pid %d "
+                            "(it may have exited on its own) - continuing",
+                            old,
+                            exc_info=True,
+                        )
+                logger.info("api pid file: stale pid %d (previous owner died)", old)
+        import psutil as _ps
+
+        me = _ps.Process()
+        tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+        tmp.write_text(
+            f"{me.pid} {port} {int(time.time())} {me.create_time():.0f}\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+
+        def _drop() -> None:
+            try:
+                if path.read_text(encoding="utf-8").split()[0] == str(os.getpid()):
+                    path.unlink()
+            except Exception:
+                logger.debug("api pid file removal skipped", exc_info=True)
+
+        atexit.register(_drop)
+    except SystemExit:
+        raise
+    except Exception:
+        logger.exception("api pid file not written - one instance is unproven")
+
+
 def main():
     _install_fatal_hooks()
     _install_logging()
@@ -701,6 +895,9 @@ def main():
     port = int(os.environ.get("PORT", "7897"))
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
+
+    # Before any warm job: one API per data dir, with a pid the governor can read.
+    _claim_pid_file(port)
 
     # dev-all.mjs releases the port before spawning us, so taking it from anyone
     # is skipped unless standalone. ASKING is not taking, and it is always done:
@@ -785,7 +982,43 @@ def main():
     # socket (see the docstring) - never on a listener a sibling answers.
     owned = threading.Event()
     _start_listener_watchdog(bind_host, port, owned)
-    _serve_bound_socket(config, sock, owned)
+    _finish_serve(owned, port, _serve_bound_socket(config, sock, owned))
+
+
+def _finish_serve(owned: threading.Event, port: int, server: object | None = None) -> None:
+    """Leave after uvicorn's loop ends, instead of becoming a DB-holding zombie.
+
+    MEASURED 2026-11-20: pid 20532 served :7897, then the accept loop died with
+    `OSError: [WinError 64] ... Accept failed on a socket`. `Server.run()`
+    RETURNED, `main()` returned, and the interpreter kept living because the
+    process owns ~126 non-daemon threads (previews, sinks, sinks' reconnects,
+    the archive daemon). The result was the worst state a supervisor can meet:
+    the process holds `archive.db` and answers nothing, so every restart is a
+    duplicate writer and the owner's UI loads forever. The listener watchdog
+    cannot save this either - it is disarmed on the way out of `main()`.
+    So a process that HAD served and no longer has a loop must exit, and
+    `os._exit` is the only honest way out: a graceful shutdown waits on the
+    same dead loop.
+    """
+    _stop_listener_watchdogs()
+    if not owned.is_set():
+        # Never served: this is the first-wins race (a sibling answered the
+        # port before us). Exit 0 is the convention dev-all reads as such.
+        return
+    if getattr(server, "should_exit", False):
+        # A shutdown was REQUESTED (Ctrl+C / the app's own exit path). uvicorn
+        # returning is the intended ending here, not a broken accept loop, and
+        # reporting it as one would put a false zombie alarm on every clean stop.
+        return
+    logging.getLogger("VOD.RIP").error(
+        "server loop ended after serving :%d - exiting so a clean process can "
+        "take the data dir (non-daemon threads would otherwise keep this "
+        "listener-less zombie alive)",
+        port,
+    )
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(1)
 
 
 if __name__ == "__main__":

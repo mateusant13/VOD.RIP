@@ -104,9 +104,22 @@ DOWNLOAD_KIND_FOLDERS = {
 }
 
 
+# ONE FOLDER, THEN THE KIND SUBFOLDERS (owner order 2026-11-23): the user picks
+# a storage folder on first run, and everything this app writes goes inside
+# `<that folder>/vodrip-downloads/`, never loose next to the user's own
+# Downloads. Before this, `VODs/`, `Clips/`, `Live/`… landed directly in the
+# chosen folder and could not be told apart from anything else in it.
+DOWNLOADS_ROOT_NAME = "vodrip-downloads"
+
+
+def downloads_root(opts) -> Path:
+    """The app's single download folder inside the user-chosen storage root."""
+    return download_dir(opts) / DOWNLOADS_ROOT_NAME
+
+
 def download_kind_dir(opts, kind: str) -> Path:
-    """Root or typed subfolder for a download kind."""
-    base = download_dir(opts)
+    """Typed subfolder (or the single root, in flat layout) for a download kind."""
+    base = downloads_root(opts)
     layout = (getattr(opts, "download_layout", None) or "typed").strip().lower()
     if layout == "flat":
         return base

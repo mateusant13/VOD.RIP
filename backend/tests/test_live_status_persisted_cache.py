@@ -7,7 +7,7 @@ fetches at once, the API stopped answering and the supervisor restarted it -
 five bursts in two minutes, with the page blank the whole time.
 
 Persisting the last-known payload means the first `/api/channels/{id}/live`
-after a start answers from disk in microseconds, and the (now 4x8) warm only
+after a start answers from disk in microseconds, and the (now 2x2) warm only
 refreshes in the background. The staleness bound still applies: a badge is
 never resurrected from an ancient file.
 """
@@ -92,16 +92,25 @@ def test_saving_is_throttled_but_the_first_write_always_lands():
 
 
 def test_the_warm_burst_does_not_flood_the_platform_apis():
-    """39 channels must not become ~117 concurrent fetches again.
+    """37 saved rows must not become 13+ sockets on www.youtube.com again.
 
-    The 8x12 pools did exactly that and the API stopped answering under them;
-    4x8 keeps the request path alive while the warm fills in waves.
+    MEASURED 2026-11-21 00:13:40-42 (tmp/vodrip-api-quiet.log): the 4x8 burst
+    (four channel refreshes, each kicking up to three platform lookups on an
+    eight-wide pool) plus the archive watchdog's own six-wide steady pool put
+    13+ lookups on the platform in the same second - 20+ "urllib3 ...
+    Connection pool is full, discarding connection: www.youtube.com" lines,
+    then the bot-gate cooldown and three rate-budget limit events. 8x12 was
+    already retired on 2026-10-20 for the same reason at a larger scale; 4x8
+    only moved the threshold. The persisted cache paints the first screen, so
+    the burst is paced, not widened.
     """
     import inspect
 
     src = inspect.getsource(live_router.warm_all_saved_channel_live_status)
-    assert "min(len(channels), 4)" in src, "warm channel concurrency must stay bounded"
-    assert "min(len(channels) * 2, 8)" in src, "platform concurrency must stay bounded"
+    assert live_router._WARM_BURST_WORKERS == 2
+    assert "min(len(groups), _WARM_BURST_WORKERS)" in src, (
+        "the burst width must come from the two-wide bound"
+    )
 
 
 def test_a_null_payload_on_disk_is_rejected_not_hydrated():

@@ -429,6 +429,63 @@ def test_create_live_session_dedup_reuses_active_session() -> None:
         hls_mod._http_get_bytes = real_bytes
 
 
+def test_dedup_hit_adopts_the_archive_hint() -> None:
+    """A pre-warmed session must inherit the popup's DVR hint.
+
+    MEASURED 2026-11-19 on this box: the live strip's hover pre-warm posts
+    `POST /api/preview/live` WITHOUT `vod_url`, so the session is created with
+    no archive candidate. The popup's own create sends the channel slug and
+    then DEDUPES onto that pre-warmed session. Kick serves live video from
+    `playback.live-video.net`, so `master_url` carries no slug —
+    `_resolve_live_archive` had nothing to resolve, and the rail's
+    `replay-playlist` answered 404 for the whole life of the session
+    (`archive_duration: 0.0`, sid 4160bb8d / fde41c75). Before the fix a
+    warm-then-popup sequence reproduced the 404 even though a cold create with
+    the same hint answered 200 with an `#EXTM3U` body.
+    """
+    import services.preview.hls as hls_mod
+
+    MASTER = (
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n"
+        b"http://cdn.example.com/media.m3u8\n"
+    )
+
+    real_fetch = hls_mod._fetch_and_rewrite_playlist_streaming
+    real_bytes = hls_mod._http_get_bytes
+    hls_mod._fetch_and_rewrite_playlist_streaming = lambda s, u: (MASTER, 200)
+    hls_mod._http_get_bytes = lambda s, u, range_header=None, **k: (
+        MASTER, "application/vnd.apple.mpegurl", {}, 200
+    )
+    try:
+        warm = preview.create_live_session(
+            "http://cdn.example.com/hint-master.m3u8", {}, "kick"
+        )
+        assert not getattr(warm, "archive_candidate_url", None), (
+            "the pre-warm carries no hint - that is the condition under test"
+        )
+
+        popup = preview.create_live_session(
+            "http://cdn.example.com/hint-master.m3u8", {}, "kick", "somechannel",
+        )
+        assert popup is warm, "the popup's create must reuse the pre-warmed session"
+        assert popup.archive_candidate_url == "somechannel", (
+            "the dedupe hit dropped the only thing that can name the Kick DVR: "
+            "the master URL has no slug"
+        )
+        # An already-present hint is never overwritten by a later caller.
+        again = preview.create_live_session(
+            "http://cdn.example.com/hint-master.m3u8", {}, "kick", "otherchannel",
+        )
+        assert again is warm
+        assert warm.archive_candidate_url == "somechannel"
+    finally:
+        hls_mod._fetch_and_rewrite_playlist_streaming = real_fetch
+        hls_mod._http_get_bytes = real_bytes
+        for s in list(_manager._sessions.values()):
+            if "hint-master" in (s.master_url or ""):
+                _manager.delete_session(s.session_id)
+
+
 def test_twitch_archive_info_refuses_previous_vod_while_live() -> None:
     # Replay guard: a LIVE channel's newest listed VOD is a previous
     # broadcast (its current VOD is unpublished until the stream ends) —

@@ -8,7 +8,7 @@
  *  the already-extracted `SelectedChannelPanel` in as `detail`.
  */
 
-import { Fragment, memo, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react';
+import { Fragment, memo, useMemo, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react';
 import { GripVertical, Loader2, Pencil, RefreshCw, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { channelInsertIndex, dedupeLiveEntries, reorderChannelsById } from '../channelUtils';
@@ -150,6 +150,9 @@ function startChannelReorderDrag(
 interface ChannelRowProps {
   ch: SavedChannel;
   index: number;
+  /** False while the list is sorted/reversed: the grip would write the array
+   *  order while the user sees a different order. */
+  dragEnabled: boolean;
   selected: boolean;
   dragId: string | null;
   dropInsertIndex: number | null;
@@ -174,7 +177,7 @@ interface ChannelRowProps {
 }
 
 const ChannelRow = memo(function ChannelRow({
-  ch, index, selected,
+  ch, index, dragEnabled, selected,
   dragId, dropInsertIndex, isLast, savedChannelsLength, liveStatus,
   openLivePreview, onOpenChannelSearch,
   channelListRef,
@@ -202,9 +205,11 @@ const ChannelRow = memo(function ChannelRow({
     >
       <button
         type="button"
-        title={t('Drag to reorder')}
+        title={dragEnabled ? t('Drag to reorder') : t('Switch to Added ↑ to reorder')}
         aria-label={t('Reorder {name}', { name: ch.displayName })}
+        disabled={!dragEnabled}
         onPointerDown={(e) => {
+          if (!dragEnabled) return;
           setChannelDropInsertIndex(index);
           startChannelReorderDrag(
             e,
@@ -294,6 +299,61 @@ const ChannelRow = memo(function ChannelRow({
   );
 });
 
+// ─── SORT ───────────────────────────────────────────────────────────────────
+
+/** How the channel list is ordered. `added` is the saved array itself (the
+ *  order the owner built by adding and dragging); `name` is alphabetical.
+ *  `dir` flips on a second click of the active button — the owner's rule:
+ *  "clicar duas vezes em cada uma faz ser decrescente ou crescente". */
+type ChannelSortKey = 'added' | 'name';
+interface ChannelSort {
+  key: ChannelSortKey;
+  dir: 1 | -1;
+}
+
+const SORT_KEY = 'vodrip.channels.sort';
+
+function loadChannelSort(): ChannelSort {
+  try {
+    const raw = localStorage.getItem(SORT_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<ChannelSort>;
+      if ((p.key === 'added' || p.key === 'name') && (p.dir === 1 || p.dir === -1)) {
+        return { key: p.key, dir: p.dir };
+      }
+    }
+  } catch {
+    /* a corrupt/absent preference is the default, never a crash */
+  }
+  return { key: 'added', dir: 1 };
+}
+
+function saveChannelSort(s: ChannelSort): void {
+  try {
+    localStorage.setItem(SORT_KEY, JSON.stringify(s));
+  } catch {
+    /* private mode / quota: the order still applies for this session */
+  }
+}
+
+/** Apply the sort to the saved array. `added` returns the array untouched
+ *  (or reversed), so the stored order stays the source of truth. */
+export function sortChannels<T extends { displayName?: string | null }>(
+  channels: readonly T[],
+  sort: ChannelSort,
+): T[] {
+  if (sort.key === 'added') {
+    return sort.dir === 1 ? [...channels] : [...channels].reverse();
+  }
+  const out = [...channels].sort((a, b) =>
+    String(a.displayName ?? '').localeCompare(String(b.displayName ?? ''), undefined, {
+      sensitivity: 'base',
+      numeric: true,
+    }),
+  );
+  return sort.dir === 1 ? out : out.reverse();
+}
+
 // ─── LIST ───────────────────────────────────────────────────────────────────
 
 /** The channel rows in saved order, with the detail pane node placed under the
@@ -307,16 +367,60 @@ export default function ChannelList({
   openLivePreview, openChannelSearch, prefetchLiveSession,
   detail, detailChannelId,
 }: ChannelListProps) {
+  const { t } = useI18n();
+  const [sort, setSort] = useState<ChannelSort>(loadChannelSort);
+  const ordered = useMemo(() => sortChannels(savedChannels, sort), [savedChannels, sort]);
+  /** Dragging writes the array order, so it is only meaningful while the list
+   *  IS the array order. Under a name sort or a reversed list the grip is
+   *  disabled instead of silently moving a row the user cannot see move. */
+  const dragEnabled = sort.key === 'added' && sort.dir === 1;
+  const pickSort = (key: ChannelSortKey) => {
+    setSort((prev) => {
+      // Second click on the active button flips direction; a different button
+      // starts at ascending.
+      const next: ChannelSort = prev.key === key ? { key, dir: prev.dir === 1 ? -1 : 1 } : { key, dir: 1 };
+      saveChannelSort(next);
+      return next;
+    });
+  };
   if (savedChannels.length === 0) return null;
+  const sortBtn = (key: ChannelSortKey, label: string) => {
+    const active = sort.key === key;
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => pickSort(key)}
+        aria-pressed={active}
+        title={t('Sort channels by {by} — click again to reverse', { by: label })}
+        className={`px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider ${
+          active
+            ? 'border-white text-white bg-zinc-900'
+            : 'border-zinc-800 text-zinc-500 hover:text-white'
+        }`}
+      >
+        {label}
+        {active && <span className="ml-1 text-zinc-400">{sort.dir === 1 ? '↑' : '↓'}</span>}
+      </button>
+    );
+  };
   return (
     <div ref={channelListRef} className="flex flex-col gap-1">
-      {savedChannels.map((ch, index) => {
+      <div className="flex items-center gap-1" data-channel-sort>
+        <span className="text-[9px] font-mono uppercase tracking-widest text-zinc-600 mr-0.5">
+          {t('Sort:')}
+        </span>
+        {sortBtn('added', t('Added'))}
+        {sortBtn('name', t('A–Z'))}
+      </div>
+      {ordered.map((ch, index) => {
         const liveStatus = channelLiveStatuses[ch.id];
         return (
           <Fragment key={ch.id}>
             <ChannelRow
               ch={ch}
               index={index}
+              dragEnabled={dragEnabled}
               selected={ch.id === selectedChannelId}
               dragId={channelDragId}
               dropInsertIndex={channelDropInsertIndex}

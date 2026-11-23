@@ -19,34 +19,34 @@ modelRoles:
   # beat the two global surfaces (H:\pi-agent\config.yml and
   # ~/.omp/agent/config.yml) which had already been repointed - that is why two
   # dispatches still failed on `-5` after the pane was switched.
-  default: opencode-go-6/deepseek-v4.1-flash
-  task: opencode-go-6/deepseek-v4.1-flash
-  designer: opencode-go-6/deepseek-v4.1-flash
-  librarian: opencode-go-6/deepseek-v4.1-flash
-  reviewer: opencode-go-6/deepseek-v4.1-flash
-  scout: opencode-go-6/deepseek-v4.1-flash
-  security-reviewer: opencode-go-6/deepseek-v4.1-flash
-  sonic: opencode-go-6/deepseek-v4.1-flash
+  default: commandcode-2/deepseek/deepseek-v4.1-flash
+  task: commandcode-2/deepseek/deepseek-v4.1-flash
+  designer: commandcode-2/deepseek/deepseek-v4.1-flash
+  librarian: commandcode-2/deepseek/deepseek-v4.1-flash
+  reviewer: commandcode-2/deepseek/deepseek-v4.1-flash
+  scout: commandcode-2/deepseek/deepseek-v4.1-flash
+  security-reviewer: commandcode-2/deepseek/deepseek-v4.1-flash
+  sonic: commandcode-2/deepseek/deepseek-v4.1-flash
 task:
   perCallModel: "on"
   agentModelOverrides:
-    worker_default: opencode-go-6/deepseek-v4.1-flash
-    worker_reasoning: opencode-go-6/deepseek-v4.1-flash
-    scout: opencode-go-6/deepseek-v4.1-flash
-    beam-explorer: opencode-go-6/deepseek-v4.1-flash
-    deepseek-worker: opencode-go-6/deepseek-v4.1-flash
-    director: opencode-go-6/deepseek-v4.1-flash
-    Explore: opencode-go-6/deepseek-v4.1-flash
-    general-purpose: opencode-go-6/deepseek-v4.1-flash
-    lead: opencode-go-6/deepseek-v4.1-flash
-    Plan: opencode-go-6/deepseek-v4.1-flash
-    planner: opencode-go-6/deepseek-v4.1-flash
-    retro: opencode-go-6/deepseek-v4.1-flash
-    reviewer: opencode-go-6/deepseek-v4.1-flash
-    subdirector: opencode-go-6/deepseek-v4.1-flash
-    worker: opencode-go-6/deepseek-v4.1-flash
-    designer: opencode-go-6/deepseek-v4.1-flash
-    librarian: opencode-go-6/deepseek-v4.1-flash
-    security-reviewer: opencode-go-6/deepseek-v4.1-flash
-    sonic: opencode-go-6/deepseek-v4.1-flash
-    task: opencode-go-6/deepseek-v4.1-flash
+    worker_default: commandcode-2/deepseek/deepseek-v4.1-flash
+    worker_reasoning: commandcode-2/deepseek/deepseek-v4.1-flash
+    scout: commandcode-2/deepseek/deepseek-v4.1-flash
+    beam-explorer: commandcode-2/deepseek/deepseek-v4.1-flash
+    deepseek-worker: commandcode-2/deepseek/deepseek-v4.1-flash
+    director: commandcode-2/deepseek/deepseek-v4.1-flash
+    Explore: commandcode-2/deepseek/deepseek-v4.1-flash
+    general-purpose: commandcode-2/deepseek/deepseek-v4.1-flash
+    lead: commandcode-2/deepseek/deepseek-v4.1-flash
+    Plan: commandcode-2/deepseek/deepseek-v4.1-flash
+    planner: commandcode-2/deepseek/deepseek-v4.1-flash
+    retro: commandcode-2/deepseek/deepseek-v4.1-flash
+    reviewer: commandcode-2/deepseek/deepseek-v4.1-flash
+    subdirector: commandcode-2/deepseek/deepseek-v4.1-flash
+    worker: commandcode-2/deepseek/deepseek-v4.1-flash
+    designer: commandcode-2/deepseek/deepseek-v4.1-flash
+    librarian: commandcode-2/deepseek/deepseek-v4.1-flash
+    security-reviewer: commandcode-2/deepseek/deepseek-v4.1-flash
+    sonic: commandcode-2/deepseek/deepseek-v4.1-flash
+    task: commandcode-2/deepseek/deepseek-v4.1-flash

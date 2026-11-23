@@ -48,6 +48,25 @@ const SPA_MS = 900;      // Twitch SPA pathname poll (no reload on channel nav)
 const HIDE_TICKS = 3;    // consecutive ticks without a Twitch player before hiding
 const MAX_RECONNECT = 3; // kick fatal retries (fresh playback_url each time)
 const ARROW_SEEK_SEC = 5; // per-press arrow-left/right step inside the live window
+// How long a press's local rewind may go unanswered by a `st` report and still
+// compose with the next press. A rapid burst (key repeat ~30/s, a human ~4/s)
+// lands several presses inside ONE 1s report; each must add its own step.
+const KICK_STEP_ACCUM_MS = 1200;
+// Margin kept between a rewind and the edge of what the live element holds: the
+// seek itself must not land ON the oldest buffered frame.
+const KICK_STEP_MARGIN_SEC = 2;
+// A `st` report whose position is within this of the pending target reflects
+// that target (the seek landed), so the local burst is spent.
+const KICK_STEP_ABSORB_SEC = 1.5;
+// How long a dispatched arrow step has to SHOW UP in the element's own `st`
+// report before the burst re-issues it once. A seek issued while another is
+// still travelling is dropped by the frame (measured live 2026-11-20 on the
+// replay source: three presses 124/130 ms apart asked for 15 s, `pending`
+// reached -15, and the element moved 9.43 s). The report is the only evidence
+// of delivery, so the claim is verified against it and the lost step is
+// re-asked ONCE; if the element still has not arrived, the burst is rebased
+// onto what it really holds and the loss is named in the ring.
+const KICK_STEP_SETTLE_MS = 1500;
 
 // YouTube page hosts (inverse-mapping mode) vs Twitch (forward mapping).
 const YT_HOSTS = new Set(['www.youtube.com', 'm.youtube.com', 'youtube.com', 'youtu.be']);
@@ -239,6 +258,625 @@ function visAudio(tag) {
   }
 }
 
+// ---- the clock the owner actually sees -----------------------------------
+// The ring could say where the CLEAN player thought it was (`lat`) and where the
+// NATIVE element sat (`ct`), but never "the live is at X and the screen shows
+// Y", never "the picture went backwards and is showing those seconds again", and
+// never "the display claims to be playing and has not moved in N seconds". His
+// 2026-11-16 questions - "quando o player lag behind", "quando a live ta em x
+// tempo em tempo real mas o display ta y tempo atras", "quando repeticoes
+// acontecem" - are answered by these rows and by nothing else.
+const DISP_SAMPLE_MS = 10000; // one row per 10 s while nothing changes
+const DISP_FROZEN_MS = 2500; // a playing surface that has not moved this long is frozen
+const DISP_REPEAT_SEC = 1; // a backwards step this large is a repeat of what he saw
+const DISP_BEHIND_SEC = 8; // CLEAN_LAT_MAX: past this the picture is not live
+
+// ---- the PAGE's own player: a bounded recovery from a stall ---------------
+// Owner report 2026-11-18, verbatim: "to vendo uma live. travou do nada e nao
+// quer destravar. com certeza destrava se eu clicar pause despause."
+// His own ring (0.8.101, twitch.tv/alanzoka, `player=kick` with NO kick mirror:
+// `kick:null`, `wrapShown:false` for the whole load):
+//
+//   39.7s  video-waiting {ct:29.9, rs:2, paused:false}  <- the segment stream stopped
+//   42.8s  display-frozen {ms:3049, pos:29.88}          <- the clock he can see is stuck
+//   45.6s  video-pause   {ct:30, rs:1, paused:true}     <- the PAGE parked its own element
+//  +2m11s  display-clock ... PAUSED pos=29.98 buf=0.05  <- nothing of ours tried anything
+//  +2m13s  (his own pause/unpause) ct:0 -> ct:0.1 rs:4  <- the cure he named
+//
+// The pause was not ours: no `native-pause`, no `ad-ui-hold`, no `ad-hold`, no
+// ownership (there was no layer at all), and the element was `rs:1` with 0.05 s
+// in front of the playhead. The extension had MEASURED the freeze since 0.8.98
+// and had nothing to do with it: `stall`/`reconnect` only ever existed for OUR
+// frame, and the native recovery only ever ran on the ad path's hand-back.
+// This is that recovery for the page's own surface, driven by the sample that
+// was already being taken once a second.
+const NATIVE_STALL_MS = 4000; // a stalled episode this long is the "travou" he reports
+const NATIVE_STALL_BUFFER_SEC = 1.5; // less forward media than this is not a re-buffer
+const NATIVE_USER_PAUSE_MS = 2000; // a pause this soon after real input is HIS
+const NATIVE_RECOVER_GAP_MS = 10000; // between attempts: a loop here is the defect
+const NATIVE_RECOVER_MAX = 2; // resume inside held media, then ONE source refresh
+
+// Which surface is on screen right now, and where it is. `player=twitch` means
+// the page's own element; anything else means our frame, and in that mode the
+// native is paused BY DESIGN, so reading it would answer the wrong question.
+function dispSurface() {
+  // WHAT IS ON SCREEN, not what he PREFERS. His own srdogg load (2026-11-16)
+  // reads `player:"kick"` with `kick:null` while the page's native element plays
+  // at `rs:4, ct:545` - mapping the preference would have reported NO-SURFACE
+  // for a healthy picture. The product already owns this answer in
+  // `overlayOwnsPicture()` (a frame report younger than STALE_REPORT_MS, minus a
+  // layer proven dead), so the sampler asks it instead of re-deriving ownership.
+  if (overlayOwnsPicture()) return KO.player === 'youtube' ? 'youtube' : 'kick';
+  return 'twitch';
+}
+
+// One sample, on the 1 s timer below. Transition-only output: a row per surface
+// change, per verdict change, and at most one every DISP_SAMPLE_MS otherwise -
+// the same rule the ad path learned when 70 identical heartbeat lines buried a
+// chronology (0.8.90).
+function dispSample() {
+  try {
+    if (document.hidden) {
+      // A THROTTLED TAB MEASURES THE THROTTLE, NOT THE PRODUCT (AGENTS.md, the
+      // alt-tab wave record), so nothing is measured and nothing is acted on.
+      // The decision still gets its row: "nothing happened because the tab was
+      // hidden" is the answer a report needs, and it is one row per hidden
+      // episode, not one per throttled tick.
+      nativeStallHiddenRefuse();
+      return;
+    }
+    const now = Date.now();
+    const srf = dispSurface();
+    let pos = null;
+    let lat = null;
+    let latSrc = null;
+    let playing = false;
+    let buf = null;
+    let pageVideo = null;
+    let rs = null;
+    if (srf === 'kick' || srf === 'youtube') {
+      const st = (srf === 'kick' ? KO.kickState : KO.ytState) || {};
+      pos = Number(srf === 'kick' ? st.pos : st.ct);
+      lat = isFinite(Number(st.lat)) ? Number(st.lat) : null;
+      latSrc = lat == null ? null : 'frame';
+      playing = st.state === 'Playing';
+    } else {
+      const v = twitchVideo();
+      pageVideo = v;
+      if (v) {
+        pos = Number(v.currentTime);
+        rs = Number(v.readyState);
+        playing = !v.paused && v.readyState >= 2;
+        // Twitch reports the live edge as the literal 2^30 sentinel on most
+        // loads, and then the distance to it is NOT-MEASURABLE - which the row
+        // says instead of inventing a number.
+        // The runway in hand is measurable even when the live edge is not, and
+        // it is what separates "behind live" from "about to freeze": a native at
+        // 0.2 s of forward buffer is a stall with a second of delay on it.
+        try {
+          const b = v.buffered;
+          if (b && b.length) buf = Math.max(0, Number(b.end(b.length - 1)) - pos);
+        } catch {
+          buf = null;
+        }
+        let e = 0;
+        try {
+          const s = v.seekable;
+          e = s && s.length ? Number(s.end(s.length - 1)) : 0;
+        } catch {
+          e = 0;
+        }
+        if (isFinite(e) && e > 0 && e < 1e6) {
+          lat = e - pos;
+          latSrc = 'seekable';
+        }
+      }
+    }
+    if (!isFinite(pos)) {
+      // No surface to measure is ITSELF the answer: `player=kick` with no kick
+      // state means the layer never produced a position, and silence in the ring
+      // used to be indistinguishable from "the sampler never ran". One row per
+      // transition, never per tick.
+      const n0 = (KO.disp = KO.disp || { srf: null, pos: null, movedAt: 0, verdict: null, loggedAt: 0 });
+      if (n0.verdict !== 'NO-SURFACE') {
+        n0.verdict = 'NO-SURFACE';
+        n0.srf = null;
+        n0.pos = null;
+        n0.loggedAt = now;
+        diag('display-clock', {
+          srf: null,
+          pos: null,
+          delta: null,
+          lat: null,
+          latSrc: null,
+          playing: false,
+          verdict: 'NO-SURFACE',
+          why: srf === 'kick' ? (KO.kickState ? 'kick state has no pos' : 'no kick state') : srf === 'youtube' ? 'no yt position' : 'no page video',
+        });
+      }
+      return;
+    }
+    const d = (KO.disp = KO.disp || { srf: null, pos: null, movedAt: 0, verdict: null, loggedAt: 0 });
+    const delta = d.srf === srf && d.pos != null ? pos - d.pos : null;
+    if (d.srf !== srf || delta == null || Math.abs(delta) > 0.05) d.movedAt = now;
+    let verdict;
+    if (!playing) verdict = 'PAUSED';
+    else if (delta != null && delta <= -DISP_REPEAT_SEC) verdict = 'REPEAT';
+    else if (now - d.movedAt > DISP_FROZEN_MS) verdict = 'FROZEN';
+    else if (lat != null && lat > DISP_BEHIND_SEC) verdict = 'BEHIND';
+    else verdict = 'LIVE';
+    const transition = d.srf !== srf || d.verdict !== verdict;
+    if (transition || verdict === 'REPEAT' || now - d.loggedAt >= DISP_SAMPLE_MS) {
+      const row = {
+        srf,
+        pos: +pos.toFixed(2),
+        delta: delta == null ? null : +delta.toFixed(2),
+        lat: lat == null ? null : +lat.toFixed(2),
+        latSrc,
+        buf: buf == null ? null : +buf.toFixed(2),
+        rs,
+        playing,
+        verdict,
+        movedMs: d.movedAt ? now - d.movedAt : null,
+      };
+      diag('display-clock', row);
+      // A repeat is its own sentence: "the picture went back N seconds and will
+      // show what he already saw". The clock row carries the numbers; this row
+      // names the event so the verdict tool can count them.
+      if (verdict === 'REPEAT') {
+        diag('display-repeat', {
+          srf,
+          from: d.pos == null ? null : +d.pos.toFixed(2),
+          to: +pos.toFixed(2),
+          back: delta == null ? null : +(-delta).toFixed(2),
+        });
+      }
+      if (transition && verdict === 'FROZEN') {
+        diag('display-frozen', { srf, pos: +pos.toFixed(2), ms: d.movedAt ? now - d.movedAt : null });
+      }
+      d.loggedAt = now;
+    }
+    d.srf = srf;
+    d.pos = pos;
+    d.verdict = verdict;
+    // The CURRENT answer, readable without a row: two identical samples inside
+    // DISP_SAMPLE_MS emit nothing by design, and "what does the display say right
+    // now" must still be answerable (the suites read it, and so can a probe).
+    d.last = { srf, pos: +pos.toFixed(2), delta: delta == null ? null : +delta.toFixed(2), lat: lat == null ? null : +lat.toFixed(2), latSrc, buf: buf == null ? null : +buf.toFixed(2), rs, playing, verdict };
+    // The page's own element gets the same second of attention. It runs AFTER
+    // the row, so the log always holds the state that caused the attempt before
+    // the attempt itself.
+    if (srf === 'twitch') {
+      try {
+        nativeStallWatch(pageVideo, now, { frozen: verdict === 'FROZEN', movedMs: d.movedAt ? now - d.movedAt : 0 });
+      } catch {
+        /* a recovery must never break the sampler */
+      }
+    } else {
+      // The layer owns the picture, so `dispSurface()` never routes the page's
+      // element here at all - and a native parked in a stall SHAPE under our
+      // picture is exactly the case the layer's own watchdog owns. Say so once,
+      // or a ring cannot tell "the layer had it" from "nothing ran".
+      nativeStallOwnedRefuse();
+    }
+  } catch {
+    /* a diag line must never break the overlay */
+  }
+}
+
+// ---- the recovery itself ---------------------------------------------------
+// Rows are transitions with their numbers, never per tick: one `native-stall`
+// when an episode is named, one row per attempt, one row when the clock comes
+// back or when the budget is spent.
+function nativeStallIdle() {
+  const nat = KO.nat;
+  if (!nat) return;
+  nat.since = 0;
+  nat.why = '';
+  nat.logged = false;
+  nat.failed = false;
+  nat.tries = 0;
+  nat.lastAt = 0;
+  nat.from = null;
+  nat.refuse = '';
+}
+
+// A REFUSAL IS A DECISION, AND EVERY REPORT IS ANSWERED FROM THE LOG. This
+// watchdog refuses far more often than it acts - the owner's own pause, a hidden
+// tab, a layer or the ad path owning the picture, a spent budget - and until now
+// every one of those returns was SILENT, which is why a ring can read as "the
+// extension did nothing" when it in fact chose not to. One row per reason per
+// episode (`nat.refuse` is the dedupe key, cleared when the element is healthy
+// again or the surface changes), never one per tick: a site that can fire on an
+// unchanged state is the defect this repo already paid for.
+//
+// The reason vocabulary:
+//   user-paused    real input landed within NATIVE_USER_PAUSE_MS of the pause
+//   hidden         the pause was stamped while the tab was hidden (the throttle)
+//   overlay-owned  a layer of ours has the picture; its watchdog owns the native
+//   ad-owned       the ad path has the screen (clean player or painted cover)
+//   cold-hold      our own cold cover is up: there is no picture to protect
+//   budget-spent   `native-stall-failed` carries this one, with the ceiling
+function nativeStallRefuse(why, data) {
+  const nat = (KO.nat = KO.nat || { since: 0, tries: 0, lastAt: 0, why: '', logged: false, failed: false, from: null, refuse: '' });
+  const first = nat.refuse !== why;
+  // The attempt state does not survive a refusal: whoever takes over next (the
+  // layer, the user, a visible tab) starts the episode from zero, or a stale
+  // `since` would make the first sample after the hand-back act immediately.
+  nat.since = 0;
+  nat.tries = 0;
+  nat.lastAt = 0;
+  nat.logged = false;
+  nat.failed = false;
+  nat.from = null;
+  if (!first) return;
+  nat.refuse = why;
+  diag('native-stall-refused', Object.assign({ why }, data || {}));
+}
+
+// The SHAPE of a stall, for the two sites that refuse WITHOUT running the full
+// judgement (a hidden tab, a layer that owns the picture). Same rule the
+// watchdog applies, and the same reason for it: `rs < 3` alone or a thin buffer
+// alone is NOT a stall - hls.js keeps a healthy live element at 1.3-1.6 s of
+// runway while it advances 1.00 s per second (0.8.102 fired on exactly that).
+// Only an element that is parked, or cannot play forward, with nothing in front
+// of the playhead is a shape worth a row.
+function nativeStallShape(v) {
+  const rs = Number(v.readyState || 0);
+  const buf = +nativeRunway(v).toFixed(2);
+  return {
+    paused: !!v.paused,
+    rs,
+    buf,
+    ct: +Number(v.currentTime || 0).toFixed(2),
+    actionable: (!!v.paused || rs < 3) && buf < NATIVE_STALL_BUFFER_SEC,
+  };
+}
+
+// A HIDDEN TAB DECIDES NOTHING (the alt-tab wave record in AGENTS.md): the
+// sampler returns before it measures anything, and the watchdog never runs, so
+// the refusal has to be written from here or it is not answerable at all. Gated
+// on the shape and on `nat.refuse`, so a throttled tab writes ONE row per hidden
+// episode instead of one per minute.
+function nativeStallHiddenRefuse() {
+  try {
+    if (!KO.enabled) return;
+    const v = twitchVideo();
+    if (!v || !v.isConnected) return;
+    if (KO.twPaused.has(v)) return; // we parked it for a layer: by design, not a refusal
+    const s = nativeStallShape(v);
+    if (!s.actionable) return nativeStallIdle();
+    // NO script code above reads ownership here: `overlayOwnsPicture()` writes
+    // the picture clocks, and a hidden tab deciding the hysteresis it will see
+    // when the user comes back is exactly the "a hidden tab decides nothing"
+    // defect. The published owner travels as context instead.
+    nativeStallRefuse('hidden', { ct: s.ct, rs: s.rs, buf: s.buf, paused: s.paused, owner: KO.ownerAttr || null });
+  } catch {
+    /* a refusal row must never break the sampler */
+  }
+}
+
+// The layer owns the picture, so `dispSurface()` never routes this element to
+// the watchdog at all. The refusal is written from the sampler's layer branch:
+// the native is in a stall shape while our picture is on screen, which is the
+// case the layer's own watchdog owns.
+function nativeStallOwnedRefuse() {
+  try {
+    const v = twitchVideo();
+    if (!v || !v.isConnected) return nativeStallIdle();
+    // `KO.twPaused` is what we do on purpose when a layer takes over: not a
+    // refusal, and it must not be a row on every kick session.
+    if (KO.twPaused.has(v)) return nativeStallIdle();
+    const s = nativeStallShape(v);
+    if (!s.actionable) return nativeStallIdle();
+    nativeStallRefuse('overlay-owned', { ct: s.ct, rs: s.rs, buf: s.buf, paused: s.paused });
+  } catch {
+    /* a refusal row must never break the sampler */
+  }
+}
+
+// A pause is not a user pause by itself. Two facts decide: WHEN it happened
+// relative to real input, and what the element looked like. A trusted click or
+// key lands in INPUT_FRESH_MS of the pause it causes (measured: the owner's own
+// pause/unpause at 2m13 of his ring), while the page pausing its own frozen
+// element lands with no input at all. The per-element stamp is the record, the
+// same rule `KO.twPaused` already applies to the elements we paused ourselves.
+function installNativeStamp() {
+  if (KO.natStamp) return;
+  KO.natStamp = true;
+  const mark = (ev) => {
+    KO.lastInputAt = Date.now();
+    KO.lastInputWhat = String((ev && ev.type) || '');
+  };
+  for (const t of ['pointerdown', 'mousedown', 'keydown', 'touchstart', 'click']) {
+    try {
+      document.addEventListener(t, mark, { capture: true, passive: true });
+    } catch {
+      /* an engine without capture must not break the sampler */
+    }
+  }
+  try {
+    document.addEventListener(
+      'pause',
+      (e) => {
+        const t = e && e.target;
+        if (!t || t.tagName !== 'VIDEO') return;
+        KO.natPause = {
+          el: t,
+          at: Date.now(),
+          ct: +Number(t.currentTime || 0).toFixed(2),
+          rs: t.readyState,
+          hidden: !!document.hidden,
+          inputAgeMs: KO.lastInputAt ? Date.now() - KO.lastInputAt : null,
+          input: KO.lastInputWhat || null,
+          ours: KO.twPaused.has(t),
+        };
+      },
+      true,
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+// Forward media in hand AT THE PLAYHEAD. `buf` on the clock row is the distance
+// to the newest downloaded frame, which can be a later range entirely; the
+// runway that decides whether play() can start is the one the playhead sits in.
+function nativeRunway(v) {
+  try {
+    const ct = Number(v.currentTime || 0);
+    let ahead = 0;
+    const b = v.buffered;
+    for (let i = 0; i < (b ? b.length : 0); i++) {
+      if (ct >= b.start(i) - 0.1 && ct <= b.end(i) + 0.1) ahead = Math.max(ahead, b.end(i) - ct);
+    }
+    return ahead;
+  } catch {
+    return 0;
+  }
+}
+
+// "No overlay owns the picture" has to include the AD PATH, which mounts its own
+// frame (#ko-adfix) over the same element. The ad path owns the hand-back itself
+// (native-resume / native-nudge / native-recover), and two recoveries on one
+// element would fight - the defect 0.8.78 already paid for.
+//
+// PRESENCE IS NOT OWNERSHIP. Measured on the guest 2026-11-18 (twitch.tv/rodil,
+// 0.8.102): `#ko-adfix` AND `#ko-adfix-cover` were both mounted with NO pod
+// running (the standby preload sits at 1% opacity; the cover is `display:none`),
+// `data-ko-audio-vis` was `twitch`, and a presence test blocked the recovery of
+// an element the page had parked at `rs:1, ct:0` - the exact defect this fixes.
+// So the test is what the ad path PUBLISHES about the picture:
+//  - `data-ko-audio-vis="ad"`: the audio authority says the clean player is the
+//    visible surface (the claim covers the pre-reveal hold, when the native is
+//    parked and the cover is not painted yet);
+//  - the cover is painted (a pod must not be watched);
+//  - the frame is above 1% opacity (it mounts at 0.01 and is switched to 1 the
+//    moment it takes the picture).
+function adPathOwnsScreen() {
+  try {
+    const root = document.documentElement;
+    if (String(root.getAttribute('data-ko-audio-vis') || '') === 'ad') return true;
+    const cover = document.getElementById('ko-adfix-cover');
+    if (cover && cover.isConnected && getComputedStyle(cover).display !== 'none') return true;
+    const frame = document.getElementById('ko-adfix');
+    if (frame && frame.isConnected) {
+      const op = parseFloat(String(getComputedStyle(frame).opacity || '0'));
+      if (Number.isFinite(op) && op > 0.05) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// A live element reports an infinite (or 2^30 sentinel) duration; a rewind or a
+// VOD reports a real one. The refresh below jumps to whatever the source's
+// timeline starts at, which is the live edge for a live element and the USER'S
+// POSITION for anything else - so it is never applied to the latter.
+function nativeIsLive(v) {
+  try {
+    const d = Number(v.duration);
+    return !isFinite(d) || d <= 0;
+  } catch {
+    return false;
+  }
+}
+
+// Rewind INSIDE the range the playhead already sits in, and only when that
+// range cannot start playing on its own. Never the "range ended before the
+// playhead" branch: that position is a fresh forward seek into media not yet
+// downloaded, and moving it back is the jump-cut the owner reports as repetition.
+function nudgeInsideHeldMedia(v) {
+  try {
+    const ct = Number(v.currentTime || 0);
+    const b = v.buffered;
+    let ahead = 0;
+    let target = null;
+    for (let i = 0; i < (b ? b.length : 0); i++) {
+      if (!(ct >= b.start(i) - 0.1 && ct <= b.end(i) + 0.1)) continue;
+      ahead = Math.max(ahead, b.end(i) - ct);
+      if (b.end(i) - b.start(i) >= NATIVE_STALL_BUFFER_SEC + 0.5 && b.end(i) - ct < NATIVE_STALL_BUFFER_SEC) {
+        target = Math.max(target === null ? -Infinity : target, Math.max(b.start(i), b.end(i) - NATIVE_STALL_BUFFER_SEC));
+      }
+    }
+    if (target === null || !(target < ct - 0.25)) return null;
+    v.currentTime = target;
+    return { from: +ct.toFixed(2), to: +target.toFixed(2), ahead: +ahead.toFixed(2) };
+  } catch {
+    return null;
+  }
+}
+
+// One second of judgement over the page's element. Never a hidden tab (the
+// sampler does not even run there), never a user pause, never while an overlay
+// owns the picture, never on a DVR/VOD position, never a loop.
+function nativeStallWatch(v, now, sample) {
+  const nat = (KO.nat = KO.nat || { since: 0, tries: 0, lastAt: 0, why: '', logged: false, failed: false, from: null, refuse: '' });
+  if (!KO.enabled || !v || !v.isConnected) return nativeStallIdle();
+  const rs = Number(v.readyState || 0);
+  const ct = +Number(v.currentTime || 0).toFixed(2);
+  const runway = +nativeRunway(v).toFixed(2);
+  const starved = runway < NATIVE_STALL_BUFFER_SEC;
+  // The SHAPE that would have been actionable if nothing else owned the screen:
+  // parked with nothing in front of the playhead, or unable to play forward. A
+  // refusal row is only written for a stall that WOULD have been acted on -
+  // otherwise a healthy native under an ad window writes a row per ad, and a
+  // row that fires on unchanged healthy state is the defect this repo paid for.
+  const stalledShape = v.paused ? starved : rs < 3 || !!sample.frozen;
+  // Every guard below is a DECISION, so it says so (see `nativeStallRefuse`).
+  // The order is the order the pictures are protected in: ours first, then the
+  // page's own park, then the surfaces.
+  if (KO.twPaused.has(v)) {
+    // We parked it ourselves for a layer: by design, no episode, no row.
+    return nativeStallIdle();
+  }
+  // Which surface holds the screen right now, asked ONCE: each predicate stamps
+  // the picture clocks, and asking twice inside one tick is a decision made on
+  // state this tick changed.
+  const screenOwner = coldHoldActive() ? 'cold-hold' : overlayOwnsPicture() ? 'overlay-owned' : adPathOwnsScreen() ? 'ad-owned' : '';
+  if (screenOwner) {
+    if (!stalledShape) return nativeStallIdle();
+    return nativeStallRefuse(screenOwner, { ct, rs, buf: runway, paused: !!v.paused });
+  }
+  // A THIN FORWARD BUFFER IS THE HEALTHY STATE OF A TWITCH LIVE, not a stall.
+  // hls.js keeps the playhead `liveSyncDuration` behind the edge, so his own
+  // ring measures 1.32-1.63 s of runway on a picture that is advancing 1.00 s
+  // per second. 0.8.102 used `runway < 1.5` as a stall trigger and fired on
+  // exactly that: `native-stall {why:"clock-frozen", rs:4, buf:1.43,
+  // movedMs:0}` on a `display-clock ... delta:5.99 verdict:LIVE` one ms earlier,
+  // then `play()` on an element already playing and, on the second step, a
+  // source RELOAD of a healthy player (955 s of his ring). A stall is now the
+  // CLOCK not advancing: `movedMs` past `DISP_FROZEN_MS`, or a page pause.
+  const advancing = sample.movedMs != null && sample.movedMs < DISP_FROZEN_MS;
+  const healthy = !v.paused && rs >= 3 && advancing;
+  if (healthy) {
+    if (nat.tries && !nat.failed) {
+      // The transition that answers the report: it came back, and how long the
+      // frozen picture lasted after the first attempt.
+      diag('native-stall-recovered', { tries: nat.tries, ms: nat.lastAt ? now - nat.lastAt : null, ct, rs, buf: runway });
+    }
+    return nativeStallIdle();
+  }
+  if (v.paused) {
+    const p = KO.natPause && KO.natPause.el === v ? KO.natPause : null;
+    if (!p) {
+      // A pause nobody stamped is NOT attributable: the `pause` listener may have
+      // been attached after it, or a page script parked the element before boot.
+      // Resuming it can undo the user's own pause, so a starved one is refused
+      // with a row - and a parked element with media in front of it is simply
+      // parked, which is not an episode at all.
+      if (!starved) return nativeStallIdle();
+      return nativeStallRefuse('unattributed-pause', { ct, rs, buf: runway });
+    }
+    const fresh = p.inputAgeMs != null && p.inputAgeMs <= NATIVE_USER_PAUSE_MS;
+    if (fresh) {
+      // HIS PAUSE, and it stays paused: the same distinction `resumeRefusedByUser`
+      // makes on the pod path, for the same reason (a 30 s pause of his own must
+      // not be undone by a watchdog that thinks it knows better).
+      return nativeStallRefuse('user-paused', { ct, rs, buf: runway, inputAgeMs: p.inputAgeMs, input: p.input || null });
+    }
+    if (p.hidden) return nativeStallRefuse('hidden', { ct, rs, buf: runway });
+    if (p.ours) return nativeStallIdle(); // we parked it: by design
+    if (!starved) return nativeStallIdle(); // a healthy parked player stays parked
+    if (now - p.at < NATIVE_STALL_MS) return; // give the page's own reload a beat
+  } else if (!(rs < 3 || sample.frozen)) {
+    // `starved` deliberately absent: a thin forward buffer on an ADVANCING
+    // element is hls.js's steady state, and poking it is the jump-cut. Only a
+    // clock that stopped (`sample.frozen`) or an element that cannot play
+    // forward (`rs < 3`) is a stall.
+    return nativeStallIdle();
+  }
+  if (!nat.since) {
+    nat.since = now - Math.max(0, Math.min(Number(sample.movedMs) || 0, 600000));
+    nat.from = ct;
+  }
+  if (now - nat.since < NATIVE_STALL_MS) return;
+  if (!nat.logged) {
+    nat.logged = true;
+    nat.why = v.paused ? 'page-pause-starved' : rs < 3 ? 'no-future-data' : 'clock-frozen';
+    // NAMES ITSELF. "Was it the page, us, or him" is answered here: `inputAgeMs`
+    // is the distance from the last real input to the pause, `ours` is whether
+    // this extension had parked the element, and `owner` is who the extension
+    // believed owned the picture (empty = nobody).
+    diag('native-stall', {
+      why: nat.why,
+      from: nat.from,
+      to: ct,
+      rs,
+      buf: runway,
+      playing: !v.paused,
+      paused: !!v.paused,
+      movedMs: sample.movedMs == null ? null : +sample.movedMs,
+      inputAgeMs: KO.natPause && KO.natPause.el === v ? KO.natPause.inputAgeMs : null,
+      owner: KO.ownerAttr || null,
+    });
+  }
+  if (nat.lastAt && now - nat.lastAt < NATIVE_RECOVER_GAP_MS) return;
+  if (nat.tries >= NATIVE_RECOVER_MAX) {
+    if (!nat.failed) {
+      nat.failed = true;
+      // The row that closes the episode AND names the ceiling it was stopped by:
+      // "the budget is spent, here is the number, nothing more will be tried
+      // until the element changes state". A retry loop that never stops is the
+      // defect this repo already paid for (the `stall`/`reconnect` wave in
+      // AGENTS.md: three reconnects on a picture frozen at the same position).
+      diag('native-stall-failed', { tries: nat.tries, max: NATIVE_RECOVER_MAX, ct, rs, buf: runway, why: nat.why });
+    }
+    return;
+  }
+  nat.tries += 1;
+  nat.lastAt = now;
+  if (nat.tries === 1) {
+    // THE CHEAPEST ACTION THAT CAN WORK, in this order and no other:
+    //  1. the element merely PAUSED: `play()` - one call, no position moved;
+    //  2. it is short of runway INSIDE media it already holds: move the playhead
+    //     back to the start of that range, which is a local seek in downloaded
+    //     data, not a fetch;
+    //  3. only then anything heavier (`load()`), and never on a DVR position.
+    // `v.load()` on Twitch's own element loses the DVR offset and can trigger a
+    // preroll, so it is never the first move.
+    const nudged = v.paused ? null : nudgeInsideHeldMedia(v);
+    try {
+      const p = v.play();
+      if (p && p.catch) p.catch(() => {});
+    } catch {
+      /* detached */
+    }
+    diag('native-stall-resume', {
+      step: 1,
+      action: nudged ? 'nudge+play' : 'play',
+      from: nudged ? nudged.from : ct,
+      to: nudged ? nudged.to : ct,
+      rs,
+      buf: runway,
+      nudged: nudged ? nudged.to : null,
+      why: nat.why,
+    });
+    return;
+  }
+  // Still stalled with the resume spent: reload the source once. Measured in the
+  // guest 2026-11-18 (`_evidence/KO-20261118-01-guest.txt`, 0.8.102): the page
+  // parked its own element at `{paused:true, rs:1, ct:0}` and the resume step
+  // took it back to `{paused:false, rs:4, buf:1.63}` in one second. Never on a
+  // DVR/VOD: there the rebuild lands at the START of the timeline, not at the
+  // edge, which is the jump he reports.
+  if (!nativeIsLive(v)) {
+    diag('native-stall-skipped', { why: 'not-live', ct, rs, buf: runway, dur: Number.isFinite(Number(v.duration)) ? Math.round(Number(v.duration)) : 'inf' });
+    nat.tries = NATIVE_RECOVER_MAX;
+    nat.failed = true;
+    return;
+  }
+  try {
+    v.load();
+    const p = v.play();
+    if (p && p.catch) p.catch(() => {});
+  } catch {
+    /* detached */
+  }
+  diag('native-stall-reload', { step: nat.tries, action: 'reload+play', from: ct, to: 0, rs, buf: runway, why: nat.why });
+}
+
 // The audio authority cannot write the log itself (it has no message channel and
 // must stay side-effect free); it dispatches, and this forwards. One listener,
 // attached once, so a second copy of content.js cannot double every audio line.
@@ -308,7 +946,7 @@ const NOT_CHANNEL = new Set([
 
 // Build marker for the diag stream — lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.92';
+const KO_VER = '0.8.112';
 // How long a lost picture may last before the native player is allowed to
 // reclaim the screen (owner 2026-11-11: an ad and the player fighting).
 const OWNER_GRACE_MS = 6000;
@@ -351,6 +989,17 @@ const KO = {
   ytNoEvidence: 0,  // consecutive probe cycles that learned nothing (no live, no failure, no fresh embed)
   kickEverPlayed: false, // current url reached Playing at least once (re-buffers ≠ dead url)
   kickMintSig: '', // last kick probe outcome recorded (the mint is silent otherwise)
+  // Per-API memory for the mint probes. One shared slot was defeated by a
+  // channel that 404s on both endpoints: v2 and v1 alternate the value, so
+  // every poll re-logged both and nothing was ever "unchanged". Measured in
+  // the owner's ring 2026-11-16: 20 identical `{api:"v2/…",status:404}` and
+  // 20 identical `{api:"v1/…",status:404}` rows for one channel.
+  kickApiSig: {},
+  // The poll's own outcome. `kick_probe {at:"poll"}` and `kick_offline` were
+  // emitted every 20 s whether or not anything moved: 114 identical rows each
+  // in that same ring, 228 of 1200 entries, which is what evicted the ad
+  // chronology the owner asked the log to answer. Transition only.
+  kickPollSig: '',
   kickDvrUrl: null, // replay source (sources.dvr) from the playback bootstrap
   kickOnDvr: false, // frame is playing the DVR url (replay mode)
   // Published replay edge learned from a previous replay: a live VOD grows ~1
@@ -363,6 +1012,10 @@ const KO = {
   kickDvrTarget: 0, // the offset that load asked for
   kickDvrClamped: false, // the Ended rescue already re-loaded once for this load
   kickDur: 0,       // broadcast duration (IVS getDuration) — seek-bar range
+  // The arrow's LOCAL rewind burst. `st.pos` is up to one report (~1s) stale,
+  // so composing a second press on it loses that step; the burst keeps the
+  // target and when it was armed, and decays as soon as a report reflects it.
+  kickStep: null,   // {base, target, at, onDvr} — see seekOverlayStep
   kickStreamStart: null, // v1/video created_at (ISO-Z, absolute) — bar max base
   kickDvrFetchedAt: 0, // when kickStreamStart was captured (elapsed grows)
   kickStreamId: null, // live stream id (v2 livestream.id) — DVR entry match
@@ -392,6 +1045,12 @@ const KO = {
   hideTicks: 0,
   stallTicks: 0,
   ownerPos: 0, // playback position at the last owner publish (regression guard)
+  // The baseline of the ONE attribute writer. `undefined` would make the first
+  // publish look like a transition (syncOwner compares against this), and the
+  // death path now publishes unconditionally: a cold page that tears down
+  // before any picture would log `owner {from:null, to:null}`. '' is the truth
+  // for a page with no layer on screen.
+  ownerAttr: '', // last value published to data-ko-owner
   picLostAt: 0, // epoch ms when the overlay last stopped having a picture
   picSeenAt: 0, // epoch ms of the last picture it DID have (gate for the grace)
   lastTickT: 0,
@@ -680,6 +1339,17 @@ function kickLog(ev, d) {
   diag(ev, d); // diag() persists to ko.adlog too - one sink, no double line
 }
 
+// Records one mint-probe outcome per api, and only when THAT api's outcome
+// changed. Returns true when the row was written, so a caller can act on it.
+function kickProbeOnce(api, sig, payload) {
+  if (!KO.kickApiSig || typeof KO.kickApiSig !== 'object') KO.kickApiSig = {};
+  if (KO.kickApiSig[api] === sig) return false;
+  KO.kickApiSig[api] = sig;
+  KO.kickMintSig = sig; // `why` on the offline row still names the last outcome
+  kickLog('kick_probe', payload);
+  return true;
+}
+
 async function kickPlaybackUrl(slug) {
   if (!plausibleKickSlug(slug)) return { live: false };
   // A mint started at document_start (init) is CONSUMED here, not repeated: the
@@ -706,19 +1376,13 @@ async function kickPlaybackUrl(slug) {
       const r = await fetch(url, { credentials: 'omit' });
       const api = url.replace('https://kick.com/api/', '');
       if (!r.ok) {
-        if (KO.kickMintSig !== `${api}|${r.status}`) {
-          KO.kickMintSig = `${api}|${r.status}`;
-          kickLog('kick_probe', { api, status: r.status });
-        }
+        kickProbeOnce(api, `${api}|${r.status}`, { api, status: r.status });
         continue;
       }
       const d = await r.json();
       const ls = d && d.livestream;
       const shape = ls ? (ls.playback_url ? 'ls.url' : (d.playback_url ? 'top.url' : 'no.url')) : 'no.ls';
-      if (KO.kickMintSig !== `${api}|${shape}`) {
-        KO.kickMintSig = `${api}|${shape}`;
-        kickLog('kick_probe', { api, status: r.status, shape, live: !!ls });
-      }
+      kickProbeOnce(api, `${api}|${shape}`, { api, status: r.status, shape, live: !!ls });
       if (ls) {
         if (ls.playback_url) return { live: true, url: ls.playback_url, streamId: ls.id || null };
         if (d && d.playback_url) return { live: true, url: d.playback_url, streamId: ls.id || null };
@@ -1232,7 +1896,7 @@ window.addEventListener('message', (ev) => {
     // Pointer activity INSIDE the overlay player (the frame swallows the page's
     // own pointer events). Arming here is what makes the bar appear when the
     // mouse moves over the picture, every time, not just before the first hide.
-    if (KO._hotArm) KO._hotArm();
+    if (KO._hotArm) KO._hotArm('frame');
   } else if (m.t === 'st') {
     // Carry a wall-clock freshness stamp ON the state object so the kick
     // LIVE pill (P3b) has a production-honest clock — 0.8.5 kept a stale
@@ -1242,6 +1906,60 @@ window.addEventListener('message', (ev) => {
     if (m.st && typeof m.st === 'object') m.st.ts = Date.now();
     const prevKickSig = KO.kickState ? KO.kickState.state + '|' + (KO.kickState.muted ? '1' : '0') : '';
     KO.kickState = m.st;
+    // The local arrow burst (seekOverlayStep) is spent when the source changes
+    // under it: a stale burst must never drag the next press onto another clock.
+    // A report NEVER ends a live burst on its own: the frame coalesces a seek
+    // issued while another is in flight, and the `st` that arrives first still
+    // describes the pre-seek playhead - clearing here made a rapid second press
+    // re-compose to the target the first one had already sent (measured
+    // 0.8.108: three presses -> one 5s step). Only a source switch invalidates
+    // it; the age bound (KICK_STEP_ACCUM_MS) retires it otherwise. A report
+    // from ANOTHER source is the one thing that does retire it at once: the
+    // replay and the live url do not share a clock.
+    if (KO.kickStep && KO.kickStep.onDvr !== !!KO.kickOnDvr) KO.kickStep = null;
+    // A dispatched step is a CLAIM until the element's own report lands on it.
+    // The frame drops a seek issued while another is still travelling
+    // (measured live 2026-11-20 on the replay: three presses 124/130 ms apart,
+    // `pending` reached -15, the element moved 9.43 s), and a burst that kept
+    // composing onto an undelivered target would report seconds the picture
+    // never moved. The report is the only evidence of delivery, so: one
+    // re-issue of the SAME target (never a new intent), then - if the element
+    // still has not arrived - the burst is rebased onto what it really holds
+    // and the loss is named (`pending-dropped`).
+    const burstStep = KO.kickStep;
+    if (burstStep && KO.player === 'kick' && burstStep.sent != null && burstStep.onDvr === !!KO.kickOnDvr) {
+      const sp = Number(m.st && m.st.pos) || 0;
+      const sent = Number(burstStep.sent) || 0;
+      const age = Date.now() - (Number(burstStep.sentAt) || 0);
+      const talk = {
+        lat: Number(m.st && m.st.lat) || 0,
+        hold: Number(m.st && m.st.hold) || 0,
+        win: Number(m.st && m.st.win) || 0,
+        pos: sp,
+        from: sp,
+        delta: burstStep.target - sp,
+      };
+      if (Math.abs(sp - sent) <= KICK_STEP_ABSORB_SEC) {
+        burstStep.sent = null; // the dispatched step is on screen: the claim is real
+      } else if (age >= KICK_STEP_SETTLE_MS) {
+        if (!burstStep.retried) {
+          burstStep.retried = true;
+          burstStep.sentAt = Date.now();
+          kickSend({ t: 'seek', s: burstStep.target });
+          talk.to = burstStep.target;
+          talk.why = 'pending-dropped';
+          arrowStepRow('catch-up', talk);
+        } else {
+          // The element will not reach it. Withdraw the claim instead of
+          // carrying seconds that were never delivered into the next press.
+          talk.to = sp;
+          talk.want = burstStep.target;
+          talk.why = 'pending-dropped';
+          arrowStepRow('blocked', talk);
+          KO.kickStep = null;
+        }
+      }
+    }
     KO.lastKickSt = Date.now();
     if (prevKickSig !== String(m.st && m.st.state) + '|' + (m.st && m.st.muted ? '1' : '0')) visAudio('kick-st');
     if (m.st && m.st.state === 'Playing') {
@@ -1492,8 +2210,23 @@ function kickStartDvr(target) {
   // tells us that lag: its duration was known then and the VOD grows ~1s/s,
   // so the edge now is that duration + elapsed. Clamp the first load into it
   // instead of loading past the edge, ending, and reloading once (the Ended
-  // rescue still covers a first-ever replay).
-  let loadAt = target;
+  // rescue still covers a first-ever replay). The clamps and the send itself
+  // live in kickLoadReplayAt so a press that arrives DURING this load takes the
+  // same path at the deeper offset.
+  kickLoadReplayAt(target);
+}
+
+// Reload the SAME replay url at a deeper offset. That is the only tool for a
+// press that arrives while the replay is still loading (the frame drops a seek
+// issued before the media is seekable), and it is why a rapid burst across the
+// live->replay handoff still lands N x 5s back instead of restarting at the
+// handoff offset.
+function kickLoadReplayAt(target) {
+  if (!KO.kickDvrUrl) {
+    diag('dvr_rewind', { skip: 'no dvr url', target: Math.round(target) });
+    return null;
+  }
+  let loadAt = Math.max(0, target);
   if (KO.kickDvrDur > 0 && KO.kickDvrDurAt) {
     const est = KO.kickDvrDur + (Date.now() - KO.kickDvrDurAt) / 1000;
     if (est > 12 && loadAt > est - 6) loadAt = Math.max(0, est - 6);
@@ -1502,14 +2235,12 @@ function kickStartDvr(target) {
   KO.kickOnDvr = true;
   KO.kickDvrLoadedAt = Date.now();
   KO.kickDvrTarget = loadAt;
-  // The live url's `st` is a session-relative clock (pos ~2-4s, dur 0). Drop
-  // it so the bar never renders that clock as a broadcast position while the
-  // replay url loads; updateKickBar's !st branch clears the stale pill.
   KO.kickState = null;
-  KO.kickUrlT = Date.now(); // transition grace covers the DVR load
+  KO.kickUrlT = Date.now();
   kickSend({ t: 'load', url: KO.kickDvrUrl, seekTo: loadAt });
-  diag('dvr_rewind', { target: Math.round(loadAt), url: 'yes' });
+  diag('dvr_rewind', { target: Math.round(loadAt), url: 'reload' });
   updateKickBar();
+  return loadAt;
 }
 
 // Go live = MINT a fresh url, never reload the old one. An IVS playback_url is a
@@ -2092,14 +2823,22 @@ function renderQualityMenu() {
 function setupHotBar(wrap) {
   teardownHotBar();
   KO.hotWrap = wrap;
-  const armHot = () => {
+  // A TRANSITION, not a sample: the bar going from hidden to shown is the fact
+  // worth a row, and it names what armed it (`frame` = the overlay player's own
+  // pointer relay, `page` = the page's rectangle hit-test). Owner report
+  // 2026-11-16: "hover nao mostrava o player" - and the vocabulary that decides
+  // where to look for the row that explains it is this one.
+  const armHot = (src) => {
     if (!KO.hotWrap) return;
+    const wasHot = KO.hotWrap.classList.contains('ko-hot');
     KO.hotWrap.classList.add('ko-hot');
+    if (!wasHot) diag('bar-arm', { src: src || 'page' });
     clearTimeout(KO.hotTimer);
     KO.hotTimer = setTimeout(() => {
       if (!KO.hotWrap) return;
       if (KO.hotWrap.classList.contains('ko-hot-lock')) return; // the mouse is still ON the bar
       KO.hotWrap.classList.remove('ko-hot');
+      diag('bar-hide', { why: 'timer' });
     }, 2600);
   };
   KO._hotArm = armHot;
@@ -2109,11 +2848,11 @@ function setupHotBar(wrap) {
     const r = w.getBoundingClientRect();
     if (!r.width || !r.height) return;
     if (e.clientX >= r.left && e.clientX <= r.left + r.width &&
-        e.clientY >= r.top && e.clientY <= r.top + r.height) armHot();
+        e.clientY >= r.top && e.clientY <= r.top + r.height) armHot('page');
   };
-  wrap.addEventListener('pointermove', armHot);
-  wrap.addEventListener('pointerdown', armHot);
-  wrap.addEventListener('mouseenter', armHot);
+  wrap.addEventListener('pointermove', () => armHot('page'));
+  wrap.addEventListener('pointerdown', () => armHot('page'));
+  wrap.addEventListener('mouseenter', () => armHot('page'));
   // While the pointer sits ON the bar it stays up; a timer must never hide the
   // controls under a mouse that is still there (the other half of "o ux ta uma
   // merda" on 2026-11-11).
@@ -2121,16 +2860,16 @@ function setupHotBar(wrap) {
     clearTimeout(KO.hotTimer);
     KO.hotTimer = null;
     if (!KO.hotWrap) return;
-    KO.hotWrap.classList.add('ko-hot');
+    armHot('bar');
     KO.hotWrap.classList.add('ko-hot-lock');
   });
   wrap.addEventListener('pointerleave', () => {
     if (KO.hotWrap) KO.hotWrap.classList.remove('ko-hot-lock');
-    armHot();
+    armHot('page');
   });
   document.addEventListener('pointermove', KO._hotArmDoc, true);
   document.addEventListener('pointerdown', KO._hotArmDoc, true);
-  armHot();
+  armHot('boot');
 }
 
 function teardownHotBar() {
@@ -2367,6 +3106,21 @@ function teardown() {
     KO.wrap.remove();
     KO.wrap = null;
   }
+  // THE DEATH PATH MUST PUBLISH THE LOSS, OR THE ATTRIBUTE OUTLIVES THE LAYER.
+  // `data-ko-owner` is written by syncOwner() alone, and the only thing that
+  // calls it is syncMute() — which the rect loop reaches below `if (!KO.wrap)`.
+  // So this function used to null the wrap and stop the loop with `kick` still
+  // on the element: a dead layer kept telling `twitch-adblock.js`
+  // (`overlayOwnsPlayback`, twitch-adblock.js:2389) that the native was
+  // covered, and `adUiHold` returned at line 1297 on a page whose picture was
+  // Twitch's own. Measured 2026-11-19 on twitch.tv/alanzoka (no kick channel at
+  // all, so the layer dies on the first offline probe): his ring has
+  // `ad-ui-on` at 3020767 with the `owner:"kick"` row as the ONLY owner row in
+  // 1200 entries, and the live page still reads
+  // `data-ko-owner="kick"` with `#ko-wrap` absent. Publish the loss HERE, where
+  // the wrap dies, instead of adding a second writer: null already answers
+  // `overlayOwnsPicture()===false`, so syncOwner() emits `''` on its own.
+  syncOwner();
   // the frame dies with the removed iframe; no ytCmd('destroy') exists
   KO.ytState = freshYtState();
   KO.ytUnlock = false;
@@ -2894,7 +3648,14 @@ async function probeKickLayer() {
     return;
   }
   const k = await kickPlaybackUrl(KO.kickSlug);
-  kickLog('kick_probe', { slug: KO.kickSlug, live: k.live, url: k.url ? 'yes' : 'no', at: 'poll' });
+  // The poll runs every 20 s, so an unchanged outcome is stable state, not
+  // news: `kick_probe {at:"poll"}` + `kick_offline` repeated 114 times each in
+  // the owner's 2026-11-16 ring and evicted the ad chronology. One row per
+  // transition; a channel that goes offline -> live -> offline logs all three.
+  const pollSig = `${KO.kickSlug}|${k.live ? 1 : 0}|${k.url ? 1 : 0}|${KO.kickMintSig || ''}`;
+  const pollChanged = pollSig !== KO.kickPollSig;
+  KO.kickPollSig = pollSig;
+  if (pollChanged) kickLog('kick_probe', { slug: KO.kickSlug, live: k.live, url: k.url ? 'yes' : 'no', at: 'poll' });
   if (k.live && k.url) {
     KO.kickStreamId = k.streamId || null;
     // Live CONFIRMED: anchor the keep-up clock. A first frame slower than
@@ -2909,7 +3670,7 @@ async function probeKickLayer() {
   // P8 (0.8.6): log only the slug + a short live/url status — the full
   // kickPlaybackUrl payload (playback_url) never hits the console.
   console.log('[ko] kick offline or unreachable', KO.kickSlug, 'live:', k.live, 'url:', k.url ? 'yes' : 'no');
-  kickLog('kick_offline', { slug: KO.kickSlug, live: k.live, url: k.url ? 'yes' : 'no', why: KO.kickMintSig || null });
+  if (pollChanged) kickLog('kick_offline', { slug: KO.kickSlug, live: k.live, url: k.url ? 'yes' : 'no', why: KO.kickMintSig || null });
   // Honest offline badge: after a yt→kick fallback the layer the user
   // actually chose is the failed one — say so instead of a KICK that
   // implies their own kick choice.
@@ -3067,11 +3828,93 @@ function toggleOverlayFullscreen() {
   else KO.wrap.requestFullscreen().catch((err) => diag('fullscreen', { err: String(err).slice(0, 100) }));
 }
 
+// ---- the playing source's own timeline ---------------------------------------
+// A rewind is expressed in TWO different clocks depending on the source, and
+// mixing them was the "arrow jumps to the start of the live" bug:
+//  - live url: getPosition() is relative to THIS playback session (the live
+//    window), not to the broadcast start. `KO.kickDur` is the whole VOD
+//    duration (hours), so a broadcast-timeline target built from pos+lat
+//    lands near 0 on the replay url.
+//  - replay url: pos IS the broadcast offset, so a direct seek is correct.
+// `kickSrcOffset` is the number that converts one into the other: the position
+// of the element's own clock zero on the broadcast timeline, ESTIMATED as
+// `broadcast edge - element clock edge`. The live element's clock zero is the
+// moment its playlist started (measured 2026-11-20: pos 1626.84 against a
+// broadcast edge of 27863 -> offset 26236), and the broadcast edge is the
+// wall-clock elapsed since `kickStreamStart`, which the bar already trusts for
+// its max. It is used ONLY to place a rewind that the live element cannot hold
+// in itself, where the alternative is losing the rewind entirely.
+function kickBroadcastEdge() {
+  const start = KO.kickStreamStart;
+  const at = KO.kickDvrFetchedAt;
+  if (start && at) {
+    const edge = (at - start) / 1000 + (Date.now() - at) / 1000;
+    if (isFinite(edge) && edge > 0) return edge;
+  }
+  const st = KO.kickState || {};
+  return Math.max(0, (Number(st.pos) || 0) + (Number(st.lat) || 0));
+}
+
+function kickSrcOffset() {
+  const st = KO.kickState || {};
+  const pos = Number(st.pos) || 0;
+  const lat = Number(st.lat) || 0;
+  if (KO.kickOnDvr) return 0; // the replay's clock IS the broadcast offset
+  return Math.max(0, kickBroadcastEdge() - (pos + lat));
+}
+
 // Arrow-left/right seek inside the live window. The absolute media time is
 // the current playhead +/- the step; each engine clamps to what it actually
-// holds (yt/hls: the liveBackBufferLength window; kick: full-broadcast DVR).
+// holds (yt/hls: the liveBackBufferLength window; kick: the live element's
+// own back-buffer, and the replay source beyond it).
+// EVERY exit of seekOverlayStep goes through this: one row per press, naming
+// the inputs the decision used and the branch that won. A refused press is a
+// row too. Why this exists: the owner's "a setinha volta 1-2s / a live
+// atrapalha / flica" report left NO trace in ko.adlog, because this function
+// had silent returns (`if (lat >= 25) return;` swallowed the press entirely)
+// and `live_seek` only fired from kickSeekTo - so the press could not be
+// attributed from the ring at all (census 2026-11-20: guard-shaped silent
+// exits, three of them in this function). `why` is mandatory on a refusal.
+// Two decimals or 0: the ring stores JSON, and a raw float is unreadable in it.
+function kStepNum(v) {
+  const n = Number(v);
+  return isFinite(n) ? +n.toFixed(2) : 0;
+}
+
+function arrowStepRow(act, d) {
+  const o = d || {};
+  const num = kStepNum;
+  diag('arrow-step', {
+    act,
+    why: o.why || null,
+    dir: o.delta < 0 ? 'back' : 'fwd',
+    engine: o.engine || KO.player || null,
+    from: num(o.from),
+    to: num(o.to),
+    // What the press ASKED for when it could not be honoured (`to` then stays
+    // at the target the source already holds). Without it a refusal loses the
+    // intent it refused, which is the ring question this row exists to answer.
+    want: num(o.want),
+    pos: num(o.pos),
+    pending: num(num(o.to) - num(o.pos)),
+    lat: num(o.lat),
+    hold: Math.round(Number(o.hold) || 0),
+    win: Math.round(Number(o.win) || 0),
+    // The budget the decision actually compared against, and WHICH quantity it
+    // came from: `hold` (live back-buffer), `lat` (fallback when the bridge has
+    // no buffer measurement), `replay-window` (the replay's seekable span) or
+    // `replay-clock` (the replay's own offset, the window from broadcast 0).
+    room: num(o.room),
+    roomSrc: o.roomSrc || null,
+    onDvr: !!KO.kickOnDvr,
+  });
+}
+
 function seekOverlayStep(delta) {
-  if (!KO.wrap || KO.player === 'twitch') return;
+  if (!KO.wrap || KO.player === 'twitch') {
+    arrowStepRow('refused', { delta, why: !KO.wrap ? 'no-wrap' : 'player-twitch' });
+    return;
+  }
   if (KO.player === 'youtube') {
     // yt HLS: the seekable range is the ~liveBackBufferLength window ending
     // at the live edge; a currentTime write past the edge would silently
@@ -3082,50 +3925,153 @@ function seekOverlayStep(delta) {
     const edge = ct + lat;
     if (ct + delta >= edge) {
       ytCmd('seekToLive');
+      arrowStepRow('go-live', { delta, engine: 'youtube', from: ct, to: edge, pos: ct, lat });
       return;
     }
     ytCmd('seek', ct + delta);
+    arrowStepRow('seek', { delta, engine: 'youtube', from: ct, to: ct + delta, pos: ct, lat });
     return;
   }
-  // kick: two different timelines, and mixing them was the "arrow goes to
-  // the start of the broadcast" bug.
-  //  - live url: getPosition() is relative to THIS playback session (the
-  //    live window), not to the broadcast start. `KO.kickDur` is the whole
-  //    VOD duration (hours), so a broadcast-timeline target built from
-  //    pos+lat lands near 0 on the DVR url.
-  //  - DVR url: pos is the broadcast offset, so a direct seek is correct.
-  // A 5s step must stay on the current player: seeking the live element
-  // backwards within its own seekable window is exactly a 5s rewind. The
-  // DVR url is only for real jumps (seekbar / kick.com's >30s rule).
+  // kick: one press is ONE step, composed from the local burst (see below),
+  // and the action is chosen by what THIS element can still hold. Measured on
+  // the live source 2026-11-20: the element holds `pos - buffered.start(0)`
+  // seconds behind the playhead (1.2s at the edge, growing to ~25s once the
+  // back-buffer fills), and an in-place seek PAST that lands and STOPS
+  // (paused=true, readyState 1 - the picture then has to be revived, which is
+  // the flicker the owner reported). The old `if (lat >= 25) return;` used the
+  // live LATENCY as a proxy for that window and swallowed the press with no log
+  // row at all; latency is a different quantity (measured lat 30.3 against a
+  // 25.4s buffer) and a press must never be silent.
   const st = KO.kickState || {};
-  const pos = st.pos || 0;
+  const pos = Number(st.pos) || 0;
   const lat = isFinite(st.lat) && st.lat >= 0 ? st.lat : 0;
-  if (!KO.kickOnDvr) {
-    if (delta > 0) {
-      // Behind live, ArrowRight advances one step — same as YouTube. Only
-      // when already within a step of the edge does it mean "go live".
-      if (lat > ARROW_SEEK_SEC + 1) {
-        kickSend({ t: 'seek', s: pos + delta });
-      } else {
-        kickSend({ t: 'seekToLive' });
-      }
-      return;
-    }
-    // Stay inside the live element's own buffer. Once the accumulated
-    // rewind reaches the buffer limit, IVS re-bases the player at the edge
-    // (the "arrow jumps back to the start" symptom). The live buffer held
-    // ~25s in testing; stop a step before that rather than reloading the
-    // stream. One press is 5s, so this only guards long key-repeat runs.
-    if (lat >= 25) return;
-    // session-relative rewind: the IVS bridge feeds this to p.seekTo(), and
-    // p.getPosition()/getLiveLatency() share that session timeline. Never
-    // build this from KO.kickDur (the broadcast duration) — that was the
-    // "arrow jumps to the start of the live" bug.
-    kickSend({ t: 'seek', s: Math.max(0, pos + delta) });
-    return;
+  // The burst: presses that the last report cannot have answered yet. Their
+  // targets are what the next press composes onto, so a burst inside one 1s
+  // report still adds its own step (owner: "apertar varias vezes rapido nao
+  // deveria bugar").
+  const now = Date.now();
+  const burst = KO.kickStep && KO.kickStep.onDvr === !!KO.kickOnDvr && now - KO.kickStep.at < KICK_STEP_ACCUM_MS
+    ? KO.kickStep
+    : null;
+  // The anchor is the DEEPEST intent a live burst holds, never a report that
+  // may still describe the pre-seek playhead: a back press composes onto
+  // min(pos, burst.target) and a forward press onto max(...), so rapid presses
+  // add their own step whichever sample arrives in between (measured 0.8.108 on
+  // the replay source: three presses inside 1s all composed to the SAME target
+  // because an `st` cleared the burst and the next press re-read the stale pos
+  // - 10 of the 15 seconds were silently dropped).
+  const anchor = !burst ? pos : (delta < 0 ? Math.min(pos, burst.target) : Math.max(pos, burst.target));
+  const target = Math.max(0, anchor + delta);
+  // How far behind the anchor the current element still holds. `hold` is the
+  // bridge's buffered back-buffer; 0 means the bridge has not measured it (an
+  // older frame, or no back-buffer yet), and then the LATENCY is the honest
+  // fallback: with only ~lat seconds of history there is nothing to hold.
+  const held = isFinite(st.hold) && st.hold > 0 ? Number(st.hold) : 0;
+  const room = Math.max(0, (held > 0 ? held : lat) - KICK_STEP_MARGIN_SEC);
+  // The replay source is NOT bounded by the live back-buffer: its `pos` is the
+  // broadcast offset and the element can seek anywhere in its published window
+  // (`win` = seekable.end - seekable.start, the span it can land in). The room
+  // behind the playhead is therefore min(pos, win) - the distance from the
+  // window's own start - and NOT the buffered back-buffer, which collapses to a
+  // few seconds right after a seek and would refuse steps the element can take
+  // (measured 2026-11-20: hold 7 -> 3 while a 15 s rewind landed). The row
+  // carries `room`/`roomSrc` so the arithmetic is readable, not asserted.
+  const winReal = isFinite(st.win) && st.win > 4 && st.win < 1e6 ? Number(st.win) : 0;
+  const replayRoom = Math.max(0, Math.min(pos, winReal > 0 ? winReal : pos));
+  const roomNow = KO.kickOnDvr ? replayRoom : room;
+  const roomSrc = KO.kickOnDvr ? (winReal > 0 ? 'replay-window' : 'replay-clock') : (held > 0 ? 'hold' : 'lat');
+  // How deep the burst leaves the REPORTED playhead: the hold is a budget spent
+  // cumulatively by the whole burst, not by the last press alone (three 5s
+  // presses against a 12s hold leave the window on the third).
+  const back = Math.max(0, pos - target);
+  // A press whose step the element never reached must not be counted as
+  // delivered: after a report has had time to reflect the previous target, a
+  // playhead still shallower than it means that step was dropped by the frame
+  // (a seek coalesced by the one in flight). The row says so and the new step
+  // is measured from what the player really holds.
+  const unhonoured = !!burst && now - burst.at > 600
+    && Math.abs(pos - burst.target) > KICK_STEP_ABSORB_SEC;
+  let act;
+  if (delta > 0) {
+    // ArrowRight mirrors: one step forward, and within a step of the edge it
+    // is "go live" - the existing contract, unchanged. The distance is
+    // measured from the PENDING playhead (a burst that walked 15s back is 15s
+    // further from the edge), which is the only way a right press after a
+    // burst walks forward instead of jumping live from the stale report.
+    const edgeDist = KO.kickOnDvr ? Infinity : lat + (pos - anchor);
+    act = edgeDist <= ARROW_SEEK_SEC + 1 ? 'go-live' : 'seek';
+  } else {
+    const bcastRoom = KO.kickOnDvr ? target : anchor + kickSrcOffset() - target;
+    // `back > roomNow` is the press asking for more than THIS source can seek
+    // back over: on the live element the buffered hold, on the replay its own
+    // published window. A replay cannot refuse a target inside its window for
+    // being far from the buffered head, and a live element must never be told
+    // to seek past the frames it holds (it lands and STOPS - the flicker).
+    act = back > roomNow
+      ? (KO.kickOnDvr
+        ? 'blocked'
+        : (KO.kickDvrUrl && bcastRoom > 0 ? 'handoff-dvr' : 'blocked'))
+      : 'seek';
   }
-  // DVR url: already loaded, so seek it directly instead of reloading it.
-  kickSend({ t: 'seek', s: Math.max(0, pos + delta) });
+  // A replay that has been loaded but has not reported Playing yet cannot take
+  // a seek (the frame drops it before the media is seekable), so the press
+  // reloads the replay AT THE DEEPER OFFSET instead - never the live edge.
+  const replayLoading = KO.kickOnDvr && (now - (KO.kickDvrLoadedAt || 0) < KICK_STEP_ACCUM_MS * 20)
+    && (!KO.kickState || KO.kickState.state !== 'Playing');
+  const extra = { delta, from: anchor, to: target, pos, lat, hold: held, win: Number(st.win) || 0, room: roomNow, roomSrc };
+  if (act === 'blocked') {
+    // Nothing is sent for a refusal, so nothing may be CLAIMED for it either:
+    // `to` stays at the target the source already holds (the burst's committed
+    // depth) and `want` names the intent that was refused. Without this a
+    // blocked press still reported `pending` = the seconds it asked for, which
+    // is exactly "claiming more than the element delivered".
+    extra.to = anchor;
+    extra.want = target;
+  }
+  if (act === 'seek' && replayLoading && delta < 0) {
+    // The depth is composed in the replay's own (broadcast) clock, which is
+    // what the reload offset means.
+    kickLoadReplayAt(Math.max(0, anchor + delta));
+    KO.kickStep = { base: pos, target: Math.max(0, anchor + delta), at: now, onDvr: true };
+    act = 'handoff-dvr';
+  } else if (act === 'seek') {
+    kickSend({ t: 'seek', s: target });
+  } else if (act === 'go-live') {
+    kickSend({ t: 'seekToLive' });
+  } else if (act === 'handoff-dvr') {
+    // The burst left what the live element holds: hand the SAME intent to the
+    // replay source at the broadcast offset, so the rewind survives instead of
+    // being re-based to the edge (owner's ring: pos 540.15 -> 0 -> 27375.85,
+    // the whole rewind destroyed). kickStartDvr loads the replay and keeps
+    // playing across the switch. The burst then continues in the BROADCAST
+    // clock (the replay's own timeline), so a following press composes on it.
+    const at = Math.round(Math.max(0, anchor + kickSrcOffset() + delta));
+    kickStartDvr(at);
+    KO.kickStep = { base: pos, target: at, at: now, onDvr: true };
+  }
+  // The burst lives only while a press is ANSWERABLE by the source that now
+  // owns the player: an in-place seek keeps it (the next press composes onto
+  // its target), the live->replay handoff starts one in the BROADCAST clock,
+  // and go-live/refusal end it - the next press must start from a fresh report,
+  // never from a target that was not reached.
+  if (act === 'seek') {
+    KO.kickStep = {
+      base: burst ? burst.base : pos,
+      target,
+      at: now,
+      onDvr: !!KO.kickOnDvr,
+      // The target actually handed to the frame, and when: the `st` handler
+      // verifies THIS arrived and re-asks it once if the frame dropped it.
+      sent: target,
+      sentAt: now,
+      retried: false,
+    };
+  } else if (act !== 'handoff-dvr') KO.kickStep = null;
+  if (act === 'blocked') extra.why = roomNow <= 0 ? 'no-hold' : (KO.kickOnDvr ? 'past-replay-start' : 'no-replay-source');
+  else if (unhonoured) extra.why = 'pending-unhonoured';
+  if (act === 'handoff-dvr' && KO.kickStep) extra.to = KO.kickStep.target; // the broadcast offset actually asked for
+  // A rejected press is a row too: nothing here may exit without naming itself.
+  arrowStepRow(act, extra);
 }
 
 // Shared dispatch for an overlay key, whether it arrived from the page
@@ -3188,6 +4134,14 @@ function startWatchers() {
   KO.pollTimer = setInterval(() => {
     if (KO.enabled) fire(probe);
   }, POLL_MS);
+  // The surface he is watching, sampled every second. Independent of `KO.wrap`
+  // on purpose: `rectTick()` returns early when there is no overlay (a channel
+  // with no kick mirror, or `player=twitch`), which is exactly the case where
+  // "is the display live" needs an answer.
+  if (!KO.dispTimer) KO.dispTimer = setInterval(dispSample, 1000);
+  // The input/pause stamps the native recovery reasons about: a pause a human
+  // caused and a pause the page caused look identical on the element.
+  installNativeStamp();
   // The boot probe can race the Twitch player's start — re-probe the
   // moment the player starts playing, throttled. Video events don't
   // bubble; capture catches them.
@@ -3722,6 +4676,62 @@ function domReady() {
   });
 }
 
+// Heartbeat: full overlay state every 8s. A HEADLESS RE-RUN OF IT IS THE ARM
+// (`koHbTick`), because a `setInterval` inside `init()` is unreachable from the
+// suite: the module is evaluated, never booted, so the one tick that has to ask
+// "is this page still running the code that is installed" could not be driven.
+const koHbTick = () => {
+  const tv = twitchVideo();
+  // A TAB THAT WAS ALREADY HIDDEN WHEN THE UPDATE LANDED NEVER SAW AN EDGE.
+  // `recoverStale()` runs at boot and on `visibilitychange`, and a
+  // visibilitychange only fires when visibility CHANGES - so the tab the owner
+  // leaves in the background is exactly the one that never re-checks, which is
+  // the opposite of the intent (hidden is the only state it may heal in).
+  // Measured 2026-11-19: his `ko.adlog` carried `boot {version:"0.8.104"}` and
+  // `hb {ver:"0.8.104"}` for 226 s while the installed manifest was 0.8.106,
+  // every heartbeat `hidden:true`. The heartbeat is the tick that already runs
+  // on the page's own clock, so it asks the same question - the same predicate,
+  // not a second one - and `recoverStale` keeps both guards (one reload per
+  // version, hidden tabs only).
+  recoverStale();
+  diag('hb', {
+    ver: KO_VER,
+    slug: KO.slug,
+    player: KO.player,
+    wrapShown: !!(KO.wrap && KO.wrap.style.display !== 'none'),
+    hidden: document.hidden,
+    focused: document.hasFocus(),
+    tw: tv
+      ? { rs: tv.readyState, paused: tv.paused, ct: Math.floor(tv.currentTime || 0), muted: tv.muted, err: tv.error ? tv.error.code : 0 }
+      : null,
+    kick: KO.kickState
+      ? {
+          state: KO.kickState.state,
+          paused: KO.kickState.paused,
+          ct: Math.floor(KO.kickState.pos || 0),
+          muted: KO.kickState.muted,
+          q: (KO.kickState.q && KO.kickState.q.name) || '',
+          err: 0,
+        }
+      : null,
+    yt: { ...KO.ytState },
+    twLive: KO.twLive,
+    bar: KO.wrap
+      ? {
+          mode: KO.kickOnDvr ? 'dvr' : 'live',
+          cur: (KO.wrap.querySelector('#ko-cur') || {}).textContent || '',
+          total: (KO.wrap.querySelector('#ko-total') || {}).textContent || '',
+          fillPct: Math.round(parseFloat((KO.wrap.querySelector('#ko-fill') || {}).style?.width || '0')),
+          vol: Math.round(((KO.kickMuted || KO.kickVol === 0) ? 0 : KO.kickVol) * 100),
+          dur: Math.round(KO.kickDur || 0),
+          hot: KO.wrap.classList.contains('ko-hot'),
+        }
+      : null,
+    wr: KO.wrap ? { w: Math.round(KO.wrap.offsetWidth), h: Math.round(KO.wrap.offsetHeight) } : null,
+    vr: tv ? { w: Math.round(tv.getBoundingClientRect().width), h: Math.round(tv.getBoundingClientRect().height) } : null,
+  });
+};
+
 (async function init() {
   // Navigation -> this line is the floor of the cold-open swap: at
   // document_idle it is where the mint can first start (owner 2026-11-11).
@@ -3796,6 +4806,21 @@ function domReady() {
         KO.lastYtSt = 0;
         KO.stallTicks = 0;
         KO.hideTicks = 0;
+        // A PAUSE STAMPED WHILE HIDDEN IS ABOUT THE OLD TAB, NOT THIS ELEMENT.
+        // `nativeStallWatch` refuses a pause whose stamp says `hidden:true`, and
+        // it is right to: a throttled tab pauses everything, so that pause is no
+        // evidence of a stall. But the stamp is written once by the `pause`
+        // listener and nothing cleared it, so ONE background pause disqualified
+        // the element for the rest of the page load - the watchdog took the early
+        // return on every later sample and the picture never came back without a
+        // hand pause/play. His ring (0.8.101, twitch.tv/alanzoka):
+        // `video-pause {..., "hidden":true}`, then 70+ s of `hb {ct:2511,
+        // paused:true, rs:1}` with no recovery row of any kind.
+        // Only the hidden FLAG is cleared, never the record: `at`/`ct`/`rs` are
+        // what lets the watchdog judge this element at all, and `now - p.at <
+        // NATIVE_STALL_MS` is what still gives the page its own beat before we
+        // touch a picture the user is watching.
+        if (KO.natPause) KO.natPause.hidden = false;
         if (KO.ownerAttr) {
           KO.picSeenAt = Date.now();
           KO.picLostAt = 0;
@@ -3808,45 +4833,6 @@ function domReady() {
   } catch {
     /* a diag listener must never break boot */
   }
-  // Heartbeat: full overlay state every 8s while the page is open.
-  setInterval(() => {
-    const tv = twitchVideo();
-    diag('hb', {
-      ver: KO_VER,
-      slug: KO.slug,
-      player: KO.player,
-      wrapShown: !!(KO.wrap && KO.wrap.style.display !== 'none'),
-      hidden: document.hidden,
-      focused: document.hasFocus(),
-      tw: tv
-        ? { rs: tv.readyState, paused: tv.paused, ct: Math.floor(tv.currentTime || 0), muted: tv.muted, err: tv.error ? tv.error.code : 0 }
-        : null,
-      kick: KO.kickState
-        ? {
-            state: KO.kickState.state,
-            paused: KO.kickState.paused,
-            ct: Math.floor(KO.kickState.pos || 0),
-            muted: KO.kickState.muted,
-            q: (KO.kickState.q && KO.kickState.q.name) || '',
-            err: 0,
-          }
-        : null,
-      yt: { ...KO.ytState },
-      twLive: KO.twLive,
-      bar: KO.wrap
-        ? {
-            mode: KO.kickOnDvr ? 'dvr' : 'live',
-            cur: (KO.wrap.querySelector('#ko-cur') || {}).textContent || '',
-            total: (KO.wrap.querySelector('#ko-total') || {}).textContent || '',
-            fillPct: Math.round(parseFloat((KO.wrap.querySelector('#ko-fill') || {}).style?.width || '0')),
-            vol: Math.round(((KO.kickMuted || KO.kickVol === 0) ? 0 : KO.kickVol) * 100),
-            dur: Math.round(KO.kickDur || 0),
-            hot: KO.wrap.classList.contains('ko-hot'),
-          }
-        : null,
-      wr: KO.wrap ? { w: Math.round(KO.wrap.offsetWidth), h: Math.round(KO.wrap.offsetHeight) } : null,
-      vr: tv ? { w: Math.round(tv.getBoundingClientRect().width), h: Math.round(tv.getBoundingClientRect().height) } : null,
-    });
-  }, 8000);
+  setInterval(koHbTick, 8000);
   fire(apply);
 })().catch((e) => diag('guard', { err: String((e && e.message) || e).slice(0, 120) }));

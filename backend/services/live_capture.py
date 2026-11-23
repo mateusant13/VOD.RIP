@@ -913,15 +913,69 @@ def _yt_live_probe(vid: str) -> Optional[dict]:
         return {"__probe_failed": True}
 
 
+def youtube_payload_owned_by(info: Optional[dict], handle: str) -> bool:
+    """Does this live extract belong to the channel we asked about?
+
+    THE INVARIANT THAT WAS MISSING (owner report 2026-11-20: "o youtube ta
+    mostrando video vazado de outros lugares ... 'raul sena investidor' num
+    podcast, no canal do titiltei"). `youtube_live_info` trusted whatever the
+    /live page scrape or the remembered-vid leg returned, and `_yt_live_payload`
+    stamped it with the requested handle. The archive watchdog then wrote a
+    `kind='live'` row per answer, so four foreign broadcasts (Flow #673,
+    Ticaracaticast EP 838, Golden Joystick Awards, a physics mock exam) were
+    stored under `channel='titiltei'` on 2026-11-11 and served for nine days.
+
+    `_YT_LIVE_PAGE_RE` matches a videoId ANYWHERE in the page - the same defect
+    already recorded for @gaules on 2026-10-30 - so an offline channel's page
+    can name someone else's broadcast. The check belongs where the payload is
+    built: it covers the scrape, the InnerTube leg and the warm remembered-vid
+    leg in one place.
+
+    An extract that names nobody is ACCEPTED: absence of identity is not
+    evidence of foreignness, and rejecting it would break every resolver that
+    stops reporting the uploader.
+    """
+    from services.youtube_service import _channel_handle
+
+    if not isinstance(info, dict):
+        return False
+    wanted = _channel_handle(handle)
+    if not wanted:
+        return True
+    named = [
+        _channel_handle(info.get(k))
+        for k in ("uploader_id", "channel_url", "uploader_url", "channel", "uploader", "channel_id")
+    ]
+    named = [n for n in named if n]
+    if not named:
+        return True
+    # A UC-id ask is answered by channel_id even when the handle-shaped fields
+    # disagree (they carry display names in other languages).
+    if wanted.startswith("uc"):
+        if _channel_handle(info.get("channel_id")) == wanted:
+            return True
+    return wanted in named
+
+
 def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
     """Payload for a confirmed-live extract, None when it lists no HLS rung.
-
     Best m3u8 at <=720p, ORDER-INDEPENDENT: the loop this replaces latched on
     the FIRST rendition whenever the list began with a low rung (`best is None`
     on entry one, and nothing above 720 could ever replace it), so the archive
     download took whatever the extract happened to list first — the same stream
     gave 144p or 1080p depending on list order.
     """
+    if not youtube_payload_owned_by(info, handle):
+        logger.warning(
+            "youtube_live_info(%r): refusing a live extract owned by %r "
+            "(videoId %s, title %r) - the /live page named another channel",
+            handle,
+            (info or {}).get("uploader_id") or (info or {}).get("channel"),
+            vid,
+            (info or {}).get("title"),
+        )
+        return None
+
     formats = (info or {}).get("formats") or []
     candidates = [
         f for f in formats

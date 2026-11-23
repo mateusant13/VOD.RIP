@@ -12,14 +12,6 @@
  * `useI18n()` re-renders the component on language switches.
  */
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-  'Not replayable yet — the broadcast is still catching up':
-    'Ainda não é possível repetir — a transmissão ainda está alcançando o vivo',
-  'no platform VOD: only our recording can be seeked':
-    'sem VOD da plataforma: só a nossa gravação pode ser buscada',
-  'Not replayable yet — the broadcast is still catching up':
-    'Aún no se puede repetir — la transmisión sigue alcanzando el directo',
-  'no platform VOD: only our recording can be seeked':
-    'sin VOD de la plataforma: solo nuestra grabación se puede buscar',
 
 export type Lang = 'en' | 'pt-BR' | 'es'
 export type Vars = Record<string, string | number>
@@ -464,6 +456,10 @@ const ptBR: Record<string, string> = {
   'KICK / TWITCH / YOUTUBE NAME OR URL...': 'NOME OU URL DO KICK / TWITCH / YOUTUBE...',
   'Drag to reorder': 'Arraste para reordenar',
   'Reorder {name}': 'Reordenar {name}',
+  'Switch to Added ↑ to reorder': 'Volte para Adicionados ↑ para reordenar',
+  'Added': 'Adicionados',
+  'A–Z': 'A–Z',
+  'Sort channels by {by} — click again to reverse': 'Ordenar canais por {by} — clique de novo para inverter',
   'Live {name}': 'Ao vivo: {name}',
   'Search channel': 'Pesquisar canal',
   'Reload': 'Recarregar',
@@ -522,6 +518,7 @@ const ptBR: Record<string, string> = {
   'Open the Twitch clip mini-preview at the playhead': 'Abrir a mini-prévia do clipe do Twitch na posição atual',
   'Real Time — snap to live edge': 'Tempo real — ir para a borda ao vivo',
   '● LIVE': '● AO VIVO',
+  ' watching': ' assistindo',
   'Exit fullscreen': 'Sair da tela cheia',
   'Fullscreen': 'Tela cheia',
   'Channel clip preview': 'Prévia de clipe do canal',
@@ -603,6 +600,10 @@ const ptBR: Record<string, string> = {
   'Drag back to watch the past part of the stream': 'Arraste para trás para assistir à parte passada da transmissão',
   'Return to live': 'Voltar ao vivo',
   'Snap to live edge': 'Ir para a borda ao vivo',
+  'Not replayable yet — the broadcast is still catching up':
+    'Ainda não é possível repetir — a transmissão ainda está alcançando o vivo',
+  'no platform VOD: only our recording can be seeked':
+    'sem VOD da plataforma: só a nossa gravação pode ser buscada',
   // ── Explore popup ─────────────────────────────────────────
   'Search the local archive for this video only': 'Pesquisar no arquivo local somente este vídeo',
   'Search this video': 'Pesquisar este vídeo',
@@ -1387,6 +1388,10 @@ const es: Record<string, string> = {
   'KICK / TWITCH / YOUTUBE NAME OR URL...': 'NOMBRE O URL DE KICK / TWITCH / YOUTUBE...',
   'Drag to reorder': 'Arrastra para reordenar',
   'Reorder {name}': 'Reordenar {name}',
+  'Switch to Added ↑ to reorder': 'Vuelve a Agregados ↑ para reordenar',
+  'Added': 'Agregados',
+  'A–Z': 'A–Z',
+  'Sort channels by {by} — click again to reverse': 'Ordenar canales por {by} — haz clic de nuevo para invertir',
   'Live {name}': 'En vivo: {name}',
   'Search channel': 'Buscar canal',
   'Reload': 'Recargar',
@@ -1445,6 +1450,7 @@ const es: Record<string, string> = {
   'Open the Twitch clip mini-preview at the playhead': 'Abrir la minivista previa del clip de Twitch en el cabezal de reproducción',
   'Real Time — snap to live edge': 'Tiempo real — ajustar al borde en vivo',
   '● LIVE': '● EN VIVO',
+  ' watching': ' viendo',
   'Exit fullscreen': 'Salir de pantalla completa',
   'Fullscreen': 'Pantalla completa',
   'Channel clip preview': 'Vista previa de clip del canal',
@@ -1524,6 +1530,10 @@ const es: Record<string, string> = {
   'Drag back to watch the past part of the stream': 'Arrastra hacia atrás para ver la parte pasada de la transmisión',
   'Return to live': 'Volver a en vivo',
   'Snap to live edge': 'Ajustar al borde en vivo',
+  'Not replayable yet — the broadcast is still catching up':
+    'Aún no se puede repetir — la transmisión sigue alcanzando el directo',
+  'no platform VOD: only our recording can be seeked':
+    'sin VOD de la plataforma: solo nuestra grabación se puede buscar',
   'Search the local archive for this video only': 'Buscar en el archivo local solo para este vídeo',
   'Search this video': 'Buscar en este vídeo',
   'Close player': 'Cerrar reproductor',

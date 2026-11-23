@@ -5,9 +5,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow, registerLivePlayer } from './LivePlayerPopup';
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
-import { LIVE_DELAY_CEILING_SEC } from '../livePlayerLevels';
+import { LIVE_DELAY_CEILING_SEC, LIVE_DELAY_MAX_LATENCY_SEC } from '../livePlayerLevels';
 import type { PreviewSessionResponse } from '../types';
 import { dumpDiag, noteDiag, resetDiag } from '../previewDiag';
+import { liveSubsLog, liveSubsNow, resetLiveEventsForTests } from '../lib/liveEvents';
 
 
 /**
@@ -102,6 +103,69 @@ class FakeEventSource {
   close() {
     this.closed = true;
   }
+  /** Open the shared stream (the mux declares its set on `open`). */
+  open() {
+    (this as unknown as { readyState: number }).readyState = 1;
+    this.onopen?.();
+  }
+}
+
+/**
+ * The page now holds ONE EventSource (src/lib/liveEvents.ts) and declares its
+ * chat/caption topics over POST /api/live/subs. Stream pushes are NAMED
+ * events carrying {platform, channel, rows|block}. These helpers are the test
+ * surface for that contract.
+ */
+function liveStreamEs(): FakeEventSource | undefined {
+  return FakeEventSource.instances.find((es) => es.url.includes('/api/live/stream'));
+}
+
+function liveSubs(): { kind: string; platform: string; channel: string; lang?: string | null }[] {
+  return liveSubsNow() as { kind: string; platform: string; channel: string; lang?: string | null }[];
+}
+
+/** Push one botched chat batch as the server would frame it. */
+function pushChat(platform: string, channel: string, rows: { username: string; text: string }[]) {
+  const es = liveStreamEs();
+  if (!es) throw new Error('no live stream open');
+  es.fire('chat', JSON.stringify({ platform, channel, rows }));
+}
+
+/** Push one caption block as the server would frame it. */
+function pushCaption(platform: string, channel: string, block: Record<string, unknown>) {
+  const es = liveStreamEs();
+  if (!es) throw new Error('no live stream open');
+  es.fire('caption', JSON.stringify({ platform, channel, block }));
+}
+
+/** The page's declared chat subscriptions (one per live platform of a channel). */
+function chatSubs() {
+  return liveSubs().filter((t) => t.kind === 'chat');
+}
+
+/** The page's declared caption subscriptions (one per open caption popup). */
+function captionSubs(platform?: string) {
+  return liveSubs().filter((s) => s.kind === 'caption' && (!platform || s.platform === platform));
+}
+
+/** Push one caption block to the page's (first) caption subscription. */
+function pushCaptionAny(block: Record<string, unknown>) {
+  const sub = liveSubs().find((s) => s.kind === 'caption');
+  if (!sub) throw new Error('no caption subscription declared');
+  pushCaption(sub.platform, sub.channel, block);
+}
+
+/** How many times the page declared a caption subscription (each declare is
+ *  one round-trip; a captioner restart happens only on a NEW topic). */
+function captionDeclares(): number {
+  return liveSubsLog.filter((set) => set.some((t) => t.kind === 'caption')).length;
+}
+
+/** Push a named control event (offline / sub-error). */
+function pushControl(event: 'offline' | 'sub-error', platform: string, channel: string, detail = '') {
+  const es = liveStreamEs();
+  if (!es) throw new Error('no live stream open');
+  es.fire(event, JSON.stringify({ platform, channel, detail }));
 }
 
 function mockFetch() {
@@ -258,6 +322,9 @@ afterEach(() => {
   // Never leak a plugin state into the next test (the store is module-global
   // and reads localStorage on every snapshot).
   localStorage.removeItem(PLUGINS_LS_KEY);
+  // The live stream mux is page-global too: one socket, one subscription set.
+  resetLiveEventsForTests();
+  FakeEventSource.instances = [];
 });
 
 describe('LivePlayerPopup fullscreen', () => {
@@ -593,11 +660,6 @@ describe('LivePlayerPopup YouTube live chat', () => {
     );
   }
 
-  function youtubeChatEs(): FakeEventSource[] {
-    return FakeEventSource.instances.filter(
-      (es) => es.url.includes('/api/live/chat/stream') && es.url.includes('platform=youtube'),
-    );
-  }
 
   it('opens the same chat-history panel as Twitch/Kick for a YouTube live', async () => {
     const fn = mockFetch();
@@ -612,11 +674,11 @@ describe('LivePlayerPopup YouTube live chat', () => {
     fireEvent.click(screen.getByTitle('Live chat'));
     await waitFor(() => expect(document.querySelector('[data-live-chat-panel]')).toBeTruthy());
 
-    // Live stream resolves via the saved youtubeSlug (googlevideo master
+    // The chat topic resolves via the saved youtubeSlug (googlevideo master
     // carries no handle)…
-    const es = youtubeChatEs()[0];
-    expect(es).toBeTruthy();
-    expect(decodeURIComponent(es.url)).toContain('platform=youtube&slug=titiltei');
+    await waitFor(() => expect(chatSubs().some((t) => t.platform === 'youtube')).toBe(true));
+    const sub = chatSubs().find((t) => t.platform === 'youtube')!;
+    expect(sub.channel).toBe('titiltei');
 
     // …and the backlog pre-fill hits the SAME /api/chat/history endpoint
     // as Twitch/Kick, same schema of rows.
@@ -630,11 +692,8 @@ describe('LivePlayerPopup YouTube live chat', () => {
       ).toBe(true),
     );
 
-    // A row streamed from the live SSE renders in the panel.
-    es.onopen?.();
-    es.onmessage?.({
-      data: JSON.stringify({ username: '@carlos_x_Y_z', text: 'e o hit nas costas?' }),
-    } as MessageEvent);
+    // A chat row streamed over the page's stream renders in the panel.
+    pushChat('youtube', sub.channel, [{ username: '@carlos_x_Y_z', text: 'e o hit nas costas?' }]);
     await waitFor(() => expect(screen.getByText('e o hit nas costas?')).toBeTruthy());
   });
 
@@ -650,12 +709,11 @@ describe('LivePlayerPopup YouTube live chat', () => {
 
     // liveChatSlugFromUrl's youtube branch keeps the @ handle — the backend
     // chat-history lookup strips it, so the backlog still finds the rows.
-    const es = youtubeChatEs()[0];
-    expect(es).toBeTruthy();
-    expect(decodeURIComponent(es.url)).toContain('platform=youtube&slug=@titiltei');
+    await waitFor(() => expect(chatSubs().some((t) => t.platform === 'youtube')).toBe(true));
+    expect(chatSubs().find((t) => t.platform === 'youtube')!.channel).toBe('@titiltei');
   });
 
-  it('opens caption SSE for YouTube live streams (same ASR path as Twitch/Kick)', async () => {
+  it('declares a caption subscription for YouTube live streams (same ASR path as Twitch/Kick)', async () => {
     mockFetch();
     vi.stubGlobal('EventSource', FakeEventSource);
     FakeEventSource.instances = [];
@@ -664,10 +722,8 @@ describe('LivePlayerPopup YouTube live chat', () => {
     );
     await screen.findByTitle('Fullscreen');
     await screen.findByTitle('Hide captions');
-    const captionEs = FakeEventSource.instances.filter((es) => es.url.includes('/api/live/captions'));
-    await waitFor(() => expect(captionEs).toHaveLength(1));
-    expect(decodeURIComponent(captionEs[0].url)).toContain('platform=youtube');
-    expect(decodeURIComponent(captionEs[0].url)).toContain('channel=titiltei');
+    await waitFor(() => expect(captionSubs('youtube')).toHaveLength(1));
+    expect(captionSubs('youtube')[0].channel).toBe('titiltei');
   });
 });
 
@@ -701,12 +757,6 @@ describe('LivePlayerPopup multi chat', () => {
     );
   }
 
-  /** Chat-stream EventSources only — the caption SSE shares the instances
-   *  list once the availability probe resolves. */
-  function chatEsInstances(): FakeEventSource[] {
-    return FakeEventSource.instances.filter((es) => es.url.includes('/api/live/chat/stream'));
-  }
-
   it('shows filter chips only when the channel is live on >1 platform', async () => {
     mockFetch();
     vi.stubGlobal('EventSource', FakeEventSource);
@@ -726,9 +776,9 @@ describe('LivePlayerPopup multi chat', () => {
     expect(screen.getByRole('button', { name: 'Twitch' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'YouTube' })).toBeNull();
 
-    // Two chat streams opened — one per live platform (the caption SSE is
-    // a separate connection, filtered out above).
-    expect(chatEsInstances()).toHaveLength(2);
+    // One socket, one chat topic per live platform (never one socket each).
+    await waitFor(() => expect(chatSubs()).toHaveLength(2));
+    expect(FakeEventSource.instances.filter((e) => e.url.includes('/api/live/stream'))).toHaveLength(1);
   });
 
   it('filters merged rows by platform (All shows both streams)', async () => {
@@ -741,13 +791,11 @@ describe('LivePlayerPopup multi chat', () => {
     // Chat is closed by default — open the dock to mount the panel.
     fireEvent.click(screen.getByTitle('Live chat'));
 
-    // Both streams open and deliver one row each.
-    const kickEs = chatEsInstances().find((es) => es.url.includes('platform=kick'))!;
-    const twitchEs = chatEsInstances().find((es) => es.url.includes('platform=twitch'))!;
-    kickEs.onopen?.();
-    twitchEs.onopen?.();
-    kickEs.onmessage?.({ data: JSON.stringify({ username: 'kick_user', text: 'hi from kick' }) } as MessageEvent);
-    twitchEs.onmessage?.({ data: JSON.stringify({ username: 'twitch_user', text: 'hi from twitch' }) } as MessageEvent);
+    // Both topics are declared on the ONE socket and deliver a row each.
+    await waitFor(() => expect(chatSubs()).toHaveLength(2));
+    liveStreamEs()!.open();
+    pushChat('kick', 'srdoglol', [{ username: 'kick_user', text: 'hi from kick' }]);
+    pushChat('twitch', 'srdogg', [{ username: 'twitch_user', text: 'hi from twitch' }]);
 
     // All → both rows visible, each tagged with its platform.
     await screen.findByText('hi from kick');
@@ -768,8 +816,9 @@ describe('LivePlayerPopup multi chat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     await waitFor(() => expect(screen.getByText('hi from kick')).toBeTruthy());
     expect(document.querySelectorAll('[data-live-chat-row]')).toHaveLength(2);
-    // Exactly two chat streams total — filtering never re-opens EventSources.
-    expect(chatEsInstances()).toHaveLength(2);
+    // Exactly two chat topics total — filtering never re-declares them.
+    expect(chatSubs()).toHaveLength(2);
+    expect(FakeEventSource.instances.filter((e) => e.url.includes('/api/live/stream'))).toHaveLength(1);
   });
 
   it('merges multi-stream URLs via the saved channel slugs (CDN masters have no slug)', async () => {
@@ -782,12 +831,11 @@ describe('LivePlayerPopup multi chat', () => {
     // Chat is closed by default — open the dock to mount the panel.
     fireEvent.click(screen.getByTitle('Live chat'));
 
+    await waitFor(() => expect(chatSubs()).toHaveLength(2));
     // Twitch CDN master URL → login extracted from the m3u8 filename.
-    const twitchEs = chatEsInstances().find((es) => es.url.includes('platform=twitch'))!;
-    expect(twitchEs.url).toContain('slug=srdogg');
+    expect(chatSubs().find((t) => t.platform === 'twitch')!.channel).toBe('srdogg');
     // Kick page URL → slug from the path.
-    const kickEs = chatEsInstances().find((es) => es.url.includes('platform=kick'))!;
-    expect(kickEs.url).toContain('slug=srdoglol');
+    expect(chatSubs().find((t) => t.platform === 'kick')!.channel).toBe('srdoglol');
   });
 });
 
@@ -796,10 +844,6 @@ describe('LivePlayerPopup live captions', () => {
     vi.stubGlobal('EventSource', FakeEventSource);
     FakeEventSource.instances = [];
   });
-  /** Filter EventSource instances to only caption SSE (not chat streams). */
-  function captionEsInstances() {
-    return FakeEventSource.instances.filter((es) => es.url.includes('/api/live/captions'));
-  }
 
   it('renders the latest caption block over the video when available (PLAYING entry URL)', async () => {
     mockFetch();
@@ -808,13 +852,12 @@ describe('LivePlayerPopup live captions', () => {
     // Captions default ON: the CC button and the caption EventSource appear
     // once the availability probe resolves.
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    // The stream URL resolves the playing entry's platform + slug (kick).
-    expect(es.url).toContain('/api/live/captions?platform=kick');
-    expect(es.url).toContain('channel=srdoglol');
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    // The declared topic resolves the playing entry's platform + slug (kick).
+    expect(captionSubs()[0].platform).toBe('kick');
+    expect(captionSubs()[0].channel).toBe('srdoglol');
 
-    act(() => { es.fire('caption', JSON.stringify({ text: 'olá pessoal, bem-vindos ao canal', start: 1, end: 4 })); });
+    act(() => { pushCaptionAny({ text: 'olá pessoal, bem-vindos ao canal', start: 1, end: 4 }); });
     expect(screen.getByText('olá pessoal, bem-vindos ao canal')).toBeTruthy();
     expect(document.querySelector('[data-live-captions-overlay]')).toBeTruthy();
 
@@ -822,7 +865,7 @@ describe('LivePlayerPopup live captions', () => {
     // Blocks are anchored to the video clock: the second window [4,7] is not
     // due while the video sits at t=0, so it is queued until the clock
     // reaches it (the fallback origin maps the first block's due point).
-    act(() => { es.fire('caption', JSON.stringify({ text: 'segunda legenda', start: 4, end: 7 })); });
+    act(() => { pushCaptionAny({ text: 'segunda legenda', start: 4, end: 7 }); });
     expect(screen.queryByText('segunda legenda')).toBeNull();
     const video = document.querySelector('video') as HTMLVideoElement;
     act(() => { video.currentTime = 3; fireEvent(video, new Event('timeupdate')); });
@@ -834,9 +877,8 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'legenda visível', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'legenda visível', start: 0, end: 3 }); });
     expect(screen.getByText('legenda visível')).toBeTruthy();
 
     // ON by default and LIT with the kick accent; OFF dims the button.
@@ -846,7 +888,10 @@ describe('LivePlayerPopup live captions', () => {
     expect(litBtn.className).not.toContain('opacity-40');
 
     fireEvent.click(litBtn);
-    expect(es.closed).toBe(true);
+    // Unsubscribing drops the topic from the page's declared set; the socket
+    // itself stays (chat may still be using it) — the mux closes it only when
+    // the LAST topic goes.
+    await waitFor(() => expect(captionSubs()).toHaveLength(0));
     expect(screen.queryByText('legenda visível')).toBeNull();
     expect(screen.queryByTitle('Hide captions')).toBeNull();
     const dimBtn = screen.getByTitle('Live captions');
@@ -855,12 +900,11 @@ describe('LivePlayerPopup live captions', () => {
     expect(dimBtn.className).not.toContain('text-[#53fc18]');
 
     fireEvent.click(dimBtn);
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(2));
-    expect(captionEsInstances()[1].closed).toBe(false);
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     const relitBtn = screen.getByTitle('Hide captions');
     expect(relitBtn.className).toContain('text-[#53fc18]');
     expect(relitBtn.className).not.toContain('opacity-40');
-    act(() => { captionEsInstances()[1].fire('caption', JSON.stringify({ text: 'legenda de novo', start: 3, end: 6 })); });
+    act(() => { pushCaptionAny({ text: 'legenda de novo', start: 3, end: 6 }); });
     // Anchored to the video clock: window [3,6] needs the clock at the due
     // point (t=3 → epoch 5.75) before it renders.
     expect(screen.queryByText('legenda de novo')).toBeNull();
@@ -869,31 +913,32 @@ describe('LivePlayerPopup live captions', () => {
     expect(screen.getByText('legenda de novo')).toBeTruthy();
   });
 
-  it('closes the caption EventSource when the popup unmounts', async () => {
+  it('releases the caption subscription when the popup unmounts', async () => {
     mockFetch();
     const view = renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     view.unmount();
-    expect(captionEsInstances()[0].closed).toBe(true);
+    await waitFor(() => expect(captionSubs()).toHaveLength(0));
+    // The page's socket closes once nothing is subscribed — no leaked socket.
+    await waitFor(() => expect(liveStreamEs()?.closed).toBe(true));
   });
 
   it('Alt+C toggles the overlay exactly like the CC button', async () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const first = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     act(() => { fireEvent.keyDown(window, { key: 'c', altKey: true }); });
-    // OFF: the overlay closes with the stream, the button dims.
+    // OFF: the overlay closes with the subscription, the button dims.
     expect(screen.queryByTitle('Hide captions')).toBeNull();
-    expect(first.closed).toBe(true);
+    await waitFor(() => expect(captionSubs()).toHaveLength(0));
     const dimBtn = screen.getByTitle('Live captions');
     expect(dimBtn.getAttribute('aria-pressed')).toBe('false');
 
     act(() => { fireEvent.keyDown(window, { key: 'C', altKey: true }); });
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(2));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     expect(screen.getByTitle('Hide captions').getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -901,7 +946,7 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -921,12 +966,12 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     const dot = () => document.querySelector('[data-caption-dot]')?.getAttribute('data-caption-dot');
     // Stream open, nothing heard yet → RED: the owner's "not working" state.
     expect(dot()).toBe('waiting');
 
-    act(() => { captionEsInstances()[0].fire('caption', JSON.stringify({ text: 'oi', start: 0, end: 2 })); });
+    act(() => { pushCaptionAny({ text: 'oi', start: 0, end: 2 }); });
     expect(dot()).toBe('live');
 
     fireEvent.click(screen.getByTitle('Hide captions'));
@@ -937,24 +982,22 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'última fala', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'última fala', start: 0, end: 3 }); });
     expect(screen.getByText('última fala')).toBeTruthy();
 
     // Pipeline failure → the connection closes; the CC cluster STAYS and a
     // bounded backoff reconnects — captions never die silently.
-    act(() => { es.fire('offline', '{}'); });
-    expect(es.closed).toBe(true);
+    pushControl('offline', captionSubs()[0].platform, captionSubs()[0].channel);
+    // The mux DROPS the dead sub; the popup's bounded backoff re-declares it.
+    await waitFor(() => expect(captionSubs()).toHaveLength(0));
     expect(screen.getByText('última fala')).toBeTruthy();
     expect(screen.queryByTitle('Hide captions')).toBeTruthy();
 
-    // ~1.5s later the retry re-probes /available (mockFetch: true) and opens
-    // a fresh EventSource — a fresh connection restarts the backend captioner.
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(2), { timeout: 4000 });
-    const es2 = captionEsInstances()[1];
-    expect(es2.closed).toBe(false);
-    act(() => { es2.fire('caption', JSON.stringify({ text: 'recuperada', start: 4, end: 7 })); });
+    // ~1.5s later the retry re-probes /available (mockFetch: true) and
+    // re-declares the topic — a new sub restarts the backend captioner.
+    await waitFor(() => expect(captionSubs()).toHaveLength(1), { timeout: 4000 });
+    act(() => { pushCaptionAny({ text: 'recuperada', start: 4, end: 7 }); });
     // Anchored to the video clock: window [4,7] is due at t=4 (origin 2.75).
     expect(screen.queryByText('recuperada')).toBeNull();
     const video = document.querySelector('video') as HTMLVideoElement;
@@ -970,40 +1013,54 @@ describe('LivePlayerPopup live captions', () => {
       renderPopup();
       // Flush the session + availability microtask chain (fetch mock →
       // session resolve → probe → captionsAvailable → SSE).
-      for (let i = 0; i < 30 && captionEsInstances().length === 0; i++) {
+      for (let i = 0; i < 30 && captionSubs().length === 0; i++) {
         await act(async () => {});
       }
       // Wait for the probe to resolve and the CC button to appear.
       for (let i = 0; i < 30 && !screen.queryByTitle('Hide captions'); i++) {
         await act(async () => {});
       }
-      expect(captionEsInstances()).toHaveLength(1);
+      expect(captionSubs()).toHaveLength(1);
       expect(screen.queryByTitle('Hide captions')).toBeTruthy();
+      // Open the socket so every declared set is pushed (the counter below
+      // reads the POSTs the page actually sent).
+      act(() => { liveStreamEs()!.open(); });
+      await act(async () => {});
+      expect(captionDeclares()).toBe(1);
 
-      const fail = (i: number) => act(() => { captionEsInstances()[i].fire('offline', '{}'); });
+      const fail = () =>
+        act(() => {
+          const sub = captionSubs()[0];
+          pushControl('offline', sub.platform, sub.channel);
+          // The mux drops the dead topic; the popup's backoff re-declares it,
+          // which is exactly what `captionDeclares()` counts.
+        });
       const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); await Promise.resolve(); });
 
-      // Attempt 1 → 1.5s → probe true → reconnect.
-      fail(0);
+      // Attempt 1 → 1.5s → probe true → the topic is re-declared.
+      fail();
       await advance(1500);
       await act(async () => {});
-      expect(captionEsInstances()).toHaveLength(2);
-      // Attempt 2 → 3s → reconnect.
-      fail(1);
+      expect(captionSubs()).toHaveLength(1);
+      expect(captionDeclares()).toBe(2);
+      // Attempt 2 → 3s → re-declared again.
+      fail();
       await advance(3000);
       await act(async () => {});
-      expect(captionEsInstances()).toHaveLength(3);
-      // Attempt 3 → 6s → reconnect.
-      fail(2);
+      expect(captionSubs()).toHaveLength(1);
+      expect(captionDeclares()).toBe(3);
+      // Attempt 3 → 6s → re-declared again.
+      fail();
       await advance(6000);
       await act(async () => {});
-      expect(captionEsInstances()).toHaveLength(4);
-      // Attempt 4 exceeds the budget → give up: the CC cluster hides and no
-      // further EventSource is created (no endless reconnect storm).
-      fail(3);
+      expect(captionSubs()).toHaveLength(1);
+      expect(captionDeclares()).toBe(4);
+      // Attempt 4 exceeds the budget → give up: the CC cluster hides and NO
+      // further declare happens (no endless reconnect storm).
+      fail();
       await act(async () => {});
       expect(screen.queryByTitle('Hide captions')).toBeNull();
-      expect(captionEsInstances()).toHaveLength(4);
+      expect(captionDeclares()).toBe(4);
     } finally {
       vi.useRealTimers();
     }
@@ -1033,7 +1090,7 @@ describe('LivePlayerPopup live captions', () => {
     // …but the bounded re-probe succeeds → the cluster appears WITHOUT any
     // user interaction (captions "not activating until manual interaction").
     await waitFor(() => expect(screen.queryByTitle('Hide captions')).toBeTruthy(), { timeout: 4000 });
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
   });
 
   it('sends ?lang= on the caption SSE from the in-player selector and persists the choice', async () => {
@@ -1041,24 +1098,23 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     const view = renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    // Default: no lang param — the backend follows the app language.
-    expect(captionEsInstances()[0].url).not.toContain('lang=');
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    // Default: no lang on the declared sub — the backend follows the app language.
+    expect(captionSubs()[0].lang ?? null).toBeNull();
 
     // The selector lives in the player, next to the CC toggle (same cluster).
     fireEvent.click(screen.getByTitle('Caption language'));
     fireEvent.click(screen.getByText('Español'));
-    // The choice reconnects the caption stream with ?lang=es.
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(2));
-    expect(captionEsInstances()[1].url).toContain('lang=es');
+    // The choice re-declares the caption topic with lang=es.
+    await waitFor(() => expect(captionSubs()[0]?.lang).toBe('es'));
     expect(localStorage.getItem('vodrip.live.captionLang')).toBe('es');
 
     // Persists across popup reopen.
     view.unmount();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(3));
-    expect(captionEsInstances()[2].url).toContain('lang=es');
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    expect(captionSubs()[0].lang).toBe('es');
     // Icon-only button: no text label (the old "ES"/"AUTO" text is gone),
     // the icon carries the accessible name via title/aria-label.
     const langBtn = screen.getByTitle('Caption language');
@@ -1082,7 +1138,7 @@ describe('LivePlayerPopup live captions', () => {
     await screen.findByTitle('Fullscreen');
     // SSE opens immediately (no probe guard) — but CC button stays hidden
     // because the probe reports unavailable.
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     expect(screen.queryByTitle('Hide captions')).toBeNull();
     expect(screen.queryByTitle('Live captions')).toBeNull();
     expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();
@@ -1105,7 +1161,7 @@ describe('LivePlayerPopup live captions', () => {
     // pending permits an explicit caption stream → captions default ON, the
     // toggle appears, and the SSE opens (the first use triggers the download).
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     // Without NLLB translation the language selector is disabled+marked.
     const langBtn = screen.getByTitle('Caption translation unavailable');
     expect((langBtn as HTMLButtonElement).disabled).toBe(true);
@@ -1144,8 +1200,7 @@ describe('LivePlayerPopup live captions', () => {
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); }); // clears loading → transport renders
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     // Frag anchor: timeline position 0 ↔ wall epoch 1000 (frag PDT in ms).
     act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
@@ -1154,7 +1209,7 @@ describe('LivePlayerPopup live captions', () => {
 
     // Caption window [1002, 1004] wall — the video clock (epoch 1000) has
     // not reached its due point (end − 0.25s): the overlay must NOT appear.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'sincronizada', start: 1002, end: 1004, latency_ms: 800 })); });
+    act(() => { pushCaptionAny({ text: 'sincronizada', start: 1002, end: 1004, latency_ms: 800 }); });
     expect(screen.queryByText('sincronizada')).toBeNull();
     expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();
 
@@ -1175,8 +1230,7 @@ describe('LivePlayerPopup live captions', () => {
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
     const video = document.querySelector('video') as HTMLVideoElement;
@@ -1185,7 +1239,7 @@ describe('LivePlayerPopup live captions', () => {
     // The video clock sits at epoch 1006 (the player live-synced past it) —
     // a window ending at 1004 ended 2s earlier, beyond the 1s stale skip.
     at(6);
-    act(() => { es.fire('caption', JSON.stringify({ text: 'atrasada', start: 1000, end: 1004, latency_ms: 2500 })); });
+    act(() => { pushCaptionAny({ text: 'atrasada', start: 1000, end: 1004, latency_ms: 2500 }); });
     expect(screen.queryByText('atrasada')).toBeNull();
     // Dropped at arrival — it must never surface later either.
     at(8);
@@ -1244,19 +1298,18 @@ describe('LivePlayerPopup live captions', () => {
     renderPopup();
     await screen.findByTitle('Fullscreen');
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     const video = document.querySelector('video') as HTMLVideoElement;
 
     // No frag anchors: the first block calibrates the origin to its due
     // point (origin = end − lead − broadcast position at arrival = 2.75) so
     // it shows on arrival — the fallback never waits for a clock map.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'primeira', start: 0, end: 3 })); });
+    act(() => { pushCaptionAny({ text: 'primeira', start: 0, end: 3 }); });
     expect(screen.getByText('primeira')).toBeTruthy();
 
     // The second window [5, 8] is NOT due at the current clock (epoch 2.75 <
     // 7.75) — queued and hidden even though it already arrived.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'segunda', start: 5, end: 8 })); });
+    act(() => { pushCaptionAny({ text: 'segunda', start: 5, end: 8 }); });
     expect(screen.queryByText('segunda')).toBeNull();
 
     // Video-gated: it appears only when the clock reaches end − lead — the
@@ -1274,14 +1327,13 @@ describe('LivePlayerPopup live captions', () => {
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
     const video = document.querySelector('video') as HTMLVideoElement;
     const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
     const fire = (text: string, end: number) => act(() => {
-      es.fire('caption', JSON.stringify({ text, start: end - 2, end, latency_ms: 400 }));
+      pushCaptionAny({ text, start: end - 2, end, latency_ms: 400 });
     });
 
     // The video is STALLED at t=0 (epoch 1000): both windows arrive but the
@@ -1306,8 +1358,7 @@ describe('LivePlayerPopup live captions', () => {
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     // hls.js computes programDateTime via Date.parse — LOCAL zone for a
     // naive tag. The component must read the raw tag with a UTC default,
@@ -1323,7 +1374,7 @@ describe('LivePlayerPopup live captions', () => {
     const wall = Date.parse(naive + '+00:00') / 1000; // 2024-01-01T00:00:00Z epoch
 
     // Window [wall+2, wall+4] — due when the video clock reaches wall+3.75.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'utc', start: wall + 2, end: wall + 4, latency_ms: 500 })); });
+    act(() => { pushCaptionAny({ text: 'utc', start: wall + 2, end: wall + 4, latency_ms: 500 }); });
     expect(screen.queryByText('utc')).toBeNull();
     at(3.7);
     expect(screen.queryByText('utc')).toBeNull();
@@ -1336,9 +1387,8 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'redimensionável', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'redimensionável', start: 0, end: 3 }); });
 
     const overlayText = () => document.querySelector('[data-live-captions-overlay] p') as HTMLElement;
     // Default 14px, no grip button, gear menu exists.
@@ -1368,9 +1418,8 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'redimensionável', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'redimensionável', start: 0, end: 3 }); });
 
     const overlayText = () => document.querySelector('[data-live-captions-overlay] p') as HTMLElement;
     // Open the gear menu.
@@ -1398,7 +1447,7 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     // ON → "Hide captions" as the accessible name (matches the title).
     expect(screen.getByRole('button', { name: 'Hide captions' })).toBeTruthy();
@@ -1414,8 +1463,7 @@ describe('LivePlayerPopup live captions', () => {
     const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
     const video = document.querySelector('video') as HTMLVideoElement;
     const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
 
@@ -1423,9 +1471,9 @@ describe('LivePlayerPopup live captions', () => {
     // calibrates the fallback origin (arrival-due) and stays on screen;
     // the later windows queue behind it.
     at(8);
-    act(() => { es.fire('caption', JSON.stringify({ text: 'bloco-1', start: 0, end: 2 })); });
-    act(() => { es.fire('caption', JSON.stringify({ text: 'bloco-2', start: 2, end: 4 })); });
-    act(() => { es.fire('caption', JSON.stringify({ text: 'bloco-3', start: 4, end: 6 })); });
+    act(() => { pushCaptionAny({ text: 'bloco-1', start: 0, end: 2 }); });
+    act(() => { pushCaptionAny({ text: 'bloco-2', start: 2, end: 4 }); });
+    act(() => { pushCaptionAny({ text: 'bloco-3', start: 4, end: 6 }); });
     expect(screen.getByText('bloco-1')).toBeTruthy();
     expect(screen.queryByText('bloco-3')).toBeNull();
 
@@ -1442,7 +1490,7 @@ describe('LivePlayerPopup live captions', () => {
     expect(screen.getByText('bloco-3')).toBeTruthy();
 
     // A fresh caption whose window the video reaches replaces the fallback.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'fresca', start: 1006, end: 1008, latency_ms: 300 })); });
+    act(() => { pushCaptionAny({ text: 'fresca', start: 1006, end: 1008, latency_ms: 300 }); });
     expect(screen.getByText('fresca')).toBeTruthy();
     expect(screen.queryByText('bloco-3')).toBeNull();
   });
@@ -1452,9 +1500,8 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'gigante', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'gigante', start: 0, end: 3 }); });
 
     const overlayText = () => document.querySelector('[data-live-captions-overlay] p') as HTMLElement;
     // 14 → 48 = 17 × A+ (each +2px).
@@ -1474,17 +1521,17 @@ describe('LivePlayerPopup live captions', () => {
     mockFetch();
     const view = renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(1));
-    const es = captionEsInstances()[0];
-    act(() => { es.fire('caption', JSON.stringify({ text: 'persistida', start: 0, end: 3 })); });
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'persistida', start: 0, end: 3 }); });
     expect((document.querySelector('[data-live-captions-overlay] p') as HTMLElement).style.fontSize).toBe('30px');
 
     // Remount — the preference survives the popup reopen.
     view.unmount();
     renderPopup();
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsInstances()).toHaveLength(2));
-    act(() => { captionEsInstances()[1].fire('caption', JSON.stringify({ text: 'persistida de novo', start: 0, end: 3 })); });
+    // Same topic as before → ONE declared subscription (the mux re-uses it).
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    act(() => { pushCaptionAny({ text: 'persistida de novo', start: 0, end: 3 }); });
     expect((document.querySelector('[data-live-captions-overlay] p') as HTMLElement).style.fontSize).toBe('30px');
   });
 });
@@ -1699,11 +1746,20 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     // Our recording sits at the END of the VOD: ~5 min of ~60 min ≈ 91.7%.
     expect(parseFloat(recZone.style.left)).toBeCloseTo(91.67, 0);
     expect(parseFloat(recZone.style.width)).toBeCloseTo(8, 0);
+    // The bands are CUT, not stacked: cyan is the VOD up to where our recording
+    // starts (every second belongs to exactly one band), and the recording's own
+    // band carries the tail.
+    expect(parseFloat(vodZone.style.width)).toBeCloseTo(91.67, 0);
+    expect(parseFloat(recZone.style.left) + parseFloat(recZone.style.width)).toBeCloseTo(100, 0);
     // The measured VOD reaches the live edge, so there is no unseekable sliver
     // to draw — and no zone is invented. The old code painted red over
     // EVERYTHING after our recording, which is what swallowed the VOD.
-    expect(parseFloat(vodZone.style.width)).toBeCloseTo(100, 0);
     expect(gapZone).toBeNull();
+    // Cyan, our recording, cyan again: this fixture's recording stops 10 s
+    // before the VOD does, so the platform VOD owns that last stretch too.
+    const bands = Array.from(document.querySelectorAll('[data-zone]')).map((el) => el.getAttribute('data-zone'));
+    expect(bands).toEqual(['vod', 'recording', 'vod']);
+    expect(zones.getAttribute('data-rail-zones')).toBe('3');
 
     // SEEK ANYWHERE IN THE VOD: 20 min in, outside our recording → the platform
     // VOD replay starts at that very second (the snapshot is 0-based on the VOD).
@@ -1925,7 +1981,10 @@ describe('LivePlayerPopup live latency config', () => {
     // 2026-11-15: the count form put the playhead ~15 s from the edge on its
     // own, which is the 20 s the owner compared against Twitch.
     expect(hls.config.liveSyncDuration).toBe(LIVE_DELAY_CEILING_SEC);
-    expect(hls.config.liveMaxLatencyDuration).toBe(LIVE_DELAY_CEILING_SEC * 2);
+    // hls.js's own force-seek stays out of the governor's way: at 2x the
+    // ceiling it fired `synchronizeToLiveEdge` mid-playback and its target is
+    // `edge - targetduration` — a VISIBLE backward jump (the owner's time skip).
+    expect(hls.config.liveMaxLatencyDuration).toBe(LIVE_DELAY_MAX_LATENCY_SEC);
     expect(hls.config.liveSyncDurationCount).toBeUndefined();
     expect(hls.config.liveMaxLatencyDurationCount).toBeUndefined();
     // hls.js inflates its own target on every stall; that fights the ceiling.
@@ -2738,9 +2797,6 @@ describe('LivePlayerPopup not-found channel', () => {
 // ---------------------------------------------------------------------------
 describe('LivePlayerPopup plugin gates', () => {
   /** Caption SSE only (the chat streams share FakeEventSource.instances). */
-  function captionEsOnly() {
-    return FakeEventSource.instances.filter((es) => es.url.includes('/api/live/captions'));
-  }
 
   it('live-preview OFF removes the player but asks to enable it, and never opens a session', () => {
     const fetchMock = mockFetch();
@@ -2783,14 +2839,13 @@ describe('LivePlayerPopup plugin gates', () => {
     // The CC control still shows (availability is the parakeet gate's job,
     // not the plugin's) — only the OVERLAY is plugin-gated.
     await screen.findByTitle('Hide captions');
-    await waitFor(() => expect(captionEsOnly()).toHaveLength(1));
-    const es = captionEsOnly()[0];
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
     // A caption the video clock HAS reached renders immediately — the same
     // fire+assert the ungated tests above use (they prove the overlay DOES
     // appear with the plugin on). Advancing the clock here instead would make
     // the block STALE, and it would never render even with the gate removed.
-    act(() => { es.fire('caption', JSON.stringify({ text: 'legenda proibida', start: 1, end: 4 })); });
+    act(() => { pushCaptionAny({ text: 'legenda proibida', start: 1, end: 4 }); });
 
     expect(screen.queryByText('legenda proibida')).toBeNull();
     expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();

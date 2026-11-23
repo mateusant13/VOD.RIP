@@ -4,7 +4,7 @@ import {
 } from 'react';
 import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
-import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loader2, RefreshCw, Search, AlertCircle, MessageSquare, Sparkles, ChevronDown } from 'lucide-react';
+import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loader2, RefreshCw, Search, AlertCircle, MessageSquare, Sparkles, ChevronDown, Activity } from 'lucide-react';
 import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
 import { directApiUrl } from './lib/directApi';
 import { archiveVideoIdFromUrl } from './archiveScope';
@@ -15,6 +15,7 @@ import EnablePluginPrompt from './components/EnablePluginPrompt';
 import TwitchLogoIcon from './components/TwitchLogoIcon';
 import ArchiveSearchPopup from './components/ArchiveSearchPopup';
 import PreviewChatPanel, { readPreviewChatPanelWidth } from './components/PreviewChatPanel';
+import VodHeatmap from './components/VodHeatmap';
 import PreviewMiniEditor from './components/PreviewMiniEditor';
 import type { ChatMarkers } from './components/ChatRangeMarkers';
 import PreviewQualityMenu from './PreviewQualityMenu';
@@ -64,6 +65,7 @@ import {
   previewSessionCreateBody,
   takeEarlyPreviewSession,
   pinHlsToLowestLevel,
+  waitForPreviewSessionReady,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable } from './previewTiming';
 import { PreviewStartTimeout } from './previewStartTimeout';
@@ -290,6 +292,10 @@ function ChannelExplorePopupInner({
   /** Chat column open state — host-controlled (button next to Search), so
    *  the panel renders no collapsed side strip. */
   const [chatOpen, setChatOpen] = useState(false);
+  // The whole-broadcast chat heatmap. It lives HERE because this popup is where
+  // a channel's VOD rows are actually previewed; the main App toolbar only ever
+  // sees a URL pasted by hand.
+  const [heatmapOpen, setHeatmapOpen] = useState(false);
   /** Is the CHAT COLUMN allowed to mount yet?
    *
    *  Measured 2026-11-10 (headless, built bundle, `click→open` from the app's
@@ -740,11 +746,18 @@ function ChannelExplorePopupInner({
         const preferHeight = initialPreviewPreferHeight(vod.isClip, playerCap, {
           youtube: platform === 'youtube',
         });
-        const clipInfoPromise = vod.isClip
-          ? apiGet<{ qualities?: string[] }>(
-            `/api/info/clip?id=${encodeURIComponent(vod.url)}`,
-          ).catch(() => null)
-          : Promise.resolve(null);
+        // CLIP QUALITY LABELS ARE NOT FETCHED HERE AT ALL. This used to be one
+        // arm of `await Promise.all([clipInfoPromise, sessionPromise])`, so a
+        // preview that was already resolved waited for a request that only
+        // supplies quality LABELS. MEASURED 2026-11-23 on the owner's own
+        // YouTube short (shorts/bQ63Ww5uu0A): the session resolved on the
+        // server in 33 ms with all six heights, `/api/info/clip?…shorts…`
+        // answered in 25 766 ms (a Short is not a clip; the route falls through
+        // to the whole long-form `get_video_info`), and `session_ready` was
+        // 25 720 ms — the picture waited on a label fetch 780× longer than the
+        // resolve it was merged into. The labels this popup actually renders
+        // come from `resolveProgressivePreviewLevelsAsync` (below), which is
+        // already asynchronous and already merges them into the session meta.
         // start the session create immediately with crop_end=0
         // (backend falls back to extract duration) — don't block the click on
         // /api/info/video which can take 30-60s on a cold YouTube URL. Fire
@@ -781,7 +794,9 @@ function ChannelExplorePopupInner({
           previewSessionCreateBody(vod.url, knownDuration, preferHeight),
           guard.signal ?? undefined,
         );
-        const [clipInfo, res] = await Promise.all([clipInfoPromise, sessionPromise]);
+        // The CLIP-LABEL fetch is gone from this path (see above): the session
+        // alone decides when the picture starts.
+        const created = await sessionPromise;
         if (cancelled) {
           // StrictMode runs this effect twice. The in-flight dedup
           // in createPreviewSessionWithRetry ensures both runs share the SAME
@@ -789,13 +804,33 @@ function ChannelExplorePopupInner({
           // still correctly identifies orphans: the ref is the session_id
           // that the effect applied, and if this run was cancelled its session
           // is the orphan. Remove the guard only if the dedup contract changes.
-          const orphanSid = res.session_id;
+          const orphanSid = created.session_id;
           setTimeout(() => {
             if (sessionIdRef.current !== orphanSid) {
               void apiDelete(`/api/preview/session/${orphanSid}`).catch(() => {});
             }
           }, 5000);
           return;
+        }
+        // INSTANT CREATE: the POST answers before the upstream resolve finishes,
+        // so this body holds placeholders (`kind=hls`, no variants,
+        // `trim_timeline=false`, duration 0). Attaching the shell paints
+        // nothing: measured 2026-11-11, a Twitch clip clicked from this popup
+        // got `session_created kind=hls resolving=true`, attached the empty
+        // master, and died at `preview_failed open_ms=60880
+        // reason=start_timeout:playback` while the resolved progressive MP4 was
+        // ready seconds earlier. The poll returns the RESOLVED body — the same
+        // contract App.tsx's openPreview uses.
+        let res = created;
+        if (created.resolving === true) {
+          timing.mark('session_pending');
+          const resolved = await waitForPreviewSessionReady(created.session_id, apiGet);
+          if (cancelled) return;
+          if (!resolved.ok || !resolved.session) {
+            timing.mark('session_resolve_failed');
+            throw new Error(resolved.error || t('Preview failed — retry'));
+          }
+          res = resolved.session;
         }
         // res.duration_sec comes from the extract — prefer it over
         // the channel-list hint (which is 0 for YouTube RSS rows).
@@ -811,9 +846,7 @@ function ChannelExplorePopupInner({
         const resolved = resolvePreviewPlayback(vod.url, res);
         // No pre-warm here: see the App.tsx note (measured 2026-11-09, it cost
         // more than it saved and the run-to-run noise exceeds the effect).
-        const mergedQualityLabels = clipInfo?.qualities?.length
-          ? clipInfo.qualities
-          : (res.quality_labels?.length ? res.quality_labels : undefined);
+        const mergedQualityLabels = res.quality_labels?.length ? res.quality_labels : undefined;
         const activeHeight = res.active_height ?? preferHeight;
         sessionMetaRef.current = {
           variantHeights: res.variant_heights ?? [],
@@ -2355,6 +2388,22 @@ function ChannelExplorePopupInner({
                   {t('Search this video')}
                 </button>
               )}
+              {vod.videoId && (
+              <button
+                type="button"
+                onClick={() => setHeatmapOpen((o) => !o)}
+                aria-pressed={heatmapOpen}
+                title={t('Chat heatmap of the whole broadcast')}
+                className={`flex items-center gap-1 border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+                  heatmapOpen
+                    ? 'bg-white text-black border-white'
+                    : 'border-zinc-700 text-zinc-400 hover:text-white hover:border-white'
+                }`}
+              >
+                <Activity size={10} className="shrink-0" />
+                {t('Heatmap')}
+              </button>
+              )}
               {liveChatOn && (
               <button
                 type="button"
@@ -2715,6 +2764,17 @@ function ChannelExplorePopupInner({
             {clipNotice && clipNoticeUi}
           </>
         )}
+            {!fullscreen && heatmapOpen && vod.videoId && (
+              <div className="shrink-0 border-2 border-zinc-700 bg-zinc-900/60 p-2">
+                <VodHeatmap
+                  platform={platform}
+                  videoId={vod.videoId}
+                  durationSec={vodSpanSec > 0 ? vodSpanSec : null}
+                  videoRef={videoRef}
+                  onSeek={seekVideo}
+                />
+              </div>
+            )}
           </div>
           {!fullscreen && liveChatOn && (chatArmed || chatOpen) && (
             <PreviewChatPanel

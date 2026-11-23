@@ -591,6 +591,79 @@ def _fetch_youtube_rss_rows(
         return []
 
 
+def _channel_handle(raw: Any) -> str:
+    """Normalise a channel reference to a comparable handle.
+
+    yt-dlp speaks about one channel in three shapes and they must compare
+    equal: the tab says `uploader_id='@TiTiltei'`, entries carry
+    `channel_url='https://www.youtube.com/@TiTiltei'`, and callers pass
+    `'https://www.youtube.com/@titiltei'`. Lowercase, drop a leading '@', and
+    take the last path segment of a URL.
+    """
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    if "://" in s or s.startswith("/"):
+        s = s.rstrip("/").rsplit("/", 1)[-1]
+    return s.lstrip("@")
+
+
+def tab_channel_handle(info: dict[str, Any] | None) -> str:
+    """The handle a channel-tab response itself claims to belong to."""
+    if not isinstance(info, dict):
+        return ""
+    for key in ("uploader_id", "channel_url", "uploader_url", "channel"):
+        h = _channel_handle(info.get(key))
+        if h:
+            return h
+    return ""
+
+
+def entry_channel_handle(entry: dict[str, Any]) -> str:
+    """The handle a listing ENTRY claims to belong to ('' when it says nothing).
+
+    MEASURED 2026-11-20 on a flat `/streams` extract: entries carry NO
+    `channel`, `uploader` or `channel_id` - only `channel_url`/`uploader_url`.
+    """
+    for key in ("channel_url", "uploader_url", "uploader_id", "channel", "uploader"):
+        h = _channel_handle(entry.get(key))
+        if h:
+            return h
+    return ""
+
+
+def drop_foreign_entries(
+    entries: list[dict[str, Any]], tab_handle: str
+) -> tuple[list[dict[str, Any]], int]:
+    """Remove entries whose own channel is not the tab's channel.
+
+    THE LEAK THIS CLOSES (owner report 2026-11-20: "o youtube ta mostrando
+    video vazado de outros lugares ... 'raul sena investidor' num podcast, no
+    canal do titiltei"): the panel stamped the REQUESTED channel on every item
+    its tab fetch returned, so anything a bad upstream response put in the
+    listing became a titiltei VOD forever (the index is upsert-only). Rows
+    created 2026-11-11 17:34-19:44 still carried Flow / Ticaracaticast /
+    Golden Joystick titles under `channel='titiltei'`.
+
+    An entry that names no channel is KEPT: absence of identity is not
+    evidence of foreignness, and dropping those would empty a listing whose
+    extractor stopped reporting `channel_url`.
+    """
+    if not tab_handle:
+        return entries, 0
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        own = entry_channel_handle(e)
+        if own and own != tab_handle:
+            dropped += 1
+            continue
+        kept.append(e)
+    return kept, dropped
+
+
 def _classify_youtube_video(
     *,
     vid: str,
@@ -838,6 +911,22 @@ def list_channel_videos_sync(
         _learn_channel_outcome_from_exc(channel_ref, pl, exc)
 
     entries = (info or {}).get("entries") or []
+    # Identity boundary: a tab fetch may return rows that belong to ANOTHER
+    # channel (measured 2026-11-20: Flow / Ticaracaticast / Golden Joystick
+    # entries landed under titiltei and were served for nine days). The tab's
+    # own handle is the reference; entries that name a different channel are
+    # dropped here, before anything can stamp the requested channel on them.
+    _tab_handle = tab_channel_handle(info)
+    entries, _dropped = drop_foreign_entries(entries, _tab_handle)
+    if _dropped:
+        logger.warning(
+            "youtube playlist %s for %s dropped %d foreign entr%s (tab handle %r)",
+            pl,
+            channel_ref,
+            _dropped,
+            "y" if _dropped == 1 else "ies",
+            _tab_handle,
+        )
     for e in entries:
         if not e:
             continue

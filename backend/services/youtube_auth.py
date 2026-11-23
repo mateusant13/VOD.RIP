@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 import requests
+from services.http_pool import requests_session_with_pool
 
 if TYPE_CHECKING:
     from services.youtube_session import YouTubeSession
@@ -448,7 +449,7 @@ def browser_cookie_session(browser: str) -> tuple[Optional[str], requests.Sessio
         # project already imported. Cached like any other result, but the
         # cache is never the reason this path is skipped — the store is read
         # first so a populated store can never fall through to the walk.
-        http = requests.Session()
+        http = requests_session_with_pool()
         from services.youtube_fingerprint import youtube_http_headers
 
         http.headers.update(
@@ -487,7 +488,7 @@ def _extract_browser_cookies(name: str) -> tuple[str, requests.Session]:
 
     t0 = time.monotonic()
     jar = extract_cookies_from_browser(name, logger=_QuietCookieLogger())
-    http = requests.Session()
+    http = requests_session_with_pool()
     from services.youtube_fingerprint import youtube_http_headers
 
     http.headers.update(

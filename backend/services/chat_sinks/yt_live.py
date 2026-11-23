@@ -59,6 +59,14 @@ _LIVE_CHAT_POLL_SEC = 2.0   # poll cadence; server timeoutMs is capped at this
 _CHAT_CONNECT_TIMEOUT_SEC = 0.9
 _CHAT_READ_TIMEOUT_SEC = 6.0
 
+# One Session for the live-page resolve. Same rationale as live_captions: a
+# per-call `requests.get` builds and discards a pool, and this runs once per
+# handle per poll while several lives are open.
+import requests as _requests
+from services.http_pool import requests_session_with_pool
+
+_LIVE_PAGE_HTTP = requests_session_with_pool()
+
 
 def resolve_live_video_id(handle: str) -> Optional[str]:
     """Resolve ``@handle/live`` (or channel/UC.../live) → current videoId."""
@@ -68,9 +76,7 @@ def resolve_live_video_id(handle: str) -> Optional[str]:
         else f"https://www.youtube.com/@{handle.lstrip('@')}/live"
     )
     try:
-        import requests
-
-        resp = requests.get(
+        resp = _LIVE_PAGE_HTTP.get(
             live_url,
             headers=youtube_http_headers(extra={"Accept-Language": "en-US,en;q=0.9"}),
             timeout=15,

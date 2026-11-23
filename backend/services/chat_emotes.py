@@ -50,6 +50,7 @@ from typing import Any, Optional
 import requests
 
 from services.twitch_gql_service import TWITCH_GQL_CLIENT_ID
+from services.http_pool import requests_session_with_pool
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,7 @@ _TWITCH_GLOBAL_SET_QUERY = """query EmoteSet($id: ID!) {
 }"""
 _TWITCH_EMOTE_URL_TEMPLATE = "https://static-cdn.jtvnw.net/emoticons/v2/{emote_id}/default/dark/1.0"
 
-_SESSION = requests.Session()
+_SESSION = requests_session_with_pool()
 
 # Bounded pool so a slow provider can't serialize the other fetches; the
 # channel fetch (2 parallel + 1 inline) and the global fetch (4 parallel)

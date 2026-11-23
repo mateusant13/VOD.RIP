@@ -1,19 +1,22 @@
 /**
  * WS-2 preview chat panel — right-side collapsible panel on the preview
- * surface with Chat / Transcript / Subtitles tabs, synced to playback time.
- * URL-only YouTube previews (no archive row: no transcript, no chat) render
- * subtitles-only: the panel fetches the video's own captions (en/pt/es,
- * manual preferred over auto) from /api/subtitles instead of offering chat
- * or transcription.
+ * surface with Chat / Transcript tabs, synced to playback time.
  *
- * The Subtitles tab is no longer YouTube-only. Twitch and Kick publish no
- * caption track, so a VOD with no archived transcript used to have nothing to
- * show under it at all; /api/preview/subtitles/{platform}/{video_id} now
- * produces the words by running local ASR over the head of the VOD. That call
- * is slow on first use (~7 s: a model load plus the decode), so the panel
- * shows a loading state and never blocks on it — subsequent calls are served
- * from the backend cache. The rows arrive in the SAME shape the YouTube
- * captions use, so everything below is one rendering path with two producers.
+ * ONE TRANSCRIPT TAB, TWO PRODUCERS (owner order 2026-11-23: "tem seção
+ * legendas e transcricao. permita só uma delas"). The panel used to offer
+ * "Transcript" and "Subtitles" side by side; both listed the same thing —
+ * timestamped words from the video — and a reader had to know which one had
+ * the rows. "Transcrição" won the name because it describes the whole
+ * broadcast's text, which is what the tab holds (captions are the same data
+ * rendered over the picture, and that overlay still exists in the players).
+ *
+ * The rows come from whichever producer this video has: the archived
+ * transcript (any platform), or — when there is none — the video's own
+ * caption track on YouTube, or local ASR over the head of a Twitch/Kick VOD.
+ * That ASR call is slow on first use (~7 s: a model load plus a decode), so
+ * the tab shows a loading state and never blocks on it; subsequent calls are
+ * served from the backend cache. Every producer lands in the same row shape,
+ * so this is one rendering path.
  *
  * Performance contract (acceptance #6):
  *  - All panel state (open/tab/width/data) lives INSIDE this component, so
@@ -135,7 +138,7 @@ type TimelineRow =
   | ({ kind: 'transcript' } & PreviewPanelTranscriptRow)
   | ({ kind: 'event' } & PreviewPanelEventRow);
 
-export type PreviewPanelTab = 'chat' | 'transcript' | 'subtitles';
+export type PreviewPanelTab = 'chat' | 'transcript';
 
 const PANEL_MIN_W = 220;
 const PANEL_MAX_W = 560;
@@ -208,8 +211,6 @@ const TIMELINE_WINDOW = 20;
 /** Rows kept rendered above the scroll anchor when the user has scrolled off
  *  the playhead, so fast upward scrolling never shows blank spacer. */
 const TIMELINE_ANCHOR_BACK = 12;
-/** Subtitle search results render in a plain (unvirtualised) list. */
-const SUBTITLE_MATCH_CAP = 200;
 /** Panel filter debounce — matches ArchiveSearchPopup's 250ms, halved: the
  *  list is already bounded to the payload the panel holds. */
 const SEARCH_DEBOUNCE_MS = 200;
@@ -365,7 +366,6 @@ const TABS: ReadonlyArray<{
 }> = [
   { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'transcript', label: 'Transcript', icon: FileText },
-  { id: 'subtitles', label: 'Subtitles', icon: Captions },
 ];
 
 const ChatRow = memo(function ChatRow({
@@ -631,6 +631,31 @@ function EmptyState({ text, progress }: { text: string; progress?: number }) {
  *  global shared budget 3). */
 let _panelLane: ConcurrencyLane = createConcurrencyLane(2);
 export function __setPanelLaneForTests(lane: ConcurrencyLane): void { _panelLane = lane; }
+
+/** ONE caption socket for the whole app.
+ *
+ *  Captions are a nice-to-have; the video is what the owner clicked. A
+ *  Twitch/Kick caption is an on-the-spot ASR decode that answers in SECONDS
+ *  (not milliseconds like the panel payload), and a popup that stays open
+ *  never runs the effect cleanup that would abort it. MEASURED 2026-11-22
+ *  12:10-12:19 with five popups open at once
+ *  (`state/preview-timing.jsonl`, surface=explore):
+ *
+ *    kick   open→playable=11864ms  trace=+4550ms http [404 .../subtitles/...]
+ *    kick   open→playable= 7796ms  trace=+  40ms fetch_fail [AbortError after
+ *                                  41552ms try=0 /api/preview/subtitles/...]
+ *    twitch open→playable= 6167ms  trace=+401ms..+5437ms buffering_clear
+ *                                  [after=2214ms waits=3]
+ *
+ *  Five popups spent five of the origin's six sockets on decodes nobody had
+ *  asked to see (the Subtitles tab was not even selected), while the media
+ *  range request that decides "first playable" queued behind them. A lane of
+ *  1 means a second popup WAITS for the first decode instead of racing it, and
+ *  because the lane is outside the abort signal, a queued caption is dropped
+ *  the moment its popup closes.
+ */
+let _subsLane: ConcurrencyLane = createConcurrencyLane(1);
+export function __setSubsLaneForTests(lane: ConcurrencyLane): void { _subsLane = lane; }
 export function PreviewChatPanel({
   platform,
   videoId,
@@ -728,8 +753,6 @@ export function PreviewChatPanel({
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeRowRef = useRef<HTMLDivElement>(null);
-  /** Cursor row of the subtitles search match list (no virtualised scroller). */
-  const subtitleCursorRef = useRef<HTMLDivElement>(null);
   /** Tab buttons, for the roving tabindex (arrow keys move focus + selection). */
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusTabAfterSwitchRef = useRef(false);
@@ -936,8 +959,16 @@ export function PreviewChatPanel({
     // sockets spent on captions for popups that had already been closed, while
     // the click's own session request sat `q=136-698 ms`.
     const subsAbort = new AbortController();
-    apiGet<PreviewSubtitlesPayload>(path, { signal: subsAbort.signal })
+    // Rationed, never parallel: see `_subsLane`. A closed popup must not keep
+    // waiting in the lane either - the signal is checked before the request
+    // leaves, so the queued caption dies with its popup.
+    _subsLane
+      .run(async () => {
+        if (subsAbort.signal.aborted) return null;
+        return await apiGet<PreviewSubtitlesPayload>(path, { signal: subsAbort.signal });
+      })
       .then((p) => {
+        if (p === null) return;
         if (cancelled) return;
         const cache = subsCacheRef.current;
         cache.set(cacheKey, p);
@@ -960,30 +991,15 @@ export function PreviewChatPanel({
     };
   }, [liveSubtitles, subtitlesOnly, platform, videoId, retryTick]);
 
-  // The Subtitles tab is offered wherever preview captions exist: YouTube (its
-  // own caption track) and Twitch/Kick (local ASR over the VOD head). An
-  // archived transcript wins on every platform — the Subtitles tab then shows
-  // the archive rows, exactly as it always did for archived YouTube videos.
-  const subtitlesTabEnabled =
-    platform === 'youtube' || (!!platform && ASR_SUBTITLE_PLATFORMS.has(platform));
-  // Subtitles-only previews have no chat/transcript tabs to land on.
+  // A captions-only preview (a bare YouTube URL: no archive row) has no chat
+  // to offer, so its single tab is the Transcript one.
   useEffect(() => {
-    if (subtitlesOnly && tab !== 'subtitles') setTab('subtitles');
+    if (subtitlesOnly && tab !== 'transcript') setTab('transcript');
   }, [subtitlesOnly, tab]);
-  // Stale tab across video switches: a preview that offers no captions at all
-  // (null/unknown platform) must never keep the Subtitles tab selected.
-  useEffect(() => {
-    if (!subtitlesTabEnabled && tab === 'subtitles') setTab('transcript');
-  }, [subtitlesTabEnabled, tab]);
   /** Tabs actually offered for this video/platform, in display order. */
   const visibleTabs = useMemo(
-    () =>
-      subtitlesOnly
-        ? TABS.filter((x) => x.id === 'subtitles')
-        : subtitlesTabEnabled
-          ? TABS
-          : TABS.filter((x) => x.id !== 'subtitles'),
-    [subtitlesOnly, subtitlesTabEnabled],
+    () => (subtitlesOnly ? TABS.filter((x) => x.id === 'transcript') : TABS),
+    [subtitlesOnly],
   );
   /** Arrow/Home/End move selection AND focus (roving tabindex) — the tabs are
    *  a real tablist now, not a row of pressed buttons. */
@@ -1042,20 +1058,31 @@ export function PreviewChatPanel({
   const chatOffsets = useMemo(() => chatList.map((r) => r.offset_sec), [chatList]);
   /** The search is live on whichever tab is showing, with a non-empty query. */
   const qActive = q.length > 0;
+  // The rows the ONE transcript tab lists, from whichever producer this video
+  // has: the archived transcript for any platform, or — when there is none —
+  // the YouTube caption track / Twitch-Kick ASR rows. A captions-only preview
+  // has no archived transcript AND no acoustic events, which is why the event
+  // merge below stays inside the archived branch.
+  const transcriptTabRows = transcriptRows.length
+    ? transcriptRows
+    : liveSubtitles
+      ? (subs?.rows ?? EMPTY_TRANSCRIPT)
+      : EMPTY_TRANSCRIPT;
   // Transcript-tab timeline: transcript segments + acoustic events merged in
   // chronological order (ties put the segment first — an event usually starts
-  // at a segment boundary). Raw transcriptRows/offsets stay separate for the
-  // Subtitles tab, which must index into segments only.
+  // at a segment boundary).
   const timelineRows = useMemo(() => {
-    const rows: TimelineRow[] = transcriptRows.map((r) => ({ kind: 'transcript', ...r }));
-    for (const e of payload?.events ?? EMPTY_EVENTS) {
-      rows.push({ kind: 'event', ...e });
+    const rows: TimelineRow[] = transcriptTabRows.map((r) => ({ kind: 'transcript', ...r }));
+    if (transcriptRows.length) {
+      for (const e of payload?.events ?? EMPTY_EVENTS) {
+        rows.push({ kind: 'event', ...e });
+      }
     }
     rows.sort(
       (a, b) => a.offset_sec - b.offset_sec || (a.kind === 'transcript' ? -1 : 1),
     );
     return rows;
-  }, [transcriptRows, payload]);
+  }, [transcriptTabRows, transcriptRows, payload]);
   const timelineOffsets = useMemo(() => timelineRows.map((r) => r.offset_sec), [timelineRows]);
   /** Transcript-tab list: the full timeline, or only rows matching the search
    *  (cue text, or the event label). */
@@ -1072,20 +1099,6 @@ export function PreviewChatPanel({
   const activeTimelineIdx = useMemo(
     () => activePanelRowIndex(timelineOffsets, currentTime),
     [timelineOffsets, currentTime],
-  );
-  // Subtitles-tab rows: whichever source owns this preview's captions —
-  // live YouTube captions (URL-only), live ASR rows (Twitch/Kick with no
-  // archived transcript), or the archive transcript for an already
-  // transcribed video on any platform.
-  const subtitleRows = subtitlesTabEnabled
-    ? liveSubtitles
-      ? (subs?.rows ?? EMPTY_TRANSCRIPT)
-      : transcriptRows
-    : EMPTY_TRANSCRIPT;
-  const subtitleOffsets = useMemo(() => subtitleRows.map((r) => r.offset_sec), [subtitleRows]);
-  const activeSubtitleIdx = useMemo(
-    () => activePanelRowIndex(subtitleOffsets, currentTime),
-    [subtitleOffsets, currentTime],
   );
   // ── Age-gated caption park ────────────────────────────────────────────
   // `captions_parked_reason` arrives on /api/archive/videos, a different
@@ -1106,7 +1119,7 @@ export function PreviewChatPanel({
   // probing /api/archive/videos for it on every open would be a request that
   // can only ever come back empty.
   const needsParkProbe =
-    platform === 'youtube' && fetchState === 'done' && !!payload && subtitleRows.length === 0;
+    platform === 'youtube' && fetchState === 'done' && !!payload && timelineRows.length === 0;
   useEffect(() => {
     if (!parkProbeKey || !needsParkProbe) return;
     let cancelled = false;
@@ -1127,35 +1140,19 @@ export function PreviewChatPanel({
     parkedReason,
     hasTranscript: !!payload?.has_transcript,
     hasSubtitles: subs?.has_subtitles ?? null,
-    cuesInWindow: subtitleRows.length,
+    cuesInWindow: timelineRows.length,
     subtitlesOnly,
   });
-  /** Subtitles-tab list: caption rows matching the search. */
-  const subtitleList = useMemo(() => {
-    if (!q) return subtitleRows;
-    return subtitleRows.filter((r) => r.text.toLowerCase().includes(q));
-  }, [subtitleRows, q]);
-
   /** The list the search counter + prev/next step through on the visible tab. */
-  const searchList = tab === 'chat' ? chatList : tab === 'transcript' ? timelineList : subtitleList;
+  const searchList = tab === 'chat' ? chatList : timelineList;
   /** Search UI is per tab: it used to render only for chat, so the panel's
    *  default (transcript) view had no search at all. */
   const searchEnabled =
     fetchState === 'done' &&
     !!payload &&
-    (tab === 'chat'
-      ? chatRows.length > 0
-      : tab === 'transcript'
-        ? timelineRows.length > 0
-        : subtitleRows.length > 0);
-  const searchLabel =
-    tab === 'chat'
-      ? t('Search chat history')
-      : tab === 'transcript'
-        ? t('Search transcript')
-        : t('Search subtitles');
-  const searchPlaceholder =
-    tab === 'chat' ? t('Search chat…') : tab === 'transcript' ? t('Search transcript…') : t('Search subtitles…');
+    (tab === 'chat' ? chatRows.length > 0 : timelineRows.length > 0);
+  const searchLabel = tab === 'chat' ? t('Search chat history') : t('Search transcript');
+  const searchPlaceholder = tab === 'chat' ? t('Search chat…') : t('Search transcript…');
   /** The filter can only see the rows the backend returned. When that slice is
    *  known to be partial, say so INSIDE the search UI — otherwise "no match"
    *  silently reads as "this was never said". Chat reports it explicitly;
@@ -1169,7 +1166,7 @@ export function PreviewChatPanel({
         ? { loaded: payload.chat.length, total }
         : null;
     }
-    if (tab !== 'subtitles' && transcriptRows.length >= PANEL_LIMIT) {
+    if (transcriptRows.length >= PANEL_LIMIT) {
       return { loaded: transcriptRows.length, total: transcriptRows.length + 1 };
     }
     return null;
@@ -1306,14 +1303,9 @@ export function PreviewChatPanel({
   }, [qActive, searchList.length, searchIdx]);
 
   // Scroll the cursor row into view (exact content offset from the height
-  // model). The subtitles tab has no virtualised scroller — its match list
-  // scrolls the cursor row itself into view instead.
+  // model).
   useEffect(() => {
     if (!qActive || searchIdx < 0) return;
-    if (tab === 'subtitles') {
-      subtitleCursorRef.current?.scrollIntoView({ block: 'nearest' });
-      return;
-    }
     const el = scrollRef.current;
     if (!el) return;
     autoScrollingRef.current = true;
@@ -1608,24 +1600,27 @@ export function PreviewChatPanel({
             // instead of rendering a silent blank panel.
             <EmptyState text={t("Chat and transcript history aren't available for this kind of preview.")} />
           )}
-          {fetchState === 'done' && payload && tab === 'subtitles' && (
+          {fetchState === 'done' && payload && (
             <div
+              ref={scrollRef}
+              onScroll={handleScroll}
+              onClick={handleRowAreaClick}
               role="tabpanel"
-              id={`${tabIdBase}-panel-subtitles`}
-              aria-labelledby={`${tabIdBase}-tab-subtitles`}
-              className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col items-center justify-center gap-2 px-3 py-4"
+              id={`${tabIdBase}-panel-${tab}`}
+              aria-labelledby={`${tabIdBase}-tab-${tab}`}
+              className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+              data-panel-rows
             >
-              {/* Loading covers BOTH live sources, and it must: the Twitch/Kick
-                  ASR call pays a model load on its first run, so a spinner is
-                  the difference between "working" and "broken". */}
-              {liveSubtitles && subsFetchState === 'loading' && (
-                <div className="flex flex-col items-center justify-center gap-2 text-zinc-500">
-                  <Loader2 size={13} className="animate-spin" />
-                  <span className="text-ui-sm font-mono">{t('Loading subtitles…')}</span>
-                </div>
+              {/* The captions-only states live HERE now: one Transcript tab
+                  shows whichever producer answered — archived transcript, the
+                  YouTube track, or Twitch/Kick ASR. A spinner is the
+                  difference between "working" and "broken" for the ASR path,
+                  which pays a model load on its first run. */}
+              {tab === 'transcript' && liveSubtitles && subsFetchState === 'loading' && timelineRows.length === 0 && (
+                <EmptyState text={t('Loading subtitles…')} />
               )}
-              {liveSubtitles && subsFetchState === 'error' && (
-                <div className="flex flex-col items-center justify-center gap-2 px-4">
+              {tab === 'transcript' && liveSubtitles && subsFetchState === 'error' && (
+                <div className="flex flex-col items-center justify-center gap-2 px-4 py-4">
                   <span className="text-red-300 text-ui-sm font-mono text-center">
                     {t("Couldn't load subtitles.")}
                   </span>
@@ -1639,110 +1634,9 @@ export function PreviewChatPanel({
                   </button>
                 </div>
               )}
-              {/* Age-gated park: its OWN state, never the generic "no
-                  subtitles" line below. That line is a permanent-sounding
-                  verdict for a condition the user clears by signing in. */}
-              {captionsVerdict === 'parked' && parkedReason && (
-                <CaptionsParkedNotice reason={parkedReason} onOpenCookieBridge={onOpenCookieBridge} />
+              {tab === 'transcript' && !qActive && captionsVerdict !== 'parked' && liveSubtitles && subsFetchState === 'done' && timelineRows.length === 0 && (
+                <EmptyState text={t('No subtitles available for this video.')} />
               )}
-              {/* "We asked and there are none" — a YouTube track that is absent, or an
-                  ASR head that decoded to silence. Truthful for Twitch/Kick:
-                  they publish no track to begin with and are never parked, so
-                  the absence has no reversible cause to explain. */}
-              {captionsVerdict !== 'parked' && liveSubtitles && subsFetchState === 'done' && (!subs?.has_subtitles || subtitleRows.length === 0) && (
-                <p className="text-ui-sm font-mono text-zinc-400 text-center leading-relaxed">
-                  {t('No subtitles available for this video.')}
-                </p>
-              )}
-              {/* The archived-video fallback. Suppressed whenever a live fetch
-                  is in flight, has failed, or answered: those three states
-                  already speak for themselves, and stacking a "no captions"
-                  verdict under an error is a contradiction. */}
-              {captionsVerdict !== 'parked' && !liveSubtitles && !payload.has_transcript && (
-                <p className="text-ui-sm font-mono text-zinc-400 text-center leading-relaxed">
-                  {t('No captions for this video.')}
-                </p>
-              )}
-              {subtitleRows.length > 0 &&
-                (activeSubtitleIdx >= 0 ? (
-                  <>
-                    <span className="text-ui-xs font-mono uppercase tracking-wide text-zinc-400 shrink-0">
-                      {formatArchiveOffset(currentTime)}
-                    </span>
-                    <p
-                      className={`text-ui-md leading-relaxed text-zinc-100 text-center break-words ${onSeek ? 'cursor-pointer select-none' : ''}`}
-                      data-subtitle-line
-                      onClick={
-                        onSeek
-                          ? () => seekToTimestamp(subtitleRows[activeSubtitleIdx].offset_sec, onSeek)
-                          : undefined
-                      }
-                      title={
-                        onSeek
-                          ? t('Seek to {offset}', { offset: formatArchiveOffset(subtitleRows[activeSubtitleIdx].offset_sec) })
-                          : undefined
-                      }
-                    >
-                      {subtitleRows[activeSubtitleIdx].text}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-ui-sm font-mono text-zinc-500 text-center leading-relaxed">
-                    {t('No caption at this moment.')}
-                  </p>
-                ))}
-              {/* Search results: the caption view only ever shows ONE line, so
-                  the matches get their own list (capped, seekable). */}
-              {qActive && subtitleList.length > 0 && (
-                <div
-                  data-subtitle-matches
-                  className="w-full shrink-0 mt-2 border-t border-line pt-2 flex flex-col gap-px"
-                >
-                  {subtitleList.slice(0, SUBTITLE_MATCH_CAP).map((r, i) => {
-                    const lines = transcriptCueLines(r.text, cueTextW, false);
-                    return (
-                      <TranscriptRow
-                        key={`s${i}`}
-                        row={r}
-                        active={i === searchIdx}
-                        onSeek={onSeek}
-                        height={transcriptCueHeight(lines)}
-                        lines={lines}
-                        expandable={false}
-                        expanded={false}
-                        onToggle={() => {}}
-                        ref={i === searchIdx ? subtitleCursorRef : undefined}
-                      />
-                    );
-                  })}
-                  {subtitleList.length > SUBTITLE_MATCH_CAP && (
-                    <p className="text-ui-xs font-mono text-zinc-500 text-center pt-1">
-                      {t('showing first {shown} of {total} matches', {
-                        shown: SUBTITLE_MATCH_CAP,
-                        total: subtitleList.length,
-                      })}
-                    </p>
-                  )}
-                </div>
-              )}
-              {qActive && subtitleList.length === 0 && (
-                <p className="text-ui-sm font-mono text-zinc-500 text-center leading-relaxed mt-2">
-                  {t('No captions match “{query}”.', { query: query.trim() })}
-                </p>
-              )}
-            </div>
-          )}
-          {fetchState === 'done' && payload && tab !== 'subtitles' && (
-            <div
-              ref={scrollRef}
-              onScroll={handleScroll}
-              onClick={handleRowAreaClick}
-              role="tabpanel"
-              id={`${tabIdBase}-panel-${tab}`}
-              aria-labelledby={`${tabIdBase}-tab-${tab}`}
-              className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
-              data-panel-rows
-            >
               {tab === 'chat' && !payload.has_chat && (
                 <EmptyState
                   text={
@@ -1773,7 +1667,11 @@ export function PreviewChatPanel({
               {tab === 'transcript' && !qActive && captionsVerdict === 'parked' && parkedReason && timelineRows.length === 0 && (
                 <CaptionsParkedNotice reason={parkedReason} onOpenCookieBridge={onOpenCookieBridge} />
               )}
-              {tab === 'transcript' && !qActive && captionsVerdict !== 'parked' && !payload.has_transcript && timelineRows.length === 0 && (
+              {/* One verdict, not two: when the captions path was asked and
+                  answered, its own state above already speaks (loading /
+                  error / "No subtitles available"), so the archived-transcript
+                  line must not stack under it. */}
+              {tab === 'transcript' && !qActive && captionsVerdict !== 'parked' && !liveSubtitles && !payload.has_transcript && timelineRows.length === 0 && (
                 <EmptyState text={t('No transcript for this video.')} />
               )}
               {tab === 'transcript' && qActive && timelineList.length === 0 && (

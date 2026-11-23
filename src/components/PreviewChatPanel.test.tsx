@@ -253,48 +253,38 @@ describe('PreviewChatPanel', () => {
     expect(bob.getAttribute('style')).toBe(screen.getByText('bob:').getAttribute('style'));
   });
 
-  it('switches tabs: transcript rows, subtitles caption, chat empty state', async () => {
+  it('switches tabs: transcript rows and chat empty state', async () => {
     mockPanelFetch(PAYLOAD);
     render(<PreviewChatPanel platform="youtube" videoId="v1" currentTime={0} />);
     await waitFor(() => expect(screen.getByText('LETS GO')).toBeTruthy());
 
     fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(screen.getByText('hello world')).toBeTruthy());
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    // currentTime=0 → first transcript segment (offset 0) is the caption.
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('hello world');
-    });
+    // ONE transcript tab: the old "Subtitles" sibling is gone (owner order
+    // 2026-11-23), and the cue list is the thing it used to show one line at a
+    // time.
+    expect(screen.queryByRole('tab', { name: 'Subtitles' })).toBeNull();
+    expect(document.querySelector('[data-subtitle-line]')).toBeNull();
   });
 
-  // REPLACES "hides the Subtitles tab for non-YouTube platforms", which
-  // asserted the pre-ASR design: Twitch/Kick published no caption track, so
-  // there was nothing to put under the tab and it was withheld. That is no
-  // longer true — /api/preview/subtitles/{platform}/{video_id} transcribes the
-  // head of the VOD — so the tab is now offered for those platforms.
-  it('offers the Subtitles tab for Twitch/Kick previews (was withheld before ASR captions existed)', async () => {
+  // REPLACES "offers the Subtitles tab for Twitch/Kick previews". Both tabs
+  // listed timestamped words, so the panel now has ONE ("Transcrição"): the
+  // archived transcript when there is one, captions/ASR otherwise.
+  it('offers exactly one Transcript tab on every platform, fed by the archive first', async () => {
     const fetchMock = mockPanelFetch(PAYLOAD);
     const { rerender } = render(<PreviewChatPanel platform="twitch" videoId="v1" currentTime={0} />);
     await waitFor(() => expect(screen.getByText('LETS GO')).toBeTruthy());
-    // The archived transcript stays available — under its Transcript tab.
     expect(screen.getByRole('tab', { name: 'Transcript' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'Subtitles' })).toBeTruthy();
-
-    // …and the Subtitles tab shows the ARCHIVE rows for a VOD that already has
-    // a transcript: ASR is never paid for when the words are already here.
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('hello world');
-    });
+    expect(screen.queryByRole('tab', { name: 'Subtitles' })).toBeNull();
+    // The archive rows are already here, so ASR is never paid for.
     expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/preview/subtitles/'))).toBe(
       false,
     );
 
-    // Kick gets the same tab — the ASR endpoint takes twitch and kick alike.
+    // Kick gets the same single tab.
     rerender(<PreviewChatPanel platform="kick" videoId="kick-uuid-1" currentTime={0} />);
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Subtitles' })).toBeTruthy());
-    expect(screen.getByRole('tab', { name: 'Transcript' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Transcript' })).toBeTruthy());
+    expect(screen.queryByRole('tab', { name: 'Subtitles' })).toBeNull();
   });
 
   it('interleaves acoustic events into the transcript timeline in offset order', async () => {
@@ -326,25 +316,19 @@ describe('PreviewChatPanel', () => {
     expect(laugh.textContent).toContain('(0.6s)');
   });
 
-  // The trailing clause changed with the design: it used to assert that a
-  // Twitch/Kick VOD had NO Subtitles tab. It now has one, backed by ASR.
-  it('empty payload shows per-tab empty states; the Subtitles tab falls back to ASR captions', async () => {
+  it('empty payload shows per-tab empty states; the Transcript tab falls back to ASR rows', async () => {
     mockPanelFetch(EMPTY_PAYLOAD);
     render(<PreviewChatPanel platform="twitch" videoId="v1" currentTime={0} />);
     await waitFor(() => {
       expect(screen.getByText('No archived chat for this video.')).toBeTruthy();
     });
     fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
+    // With no archived transcript the SAME tab lists the ASR rows instead of
+    // withholding them behind a second tab.
     await waitFor(() => {
-      expect(screen.getByText('No transcript for this video.')).toBeTruthy();
+      expect(screen.getByText('asr fala um')).toBeTruthy();
     });
-    // The tab is offered, and it is not blank: with no archived transcript the
-    // panel falls back to the ASR captions instead of withholding the tab.
-    expect(screen.getByRole('tab', { name: 'Subtitles' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('asr fala um');
-    });
+    expect(screen.queryByText('No transcript for this video.')).toBeNull();
   });
 
   it('null platform/videoId (clip/live/channel previews) shows an explanatory message instead of a blank panel', async () => {
@@ -374,7 +358,7 @@ describe('PreviewChatPanel', () => {
     expect(screen.queryByText('No archived chat for this video.')).toBeNull();
   });
 
-  it('highlights the active chat/transcript row and updates the subtitle on currentTime change', async () => {
+  it('highlights the active chat/transcript row and follows the playhead', async () => {
     mockPanelFetch(PAYLOAD);
     const { rerender } = render(
       <PreviewChatPanel platform="youtube" videoId="v1" currentTime={6} />,
@@ -387,19 +371,9 @@ describe('PreviewChatPanel', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(activeRowText()).toContain('second line'));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('second line');
-    });
-
-    // Seek to t=12: transcript active row moves to index 2, caption to third line.
+    // Seek to t=12: transcript active row moves to index 2.
     rerender(<PreviewChatPanel platform="youtube" videoId="v1" currentTime={12} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(activeRowText()).toContain('third line'));
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('third line');
-    });
   });
 
   it('collapses and expands without losing data', async () => {
@@ -519,10 +493,11 @@ describe('PreviewChatPanel', () => {
     const fetchMock = mockPanelFetch(EMPTY_PAYLOAD);
     render(<PreviewChatPanel platform="youtube" videoId="yt1" currentTime={1.5} />);
     await waitFor(() => expect(screen.getByText('primeira legenda')).toBeTruthy());
-    // Subtitles-only: no chat or transcript tabs are offered.
+    // Subtitles-only: no chat to offer, and the one Transcript tab carries
+    // the captions.
     expect(screen.queryByRole('tab', { name: 'Chat' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: 'Transcript' })).toBeNull();
-    expect(screen.getByRole('tab', { name: 'Subtitles' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Transcript' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Subtitles' })).toBeNull();
     const subsUrl = String(
       fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('/api/subtitles')) ?? '',
     );
@@ -555,7 +530,7 @@ describe('PreviewChatPanel', () => {
     const fetchMock = mockPanelFetch(PAYLOAD);
     render(<PreviewChatPanel platform="youtube" videoId="yt1" currentTime={11} />);
     await waitFor(() => expect(screen.getByText('LETS GO')).toBeTruthy());
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(screen.getByText('third line')).toBeTruthy());
     // Archived videos never call the live-subtitles endpoint.
     const calls = fetchMock.mock.calls.map((c) => String(c[0]));
@@ -578,10 +553,8 @@ describe('PreviewChatPanel', () => {
     // The YouTube caption endpoint is never touched for a Twitch VOD.
     expect(urls().some((u) => u.includes('/api/subtitles?url='))).toBe(false);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('asr fala um');
-    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
+    await waitFor(() => expect(screen.getByText('asr fala um')).toBeTruthy());
   });
 
   it('requests only the current platform’s ASR URL, and caches per platform', async () => {
@@ -615,14 +588,12 @@ describe('PreviewChatPanel', () => {
   it('shows a loading state while the first ASR call runs (it pays a model load)', async () => {
     mockPanelFetch(EMPTY_PAYLOAD, 200, () => false, SUBTITLES_PAYLOAD, 250);
     render(<PreviewChatPanel platform="twitch" videoId="2892722496" currentTime={0} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(screen.getByText('Loading subtitles…')).toBeTruthy());
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('asr fala um');
-    });
+    await waitFor(() => expect(screen.getByText('asr fala um')).toBeTruthy());
   });
 
-  it('explains an ASR answer of has_subtitles:false instead of a blank Subtitles tab', async () => {
+  it('explains an ASR answer of has_subtitles:false instead of a blank Transcript tab', async () => {
     mockPanelFetch(EMPTY_PAYLOAD, 200, () => false, SUBTITLES_PAYLOAD, 0, {
       ...ASR_SUBTITLES_PAYLOAD,
       has_subtitles: false,
@@ -630,20 +601,19 @@ describe('PreviewChatPanel', () => {
       covered_sec: 300,
     });
     render(<PreviewChatPanel platform="kick" videoId="kick-uuid-1" currentTime={0} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() =>
       expect(screen.getByText('No subtitles available for this video.')).toBeTruthy(),
     );
     // One verdict, not two: the archived-video line must not stack under the
     // live one.
-    expect(screen.queryByText('No captions for this video.')).toBeNull();
-    expect(document.querySelector('[data-subtitle-line]')).toBeNull();
+    expect(screen.queryByText('No transcript for this video.')).toBeNull();
   });
 
   it('surfaces a retry state when ASR cannot reach the audio (502), without crashing', async () => {
     mockPanelFetch(EMPTY_PAYLOAD, 200, () => false, SUBTITLES_PAYLOAD, 0, null, 502);
     render(<PreviewChatPanel platform="twitch" videoId="2892722496" currentTime={0} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
     await waitFor(() => expect(screen.getByText("Couldn't load subtitles.")).toBeTruthy());
     expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy();
     // The panel is still a working panel — the failure is scoped to captions.
@@ -816,16 +786,14 @@ describe('PreviewChatPanel', () => {
     expect(onSeek).toHaveBeenCalledWith(3);
   });
 
-  it('seeks the player when the subtitle caption is clicked', async () => {
+  it('seeks the player when a caption row is clicked (one transcript tab)', async () => {
     mockPanelFetch(PAYLOAD);
     const onSeek = vi.fn();
     render(<PreviewChatPanel platform="youtube" videoId="v1" currentTime={6} onSeek={onSeek} />);
     await waitFor(() => expect(screen.getByText('LETS GO')).toBeTruthy());
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-subtitle-line]')?.textContent).toContain('second line');
-    });
-    fireEvent.click(document.querySelector('[data-subtitle-line]') as HTMLElement);
+    fireEvent.click(screen.getByRole('tab', { name: 'Transcript' }));
+    await waitFor(() => expect(screen.getByText('second line')).toBeTruthy());
+    fireEvent.click(screen.getByText('second line'));
     expect(onSeek).toHaveBeenCalledTimes(1);
     expect(onSeek).toHaveBeenCalledWith(5);
   });
@@ -1104,21 +1072,17 @@ describe('PreviewChatPanel', () => {
     await waitFor(() => expect(screen.getByText('hello world')).toBeTruthy());
   });
 
-  it('searches the SUBTITLES tab and lists the matching captions', async () => {
-    mockPanelFetch(PAYLOAD);
-    rtlRender(<PreviewChatPanel platform="youtube" videoId="v1" currentTime={0} />);
-    await waitFor(() => expect(screen.getByText('hello world')).toBeTruthy());
-    fireEvent.click(screen.getByRole('tab', { name: 'Subtitles' }));
-    const input = await screen.findByRole('textbox', { name: 'Search subtitles' });
-    fireEvent.change(input, { target: { value: 'line' } });
-    // Cursor starts on the match nearest the playhead (1/3), Enter steps on.
-    await waitFor(() => expect(screen.getByText('1/3')).toBeTruthy());
-    const matches = document.querySelectorAll('[data-subtitle-matches] [data-panel-row]');
-    expect(matches.length).toBe(3);
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(screen.getByText('2/3')).toBeTruthy());
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(screen.getByText('3/3')).toBeTruthy());
+  it('searches the transcript tab against ASR caption rows too', async () => {
+    // A video with no archived transcript: the same tab's rows are ASR
+    // captions, and the search must see them (there is no second tab to
+    // search any more).
+    mockPanelFetch(EMPTY_PAYLOAD);
+    rtlRender(<PreviewChatPanel platform="twitch" videoId="2892722496" currentTime={0} />);
+    await waitFor(() => expect(screen.getByText('asr fala um')).toBeTruthy());
+    const input = await screen.findByRole('textbox', { name: 'Search transcript' });
+    fireEvent.change(input, { target: { value: 'asr' } });
+    await waitFor(() => expect(screen.getByText('1/2')).toBeTruthy());
+    expect(document.querySelector('[data-panel-row]')?.textContent).toContain('asr fala um');
   });
 
   it('tells the user the transcript filter only covers the loaded slice', async () => {
@@ -1153,16 +1117,17 @@ describe('PreviewChatPanel', () => {
     expect(transcript.getAttribute('tabindex')).toBe('0');
     expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('tabindex')).toBe('-1');
 
+    // Two tabs now: Transcript is selected, so ArrowRight WRAPS to Chat.
     fireEvent.keyDown(list, { key: 'ArrowRight' });
     await waitFor(() =>
-      expect(screen.getByRole('tab', { name: 'Subtitles' }).getAttribute('aria-selected')).toBe(
+      expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true'),
+    );
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Chat' }));
+    fireEvent.keyDown(list, { key: 'End' });
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Transcript' }).getAttribute('aria-selected')).toBe(
         'true',
       ),
-    );
-    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Subtitles' }));
-    fireEvent.keyDown(list, { key: 'Home' });
-    await waitFor(() =>
-      expect(screen.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true'),
     );
   });
 

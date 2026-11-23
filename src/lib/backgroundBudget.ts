@@ -130,8 +130,12 @@ function _seamShared(): number | null {
  * Bounded, not a hold: the window closes itself, so a stuck preview cannot
  * silence the background lanes forever.
  */
-const PRIORITY_WINDOW_MS = 2500;
+export const PRIORITY_WINDOW_MS = 2500;
+/** Backstop for a HELD window: a click that never paints gives the sockets
+ *  back after this long, so a dead URL cannot starve the app's own work. */
+const PRIORITY_HOLD_MAX_MS = 20000;
 let _priorityUntil = 0;
+let _holdUntil = 0;
 
 /**
  * ABORT ON CLICK, not just "hold fewer".
@@ -166,17 +170,62 @@ export function abortBackgroundRequests(): number {
 }
 
 /** Open a window in which the background waves hold at most one socket. */
-export function beginPreviewPriorityWindow(ms: number = PRIORITY_WINDOW_MS): void {
+export function beginPreviewPriorityWindow(
+  ms: number = PRIORITY_WINDOW_MS,
+  opts?: { holdUntilReady?: boolean },
+): void {
   const now = Date.now();
   const alreadyOpen = now < _priorityUntil;
   _priorityUntil = Math.max(_priorityUntil, now + ms);
+  // A window opened FOR a create is held until that player paints (see
+  // `releasePreviewPriority`); the constants above are its backstop only.
+  if (opts?.holdUntilReady) {
+    _holdRefs += 1;
+    _holdUntil = Math.max(_holdUntil, now + PRIORITY_HOLD_MAX_MS);
+  }
   // This is a PREVIEW OPENING. Anything the app is doing for itself goes now.
   if (!alreadyOpen) abortBackgroundRequests();
 }
 
 /** True while a preview is opening - the measurement reads this. */
 export function previewPriorityActive(): boolean {
-  return Date.now() < _priorityUntil;
+  const now = Date.now();
+  if (now >= _holdUntil) _holdRefs = 0;
+  return now < _priorityUntil || (_holdRefs > 0 && now < _holdUntil);
+}
+
+/**
+ * A click owns the sockets until its FIRST FRAME, not for a fixed 2.5 s.
+ *
+ * The window above is a timer, and a timer cannot see the thing it is for.
+ * MEASURED 2026-11-22 on the five-channel sweep (`tmp/sweep.mjs`, explore
+ * popups, 5 alive at once): the server answered every create in 16-125 ms
+ * (`PREVIEW_TIMING event=session_created server_ms`) while the CLIENT paid
+ * 2 945-10 693 ms, and the trace of the worst one read
+ *
+ *   open→playable=10693ms trace=+5430ms fetch_fail [network ... /api/preview/session]
+ *
+ * — a browser-side fetch failure 5.4 s in, long after the 2 500 ms window had
+ * closed and handed the sockets back to the background waves. The gap is the
+ * socket queue, not the server.
+ *
+ * So a create now opens a HOLD that survives until the player reports a frame,
+ * and `releasePreviewPriority` closes it. The timer stays as the backstop for a
+ * preview that never loads (a dead URL must not silence the app forever).
+ */
+let _holdRefs = 0;
+
+/** Called by a player that actually has a frame. */
+export function releasePreviewPriority(): void {
+  _holdRefs = Math.max(0, _holdRefs - 1);
+  if (_holdRefs === 0) {
+    _priorityUntil = 0;
+    _holdUntil = 0;
+  }
+}
+
+export function previewPriorityHeld(): number {
+  return _holdRefs;
 }
 
 function _priorityBudget(): number {

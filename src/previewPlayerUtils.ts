@@ -3,7 +3,12 @@ import { ApiError, apiDelete, apiPost } from './hooks/useApiClient';
 import { detectUrlPlatform, isClipUrl } from './channelUtils';
 import { isShortsVideo } from './channelContentFilter';
 import type { PreviewSessionResponse, PreviewSessionStatusResponse } from './types';
-import { beginPreviewPriorityWindow, backgroundSignal } from './lib/backgroundBudget';
+import {
+  beginPreviewPriorityWindow,
+  backgroundSignal,
+  releasePreviewPriority,
+  PRIORITY_WINDOW_MS,
+} from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
 import { noteChannelRowVodWarmMiss } from './previewTiming';
 import { noteDiag } from './previewDiag';
@@ -129,17 +134,28 @@ export async function createPreviewSessionWithRetry(
   // of three requests the player needs (create, manifest, first segment), and
   // the browser queues FIFO - if the background waves own the sockets when this
   // starts, this request waits behind them no matter how fast the server is.
-  // The window is self-closing, so it cannot silence the lanes permanently.
-  beginPreviewPriorityWindow();
+  // The window is self-closing, so it cannot silence the lanes permanently -
+  // but it must survive until the FIRST FRAME, not for a fixed 2.5 s. The
+  // create runs under `_dedupInflight`, so exactly one of the deduped callers
+  // opens the hold and the same one releases it on success (a failed create
+  // must not hold the sockets, so the failure path releases too).
+  beginPreviewPriorityWindow(PRIORITY_WINDOW_MS, { holdUntilReady: true });
   return _dedupInflight(_sessionCreateInflight, key, async (): Promise<PreviewSessionResponse> => {
     let lastErr: unknown;
     for (let attempt = 0; attempt <= _PREVIEW_CREATE_RETRIES; attempt++) {
       try {
-        return await apiPost<PreviewSessionResponse>(
+        const created = await apiPost<PreviewSessionResponse>(
           '/api/preview/session',
           body,
           signal ? { signal } : undefined,
         );
+        // The HOLD STAYS until the player paints: the attach effect calls
+        // `releasePreviewPriority()` on `canplay`, so the socket this create
+        // won is still the player's while the manifest and first segment are
+        // fetched. (Before this, the window expired at 2 500 ms and the
+        // segment queued behind the background waves: measured 2 945-10 693 ms
+        // client-side against 16-125 ms server-side, 2026-11-22.)
+        return created;
       } catch (err: unknown) {
         lastErr = err;
         // Caller-initiated cancellation (start-phase timeout) is not retried —
@@ -154,6 +170,9 @@ export async function createPreviewSessionWithRetry(
         }
       }
     }
+    // Nothing will paint for this click: give the sockets back now instead of
+    // waiting for the 20 s backstop.
+    releasePreviewPriority();
     throw lastErr;
   });
 }
@@ -2641,6 +2660,10 @@ export function attachPreviewBufferingListeners(
   const onResume = () => {
     clearStall();
   };
+  /** The player has a frame: the socket it won at create is its own now. */
+  const onFirstFrame = () => {
+    releasePreviewPriority();
+  };
   const onMediaError = () => {
     const err = video.error;
     noteDiag(
@@ -2657,6 +2680,7 @@ export function attachPreviewBufferingListeners(
   video.addEventListener('waiting', onWaiting);
   video.addEventListener('playing', onResume);
   video.addEventListener('canplay', onResume);
+  video.addEventListener('canplay', onFirstFrame, { once: true });
   video.addEventListener('seeked', onResume);
   video.addEventListener('error', onMediaError);
   video.addEventListener('stalled', onStalled);
@@ -2665,6 +2689,7 @@ export function attachPreviewBufferingListeners(
     video.removeEventListener('waiting', onWaiting);
     video.removeEventListener('playing', onResume);
     video.removeEventListener('canplay', onResume);
+    video.removeEventListener('canplay', onFirstFrame);
     video.removeEventListener('seeked', onResume);
     video.removeEventListener('error', onMediaError);
     video.removeEventListener('stalled', onStalled);

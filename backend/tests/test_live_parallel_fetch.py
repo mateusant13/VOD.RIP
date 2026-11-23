@@ -296,9 +296,21 @@ def test_unknown_channel_404(monkeypatch, _isolate_live_state):
     assert exc.value.status_code == 404
 
 
-def test_warm_all_submits_every_saved_channel(monkeypatch, _isolate_live_state):
+def test_warm_all_submits_one_lookup_per_distinct_channel(monkeypatch, _isolate_live_state):
+    """A re-saved channel is one lookup; distinct channels are all visited.
+
+    `ch_w3` names the same handles as `ch_w1`, so warming it again would ask
+    the platform the identical question (services.content_key.channel_identity
+    owns that identity). It must still be submitted ONCE per channel, because
+    a pass that skips real channels leaves their tiles cold.
+    """
     pool = _isolate_live_state
-    channels = [{"id": f"ch_w{i}", "twitchSlug": "t"} for i in range(3)]
+    channels = [
+        {"id": "ch_w0", "twitchSlug": "t0"},
+        {"id": "ch_w1", "twitchSlug": "t1"},
+        {"id": "ch_w2", "twitchSlug": "t2"},
+        {"id": "ch_w3", "twitchSlug": "t1"},
+    ]
     monkeypatch.setattr(live_router, "settings_mgr", _settings(channels))
 
     live_router.warm_all_saved_channel_live_status()

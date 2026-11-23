@@ -4782,6 +4782,10 @@ def _get_vad() -> Any:
     stream audio (27.03 s for 300 s) with the same regions — validated
     window-by-window against get_speech_timestamps.
 
+    VODRIP_VAD_ONNX=1 selects the bundled ONNX session. It is NOT the default
+    and it is SLOW: measured 528.53 s for the same 300 s (0.6x realtime,
+    same 56 regions) because the graph runs one LSTM step per call — see
+    _load_vad for the retraction of the earlier reversed reading.
 
     Multi-copy mode (budget > 1) gives each pool thread its OWN instance —
     the model is STATEFUL and not thread-safe, and a single shared copy
@@ -4842,13 +4846,14 @@ class _OnnxVad:
 
 
 def _load_onnx_vad() -> _OnnxVad:
-    """Silero VAD via onnxruntime (VODRIP_VAD_ONNX=1).
+    """Silero VAD via onnxruntime — the DEFAULT VAD path since 2026-11-20.
 
     Uses the .onnx bundled with the silero_vad package (same v5.1 weights as
-    the .jit — no export needed). CUDA ExecutionProvider is requested first;
-    onnxruntime itself drops it when the CUDA DLLs are missing and we retry
-    CPU-only if session creation still raises. Imports are local: the
-    default path never touches onnxruntime."""
+    the .jit — no export needed), and measured 105x realtime vs the torch
+    .jit's 57x on real Twitch audio with identical regions (see _load_vad).
+    CUDA ExecutionProvider is requested first; onnxruntime itself drops it
+    when the CUDA DLLs are missing and we retry CPU-only if session creation
+    still raises. Imports are local: the torch arm never touches onnxruntime."""
     import importlib.resources as ir
     import onnxruntime
 
@@ -8263,6 +8268,15 @@ def _chat_backfill_concurrency() -> int:
 _live_placeholder_swept = False
 
 
+def _chat_worker_slots() -> int:
+    """Extra executor threads reserved for chat/events beside the ASR lanes.
+
+    A chat replay is HTTP + SQLite and never loads the ASR model, so it must
+    not have to wait for a CUDA lane to be free. Same value as the chat
+    ceiling; it is surplus executor threads, not a new product limit."""
+    return _chat_backfill_concurrency()
+
+
 def _live_transcribe_lanes() -> tuple[int, list]:
     """(lanes actually held, the rows that were REJECTED and why).
 
@@ -8486,6 +8500,7 @@ def _still_executing(
 
 def _claim_next_job(
     exclude_ids: Optional[Iterable[str]] = None, *, allow_chat: bool = True,
+    network_only: bool = False,
 ) -> Optional[dict]:
     """Atomically claim the newest queued transcribe/events/chat job (crash-stale too).
 
@@ -8600,7 +8615,14 @@ def _claim_next_job(
             at_cap = False
     else:
         at_cap = False
-    if at_cap:
+    if network_only:
+        # The reserved chat/events slots are free: take ONLY network work, so a
+        # refill can top up those slots while the ASR lanes stay spent. Without
+        # this the ORDER BY's transcribe-first preference would hand back a
+        # second transcribe and the reserved slot would never fill.
+        kinds = ["events", "chat"] if allow_chat else ["events"]
+        focus_sql, focus_params = "", []
+    elif at_cap:
         # Cap reached: the only claimable kinds are the uncapped ones.
         kinds = ["events", "chat"] if allow_chat else ["events"]
         focus_sql, focus_params = "", []
@@ -10777,7 +10799,10 @@ def _run_worker(
         watch.start()
 
     _pool_thread_seq = count()  # realign: new pool pins thread 0 -> plan[0]
-    pool = _make_pool(plan, budget)
+    # +chat slots: a chat replay is HTTP + SQLite and never loads the ASR
+    # model, so it must not have to wait for an ASR lane (see
+    # _chat_worker_slots and the _refill contract).
+    pool = _make_pool(plan, budget + _chat_worker_slots())
     # Hoisted above the `try` because the `finally` must be able to read it:
     # a stop that arrives before the first claim still has to hand back the
     # rows a previous arm claimed (`_release_interrupted_claims`).
@@ -10821,10 +10846,45 @@ def _run_worker(
             the ceiling exists and what it was measured against."""
             return sum(1 for job in pending.values() if job.get("kind") == "chat")
 
+        def _chat_ceiling() -> int:
+            """Slots RESERVED for chat/events ON TOP of the transcribe lanes.
+
+            `_claim_next_job`'s own docstring states the contract this pass
+            used to break: "Chat/events are NOT capped — they are short
+            network jobs, not VOD transcription, and capping them would let
+            one 13-hour VOD starve every chat backfill." The gate that broke
+            it was `while len(pending) < budget`: `_worker_plan()` yields ONE
+            cuda lane on this box, so a single running transcribe filled the
+            loop's only slot and no chat row was EVER claimed. MEASURED
+            2026-11-23: worker pid 39956 alive 23 min at 1.6 % CPU holding
+            transcribe-twitch-2927709842, 3 460 rows queued, and the owner's
+            own chat job `chat-twitch-2935500902` sitting 'queued' since
+            2026-11-21T02:07 — the preview panel answered
+            `backfill: "running"`, 0.0 forever, and the heatmap said "no chat
+            recorded". A chat replay is HTTP + SQLite and never touches the
+            ASR model, so it does not compete for the lane it was queued
+            behind."""
+            return _chat_backfill_concurrency()
+
         def _refill() -> None:
-            while len(pending) < budget:
+            # Two independent pools of work: transcribe lanes (GPU-bound, held
+            # to `budget`) and the reserved chat/events slots (network-bound).
+            # A pass is full only when BOTH are spent, so a long transcription
+            # can no longer freeze every chat backfill behind it.
+            while (
+                len(pending) - _chat_in_flight() < budget
+                or _chat_in_flight() < _chat_ceiling()
+            ):
                 if _WORKER_STOP.is_set():
                     return
+                # A CPU/RAM clamp below caps the ASR lanes to one; it must
+                # NOT also cap the reserved network slots (chat/events are
+                # HTTP + SQLite and hold no lane). Before this flag the clamp
+                # did a hard `break` once one transcribe was pending, so on a
+                # busy box the chat slot was never reached and chat starved
+                # behind ASR exactly as before the refill fix (MEASURED
+                # 2026-11-23: the new worker claimed a transcribe and no chat).
+                _network_only_clamped = False
                 # governor RAM pause (P1-5) + hot-path CPU clamp (P1-2)
                 try:
                     if '_GOVERNOR_AVAILABLE' in globals() and _GOVERNOR_AVAILABLE:
@@ -10849,11 +10909,13 @@ def _run_worker(
                             # refuses to grow it.
                             _note_ram_pause()
                             if len(pending) >= 1:
-                                break
+                                _network_only_clamped = True
                         if g.state.cpu_raw >= 0.65 or g.state.cpu_raw >= 0.80:
-                            # clamp refill to 1 lane equivalent — defer additional claims
+                            # clamp refill to 1 ASR lane equivalent — defer
+                            # additional TRANSCRIBES, but leave the network
+                            # slots free (see _network_only_clamped).
                             if len(pending) >= 1:
-                                break
+                                _network_only_clamped = True
                 except Exception:
                     logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
                 rss_cap = _rss_cap_bytes()
@@ -10867,12 +10929,30 @@ def _run_worker(
                         )
                         time.sleep(_RSS_CHECK_INTERVAL_S)
                         continue
+                # Two claim modes, because the two pools are independent:
+                # * ASR lanes unspent -> the normal claim (transcribe first,
+                #   chat included while its ceiling has room).
+                # * ASR lanes spent but a chat slot free -> claim NETWORK work
+                #   only, or the ORDER BY's transcribe-first preference would
+                #   hand back another transcribe and the reserved slot would
+                #   never fill.
                 # A second chat replay is claimed only while the ceiling is
                 # unspent; with it spent the claim's SELECT simply stops
                 # returning 'chat' rows (no claim-then-release, so no ghost).
+                chat_has_room = _chat_in_flight() < _chat_ceiling()
+                # A clamped pass claims NETWORK work only. With no chat slot
+                # left there is nothing it may take, so it must stop here
+                # instead of falling through to a transcribe the clamp forbids.
+                if _network_only_clamped and not chat_has_room:
+                    return
+                asr_has_room = (
+                    not _network_only_clamped
+                    and len(pending) - _chat_in_flight() < budget
+                )
                 job = _claim_next_job(
                     exclude_ids=once_seen_ids if once else None,
-                    allow_chat=_chat_in_flight() < _chat_backfill_concurrency(),
+                    allow_chat=chat_has_room,
+                    network_only=chat_has_room and not asr_has_room,
                 )
                 if job is None:
                     return
@@ -10972,7 +11052,7 @@ def _run_worker(
                     # observation to republish. Reset unconditionally.
                     _debounce[:] = [None, 0]
                     _pool_thread_seq = count()  # realign pins to the new plan
-                    pool = _make_pool(plan, budget)
+                    pool = _make_pool(plan, budget + _chat_worker_slots())
                     logger.info(
                         "archive transcribe worker: plan changed -> [%s] "
                         "workers=%d (old pool drained)",

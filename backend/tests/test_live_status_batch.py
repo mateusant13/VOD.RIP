@@ -191,3 +191,80 @@ def test_the_fetcher_RETURNS_a_payload_dict(monkeypatch):
     assert isinstance(payload, dict), payload
     assert payload["live"] == [], payload
     assert payload["channel_id"] == "ch_return", payload
+
+
+def test_a_busy_owner_does_not_wedge_the_whole_strip_stale(monkeypatch):
+    """`stale` must DROP as the wave lands, even while the owner is clicking.
+
+    OWNER-REPORTED 2026-11-20: "added channel anniemiawn, it is online on
+    Twitch, but no info reached the app". `/api/live/twitch?login=anniemiawn`
+    answered `is_live: true` in ~1 s while every one of 51 polls of this
+    endpoint answered the same numbers, forever:
+
+        /api/channels/live-status -> statuses ch_mwoblv0q name=anniemiawn live:[]
+        0 stale: 51 ... 9 ms / 1 stale: 51 ... 21 ms / 2 stale: 51 ... 15 ms
+
+    `stale` equal to the channel count on every poll is not staleness, it is a
+    refresh lane that never lands. MEASURED that day, `ch_mwoblv0q` through the
+    real `_refresh_channel_live_cache`: quiet 3.00 s, one user action 8.86 s,
+    an owner who keeps clicking (a preview popup re-stamps every 1 s,
+    `routers/preview.py:2350`) 20.89 s — and that wait was paid PER CHANNEL PER
+    PASS, so the 51-channel wave needed 178 s of a 60 s TTL. Measured throughput
+    of the real lane: 0.29 refresh/s, i.e. `stale: 51` is what 0.29 refresh/s
+    looks like from the outside.
+
+    This arm runs the wave through the REAL `_refresh_channel_live_cache` with a
+    permanently-busy owner and asserts the cache actually lands: every channel
+    present, `stale` back to 0 on the next poll. Only the network fetch is
+    stubbed — the stand-down, the cache write and the batch read are the
+    production ones.
+    """
+    channels = _channels(12)
+    monkeypatch.setattr(live_router, "settings_mgr", _settings(channels))
+
+    from services import user_activity
+
+    # The owner never goes idle for the duration of the wave.
+    monkeypatch.setattr(user_activity, "user_is_active", lambda quiet_sec=None: True)
+    monkeypatch.setattr(
+        live_router,
+        "_fetch_channel_live_payload",
+        lambda ch, *a, **k: _payload(ch["id"]),
+    )
+    monkeypatch.setattr(live_router, "_save_live_status_cache", lambda: None)
+    # A wave-sized stand-down: 0.2 s, and no cooldown so the assertion is about
+    # the shared window, not about the cooldown arithmetic.
+    monkeypatch.setattr(live_router, "_LIVE_REFRESH_YIELD_MAX_SEC", 0.2)
+    monkeypatch.setattr(live_router, "_LIVE_REFRESH_YIELD_STEP_SEC", 0.02)
+    monkeypatch.setattr(live_router, "_live_yield_until", 0.0)
+    monkeypatch.setattr(live_router, "_live_yield_next_ok", 0.0)
+
+    # A real executor: the wave must actually run and land in the cache.
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="test-live-wave")
+    monkeypatch.setattr(live_router, "_LIVE_WARM_POOL", pool)
+    try:
+        first = live_router.channels_live_status_batch()
+        assert first["stale"] == len(channels), "a cold strip is stale on every channel"
+
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            with live_router._LIVE_STATUS_LOCK:
+                landed = all(c["id"] in live_router._LIVE_STATUS_CACHE for c in channels)
+            if landed:
+                break
+            time.sleep(0.05)
+
+        assert landed, (
+            "the wave never landed: 0.29 refresh/s measured on 2026-11-20 is what "
+            "`stale: 51` on every poll looks like — the badge never appears"
+        )
+        after = live_router.channels_live_status_batch()
+        assert after["stale"] == 0, (
+            f"stale stayed at {after['stale']} after every channel was refreshed — "
+            "the owner's grid would never show the live channel"
+        )
+        assert all(after["statuses"][c["id"]]["live"] for c in channels)
+    finally:
+        pool.shutdown(wait=True)

@@ -38,6 +38,25 @@ export interface ArchiveSearchHit {
   partial?: boolean;
 }
 
+/**
+ * One stretch of a video where several of the query's words land together —
+ * the backend's answer to "I remember roughly what was said, not the exact
+ * phrase". `hit` is the row to open/seek to (closest to the bucket's middle).
+ */
+export interface ArchiveSearchMoment {
+  platform: string;
+  video_id: string;
+  /** Bucket bounds in seconds from the start of the video. */
+  start_sec: number;
+  end_sec: number;
+  /** Which query terms actually landed in this bucket (accent-folded). */
+  terms: string[];
+  /** How many rows matched inside the bucket. */
+  hits: number;
+  /** The row a UI should open/seek: nearest the middle of the exchange. */
+  hit: ArchiveSearchHit;
+}
+
 export interface ArchiveVideoRow {
   platform: string;
   video_id: string;
@@ -399,6 +418,10 @@ export interface ArchiveSearchResponse {
   error?: string | null;
   /** Only on `mode=semantic`: what the concept pass actually did. */
   semantic?: ArchiveSemanticStatus;
+  /** Stretches where several query words land together — the clue-bag
+   *  answer ('I remember roughly what was said'). Absent on single-word
+   *  queries and on older backends; treat missing as none. */
+  moments?: ArchiveSearchMoment[];
 }
 
 

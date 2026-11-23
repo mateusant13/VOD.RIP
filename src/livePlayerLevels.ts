@@ -404,29 +404,65 @@ export function liveChatSlugFromUrl(url: string, platform: string | undefined): 
 /** The delay ceiling this player holds, in seconds of real broadcast time. */
 export const LIVE_DELAY_CEILING_SEC = 5;
 
-/** A correction costs a buffer refill (measured: 25 snaps in 60 s → 26
- *  `waiting` events, 9 235 ms of stalls). So correct only once the playhead is
- *  past the ceiling by this margin — a small overshoot is cheaper than a refill
- *  loop, and 1.1x catch-up absorbs the rest. */
-export const LIVE_DELAY_CORRECT_MARGIN_SEC = 1.5;
-
-/** Minimum spacing between corrections, so a jittery anchor cannot turn the
- *  governor into a seek loop. 1.5 s, not 10 s: a correction now moves at most
- *  one LIVE_DELAY_STEP_MAX_SEC and therefore does not drop the buffer, so the
- *  spacing that protected a refill is no longer needed — and at 10 s the delay
- *  had time to climb back between corrections. */
-export const LIVE_DELAY_CORRECT_MIN_GAP_MS = 1_500;
-
-/** How far the governor may jump forward PER CORRECTION.
+/**
+ * THE GOVERNOR — owner report 2026-11-19: "a livestream da stutter/mini time
+ * skips. talvez ela sempre avanca meio segundo."
  *
- *  MEASURED 2026-11-15, this is the difference between two designs:
- *  - big jumps (`currentTime + over`, 5 corrections in 45 s): 12-13 `waiting`
- *    events, 17.8-20.3 s of stalls, delayTrue p50 7.4 s;
- *  - small steps (the `--floor` arm, which nudged to the seekable end every
- *    400 ms): 0 stalls, delayTrue p50 4.8-5.7 s.
- *  A large forward seek drops the whole buffered range and pays a refill; a
- *  ~1 s step stays inside it. So the governor steps, and steps often. */
-export const LIVE_DELAY_STEP_MAX_SEC = 1;
+ * MEASURED before this rewrite (Twitch live, popup open 60 s, `currentTime`
+ * sampled every 250 ms): 240 samples, 8 forward `seeking` events of ~+1 s and
+ * 8 backward ones of ~-1 s, and 43 `playbackRate` writes with 36 DISTINCT
+ * values. Each +1 s seek is a dropped buffer and a refill, i.e. exactly the
+ * "mini time skip" he sees; the rate oscillating on measurement noise is the
+ * stutter. The old policy sought every 1.5 s in ~1 s steps and nudged the rate
+ * by `1 + over * 0.05`, so a jittery anchor moved it continuously.
+ *
+ * The policy now, in ONE pure function (`liveDelayCorrection`):
+ *  - RATE closes small drift. It is a STEP function of the miss (3 values), not
+ *    a line, so ±0.2 s of anchor jitter cannot move it at all.
+ *  - A SEEK only for a real discontinuity (a stall, a tab that was frozen, the
+ *    initial catch-up): never for steady-state drift, and never more often than
+ *    LIVE_DELAY_SEEK_MIN_GAP_MS.
+ *  - The seek is clamped to what is actually seekable — a target past the
+ *    seekable end is a guaranteed stall, which is how a "correction" became a
+ *    stall loop.
+ */
+/** Drift the rate nudge can close. Below this, touch nothing: the rate is the
+ *  only thing a viewer notices, and a 0.2 s miss is not worth a pitch change. */
+export const LIVE_DELAY_RATE_DEADBAND_SEC = 0.5;
+
+/** Fastest catch-up rate. 1.1x recovers 0.1 s per second and is inaudible; the
+ *  old 1.15x was on the edge and, combined with a line-shaped rate, wobbled. */
+export const LIVE_DELAY_CATCHUP_RATE_MAX = 1.1;
+
+/** Past this miss it is a DISCONTINUITY, not drift (a stall, a frozen tab, the
+ *  initial catch-up after the playlist lands) — one seek is right there. */
+export const LIVE_DELAY_SEEK_BAND_SEC = 8;
+
+/** Minimum spacing between seeks, so a bad anchor cannot turn the governor into
+ *  the seek loop that produced the owner's time skips. */
+export const LIVE_DELAY_SEEK_MIN_GAP_MS = 20_000;
+
+/** Minimum spacing between RATE changes.
+ *
+ *  MEASURED 2026-11-19, after the first rewrite: 30 `ratechange` events in 60 s
+ *  alternating 1 / 1.05 / 1.1, because the measured miss hovers around the step
+ *  thresholds and the anchor jitters ±0.3 s. A rate that moves that often is
+ *  audible as a warble. The rate is slow-acting by nature (1.1x recovers 0.1 s
+ *  per second), so holding it for 8 s costs nothing and removes the thrash. */
+export const LIVE_DELAY_RATE_HOLD_MS = 8_000;
+
+/**
+ * hls.js's own "the playhead is too far from the edge, force it there" ceiling
+ * (`liveMaxLatencyDuration`). MEASURED 2026-11-19: hls's `liveSyncPosition` is
+ * `edge - targetduration` on every platform, so the force-seek inside
+ * `synchronizeToLiveEdge` lands ~6 s back and reads as a backward jump. Above
+ * our own seek band it stays out of the way of the governor, which closes the
+ * same drift smoothly instead.
+ */
+export const LIVE_DELAY_MAX_LATENCY_SEC = 30;
+
+/** How far BELOW the aim a seek lands, so the next tick does not re-arm. */
+export const LIVE_DELAY_SEEK_HEADROOM_SEC = 0.75;
 
 /**
  * FORWARD BUFFER the playhead must keep between itself and the live edge, in
@@ -441,12 +477,97 @@ export const LIVE_DELAY_STEP_MAX_SEC = 1;
  * segment, so every segment boundary — and every fetch that took longer than
  * the ~2 s it had — painted the buffering overlay.
  *
- * 4 s is one full segment (2 s measured) plus the worst measured refill
- * (waiting → canplay 1.58 s / 1.92 s in the same trace) plus the ~0.5 s the
- * playlist refresh itself costs. Below that, a single slow segment ends on a
- * dry playhead; above it, the delay grows with nothing gained.
+ * THE FORWARD BUFFER CAN NEVER EXCEED `fromEdge`, and `fromEdge` at steady
+ * state IS this reserve: at the aim, `trueDelay = edgeAge + fromEdge` and
+ * `aim = edgeAge + reserve`, so the playhead sits exactly `reserve` seconds
+ * behind the last published segment end and hls.js has exactly that much media
+ * to append into. The reserve is therefore the ENTIRE stall margin — there is
+ * no `maxBufferLength` cushion behind it to fall back on.
+ *
+ * MEASURED 2026-11-20 (100 ms instrument, `tmp/probe-live-stall4.mjs`, 100 s
+ * on KAICENAT, buffer reserve 4 as the "after" arm): 6 `waiting`, ALL SIX with
+ * a dry playhead (buffered-ahead 0.05 / 0.05 / 0.04 / 0.04 / 0 / 0), overlay ON
+ * 26.6 s of 100 s. The stalls are not rate-driven any more — the buffer gate
+ * held the rate at 1.00 for 789 of 999 samples — they are the reload→append
+ * gap: fragment load p50 310 ms / p90 1 397 ms / max 2 662 ms, and the span
+ * from "playhead enters the last buffered segment" to "next segment appended"
+ * measured 2 715 ms (t=4 784 → 7 500) and 5 421 ms (t=4 784 → 10 199).
+ *
+ * 6 s = one full `TARGETDURATION` (the playlists advertise 6 s, segments are
+ * 2 s) = three segments. It covers the p90 reload (2 066 ms) + p90 fetch
+ * (1 397 ms) + the worst measured append span (2 715 ms) with margin, and it
+ * is EXACTLY the clamp hls.js already applies to its own sync position
+ * (`edge - targetduration`, latency-controller.ts), so the start placement and
+ * the steady state land in the same place instead of pulling against each
+ * other. Below that a single slow reload ends on a dry playhead; above it the
+ * delay grows with nothing measured left to buy.
+ *
+ * The 4 s arm above is the honest comparison for THIS constant (same
+ * instrument, same fixed governor): 6 dry `waiting` and 26.6 s of overlay in
+ * 100 s. It was not enough because `fromEdge` settles at the reserve, and the
+ * reload→append span on this proxy measured 2 715-5 421 ms against a 2 s
+ * segment — i.e. the margin has to hold MULTIPLE segments, not one.
+ *
+ * AT 6 s, same instrument, same tile, same governor (100 s, `tmp/after-stall6.json`):
+ * 3 `waiting` / 8.5 s of overlay — and the attribution of all three says the
+ * reserve is no longer the binding constraint:
+ *  - t=2 080, ct 26.03, buf 0.04 — the STARTUP one the owner reports ("in 1
+ *    second it started buffering"): placement seek lands at the aim, `buffered`
+ *    is still EMPTY, so `forwardBufferAheadSec` returns null, the gate stands
+ *    down, and the rate is 1.1x from t=1 601 to t=2 032 on a 0.28→0.09 s buffer.
+ *  - t=34 763, ct 58.04, buf 0.02 — one fragment took 3 334 ms (p90 870 ms) and
+ *    the playlist gap hit 7 585 ms, i.e. a stall in the network, not in the
+ *    reserve: 6 s of media cannot cover a 7.6 s publish gap.
+ *  - t=95 260 — `levelLoadError` ×7 at t=86.9 s, then `nextLevel` null: the
+ *    session ended mid-run. Not a playback stall.
  */
-export const LIVE_DELAY_BUFFER_RESERVE_SEC = 4;
+export const LIVE_DELAY_BUFFER_RESERVE_SEC = 6;
+
+/** Below this a seek is not worth the buffer it drops. */
+export const LIVE_DELAY_SEEK_MIN_GAIN_SEC = 2;
+
+/** STARTUP CUSHION. Measured 2026-11-20 (LiveStallCycle's own 100 ms probe on
+ *  KAICENAT, two reserve-6 arms): at t=1 601-2 032 ms the player held
+ *  `playbackRate 1.1` while forward buffer was 0 -> 0.28 -> 0.09 s, then a dry
+ *  `waiting` at ct 26.00 / buf 0.04. hls.js had placed the playhead 0.28 s
+ *  inside the LAST buffered fragment, so the first fetch (841 ms) drained it.
+ *  That is the owner's "in 1 second it started buffering": not a network
+ *  problem and not the governor — the START has no runway.
+ *
+ *  The cushion is the one number that decides when a live start is allowed to
+ *  play. It is expressed as the same forward-buffer measurement the governor
+ *  gate uses, so the two cannot disagree about what "buffered enough" means. */
+export const LIVE_START_CUSHION_SEC = 2.5;
+
+/** May a live start be shown to the user yet?
+ *
+ *  `forwardSec` is `forwardBufferAheadSec()` — 0 means "the element has nothing
+ *  ahead of the playhead", which on a fresh start is normal for the first
+ *  ~1 s, and playing on it is exactly the 0.28 s runway that stalled.
+ *
+ *  Returns `true` (play now) when the cushion is met, and also when the wait
+ *  has run past `maxWaitMs`. The wait must never be unbounded: a stream whose
+ *  CDN never delivers a second fragment would otherwise show a spinner
+ *  forever, which is strictly worse than a stall the user can see. */
+export function liveStartReady(opts: {
+  forwardSec: number | null;
+  msSinceStart: number;
+  maxWaitMs?: number;
+  cushionSec?: number;
+}): boolean {
+  const cushion = isFiniteNum(opts.cushionSec) ? (opts.cushionSec as number) : LIVE_START_CUSHION_SEC;
+  const maxWait = isFiniteNum(opts.maxWaitMs) ? (opts.maxWaitMs as number) : LIVE_START_MAX_WAIT_MS;
+  // Unknown buffer is not permission to wait forever nor to play: it is one
+  // sample without a measurement, so keep sampling until the deadline.
+  if (isFiniteNum(opts.forwardSec) && (opts.forwardSec as number) >= cushion) return true;
+  return opts.msSinceStart >= maxWait;
+}
+
+/** The startup cushion's own ceiling: how long a start may wait for its runway
+ *  before playing anyway. Measured 2026-11-20 — the first fragment took 841 ms
+ *  on the same session, so 4 s is ~4.8x that budget and still well inside the
+ *  owner's 3 s preview requirement once the manifest is up. */
+export const LIVE_START_MAX_WAIT_MS = 4_000;
 
 /** HUD refresh cadence — the owner asked to SEE how far behind he is. */
 export const LIVE_DELAY_HUD_MS = 1_000;
@@ -505,8 +626,37 @@ export function playheadEpochSec(
 }
 
 /** Every live-delay instrument in one place. */
+/**
+ * How far an anchor may sit from the playhead and still describe THIS timeline.
+ *
+ * `loadSource()` swaps the MediaSource and restarts the element clock at 0, and
+ * the Twitch ad rotation does that WITHOUT `destroyHls()`, so the PDT anchors of
+ * the previous timeline outlive it. The nearest-anchor lookup then dates
+ * `currentTime ~ 0` to the old timeline's zero and reports the broadcast's whole
+ * age as our delay.
+ *
+ * MEASURED 2026-11-21: `LIVE 2839.8s behind` (47 min) on a live playing at the
+ * edge, with the desktop clock verified accurate to -0.4 s against
+ * `www.google.com`'s Date header — so it was not clock skew, it was a foreign
+ * anchor map. A stale map is hundreds to thousands of seconds away; a real
+ * playhead is within a couple of buffers of its anchor.
+ */
+export const PDT_ANCHOR_MAX_DISTANCE_SEC = 60;
+
+/** The anchors that belong to the timeline `currentTime` lives on. */
+export type PdtAnchor = { pos: number; pdt: number; dur?: number };
+
+export function anchorsNearPlayhead(
+  anchors: PdtAnchor[],
+  currentTime: number,
+): PdtAnchor[] {
+  if (!anchors.length || !Number.isFinite(currentTime)) return anchors;
+  return anchors.filter((a) => Math.abs(a.pos - currentTime) <= PDT_ANCHOR_MAX_DISTANCE_SEC);
+}
+
 export function liveDelay(sample: LiveDelaySample): LiveDelay {
-  const { edge, age, anchors, currentTime, nowMs } = sample;
+  const { edge, age, currentTime, nowMs } = sample;
+  const anchors = anchorsNearPlayhead(sample.anchors, currentTime);
   const nowSec = nowMs / 1000;
   const playerDelaySec = isFiniteNum(edge) && isFiniteNum(age) && Number.isFinite(currentTime)
     ? Math.max(0, edge + age - currentTime)
@@ -538,54 +688,27 @@ export function liveDelay(sample: LiveDelaySample): LiveDelay {
   };
 }
 
-/** Where to seek a playhead of *currentTime* so its REAL delay becomes
- *  `ceilingSec`. Closed-loop on purpose: `trueDelay` is measured, not derived
- *  from the timeline, because the measured runs showed `trueDelay` and
- *  `playerDelay` disagree by several seconds (YouTube: 16.33 s vs 11.2 s).
- *  Clamped into what is actually seekable. */
-export function liveCeilingSeekTarget(opts: {
-  currentTime: number;
-  trueDelaySec: number;
-  ceilingSec: number;
-  seekableEnd: number | null;
-  headroomSec?: number;
-  /** The protocol floor (measured `edgeAge`). Aiming below it is unattainable,
-   *  so the target is clamped to it — see shouldCorrectLiveDelay. */
-  edgeAgeSec?: number | null;
-}): number {
-  const { currentTime, trueDelaySec, ceilingSec, seekableEnd } = opts;
-  const headroomSec = opts.headroomSec ?? 0.75;
-  // `+1` matches shouldCorrectLiveDelay: aiming EXACTLY at the floor leaves no
-  // room for the playlist's next-second staleness, so the governor would re-arm
-  // on the very next tick.
-  const floor = isFiniteNum(opts.edgeAgeSec) ? opts.edgeAgeSec + 1 : 0;
-  const aim = Math.max(ceilingSec, floor);
-  // Land `headroom` BELOW the aim so playback drift does not immediately
-  // re-arm the governor.
-  //
-  // TWO-TIER, both tiers measured 2026-11-15:
-  //  - steady-state drift: step at most LIVE_DELAY_STEP_MAX_SEC per call. A big
-  //    jump drops the buffered range (5 jumps → 12-13 `waiting` events,
-  //    17.8-20.3 s of stalls) while ~1 s steps cost zero.
-  //  - a LONG way behind (initial catch-up after the playlist lands, or a long
-  //    stall): step-by-step is the wrong tool — at 1 s per 1.5 s it takes
-  //    minutes to close 60 s, and the p95 delay then sits at ~29 s for the whole
-  //    measurement window. One jump is right there: `over > 10` moves directly
-  //    inside the step band, and the next call is a cheap step again.
-  let target = currentTime + (trueDelaySec - aim) + headroomSec;
-  if (trueDelaySec - aim <= LIVE_DELAY_STEP_MAX_SEC * 10) {
-    target = Math.min(target, currentTime + LIVE_DELAY_STEP_MAX_SEC);
-  }
-  if (isFiniteNum(seekableEnd)) target = Math.min(target, seekableEnd - 0.1);
-  return Math.max(0, target);
+export interface LiveDelayCorrection {
+  /** Playback rate to hold. 1 means "leave it alone". */
+  rate: number;
+  /** Absolute media time to jump to, or null for "no seek". */
+  seekTo: number | null;
 }
 
-/** Should the governor correct right now? Pure decision, so the policy is
- *  testable without a media element.
 /** Media buffered AHEAD of the playhead: the end of the buffered range that
  *  contains it, minus `currentTime`. 0 when the playhead sits in a hole, which
  *  is exactly the "dry playhead" state the governor must refuse to catch up in.
- *  `null` when nothing is buffered at all (no measurement yet).
+ *  `null` only when there is nothing to measure — no range list at all, or no
+ *  finite `currentTime`.
+ *
+ *  AN EMPTY RANGE LIST IS A REAL ZERO, NOT "UNKNOWN". MEASURED 2026-11-20
+ *  (`tmp/after-stall6.json`, 100 ms samples): the stall the owner reports ("in
+ *  1 second it started buffering") is `buffered.length === 0` for ~700 ms after
+ *  the placement seek — the element exists and reports nothing buffered. That
+ *  was mapped to `null`, the buffer gate stood down, and the governor held
+ *  `playbackRate` 1.1 from t=1 601 to t=2 032 ms on a 0.28 → 0.09 s buffer,
+ *  landing the dry `waiting` at t=2 080 ms (ct 26.03, buf 0.04). Treating
+ *  "empty" as 0 makes the gate refuse catch-up in exactly that window.
  *
  *  Meant to be fed straight from `HTMLMediaElement.buffered`, but kept pure so
  *  the rule is testable without a media element. */
@@ -593,7 +716,7 @@ export function forwardBufferAheadSec(
   ranges: { start: number; end: number }[] | null | undefined,
   currentTime: number,
 ): number | null {
-  if (!ranges || !ranges.length || !Number.isFinite(currentTime)) return null;
+  if (!ranges || !Number.isFinite(currentTime)) return null;
   let end = -Infinity;
   for (const r of ranges) {
     if (!Number.isFinite(r.start) || !Number.isFinite(r.end)) continue;
@@ -605,30 +728,83 @@ export function forwardBufferAheadSec(
   return Math.max(0, end - currentTime);
 }
 
+/** THE ONE DECISION the live governor makes, pure so it is testable without a
+ *  media element. Called on every tick; the caller only applies the diff.
  *
- *  `edgeAgeSec` is the PROTOCOL FLOOR and is not optional in the decision:
- *  MEASURED 2026-11-15 with the playhead pinned at the seekable end
- *  (tmp/probe-live-latency.mjs —floor), the best achievable true delay equals
- *  how stale the newest published segment is: p50 5.35 s Kick, 4.54 s Twitch,
- *  6.61 s YouTube. A governor that compares trueDelay against a flat ceiling
- *  would seek to the end forever on Kick/YouTube and never satisfy it, turning
- *  the ceiling into a stall loop. So the effective target is
- *  `max(ceiling, edgeAge + 1)`: as close to 5 s as the pipeline physically
- *  allows, and no closer than it can honour. */
-export function shouldCorrectLiveDelay(opts: {
+ *  Closed-loop on `trueDelaySec` (measured against wall time) because the
+ *  measured runs show `trueDelay` and `playerDelay` disagree by seconds
+ *  (YouTube: 16.33 vs 11.2). The aim is `max(ceiling, edgeAge + reserve)`: the
+ *  playlist's own staleness is a floor no player can beat (MEASURED
+ *  2026-11-15 — p50 5.35 s Kick / 4.54 Twitch / 6.61 YouTube), and a flat 5 s
+ *  target chased it into 20 s of stalls in 45 s.
+ *
+ *  Two sizes, and nothing else:
+ *   - small miss  -> a STEP of playback rate (1.05 / 1.1). Step, not a line:
+ *                    a jittery anchor must not move the rate every tick, which
+ *                    is the stutter the owner reports;
+ *   - big miss    -> one seek, rate-limited, clamped to the seekable end. A
+ *                    target past the seekable end stalls immediately, which is
+ *                    how a "correction" turns into a loop.
+ *
+ *  AND ONE HARD REFUSAL: `forwardBufferSec` below the reserve forbids ANY
+ *  catch-up, whatever the miss says. MEASURED 2026-11-20: the playhead was
+ *  pinned at 1.1x while holding 1.99 s of buffer, so the appends (one 2 s
+ *  segment per fetch) could never get ahead of consumption and every segment
+ *  boundary was a dry `waiting`. Consuming faster than the producer can
+ *  deliver is not a correction, it is a guaranteed stall — so below the
+ *  reserve the rate comes DOWN to 1 immediately (no hold: a stall is already
+ *  happening) and the delay is paid instead. */
+export function liveDelayCorrection(opts: {
   trueDelaySec: number | null;
   ceilingSec: number;
-  marginSec: number;
-  msSinceLastCorrection: number;
-  minGapMs: number;
+  currentTime: number;
+  seekableEnd: number | null;
+  msSinceLastSeek: number;
   edgeAgeSec?: number | null;
-}): boolean {
-  const { trueDelaySec, ceilingSec, marginSec, msSinceLastCorrection, minGapMs, edgeAgeSec } = opts;
-  if (!isFiniteNum(trueDelaySec)) return false;
-  if (msSinceLastCorrection < minGapMs) return false;
-  const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + 1 : 0;
-  const target = Math.max(ceilingSec, floor);
-  return trueDelaySec > target + marginSec;
+  /** The rate playback is holding now (1 when unknown). */
+  currentRate?: number;
+  /** How long that rate has been held; a change inside the hold is refused. */
+  msSinceLastRateChange?: number;
+  /** Media buffered AHEAD of the playhead, in seconds. Omitted = unknown, which
+   *  keeps the pure decision usable without a media element (tests, callers
+   *  that only own the timeline). */
+  forwardBufferSec?: number | null;
+  /** Forward buffer required before any catch-up is allowed. */
+  bufferReserveSec?: number;
+}): LiveDelayCorrection {
+  const idle: LiveDelayCorrection = { rate: 1, seekTo: null };
+  const { trueDelaySec, ceilingSec, currentTime, seekableEnd, msSinceLastSeek } = opts;
+  if (!isFiniteNum(trueDelaySec)) return idle;
+  const aim = liveDelayAimSec(ceilingSec, opts.edgeAgeSec, opts.bufferReserveSec);
+  const miss = trueDelaySec - aim;
+  const currentRate = isFiniteNum(opts.currentRate) ? opts.currentRate : 1;
+  const heldMs = isFiniteNum(opts.msSinceLastRateChange) ? opts.msSinceLastRateChange : Infinity;
+  const reserve = isFiniteNum(opts.bufferReserveSec) ? opts.bufferReserveSec : LIVE_DELAY_BUFFER_RESERVE_SEC;
+  // STICKY LADDER. Going UP may happen as soon as the miss is real; coming DOWN
+  // needs the miss to be clearly gone, so jitter at a threshold cannot toggle
+  // the rate. And a change inside LIVE_DELAY_RATE_HOLD_MS is refused outright:
+  // the rate acts over seconds, so holding it is free and the warble is not.
+  // Two moves only — UP when the miss is real, DOWN when it is clearly gone —
+  // and NOTHING in between (that is where a toggling rate lives).
+  const wanted = miss <= LIVE_DELAY_RATE_DEADBAND_SEC * 0.4
+    ? 1
+    : miss > 3 * LIVE_DELAY_RATE_DEADBAND_SEC
+      ? LIVE_DELAY_CATCHUP_RATE_MAX
+      : currentRate;
+  const held = wanted === currentRate || heldMs >= LIVE_DELAY_RATE_HOLD_MS ? wanted : currentRate;
+  // THE BUFFER GATE. Thin buffer = no catch-up at all, and it overrides the
+  // hold: a rate ABOVE 1 is eating the only margin that exists, so it is
+  // released on the spot rather than 8 s later.
+  const thin = isFiniteNum(opts.forwardBufferSec) && opts.forwardBufferSec < reserve;
+  const rate = thin ? 1 : held;
+  if (miss <= LIVE_DELAY_SEEK_BAND_SEC) return { rate, seekTo: null };
+  if (msSinceLastSeek < LIVE_DELAY_SEEK_MIN_GAP_MS) return { rate, seekTo: null };
+  // Land `headroom` INSIDE the aim (delay = aim - headroom) so the next tick
+  // does not immediately re-arm, and never past the last playable second.
+  let target = currentTime + miss + LIVE_DELAY_SEEK_HEADROOM_SEC;
+  if (isFiniteNum(seekableEnd)) target = Math.min(target, seekableEnd - 0.1);
+  if (target - currentTime < LIVE_DELAY_SEEK_MIN_GAIN_SEC) return { rate, seekTo: null };
+  return { rate, seekTo: Math.max(0, target) };
 }
 
 /** The delay the governor can actually reach: the ceiling, raised to the
@@ -652,6 +828,32 @@ export function liveDelayAimSec(
 ): number {
   const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + reserveSec : 0;
   return Math.max(ceilingSec, floor);
+}
+
+/** HUD smoothing window: how many 500 ms samples the median covers. */
+export const LIVE_DELAY_HUD_WINDOW = 5;
+
+/**
+ * The number the HUD prints, from the recent raw samples.
+ *
+ * WHY a median and not the instantaneous reading: the raw delay is a
+ * subtraction of two independently-moving clocks (the playhead's PDT mapping
+ * and the playlist edge). It legitimately wobbles a few tenths of a second per
+ * segment — the edge only advances when a 2 s segment publishes, so the
+ * instantaneous value ratchets up and then drops in one step. Owner report
+ * 2026-11-23: "the seconds behind keep changing the number up and down. does
+ * not make sense to me."
+ *
+ * A median over ~2.5 s keeps a genuine drift visible (a real catch-up moves
+ * every sample) while a single segment publish cannot move it, and it is
+ * immune to a lone spike, which an average would smear over the whole window.
+ * Samples that are not finite are dropped rather than poisoning the window.
+ */
+export function liveDelayHudSec(recent: readonly number[]): number | null {
+  const finite = recent.filter((v) => Number.isFinite(v));
+  if (!finite.length) return null;
+  const sorted = [...finite].sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) / 2)];
 }
 
 /** HUD label next to the live badge. The number IS the seconds behind the

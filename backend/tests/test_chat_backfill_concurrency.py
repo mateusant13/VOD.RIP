@@ -216,3 +216,135 @@ def test_chat_backfill_knob_clamps_and_defaults_to_one(monkeypatch):
             f"{at._CHAT_BACKFILL_CONCURRENCY_ENV}={raw!r} -> "
             f"{at._chat_backfill_concurrency()}, expected {expected}"
         )
+
+
+def test_chat_is_not_starved_by_a_single_transcribe_lane(scratch_db, monkeypatch):
+    """A running TRANSCRIBE must not freeze the chat queue.
+
+    MEASURED 2026-11-23: `_worker_plan()` yields ONE cuda lane on this box, the
+    refill gate was `while len(pending) < budget`, and the worker (pid 39956,
+    alive 23 min at 1.6 % CPU) held `transcribe-twitch-2927709842` for its whole
+    run. 3 460 archive_jobs sat queued and the owner's `chat-twitch-2935500902`
+    had been waiting since 2026-11-21T02:07, so the preview panel answered
+    `backfill: "running"` at 0.0 forever and the heatmap said "no chat
+    recorded". `_claim_next_job`'s own docstring already promised the opposite
+    ("Chat/events are NOT capped … one 13-hour VOD starve every chat backfill").
+
+    RED ARM: restore `while len(pending) < budget` with a single-lane plan —
+    this test then times out waiting for a chat submission while the transcribe
+    holds the only slot."""
+    # One ASR lane: the exact plan the live worker reported.
+    # Priority DESC is the FIRST ordering key, so the transcribe must win the
+    # only ASR lane deterministically instead of racing the chat rows.
+    archive_db.enqueue_job(
+        "transcribe-twitch-lane0", "transcribe", "twitch", "lane0", priority=50,
+    )
+    for i in range(2):
+        archive_db.enqueue_job(f"chat-twitch-lane{i}", "chat", "twitch", f"lane{i}")
+
+    sink = Sink()
+    _install_worker(monkeypatch, sink)
+    # ONE lane only: the defect is that this one lane was the whole loop.
+    monkeypatch.setattr(at, "_pool_plan", lambda max_workers: [("cpu", "int8")])
+
+    at._WORKER_STOP.clear()
+    thread = threading.Thread(
+        target=at._run_worker,
+        kwargs={"once": False, "poll_interval": POLL_S, "max_workers": 1},
+        name="chat-starvation-worker",
+        daemon=True,
+    )
+    thread.start()
+
+    def stop() -> None:
+        sink.release.set()
+        at._WORKER_STOP.set()
+        thread.join(timeout=15.0)
+        at._WORKER_STOP.clear()
+        assert not thread.is_alive(), "the worker loop did not stop"
+
+    try:
+        _wait_until(
+            lambda: "transcribe" in sink.started, SETTLE_S,
+            "the single ASR lane to start its transcribe",
+        )
+        # The transcribe is HELD (blocking_process_job waits on release). The
+        # chat queue must drain anyway, on the reserved slots.
+        _wait_until(
+            lambda: sink.chats_submitted() >= 1, SETTLE_S,
+            "a chat job to be claimed while the only ASR lane was busy",
+        )
+        assert sink.chats_submitted() >= 1, (
+            "one transcribe starved the whole chat queue: "
+            f"{sink.snapshot()}"
+        )
+    finally:
+        stop()
+
+
+def test_a_busy_box_clamp_does_not_freeze_chat(scratch_db, monkeypatch):
+    """A CPU/RAM clamp must cap ASR lanes, not the reserved network slots.
+
+    MEASURED 2026-11-23: after the refill split, the NEW worker (pid 35484) still
+    claimed only a transcribe — because the governor's CPU/RAM clamp did a hard
+    `break` once ONE transcribe was pending. On this box CPU sits above 0.65 for
+    hours (other projects + the transcribe's own ffmpeg), so the chat slot was
+    never reached and the two-day chat backlog stayed frozen behind ASR.
+
+    The clamp is a CAPACITY guard on the ASR lanes; chat replay is HTTP + SQLite
+    and holds no lane. RED ARM: restore the `break` in the clamp branches — this
+    test then times out waiting for a chat submission while the transcribe holds
+    the sole lane under a hot-box governor."""
+    archive_db.enqueue_job(
+        "transcribe-twitch-busy0", "transcribe", "twitch", "busy0", priority=50,
+    )
+    for i in range(2):
+        archive_db.enqueue_job(f"chat-twitch-busy{i}", "chat", "twitch", f"busy{i}")
+
+    sink = Sink()
+    _install_worker(monkeypatch, sink)
+    monkeypatch.setattr(at, "_pool_plan", lambda max_workers: [("cpu", "int8")])
+
+    class _State:
+        cpu_raw = 0.90  # hotter than the 0.65/0.80 clamp thresholds
+
+    class _Gov:
+        def ram_pause(self) -> bool:
+            return True
+
+        state = _State()
+
+    monkeypatch.setattr(at, "_GOVERNOR_AVAILABLE", True)
+    monkeypatch.setattr(at, "get_governor", lambda: _Gov())
+    monkeypatch.setattr(at, "_note_ram_pause", lambda: None)
+
+    at._WORKER_STOP.clear()
+    thread = threading.Thread(
+        target=at._run_worker,
+        kwargs={"once": False, "poll_interval": POLL_S, "max_workers": 1},
+        name="chat-busybox-worker",
+        daemon=True,
+    )
+    thread.start()
+
+    def stop() -> None:
+        sink.release.set()
+        at._WORKER_STOP.set()
+        thread.join(timeout=15.0)
+        at._WORKER_STOP.clear()
+        assert not thread.is_alive(), "the worker loop did not stop"
+
+    try:
+        _wait_until(
+            lambda: "transcribe" in sink.started, SETTLE_S,
+            "the single ASR lane to start its transcribe under the hot box",
+        )
+        _wait_until(
+            lambda: sink.chats_submitted() >= 1, SETTLE_S,
+            "a chat job to be claimed despite the CPU/RAM clamp",
+        )
+        assert sink.chats_submitted() >= 1, (
+            "the hot-box clamp froze the chat queue: " f"{sink.snapshot()}"
+        )
+    finally:
+        stop()

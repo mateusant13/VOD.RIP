@@ -160,6 +160,44 @@ describe('liveRailSeekTarget — ratio → the second playback plays', () => {
   });
 });
 
+describe('a click inside the red gap lands in a covered band', () => {
+  // Owner order 2026-11-19: "clicar no vermelho tem que pular/redirecionar para
+  // o verde ou ciano mais próximo." The rail is the same number line the paint
+  // reads, so "nearest covered second" is a property of the two together.
+  const covered = (scale: LiveRailScale, sec: number) => scale.segments
+    .some((z) => z.kind !== 'gap' && sec >= z.startSec && sec <= z.endSec);
+
+  it('clamps every position inside the gap into the band immediately to its left', () => {
+    const gap = BEHIND.segments.find((z) => z.kind === 'gap')!;
+    expect(gap).toEqual({ kind: 'gap', startSec: 3585, endSec: 3600 });
+    for (const sec of [3585.5, 3590, 3599.5, 3600]) {
+      const t = liveRailSeekTarget(BEHIND, liveRailRatio(BEHIND, sec));
+      expect(t.clamped).toBe(true);
+      expect(t.sec).toBeLessThanOrEqual(gap.startSec);
+      expect(t.sec).toBeGreaterThanOrEqual(BEHIND.seekableStartSec);
+      // ... and the second it lands on IS painted as playable.
+      expect(covered(BEHIND, t.sec)).toBe(true);
+    }
+  });
+
+  it('never clamps a click in a covered band', () => {
+    for (const z of BEHIND.segments.filter((g) => g.kind !== 'gap')) {
+      const mid = (z.startSec + z.endSec) / 2;
+      expect(liveRailSeekTarget(BEHIND, liveRailRatio(BEHIND, mid)).clamped).toBe(false);
+    }
+  });
+
+  it('the no-VOD rail has no gap to clamp into, so every click is playable', () => {
+    expect(NO_VOD.segments).toEqual([{ kind: 'plain', startSec: 0, endSec: 600 }]);
+    const t = liveRailSeekTarget(NO_VOD, 0.5);
+    expect(t.clamped).toBe(false);
+    expect(t.source).toBe('dvr');
+    // A drag at the very end clamps the 5 s the recorder has not written yet —
+    // the rail never claims a second it cannot play.
+    expect(liveRailSeekTarget(NO_VOD, 1).clamped).toBe(true);
+  });
+});
+
 describe('liveRailRatio — the inverse', () => {
   it('puts the zone boundaries where the drawn zones put them', () => {
     expect(liveRailRatio(FULL, 0)).toBe(0);

@@ -5,6 +5,7 @@ import copy
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -16,10 +17,18 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.content_key import channel_identity
+from services.live_events import (
+    CHAT_PLATFORM_KWARG,
+    KEEPALIVE_SEC,
+    PLATFORMS,
+    attach_mux_session,
+    get_mux_session,
+)
+
 from deps import settings_mgr
 from services import hidden_spawn
 from services.live_capture import (
-    download_live_stream,
     kick_live_info,
     twitch_live_info,
     youtube_live_info,
@@ -75,75 +84,11 @@ class LiveDownloadRequest(BaseModel):
 # windows and sends each decoded window to the optional ASR runtime over
 # loopback. The runtime download is triggered only when the user opens the
 # stream; the /available probe reports whether it is already installed.
-_CAPTION_PLATFORMS = ("twitch", "kick", "youtube")
-
-
-_CAPTION_LANGS = ("pt", "en", "es")  # in-player selector (pt-BR / English / Español)
-
-
-@router.get("/live/captions")
-async def live_captions_stream(
-    request: Request,
-    platform: str = Query(..., description="twitch | kick | youtube"),
-    channel: str = Query(..., description="channel slug / login"),
-    lang: Optional[str] = Query(None, description="caption translate-target family override: pt | en | es (default: app language)"),
-):
-    """SSE stream of live caption blocks for one channel.
-
-    Emits ``event: caption`` frames (``{text, start, end}``) plus keepalive
-    comments; a confirmed ``event: offline`` ends the stream. The optional ASR
-    runtime is installed on this explicit stream request when missing; the
-    parakeet model downloads on the ASR worker's first use, so a ``pending``
-    state (runtime present, model missing) does NOT block the stream. The
-    captioner's refcount drops when the connection closes (generator finally).
-
-    ``lang`` overrides the translate target per session (the captioner is
-    shared per (platform, channel), so the LAST explicit selection wins for
-    all current subscribers; None follows the app language at flush time).
-    """
-    plat = (platform or "").lower()
-    chan = (channel or "").strip().lower()
-    if plat not in _CAPTION_PLATFORMS or not chan:
-        raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and channel is required")
-    if lang is not None:
-        lang = lang.strip().lower()
-        if lang not in _CAPTION_LANGS:
-            raise HTTPException(status_code=400, detail="lang must be one of pt/en/es")
-    try:
-        from services.feature_registry import is_enabled as _feat_enabled2
-        if not _feat_enabled2("live-captions"):
-            raise HTTPException(status_code=503, detail="live-captions feature is disabled")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=503, detail="live-captions feature is disabled")
-    from services.asr_runtime import ensure_runtime
-    try:
-        # Runtime download is tied to an explicit caption-stream request, not
-        # app startup or the cheap /available probe.
-        await asyncio.to_thread(ensure_runtime)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    from services.live_captions import get_captioner
-    captioner = get_captioner(plat, chan, asyncio.get_running_loop())
-    if captioner is None:
-        raise HTTPException(status_code=429, detail="too many active caption streams — try again later")
-    queue = None
-    captioner.acquire(lang)
-    try:
-        queue = captioner.subscribe()
-        return StreamingResponse(
-            _captions_sse_gen(request, captioner, queue),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-        )
-    except Exception:
-        if queue is not None:
-            captioner.unsubscribe(queue)
-        captioner.release()
-        raise
-
-
+#
+# The caption BLOCK stream is not an endpoint any more: captions ride the
+# page's single multiplexed stream (services/live_events.py), together with
+# live chat, because the per-popup EventStreams were exhausting Chrome's
+# six-socket budget for the origin and freezing the whole app.
 @router.get("/live/captions/available")
 async def live_captions_available(
     platform: str = Query(..., description="twitch | kick | youtube"),
@@ -159,7 +104,7 @@ async def live_captions_available(
     ``low_latency`` is appended for the subtitle timing toggle."""
     plat = (platform or "").lower()
     chan = (channel or "").strip().lower()
-    if plat not in _CAPTION_PLATFORMS or not chan:
+    if plat not in PLATFORMS or not chan:
         raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and channel is required")
     # Feature gate: live-captions OFF => unavailable without burning GPU
     try:
@@ -196,6 +141,82 @@ async def live_captions_available(
     }
 
 
+# ---------------------------------------------------------------------------
+# The page's ONE live event stream (live chat + live captions multiplexed)
+# ---------------------------------------------------------------------------
+#
+# Chrome allows six HTTP/1.1 sockets per origin and the app, the API and all
+# media share one origin. A popup that opened its own EventSource per chat
+# platform plus one for captions held those sockets open forever: measured
+# 2026-11-19, three popups starved the origin and a 70 ms preview POST took
+# 12.7 s client-side while `/api/health` (0.004 s) hung for two minutes. Every
+# live subscription now rides this single stream; see services/live_events.py
+# for the frame contract and the socket arithmetic.
+
+
+class LiveSubsRequest(BaseModel):
+    subs: List[dict] = Field(default_factory=list, description='[{"kind":"chat"|"caption","platform","channel","lang"?}]')
+
+
+@router.post("/live/subs")
+async def live_subs(req: LiveSubsRequest, mux: str = Query("", description="page stream id from the GET below")) -> dict:
+    """Declare this page's live subscriptions (idempotent, diff-based).
+
+    The client POSTs its full desired set; the mux adds/removes only the
+    difference, so a re-render or an EventSource reconnect never restarts a
+    chat sink or a caption pipeline. A URL with no caption/chat topic is valid
+    — the response is just ``{"ok": true, "active": 0}``.
+    """
+    mux_id = (mux or "").strip()
+    if not mux_id:
+        raise HTTPException(status_code=400, detail="mux id is required")
+    session = get_mux_session(mux_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="no live stream for this mux id — open the stream first")
+    active = await session.set_subs(req.subs)
+    return {"ok": True, "active": active}
+
+
+@router.get("/live/stream")
+async def live_stream(request: Request, mux: str = Query(..., description="page stream id")):
+    """The page's single SSE stream: chat rows, caption blocks, keepalives.
+
+    A GET without a prior POST is a valid empty stream (EventSource
+    auto-reconnect must never 4xx); the client re-sends its subscription set
+    on every ``open``. Disconnect does not tear the session down immediately:
+    a page reload or a network blip gets ATTACH_GRACE_SEC to come back, so a
+    running ASR pipeline is not killed and restarted by a dropped socket.
+    """
+    session = attach_mux_session((mux or "").strip() or uuid.uuid4().hex, asyncio.get_running_loop())
+    session.attach()
+    return StreamingResponse(
+        _live_stream_gen(request, session),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _live_stream_gen(request: Request, session) -> "AsyncGenerator[str, None]":
+    """SSE body generator for the mux session.
+
+    Emits whatever the pumps queue (chat batches, caption blocks, offline and
+    error frames) and a keepalive comment when idle. Extracted so tests can
+    drive it directly — ASGITransport buffers an endless body.
+    """
+    try:
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                frame = await asyncio.wait_for(session.out.get(), timeout=KEEPALIVE_SEC)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            yield frame
+    finally:
+        session.detach()
+
+
 @router.get("/live/captions/errors")
 def live_captions_errors(limit: int = Query(20, ge=1, le=50)) -> dict:
     """Recent live-caption errors (HLS/ASR/translate)."""
@@ -203,31 +224,6 @@ def live_captions_errors(limit: int = Query(20, ge=1, le=50)) -> dict:
     # unauthenticated but bounded (50 entries, no secrets); gate behind auth when app auth lands.
     return {"errors": get_error_ring(limit)}
 
-async def _captions_sse_gen(request: Request, captioner, queue: asyncio.Queue) -> "AsyncGenerator[str, None]":
-    """SSE body generator: forward caption blocks, keepalive comments, and
-    release the captioner refcount when the connection closes. Extracted so
-    tests can drive it directly (ASGITransport buffers the whole body).
-
-    ``queue`` is this connection's own subscriber queue (from
-    captioner.subscribe()) — the worker fan-outs every event to all live
-    subscriber queues, so one viewer's disconnect never steals blocks from
-    another. On teardown we unsubscribe and release the refcount."""
-    try:
-        while True:
-            if await request.is_disconnected():
-                break
-            try:
-                event, data = await asyncio.wait_for(queue.get(), timeout=15)
-            except asyncio.TimeoutError:
-                yield ": keepalive\n\n"
-                continue
-            if event == "offline":
-                yield "event: offline\ndata: {}\n\n"
-                break
-            yield f"event: caption\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-    finally:
-        captioner.unsubscribe(queue)
-        captioner.release()
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -813,7 +809,11 @@ def _fetch_channel_live_payload(
 
 
 def _fetch_or_cached_channel_live_payload(
-    channel: dict, max_age_sec: float = _LIVE_STATUS_TTL_SEC
+    channel: dict,
+    max_age_sec: float = _LIVE_STATUS_TTL_SEC,
+    *,
+    warm_pool: Optional[ThreadPoolExecutor] = None,
+    platform_pool: Optional[ThreadPoolExecutor] = None,
 ) -> dict:
     """Cached payload when fresher than ``max_age_sec``, else a blocking
     refresh (which also populates the shared cache).
@@ -821,6 +821,11 @@ def _fetch_or_cached_channel_live_payload(
     Used by the archive chat watchdog: it must see current live state to
     start/stop captures, but must NOT duplicate the warm pool / frontend
     poll's work — a cache entry the poll just refreshed is reused as-is.
+
+    ``warm_pool``/``platform_pool`` let a BOOT PASS own its lookups: the
+    watchdog passes its two-wide pools so a 37-row settings file cannot fill
+    the shared platform pool (see
+    ``services.archive_watchdog.MAX_LOOKUPS_IN_FLIGHT``).
     """
     cid = str(channel.get("id") or "")
     now = time.monotonic()
@@ -836,7 +841,9 @@ def _fetch_or_cached_channel_live_payload(
             cached = _LIVE_STATUS_CACHE.get(cid)
             if cached and (now - cached[0]) < max_age_sec:
                 return cached[1]
-    fut = _submit_refresh(cid, channel)
+    fut = _submit_refresh(
+        cid, channel, warm_pool=warm_pool, platform_pool=platform_pool
+    )
     if fut is not None:
         try:
             return fut.result(timeout=_LIVE_REFRESH_WAIT_SEC)
@@ -853,6 +860,8 @@ def _fetch_or_cached_channel_live_payload(
         return {"live": [], "channel_id": cid}
     # Pool unavailable (shutdown/stub): refresh synchronously — the watchdog
     # needs current state to start/stop captures and has no other path.
+    if platform_pool is not None:
+        return _refresh_channel_live_cache(cid, channel, platform_pool)
     return _refresh_channel_live_cache(cid, channel)
 
 
@@ -1214,36 +1223,90 @@ def _reap_burst_pools(warm_pool: ThreadPoolExecutor, plat_pool: ThreadPoolExecut
         plat_pool.shutdown(wait=False)
 
 
+_WARM_BURST_WORKERS = 2
+# Jittered gap between the burst's submissions: the archive watchdog's pass
+# starts in the same second, and two wide pools that submit in lockstep still
+# land their TLS handshakes together.
+_WARM_STAGGER_SEC = 0.1
+
+
+def _group_saved_channels(channels) -> list:
+    """[(row to look up, every saved id naming it)] — one entry per channel.
+
+    Two saved rows that name the same platform handles ask the platform the
+    same question, so the warm must pay for ONE of them
+    (`content_key.channel_identity` defines "same handles"). Every id is kept
+    so the answer can be aliased onto the duplicates: the strip is read per
+    saved id, and a deduped lookup must not leave a row's tile cold.
+    """
+    order: list = []
+    groups: Dict[tuple, list] = {}
+    for ch in channels or []:
+        if not isinstance(ch, dict):
+            continue
+        cid = str(ch.get("id") or "")
+        if not cid:
+            continue
+        key = channel_identity(ch)
+        hit = groups.get(key)
+        if hit is None:
+            hit = groups[key] = [ch, []]
+            order.append(key)
+        hit[1].append(cid)
+    return [(groups[key][0], groups[key][1]) for key in order]
+
+
+def _alias_live_payload(channel_ids: tuple, fut) -> None:
+    """Give every duplicate saved row the payload ONE refresh paid for."""
+    try:
+        payload = fut.result()
+    except Exception:  # noqa: BLE001 - a failed refresh leaves the siblings cold
+        return
+    if not isinstance(payload, dict):
+        return
+    with _LIVE_STATUS_LOCK:
+        now = time.monotonic()
+        for cid in channel_ids:
+            _LIVE_STATUS_CACHE[cid] = (now, payload)
+    _save_live_status_cache()
+
+
 def warm_all_saved_channel_live_status() -> None:
     """Pre-warm the live-status cache for every saved channel at server startup.
 
     Runs on the daemon warm thread spawned from app.py lifespan — never blocks
-    the API. The first detection after boot is BURST: a temporary pool wide
-    enough to fetch every channel in a few waves, so the LIVE badges paint
-    soon as the user opens the Channels tab. The steady-state pools (6 warm /
-    6 platform, `_LIVE_WARM_WORKERS` x `_LIVE_PLATFORM_WORKERS`) stay small for
-    periodic TTL-trip refreshes — those pace the
-    rate-limited platform APIs. Measured on 19 channels (2026-08):
-    4x6 = 18.6-24.5s, 8x12 = 10.6-14.2s, 12x18 = 12.5-13.7s, 16x24 = 29.7s
-    (the widest burst thunders the herd and trips YouTube rate limits, so
-    bigger is NOT better).
+    the API. The first detection after boot is a BURST, but a two-wide one:
+    the first screen fills from the PERSISTED cache
+    (`_load_live_status_cache`, so a restart paints instantly) and the burst
+    only refreshes it. The steady-state pools (6 warm / 6 platform,
+    `_LIVE_WARM_WORKERS` x `_LIVE_PLATFORM_WORKERS`) stay theirs; this pass
+    owns `_WARM_BURST_WORKERS` x `_WARM_BURST_WORKERS`.
 
-    Re-measured 2026-10-20 on 39 channels, and the wide burst is now a
-    LIABILITY rather than a speed-up: 8x12 launched ~117 remote fetches in one
-    wave, the API stopped answering, dev-all reclaimed :7897, and the restart
-    launched another burst - five in two minutes. The page had nothing to
-    paint for minutes and every request behind the burst stalled. It is 4x8
-    now: the first screen fills in a couple of seconds from the PERSISTED
-    cache (`_load_live_status_cache`, so a restart paints instantly), and the
-    burst only refreshes, paced, without ever squeezing the request path.
+    The width has been falling for a measured reason each time. Measured on
+    19 channels (2026-08): 4x6 = 18.6-24.5s, 8x12 = 10.6-14.2s, 12x18 =
+    12.5-13.7s, 16x24 = 29.7s (the widest burst thunders the herd). On 39
+    channels (2026-10-20) 8x12 launched ~117 remote fetches in one wave, the
+    API stopped answering and dev-all reclaimed :7897 - five bursts in two
+    minutes - so it became 4x8. MEASURED 2026-11-21 00:13:40-42
+    (tmp/vodrip-api-quiet.log): 4x8 plus the archive watchdog's own six-wide
+    steady pool put 13+ sockets on www.youtube.com in the same second - 20+
+    "urllib3 ... Connection pool is full, discarding connection:
+    www.youtube.com" lines, then `services.yt_gate: YouTube bot-gate cooldown`
+    and three `services.rate_budget: youtube limit event`s. Two by two is the
+    current answer: the warm is a nicety, the boot is the product.
 
-    The burst is fire-and-forget: this function submits all channels then
-    returns immediately (never waits on the pools — a slow yt-dlp retry
-    could hold the log line hostage for minutes). The cache fills
-    incrementally as each channel settles, and the /api/channels/{id}/live
-    endpoint returns whatever the cache has (empty cold-miss + background
-    refresh otherwise), so the frontend's first 3s polls pick each channel
-    up as its entry lands.
+    Rows naming the same handles are looked up ONCE (`_group_saved_channels`)
+    and the payload is aliased onto the duplicate ids, so a settings file
+    with 37 rows over 17 channels costs 17 lookups, not 37.
+
+    The burst is fire-and-forget: this function submits the channels then
+    returns (never waits on the pools — a slow yt-dlp retry could hold the log
+    line hostage for minutes). The submissions themselves are staggered by at
+    most `2 x _WARM_STAGGER_SEC` each, so a 17-channel boot spends ~2 s here
+    and not minutes. The cache fills incrementally as each channel settles,
+    and the /api/channels/{id}/live endpoint returns whatever the cache has
+    (empty cold-miss + background refresh otherwise), so the frontend's first
+    3s polls pick each channel up as its entry lands.
     """
     try:
         settings = settings_mgr.get()
@@ -1254,33 +1317,42 @@ def warm_all_saved_channel_live_status() -> None:
     if not channels:
         logger.debug("live warm: no saved channels")
         return
+    groups = _group_saved_channels(channels)
+    deduped = len(channels) - len(groups)
+    started = time.monotonic()
     # Tests (and embedders) monkeypatch _LIVE_WARM_POOL with a stub pool that
     # never executes; the burst pools below would bypass it and run real
     # platform fetches. Fall back to the old queued path whenever the warm
     # pool isn't a real ThreadPoolExecutor.
     if not isinstance(_LIVE_WARM_POOL, ThreadPoolExecutor):
         count = 0
-        for ch in channels:
-            cid = str(ch.get("id") or "")
-            if not cid:
-                continue
-            if _submit_refresh(cid, ch) is not None:
+        for ch, cids in groups:
+            if _submit_refresh(cids[0], ch) is not None:
                 count += 1
         if count:
-            logger.info("live warm: %d channel(s) queued", count)
+            logger.info(
+                "live warm: channels=%d lookups=%d deduped=%d ms=%d (queued)",
+                len(channels), count, deduped,
+                int((time.monotonic() - started) * 1000),
+            )
         return
-    n_chan = min(len(channels), 4)
-    n_plat = min(len(channels) * 2, 8)
-    warm_pool = ThreadPoolExecutor(max_workers=n_chan, thread_name_prefix="live-boot-warm")
-    plat_pool = ThreadPoolExecutor(max_workers=n_plat, thread_name_prefix="live-boot-plat")
+    n = max(1, min(len(groups), _WARM_BURST_WORKERS))
+    warm_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-warm")
+    plat_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-plat")
     count = 0
     try:
-        for ch in channels:
-            cid = str(ch.get("id") or "")
-            if not cid:
+        for ch, cids in groups:
+            fut = _submit_refresh(
+                cids[0], ch, warm_pool=warm_pool, platform_pool=plat_pool
+            )
+            if fut is None:
                 continue
-            if _submit_refresh(cid, ch, warm_pool=warm_pool, platform_pool=plat_pool) is not None:
-                count += 1
+            count += 1
+            if len(cids) > 1:
+                fut.add_done_callback(
+                    lambda f, extra=tuple(cids[1:]): _alias_live_payload(extra, f)
+                )
+            time.sleep(random.uniform(0.0, _WARM_STAGGER_SEC * 2))
     finally:
         # Reap in a daemon thread, do NOT shut down here: an immediate
         # shutdown(wait=False) makes the pools reject the warm workers'
@@ -1298,7 +1370,11 @@ def warm_all_saved_channel_live_status() -> None:
             name="live-boot-reap",
         ).start()
     if count:
-        logger.info("live warm: %d channel(s) burst launched (%dx%d)", count, n_chan, n_plat)
+        logger.info(
+            "live warm: channels=%d lookups=%d deduped=%d ms=%d burst=%dx%d",
+            len(channels), count, deduped,
+            int((time.monotonic() - started) * 1000), n, n,
+        )
 
 
 @router.get("/channels/live-status")
@@ -1470,158 +1546,6 @@ def _build_live_output_path(title: str, platform: str, channel: str) -> str:
 # stream can never collide with or pollute archive rows. Disconnect stops the
 # sink (interrupting the IRC socket / pusher ws / yt-dlp process).
 
-_CHAT_PLATFORM_KWARG = {"twitch": "login", "kick": "slug", "youtube": "handle"}
-_CHAT_FLUSH_INTERVAL_SEC = 1.0  # live panel needs near-real-time, not the 5s archive cadence
-_CHAT_FLUSH_MAX_ROWS = 20
-
-
-def _build_viewer_chat_sink(platform: str, slug: str, push) -> "object":
-    """Create a per-viewer chat sink whose flushes forward rows to ``push``.
-
-    Mirrors the archive watchdog's sink factory (login/slug/handle per
-    platform) but with a viewer-scoped video_id and a flush callback instead
-    of the archive writer. Lazy-imported so this router never pulls chat-sink
-    deps (websockets/yt-dlp) into the app boot path unless a stream is open.
-    """
-    from services.chat_sinks import SINKS
-
-    cls = SINKS[platform]
-    kwargs = {
-        "video_id": f"viewer-{platform}-{slug}-{uuid.uuid4().hex[:8]}",
-        "channel": slug,
-        "title": "",
-        "stream_start_ts": None,
-        "flush_interval": _CHAT_FLUSH_INTERVAL_SEC,
-        "flush_max": _CHAT_FLUSH_MAX_ROWS,
-        "flush_cb": push,
-    }
-    kwargs[_CHAT_PLATFORM_KWARG[platform]] = slug
-    return cls(**kwargs)
-
-
-# One shared upstream ChatSink per (platform, slug), ref-counted by every
-# live SSE viewer of that channel. Without fanout each viewer spawned its
-# own upstream socket + two daemon threads; with it, one sink + one socket
-# serves all viewers, torn down when the last one disconnects. Rows flush
-# on the SINK's flush cadence and are broadcast to every subscriber queue.
-_CHAT_FANOUT_LOCK = threading.Lock()
-_CHAT_FANOUT: "dict[tuple[str, str], _ChatFanout]" = {}
-
-
-class _ChatFanout:
-    """Ref-counted fan-out of one shared ChatSink to many viewer queues.
-
-    First subscriber builds the sink (via _build_viewer_chat_sink) and
-    starts it; each flush broadcasts the row batch to every subscribed
-    queue. Last unsubscribe stops the shared sink and the fanout drops out
-    of the registry, so no upstream socket or daemon thread outlives the
-    viewers."""
-
-    def __init__(self, platform: str, slug: str, loop: asyncio.AbstractEventLoop):
-        self.loop = loop
-        self._refcount = 0
-        self._subscribers: "set[asyncio.Queue]" = set()
-        self._sink = None  # built lazily on first subscriber
-        self._sink_lock = threading.Lock()
-
-        def _broadcast(rows) -> int:
-            # Runs on the sink's flush thread — hop to the loop, then fan
-            # the batch out to every subscriber queue. Returning len(rows)
-            # keeps the ChatSink base flush accounting correct.
-            with self._sink_lock:
-                targets = tuple(self._subscribers)
-            if targets:
-                self.loop.call_soon_threadsafe(
-                    lambda: [q.put_nowait(rows) for q in targets]
-                )
-            return len(rows)
-
-        self._broadcast = _broadcast
-        self._platform = platform
-        self._slug = slug
-
-    def start(self) -> None:
-        """Bump the refcount; start the shared sink on the first viewer."""
-        if self._refcount == 0:
-            self._sink = _build_viewer_chat_sink(self._platform, self._slug, self._broadcast)
-            self._sink.start()
-        self._refcount += 1
-
-    def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue()
-        with self._sink_lock:
-            self._subscribers.add(q)
-        return q
-
-    def unsubscribe(self, q: asyncio.Queue) -> None:
-        """Drop a viewer; stop + unregister the shared sink on the last one."""
-        with self._sink_lock:
-            self._subscribers.discard(q)
-            self._refcount -= 1
-            last = self._refcount <= 0
-            sink = self._sink
-            self._sink = None
-        if last and sink is not None:
-            sink.stop()
-            with _CHAT_FANOUT_LOCK:
-                _CHAT_FANOUT.pop((self._platform, self._slug), None)
-
-
-@router.get("/live/chat/stream")
-async def live_chat_stream(
-    request: Request,
-    platform: str = Query(..., description="twitch | kick | youtube"),
-    slug: str = Query(..., description="chat room slug (login / slug / @handle)"),
-):
-    """SSE stream of LIVE chat rows for one channel (shared fanout).
-
-    All viewers of a channel subscribe to ONE shared _ChatFanout (one
-    upstream ChatSink + socket + two daemon threads), flushed every ~1s;
-    rows are broadcast to every viewer queue and forwarded as ``data: {…}``
-    frames. Same keepalive/disconnect contract as the download stream
-    endpoint. The shared sink dies when the last viewer disconnects.
-    """
-    plat = (platform or "").lower()
-    if plat not in _CHAT_PLATFORM_KWARG or not slug:
-        raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and slug is required")
-
-    key = (plat, slug)
-    with _CHAT_FANOUT_LOCK:
-        fanout = _CHAT_FANOUT.get(key)
-        if fanout is None:
-            fanout = _ChatFanout(plat, slug, asyncio.get_running_loop())
-            _CHAT_FANOUT[key] = fanout
-
-    queue = fanout.subscribe()
-    return StreamingResponse(
-        _chat_sse_gen(request, queue, fanout),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-    )
-
-
-async def _chat_sse_gen(request: Request, queue: asyncio.Queue, fanout) -> "AsyncGenerator[str, None]":
-    """SSE body generator: start the shared fanout, forward flushed row
-    batches, and keep the connection alive with comment frames. Extracted
-    so tests can drive it directly (ASGITransport buffers the whole
-    infinite body). On teardown we unsubscribe this viewer's queue; the
-    fanout stops the shared sink when the LAST viewer leaves."""
-    try:
-        fanout.start()
-        while True:
-            if await request.is_disconnected():
-                break
-            try:
-                rows = await asyncio.wait_for(queue.get(), timeout=15)
-                for row in rows:
-                    yield f"data: {json.dumps(row, ensure_ascii=False)}\n\n"
-            except asyncio.TimeoutError:
-                yield ": keepalive\n\n"
-    finally:
-        fanout.unsubscribe(queue)
-
-
-
 @router.get("/chat/emotes")
 def chat_emotes(
     platform: Optional[str] = Query(None, description="twitch | kick | youtube"),
@@ -1675,7 +1599,7 @@ async def chat_history(
     lazy-imported so this router never pulls archive deps into boot.
     """
     plat = (platform or "").lower()
-    if plat not in _CHAT_PLATFORM_KWARG or not slug:
+    if plat not in CHAT_PLATFORM_KWARG or not slug:
         raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and slug is required")
     from services.archive_db import chat_history_for_channel
 

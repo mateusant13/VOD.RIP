@@ -11,6 +11,7 @@ import {
   isSyntheticArchiveId,
   isYoutubePlatformLabel,
 } from '../channelUtils';
+import { fmtViews } from '../formatters';
 import { isClipLikeFilter, isShortsVideo, channelContentTabs, type ChannelContentFilter } from '../channelContentFilter';
 import { YOUTUBE_COLOR, platformAccentColor, platformActiveBorder, vodCheckboxStyle } from '../platformColors';
 import { platformBulkDownloadBtn, type PlatformStyleKey } from '../platformStyles';
@@ -101,6 +102,10 @@ interface Props {
   setChannelContentFilter: Dispatch<SetStateAction<ChannelContentFilter>>;
   clipRangeDays: number;
   setClipRangeDays: Dispatch<SetStateAction<number>>;
+  /** Per-era clip counts from the ONE month-wide answer; drives the disabled state. */
+  clipEraCounts: Record<number, number>;
+  /** Which of those counts are a conclusion (the crawl covered the era). */
+  clipEraProven: Record<number, boolean>;
   clipSort: 'date' | 'views';
   setClipSort: Dispatch<SetStateAction<'date' | 'views'>>;
   editingSlug: { channelId: string; platform: PlatformName } | null;
@@ -149,6 +154,8 @@ export default function SelectedChannelPanel({
   channelContentFilter,
   setChannelContentFilter,
   clipRangeDays,
+  clipEraCounts,
+  clipEraProven,
   setClipRangeDays,
   clipSort,
   setClipSort,
@@ -347,6 +354,34 @@ export default function SelectedChannelPanel({
             { label: '1–6mo', days: 180 },
             { label: '6mo–1y', days: 365 },
             { label: 'All', days: 0 },
+          ] as const).map((r) => {
+            // "se não tem nada, vai pro próximo filtro" (owner, 2026-11-19): an era
+            // whose emptiness the crawl PROVED is disabled, not offered. A zero the
+            // crawl never earned — a page that ran out at the era's newer edge —
+            // must not gray out a button that has clips behind it (measured
+            // 2026-11-19 on jynxzi: 21 clips at 7-14 d behind a page holding only
+            // ages 0.7-6.3 d).
+            const empty = (clipEraCounts[r.days] ?? 0) === 0 && clipEraProven[r.days] === true;
+            const selected = clipRangeDays === r.days;
+            return (
+              <button
+                key={r.label}
+                type="button"
+                disabled={empty && !selected}
+                title={empty ? t('No clips in this range') : undefined}
+                onClick={() => setClipRangeDays(r.days)}
+                className={`px-1.5 py-0.5 border ${
+                  selected
+                    ? 'border-white text-white bg-zinc-900'
+                    : empty
+                      ? 'border-zinc-800 text-zinc-700 cursor-not-allowed'
+                      : 'border-zinc-700 text-zinc-500 hover:text-white'
+                }`}
+              >
+                {r.label}
+              </button>
+            );
+          })}
           <span className="text-zinc-500 shrink-0 ml-2 mr-1">{t('Sort:')}</span>
           <button
             type="button"
@@ -395,7 +430,13 @@ export default function SelectedChannelPanel({
               <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
               <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
               {selectedChannelFirstLiveEntry.viewers != null && (
-                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewers}w</span>
+                <span
+                  className="text-[9px] text-zinc-500 shrink-0 flex items-center gap-0.5"
+                  title={`${selectedChannelFirstLiveEntry.viewers}${t(' watching')}`}
+                >
+                  <Eye size={9} />
+                  {fmtViews(selectedChannelFirstLiveEntry.viewers)}
+                </span>
               )}
             </div>
           )}
@@ -453,7 +494,13 @@ export default function SelectedChannelPanel({
               <span className="text-[10px] text-zinc-300 truncate">{selectedChannelFirstLiveEntry.title}</span>
               <span className="text-[9px] text-zinc-500 shrink-0 ml-auto">{t('LIVE')}</span>
               {selectedChannelFirstLiveEntry.viewers != null && (
-                <span className="text-[9px] text-zinc-500 shrink-0">{selectedChannelFirstLiveEntry.viewers}w</span>
+                <span
+                  className="text-[9px] text-zinc-500 shrink-0 flex items-center gap-0.5"
+                  title={`${selectedChannelFirstLiveEntry.viewers}${t(' watching')}`}
+                >
+                  <Eye size={9} />
+                  {fmtViews(selectedChannelFirstLiveEntry.viewers)}
+                </span>
               )}
             </div>
           )}

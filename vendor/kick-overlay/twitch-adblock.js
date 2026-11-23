@@ -146,6 +146,10 @@
   // the native where Twitch left it; the clean overlay either covers or the
   // native ad stays visible.
   const AD_REWIND_SEC = 0;
+  // How long a pod opened from the playlist alone may cover the native. It has
+  // no page lifecycle to end it, and the measured failure was 180 s of a 360p
+  // cover over an ad that lasted 3 s (owner ring 2026-11-16).
+  const AD_POD_MAX_MS = 60000;
   // ---- live-time alignment (owner report 2026-11-07) ----------------------
   // Three of the four owner symptoms are one property: the clean player and
   // the native player must sit at the SAME small offset from the live edge.
@@ -194,7 +198,25 @@
   // 1-2s; past 3s the honest move is to hand the native back (the handoff
   // seeks to the live edge, which also skips the rest of the pod).
   const COLD_COVER_BOUND_MS = 3000;
+  // ONE POD PER AD BREAK. The two signals that open and close a pod disagree:
+  // the playlist keeps the ad segments listed for minutes after the break
+  // (`worker-playlist {adExtinf:16, extinf:17}` in the owner's 2026-11-16 ring),
+  // while the page's own detector correctly reports the ad UI leaving. Measured
+  // on twitch.tv/srdogg, 0.8.97: pod #1 ended at ms 25977 (`native-handoff
+  // {podAgeMs:23235}`) and a playlist-derived `ad-hold` re-opened a pod 717 ms
+  // later (`cold-cover {ct:22.6}`), so the native and the clean player swapped
+  // the screen three times in 28 s - the "they fight" report in its 0.8.78 form.
+  // After a pod ends, a hold from the playlist is refused for this window
+  // UNLESS the page's own detector sees an ad right now.
+  const AD_REOPEN_COOLDOWN_MS = 30000;
+  // A clean-source switch aborts the load in flight; the floor must exceed the
+  // time a fresh live url takes to produce frames (~10 s measured).
+  const SWITCH_FLOOR_MS = 12000;
   const RESUME_GAP_SEC = 1.5; // a smaller native/clean difference is not worth a seek
+  // How long a reveal waits for the frame to report the position its catch-up
+  // seek aimed at. One frame report is ~1 s; past this the picture is shown
+  // regardless, because a pod with no picture is worse than a late one.
+  const REVEAL_AWAIT_MS = 1600;
   // A revealed frame survives a degenerate player rect this long before it is
   // taken off screen: a hover preview, a quality switch and Twitch's own player
   // rebuild all produce one, and hiding on sight blanked a picture that was on
@@ -246,6 +268,7 @@
     nativeLat: 0, // native latency (edge - currentTime) captured at take-over
     holdAt: 0, // wall clock at take-over: the timeline the live edge advanced on
     holdCt: 0, // native currentTime at take-over
+    playlistPodAt: 0, // wall clock when the playlist hook opened this pod
     // The native RESTARTED its timeline during the pod. Measured in the guest
     // Chrome 2026-11-15 on a live element (twitch.tv/rodil, player=twitch): a
     // paused live <video> is EMPTIED by Twitch after ~20 s and reloads from 0,
@@ -257,6 +280,7 @@
     // to:172}` on an element whose whole downloaded window was 42.4 s.
     timelineReset: false,
     pauseBeforeAd: false, // the native was PAUSED when the pod took over
+    selfPausedAt: 0, // when WE paused it (a hold is not the user parking it)
     coldPreroll: false, // ...and it had never played (page had just loaded)
     held: false,
     hiddenVideos: [],
@@ -265,6 +289,7 @@
     lastRect: null, // last REAL player rect, kept through a degenerate tick
     smallRectSince: 0, // when the rect first went degenerate (0 = healthy)
     timeoutTimer: 0,
+    lastEndAt: 0, // when the last pod ended (feeds AD_REOPEN_COOLDOWN_MS)
     extTimer: 0,
     adEndTimer: 0,
     adEndTries: 0,
@@ -275,8 +300,17 @@
     nudgeTries: 0,
     lastSt: null,
     lastStAt: 0,
+    // Consecutive 1 Hz reports in which the clean frame said `paused`. A
+    // standby that just started says it while its first segment is fetched; a
+    // standby left behind by a previous pod says it for the whole pod. The
+    // difference is the run length (`standbyStale()` reads this).
+    standbyPausedReports: 0,
     catchupAt: 0,
     unmuteTried: false,
+    audioAgreedAt: 0, // page clock when the frame's report first matched our command
+    audioDisagreeSince: 0, // page clock of the FIRST report in the current disagreement streak
+    audioStaleLogged: false, // the streak's lag row was already written
+    audioMismatchLogged: false, // the streak's real-mismatch row was already written
     unmuteTries: 0, // bounded audible-apply retries before a refusal is declared
     unmuteCheck: 0,
     switchTries: 0,
@@ -312,6 +346,7 @@
   // or when the tab becomes visible again. It never starts anything directly.
   let standbyRequestTimer = 0;
   let lastStandbyRequestAt = 0;
+  const standbyLife = { requestAt: 0, urlAt: 0, frameAt: 0, frameLogged: false, firstStLogged: false, playLogged: false };
   function pageChannel() {
     try {
       return (location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
@@ -328,7 +363,7 @@
       return false;
     }
   }
-  function requestStandby(delay = 1200, force = false) {
+  function requestStandby(delay = 1200, force = false, why = 'unspecified') {
     // A standby that keeps failing (offline channel, bad token) must not turn
     // into a mint/error loop. Normal requests still re-post immediately and
     // do not arm the cooldown, so recovery after an ad is not delayed.
@@ -341,6 +376,13 @@
     standbyRequestTimer = setTimeout(() => {
       standbyRequestTimer = 0;
       if (overlay.frame || overlay.held || overlay.adActive) return;
+      standbyLife.requestAt = Date.now();
+      standbyLife.urlAt = 0;
+      standbyLife.frameAt = 0;
+      standbyLife.frameLogged = false;
+      standbyLife.firstStLogged = false;
+      standbyLife.playLogged = false;
+      adLog('standby-request', { why: String(why || 'unspecified'), delay: Number(delay) || 0 });
       try {
         bypassChannel?.postMessage({
           type: 'standby-request',
@@ -355,7 +397,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') requestStandby(0);
+    if (document.visibilityState === 'visible') requestStandby(0, false, 'visible');
   });
 
   // ---- THE LOG CARRIES THE ANSWER, NOT A HINT ----------------------------
@@ -591,7 +633,20 @@
     // `buffered.end` 26.1 (0.5 s of runway) parked the element at rs:1, then
     // `native-catchup to 27.6` with 28.1 parked it again — twice in one second
     // under a picture that had already stalled.
-    return want - from >= POD_RECOVER_MIN;
+    //
+    // AND THE ASK IS NOT THE LANDING. Measured in the owner's own ring
+    // 2026-11-16 (0.8.95, twitch.tv/iolkaida, the pod he described):
+    //   native-edge-recover {behind:22.4, from:23.4, to:39.7, gap:16.3, edge:"buffered"}
+    //   native-resume       {ct:39.7, rs:1, selfPaused:22.4}  video-pause {rs:1}
+    // `buffered.end` was 42.3, so the landing left 2.6 s of runway: below
+    // HEALTH_BUFFER_SEC, i.e. the exact stall this function exists to refuse,
+    // admitted because the DISTANCE was pod-sized. A pod-sized ask may only be
+    // accepted when the element holds enough media to land this side of the
+    // frontier, because `resumeNative` clamps the target to that landing. The
+    // remaining deficit is closed by the next hand-back, when Twitch has
+    // downloaded more — a picture that plays at 3 s behind is the product; a
+    // picture parked at rs:1 until the user clicks pause/unpause is not.
+    return want - from >= POD_RECOVER_MIN && end > 0 && end - from >= HEALTH_BUFFER_SEC + RESUME_GAP_SEC;
   }
   stats.seekCovered = seekCovered;
   function nativeLatency(v) {
@@ -633,15 +688,47 @@
   // Freeze what is on screen without erasing it. A paused <video> keeps its
   // last decoded frame, which is why this exists: the alternative (hide the
   // video and paint a panel) is the black screen the owner reported.
+  // Our own pause explains a paused element only while the hold that made it is
+  // still recent: a pod can run for minutes, so the stamp is bounded rather than
+  // alive forever.
+  const SELF_PAUSE_TRUST_MS = 10 * 60 * 1000;
+  function selfPausedRecently() {
+    return !!overlay.selfPausedAt && Date.now() - overlay.selfPausedAt < SELF_PAUSE_TRUST_MS;
+  }
   function pauseNativeForHold(v) {
     try {
       if (!v || v.paused) return false;
       if (resumeRefusedByUser(v)) return false; // a user-parked player stays parked
       v.pause();
+      overlay.selfPausedAt = Date.now();
       return true;
     } catch {
       return false;
     }
+  }
+  // ONE PICTURE, ONE CLOCK. While a pod owns the screen the native element must
+  // not keep playing behind the clean frame. Measured in the owner's own ring
+  // (cellbit, 0.8.111): `ad-ui-hold {act:"skip", why:"pod-owns", revealed:true}`
+  // for the whole pod while `ad-tick {video:{ct:260.5, paused:false, rs:4}}`
+  // advanced 1x - so the element decoded the ad he reported seeing, consumed the
+  // media the hand-back needed, and arrived at `native-handoff {ct:290.6,
+  // buf:292.5}` with 1.9 s of runway: the forward seek was refused as "no data
+  // in hand", the element parked at `rs:1` and the picture jumped 21.6 s
+  // (`display-clock pos:318.51 delta:21.56`). Twitch's own ad renderer calls
+  // play() again, so one pause is not a freeze; the tick re-asserts it, exactly
+  // like the hold has done since 0.8.51.
+  function freezeNativeForPod() {
+    const v = mainVideo();
+    if (!v || !v.isConnected) return null;
+    if (v.paused) return null;
+    if (resumeRefusedByUser(v)) return null; // a user-parked player stays parked
+    try {
+      v.pause();
+    } catch {
+      return null;
+    }
+    overlay.selfPausedAt = Date.now();
+    return v;
   }
   // Pull the clean player back onto the live edge. Bounded to one seek per 2s
   // so a stalling manifest cannot turn into a seek storm. This replaces the
@@ -653,7 +740,13 @@
     const pos = Number(st.pos);
     if (!(lat >= 0) || !(pos >= 0)) return false;
     if (!force && !(lat > CLEAN_LAT_MAX)) return false;
-    if (overlay.catchupAt && Date.now() - overlay.catchupAt < 2000) return false;
+    // The throttle exists to stop a stalling manifest turning into a seek storm,
+    // never to block the ONE seek that puts a revealed picture at real time.
+    // Measured in the owner's 2026-11-15 ring (0.8.92): the reveal asked for a
+    // forced catch-up 0.2 s after a periodic one, the 2 s window swallowed it,
+    // and `overlay-reveal` went up with `lat 6.4` on screen — his report "ao
+    // trocar pro outro player, não sei se tá em tempo real".
+    if (!force && overlay.catchupAt && Date.now() - overlay.catchupAt < 2000) return false;
     overlay.catchupAt = Date.now();
     const want = Math.max(0, pos + lat - cleanLatTarget());
     // Never aim past the data the element already holds. `lat` is the distance
@@ -810,6 +903,7 @@
     if (last && last.muted === muted && Math.abs(last.volume - volume) < 0.02) return;
     overlay.audioSent = { muted, volume };
     overlay.audioSentAt = Date.now();
+    overlay.audioAgreedAt = 0; // a new command restarts the "how long until the frame agrees" clock
     overlay.audioSends = (overlay.audioSends || 0) + 1;
     adLogState('overlay-audio', { muted, volume: +Number(volume).toFixed(2), refused: !!overlay.audioRefused });
     overlaySend({ t: 'mute', m: muted });
@@ -1021,6 +1115,12 @@
   // our command (see the `st` handler). Long enough to survive a slow first
   // report in a throttled tab, short enough that it never looks like a fight.
   const AUDIO_ASSERT_MS = 4000;
+  // A disagreement reported this soon after our own command cannot have seen it:
+  // the frame publishes `st` once a second, so the first report after a reveal
+  // still carries the mute it had before we told it anything. Under this bound
+  // the row is `audio-stale-report` (report lag), never `audio-mismatch` (a real
+  // disagreement), and the command is re-sent either way.
+  const AUDIO_REPORT_LAG_MS = 400;
   function overlaySend(msg) {
     if (!overlay.frame || !overlay.token) return;
     // Before the frame's navigation commits its contentWindow still belongs to
@@ -1077,14 +1177,52 @@
   // Real ad chrome only. The old any-aria-label match treated Twitch's
   // "Experimenta 1 mês sem anúncios" promo button (32x32) as an ad, which
   // logged fake ad-ui-on events and could delay uncovering the native player.
+  // How big is this ad surface REALLY? Twitch's wrapper is a shell: on his own
+  // Chrome (measured 2026-11-15) the only wrapper on the page was the
+  // squeezeback node, 0x0 itself, while its inner container carried the size
+  // inline. Measuring the wrapper alone therefore answered 0x0 for a surface
+  // that was painting.
+  function adSurfaceRect(root) {
+    let best = { width: 0, height: 0 };
+    const consider = (el) => {
+      try {
+        const cs = getComputedStyle(el);
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return;
+        if (Number(cs.opacity) === 0) return;
+        const r = el.getBoundingClientRect();
+        if (r.width * r.height > best.width * best.height) best = r;
+      } catch {
+        /* geometry is best-effort */
+      }
+    };
+    consider(root);
+    try {
+      for (const c of root.querySelectorAll('*')) {
+        // Stop as soon as something paints: a full-player ad is found on the
+        // first sized child, and a 500 ms tick must not walk a big subtree.
+        if (best.width > 20 && best.height > 20) break;
+        consider(c);
+      }
+    } catch {
+      /* ignore */
+    }
+    return best;
+  }
   function adUiDetail() {
     try {
-      // Twitch can keep a hidden squeezeback wrapper before the visible ad
-      // wrapper; querySelector() would only ever see the hidden one.
-      for (const sda of document.querySelectorAll('[class*="stream-display-ad__wrapper"]')) {
-        const r = sda.getBoundingClientRect();
-        const cls = String(sda.className || '');
-        if (r.width > 20 && r.height > 20 && !/hidden/i.test(cls)) {
+      // `__wrapper-hidden` is a PERMANENT class on Twitch's squeezeback node,
+      // not a visibility flag: the same node carries `__wrapper_squeezeback`
+      // and `__wrapper-hidden` at once and is revealed by resizing its
+      // container. Testing the class token therefore refused every real ad
+      // this page ever showed (measured 2026-11-15: zero `ad-ui-on` rows in a
+      // 1200-entry ring while a whole 15 s pod played). Size decides, not the
+      // class name; whether an ad surface is big enough to be worth pausing
+      // for is adHoldWorthy()'s question, not this one's.
+      for (const sda of document.querySelectorAll(
+        '[class*="stream-display-ad__wrapper"], [data-test-selector="sda-wrapper"]',
+      )) {
+        const r = adSurfaceRect(sda);
+        if (r.width > 20 && r.height > 20) {
           return { kind: 'wrapper', w: Math.round(r.width), h: Math.round(r.height) };
         }
       }
@@ -1101,6 +1239,35 @@
           return { kind: 'aria', label: label.slice(0, 120), w: Math.round(r.width), h: Math.round(r.height) };
         }
       }
+      // The slate the owner pasted verbatim on 2026-11-15 ("Continue com
+      // FredTheFinch logo após esse anúncio comercial … Anúncio (0:15)") is
+      // TEXT in the player, with no aria-label and no sized wrapper, so both
+      // branches above answered null while a whole pod played. Scan only the
+      // player subtree (not the document) and only text nodes, so the cost
+      // stays well under a millisecond on a 500 ms tick.
+      const player = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
+      if (player) {
+        const walker = document.createTreeWalker(player, NodeFilter.SHOW_TEXT);
+        let node = null;
+        let seen = 0;
+        while ((node = walker.nextNode()) && seen++ < 400) {
+          const t = String(node.nodeValue || '').trim();
+          if (!t || t.length > 200) continue;
+          // Both halves of the real slate, and the countdown itself. The promo
+          // button ("Teste 1 mês sem anúncios") never carries a countdown.
+          const countdown = /\(\s*\d{1,2}\s*:\s*\d{2}\s*\)/.test(t) && /an.ncio|advert/i.test(t);
+          const slate = /logo\s+ap[oó]s\s+esse\s+an.ncio|right\s+after\s+this\s+ad|apoiar\s+a\s+transmiss/i.test(t);
+          if (!countdown && !slate) continue;
+          const host = node.parentElement;
+          const r = host ? host.getBoundingClientRect() : null;
+          return {
+            kind: countdown ? 'countdown' : 'slate',
+            label: t.slice(0, 120),
+            w: r ? Math.round(r.width) : 0,
+            h: r ? Math.round(r.height) : 0,
+          };
+        }
+      }
     } catch {
       /* DOM can be mid-mutation */
     }
@@ -1110,13 +1277,307 @@
   function adUiPresent() {
     return !!adUiDetail();
   }
+
+  // The earliest honest ad signal on the page. `ad-hold` arrives from the
+  // worker's playlist probe, which needs a segment refresh to see the ad
+  // segments; Twitch's own ad wrapper is in the DOM before that. Multiplying a
+  // measurement on the owner's live tab (2026-11-15, 0.8.92) put the wrapper up
+  // 1.5-3.5 s before `ad-hold`, and those are the seconds he reports as "ad toca
+  // por uns 4 segundos até finally ser defendido".
+  //
+  // It PAUSES and does not paint: the cover and the claim belong to the pod's own
+  // lifecycle (revealOverlay/stopAdOverlay), which knows when the clean picture
+  // is up. A frozen frame is what a hold is (measured 2026-11-08: hiding the
+  // native is the black screen he photographed), and resuming is the release.
+  let adUiHeldAt = 0;
+  let adUiReasserts = 0;
+  // One `ad-skip {reason:'hidden-tab'}` per detected episode, not one per tick.
+  let adUiHiddenLogged = false;
+  // One `ad-skip {reason:'overlay-owns'}` per detected episode, for the same
+  // reason. That return was the ONLY silent exit left in this function, and it
+  // is the one that cost a whole pod: measured 2026-11-19 on twitch.tv/alanzoka
+  // (no kick channel at all), `data-ko-owner` read "kick" for 30 s of slate
+  // (`ad-ui-on` 188911 -> `ad-ui-off {adSec:29.7}` 218566) with
+  // `wrapShown:false` and `kick:null` on every heartbeat, so `adUiHold`
+  // returned at the ownership test and the ring could not say why - the
+  // verdict printed "NOTHING SAW AN AD" over a page that had detected one.
+  let adUiOwnerLogged = false;
+  // A banner or a squeezeback is not a playing ad and must never cost the user
+  // his picture: the hold needs the ad surface to cover most of the player, or
+  // the countdown label (which only exists while one is running).
+  function adHoldWorthy(detail, v) {
+    if (!detail) return false;
+    // A label the page itself puts in the player (the countdown or the slate
+    // text) is the ad talking, not a background element: it has no size to
+    // measure, and requiring one is how the detector lost a whole pod.
+    if (detail.kind === 'aria' || detail.kind === 'countdown' || detail.kind === 'slate') return true;
+    try {
+      const r = v && v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+      if (!r || !r.width || !r.height) return true; // geometry unknown: trust the wrapper
+      return detail.w * detail.h >= 0.5 * r.width * r.height;
+    } catch {
+      return true;
+    }
+  }
+  const AD_UI_HOLD_MAX_MS = 12000; // the mint's own ceiling; past it the watchdog owns the screen
+  // ---- A STANDBY IS NOT A COVER UNTIL IT CAN PLAY -------------------------
+  // Owner report 2026-11-20, verbatim: "eu peguei anuncio por varios segundos".
+  // His own Chrome's ring (twitch.tv/xqc, player=kick): `ad-ui-on=0 ad-hold=0
+  // worker-playlist=0`, 31 `overlay-catchup-skip {why:"standby-paused"}` rows,
+  // and ~62.6 s of the native playing the ad. A standby left PAUSED by a
+  // previous pod (never revealed, never torn down) keeps `overlay.standby` true
+  // and this tick read that flag as "a clean picture is warmed and ready" on
+  // every tick, so it never re-asserted a pause and never asked for a source
+  // that can actually play. `overlay.standby` means a clean source EXISTS; it
+  // says nothing about whether that source can be painted.
+  //
+  // One `paused` report is not the answer: a frame that was just minted reports
+  // it while its first segment is fetched. A run of them is a duration (the
+  // frame reports at 1 Hz), and twelve seconds of a standby that was supposed to
+  // be warming is a standby that is not coming.
+  const STANDBY_PAUSED_REPORTS = 12;
+  function standbyStale() {
+    if (!overlay.standby) return false;
+    if (overlay.adActive || overlay.revealed || overlay.playing) return false;
+    if (!overlay.lastSt || !overlay.lastSt.paused) return false;
+    // A throttled background frame legitimately stops advancing; only a visible
+    // tab's reports describe a standby the user could have been shown.
+    if (!document.visibilityState || document.visibilityState !== 'visible') return false;
+    // A report that is not fresh describes a frame that stopped talking, not a
+    // frame that cannot play (`stGapMs` is measured, up to 32 s in a hidden tab).
+    if (!overlay.lastStAt || Date.now() - overlay.lastStAt > 3000) return false;
+    return (overlay.standbyPausedReports || 0) >= STANDBY_PAUSED_REPORTS;
+  }
+  // One row per reason transition: the tick runs every 500 ms for the length of
+  // a pod, so a row per call would bury the chronology the ring exists for.
+  //
+  // BUT A DEDUPE THAT OUTLIVES ITS EPISODE IS THE SAMPLE-NOT-TRANSITION DEFECT
+  // THIS FILE ALREADY PAID FOR. It is reset at BOTH ends of an episode: at the
+  // `ad !== rec.ad` transition (the unknown direction, so neither a held nor a
+  // refused pod can leak its reason) and in `adUiRelease()`. Measured
+  // 2026-11-20 on twitch.tv/buzzyi_: a 1200-event ring with 52 `ad-tick` rows,
+  // two `ad-ui-on`/`ad-ui-off` pairs and ZERO `ad-ui-hold` skip rows - the ring
+  // could not name a single hold refusal.
+  let adUiTickWhy = '';
+  function adUiTickSkip(why, extra) {
+    if (adUiTickWhy !== why) {
+      adUiTickWhy = why;
+      adLog('ad-ui-hold', Object.assign({ act: 'skip', why }, extra || {}));
+    }
+  }
+  // Twitch's ad renderer calls play() again on its own element, so a single
+  // pause is undone in milliseconds. Re-asserting is not a fight with the page:
+  // it is the only way a pause survives the ad it is meant to stop.
+  function adUiHoldTick() {
+    // THE STALE STANDBY IS TORN DOWN BEFORE ANY OTHER QUESTION IS ASKED. It is
+    // the flag every later branch reads as "the pod owns it now", so leaving it
+    // set is how a previous pod's paused source refuses a whole new pod (the
+    // ring above). `stale-standby` is the same exit `overlay-stall-stop` uses
+    // for a source that cannot play, and `requestStandby(0, true)` is the
+    // hold's own warming path, so the replacement starts in this tick.
+    if (standbyStale()) {
+      const st = overlay.lastSt || {};
+      adLog('ad-ui-hold', {
+        act: 'standby-stale',
+        why: 'paused-never-revealed',
+        reports: overlay.standbyPausedReports || 0,
+        pos: isFinite(Number(st.pos)) ? +Number(st.pos).toFixed(1) : null,
+        lat: isFinite(Number(st.lat)) ? +Number(st.lat).toFixed(1) : null,
+        ageMs: overlay.startedAt ? Date.now() - overlay.startedAt : null,
+      });
+      stopAdOverlay('stale-standby');
+      requestStandby(0, true, 'stale-standby');
+    }
+    // ONLY A POD THAT OWNS THE PICTURE GETS HERE, AND IT KEEPS THE NATIVE
+    // FROZEN. `overlay.adActive` is the pod's own claim and `overlay.revealed`
+    // is a clean picture actually on screen; a warm standby and a minted-but-
+    // hidden frame are neither. Measured on the owner's live tab 2026-11-20
+    // (`snap().who`): `{standby:true, revealed:false, adActive:false,
+    // playing:true}` with NO ad on screen, so the old three-flag guard armed in
+    // STEADY STATE and refused every DOM hold on a page where a standby merely
+    // existed.
+    //
+    // The freeze is checked BEFORE the hold stamp, because a playlist pod never
+    // runs `adUiHold` (there is no DOM signal to run it), and its own take-over
+    // pause is undone by Twitch's ad renderer within a second. Measured in the
+    // owner's ring above: 30 s of the native playing under a revealed frame.
+    if (overlay.adActive || overlay.revealed) {
+      const pv = freezeNativeForPod();
+      if (pv) {
+        adUiReasserts++;
+        if (adUiReasserts === 1) {
+          adLogState('ad-ui-hold', { act: 'reassert', own: 'pod', ct: +Number(pv.currentTime || 0).toFixed(1), n: 1 });
+        }
+      }
+      return adUiTickSkip('pod-owns', {
+        adActive: !!overlay.adActive,
+        revealed: !!overlay.revealed,
+        standby: !!overlay.standby,
+        frame: !!overlay.frame,
+        froze: !!pv,
+      });
+    }
+    if (!adUiHeldAt) return adUiTickSkip('no-hold');
+    if (overlayOwnsPlayback()) return adUiTickSkip('overlay-owns');
+    if (Date.now() - adUiHeldAt > AD_UI_HOLD_MAX_MS) {
+      return adUiTickSkip('hold-expired', { heldMs: Date.now() - adUiHeldAt });
+    }
+    const v = mainVideo();
+    if (!v || !v.isConnected) return adUiTickSkip('no-video');
+    if (v.paused) return adUiTickSkip('native-paused');
+    try { v.pause(); } catch { /* ignore */ }
+    overlay.selfPausedAt = Date.now();
+    adUiReasserts++;
+    // One line for the whole episode: the count is what answers "did the page
+    // take the pause back", and a row per tick would bury the chronology.
+    if (adUiReasserts === 1) {
+      adLogState('ad-ui-hold', { act: 'reassert', ct: +Number(v.currentTime || 0).toFixed(1), n: 1 });
+    }
+  }
+  function adUiHold(detail) {
+    if (adUiHeldAt) return; // already held by this signal
+    if (!AD_OVERLAY_ENABLED) return adUiTickSkip('overlay-disabled');
+    // NAMED, ONCE PER EPISODE, AND ONLY FOR A POD THAT OWNS THE PICTURE. This
+    // return wrote NOTHING, and the comment above `adUiOwnerLogged` claiming
+    // `overlay-owns` was "the ONLY silent exit left" was wrong: this was a
+    // second one, and it is the one that arms in steady state because a warm
+    // standby is not a cover. Measured 2026-11-20 (twitch.tv/buzzyi_, pod 2,
+    // same page load): `ad-ui-on` at ms 130359 with a standby reporting
+    // clean/playing at 129899, the whole 36.6 s native (`ad-tick` paused:false,
+    // ct 4.7 -> 34.6), and not one `ad-ui-hold` row in a 1200-event ring.
+    if (overlay.adActive || overlay.revealed) {
+      // The pod owns the picture: keep the native frozen here too, so the DOM
+      // edge does not wait up to 500 ms for the tick (Twitch's ad renderer
+      // resumes its own element within that window).
+      const pv = freezeNativeForPod();
+      return adUiTickSkip('pod-owns', {
+        adActive: !!overlay.adActive,
+        revealed: !!overlay.revealed,
+        standby: !!overlay.standby,
+        frame: !!overlay.frame,
+        froze: !!pv,
+      });
+    }
+    if (overlayOwnsPlayback()) {
+      // NAMED, ONCE PER EPISODE. A refusal the ring cannot see is how a whole
+      // 30 s pod read as "NOTHING SAW AN AD" (measured 2026-11-19). `own` is
+      // the raw attribute and `wrap` proves whether a layer can exist at all:
+      // `own:"kick"` with `wrap:false` is a stale publish, not a covered page.
+      if (!adUiOwnerLogged) {
+        adUiOwnerLogged = true;
+        adLog('ad-skip', { reason: 'overlay-owns', own: ownerAttr() || null, wrap: !!document.getElementById('ko-wrap') });
+      }
+      return; // the overlay player is the picture: no ad here
+    }
+    if (document.visibilityState && document.visibilityState !== 'visible') {
+      // A REFUSAL IS NAMED, ONCE PER EPISODE. The tick retries this every 500 ms
+      // (see the tick's own comment), so the tab coming back inside a pod gets
+      // its hold; without the row, a pod the ring shows no attempt for is
+      // indistinguishable from one that was never detected.
+      if (!adUiHiddenLogged) {
+        adUiHiddenLogged = true;
+        adLog('ad-skip', { reason: 'hidden-tab', adUi: detail ? detail.kind : null, hidden: true });
+      }
+      return;
+    }
+    const v = mainVideo();
+    if (!v || !v.isConnected) return adUiTickSkip('no-video');
+    // A DETECTED POD THAT IS NOT WORTH PAUSING FOR SAYS SO. `adUiDetail` can
+    // answer for a 160x90 banner, and silence there read as "nothing detected".
+    if (!adHoldWorthy(detail, v)) return adUiTickSkip('not-worthy', { kind: detail ? detail.kind : null });
+    adUiReasserts = 0;
+    if (v.paused) {
+      adUiHeldAt = Date.now();
+      adLog('ad-ui-hold', { act: 'already-paused', ct: +Number(v.currentTime || 0).toFixed(1) });
+      return;
+    }
+    adUiHeldAt = Date.now();
+    try { v.pause(); } catch { /* ignore */ }
+    // The pod's take-over reads `v.paused` to decide whether the USER parked the
+    // player, and this pause is ours: stamp it or the hand-back refuses to
+    // resume its own hold (the 2026-11-15 freeze).
+    overlay.selfPausedAt = adUiHeldAt;
+    // A paused ad frame is still an ad frame. The worker's playlist probe only
+    // fires on the next segment refresh — that gap IS the "ad toca por uns 4
+    // segundos até finalmente ser defendido" report (owner 2026-11-15). The ad
+    // wrapper appearing is proof enough to start warming a clean source now,
+    // so the cover is the freeze plus one HLS segment instead of a full refresh.
+    requestStandby(0, true, 'ad-ui-hold');
+    adLogState('ad-ui-hold', { act: 'paused', ct: +Number(v.currentTime || 0).toFixed(1), rs: v.readyState });
+  }
+  // Any play the extension did not issue means the user took the player back:
+  // the stamp that explains a pause must not outlive his own resume.
+  try {
+    document.addEventListener('play', (e) => {
+      const t = e && e.target;
+      if (!t || t.tagName !== 'VIDEO') return;
+      if (overlay.selfPausedAt && Date.now() - overlay.selfPausedAt > 250) overlay.selfPausedAt = 0;
+    }, true);
+  } catch { /* ignore */ }
+
+  function adUiRelease(fromUiOff) {
+    // THE REASON IS CLEARED ON EVERY EPISODE END, HELD OR NOT. It used to sit
+    // after `if (!adUiHeldAt) return;`, so the first pod that was refused
+    // poisoned the per-episode dedupe for the rest of the page load: the ring
+    // got its one row, and every later pod on the same reason was silent.
+    adUiTickWhy = '';
+    const wasHeld = !!adUiHeldAt;
+    const heldMs = wasHeld ? Date.now() - adUiHeldAt : 0;
+    const reasserts = adUiReasserts;
+    if (wasHeld) {
+      adUiHeldAt = 0;
+      adUiReasserts = 0;
+    }
+    // The DOM proved the ad ended: a playlist-opened pod must not outlive it.
+    // finishAdOverlay() owns the chrome-linger grace and stopAdOverlay() the
+    // single audio-claim release, so this only chooses the door.
+    if (fromUiOff && overlay.playlistPodAt && (overlay.adActive || overlay.revealed)) {
+      adLog('ad-ui-release', {
+        act: 'pod-end',
+        heldMs,
+        podAgeMs: Date.now() - overlay.playlistPodAt,
+        revealed: !!overlay.revealed,
+      });
+      finishAdOverlay();
+      return;
+    }
+    if (!wasHeld) return;
+    // ONLY A CLAIMED / PAINTED POD OWNS THE RESUME. Two resumers on one element
+    // was the pause/resume churn the 2026-11-09 wave removed, but a warm
+    // standby does not resume anything (a standby shutdown never touches the
+    // native), so deferring to it left this hold's pause in place - the frozen
+    // picture. `resumeNative` only acts on a paused element, so a pod that has
+    // already resumed is a no-op.
+    if (overlay.adActive || overlay.revealed) {
+      adLog('ad-ui-release', { heldMs, act: 'pod-owns', reasserts });
+      return;
+    }
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    const v = mainVideo();
+    if (!v || !v.isConnected) return;
+    adLog('ad-ui-release', { heldMs, act: v.paused ? 'resume' : 'playing', reasserts });
+    if (v.paused) resumeNative(v, 'ad-ui-release');
+  }
   // Exposed for diagnostics/tests only; not used by the ad path.
   stats.adUiDetail = adUiDetail;
+  // Test seam: the DOM walk is not available in the harness world, so the two
+  // halves are driven directly - the decision (`adHoldWorthy`) and the effect.
+  stats.adUiHold = adUiHold;
+  stats.adUiRelease = adUiRelease;
+  // Test/diagnostic seam: drive standby lifecycle rows without a worker round trip.
+  stats.requestStandby = requestStandby;
+  stats.adUiHoldTick = adUiHoldTick;
+  stats.adHoldWorthy = adHoldWorthy;
+  stats.adUiHeldAt = () => adUiHeldAt;
+  // Diagnostic seam: how many consecutive reports said the clean frame is
+  // paused. The stale-standby decision reads it, and an arm that could not read
+  // it would have to re-count reports beside the product and pass either way.
+  stats.standbyPausedReports = () => overlay.standbyPausedReports;
 
   function finishAdOverlay() {
     if (!overlay.frame) {
       stopAdOverlay('ad-end');
-      requestStandby();
+      requestStandby(1200, false, 'ad-end');
       return;
     }
     // The worker waits for clean playlists, but Twitch's ad chrome can linger
@@ -1127,7 +1588,7 @@
       return;
     }
     stopAdOverlay('ad-end');
-    requestStandby();
+    requestStandby(1200, false, 'ad-end');
   }
 
   // The mute decision is NOT captured here any more: the authority already
@@ -1152,28 +1613,150 @@
   // when the element is occluded, and on a cold preroll the native was never
   // playing at all. If it is parked at the live edge with readyState < 3, seek
   // back two seconds first so play() has data to work with.
+  // The element's own distance to the media it already holds, 0 when the
+  // playhead is not inside a range (nothing to measure is nothing to trust).
+  function forwardRunway(v) {
+    try {
+      const ct = Number(v.currentTime || 0);
+      const b = v.buffered;
+      let ahead = 0;
+      for (let i = 0; i < (b ? b.length : 0); i++) {
+        if (ct >= b.start(i) - 0.1 && ct <= b.end(i) + 0.1) ahead = Math.max(ahead, b.end(i) - ct);
+      }
+      return ahead;
+    } catch {
+      return 0;
+    }
+  }
+
+  // A live element reports `duration = Infinity` (Twitch) or a duration that
+  // grows; a DVR replay does not. The nudge must never move a user's rewind.
+  function isLiveElement(v) {
+    try {
+      const d = Number(v && v.duration);
+      return !isFinite(d) || d <= 0;
+    } catch {
+      return false;
+    }
+  }
+
   function nudgeNativeToBuffer(v) {
-    if (!v) return;
+    if (!v) return false;
     try {
       let ahead = 0;
       let target = null;
+      const ct = Number(v.currentTime || 0);
       const b = v.buffered;
       for (let i = 0; i < (b ? b.length : 0); i++) {
-        if (v.currentTime >= b.start(i) - 0.1 && v.currentTime <= b.end(i) + 0.1) {
-          ahead = Math.max(ahead, b.end(i) - v.currentTime);
+        if (ct >= b.start(i) - 0.1 && ct <= b.end(i) + 0.1) {
+          ahead = Math.max(ahead, b.end(i) - ct);
+          // THE RANGE THAT CONTAINS THE PLAYHEAD IS THE ONE THAT MATTERS. The
+          // old test only looked for ranges ENDING BEFORE the playhead, so an
+          // element parked at the head of a range it already holds (the exact
+          // hand-back state) was left with no data in front and no nudge: it
+          // sat at readyState 2 until Twitch refilled it on its own schedule.
+          // Measured in the owner's ko.adlog 2026-11-15: `native-resume {ct:19.1,
+          // rs:2}` then eight seconds of nothing ("travou. e pra destravar eu q
+          // tenho q clicar em pause despause"). Rewinding INSIDE the range costs
+          // no network: it gives play() media to start on, and Twitch's own
+          // live-sync pulls the picture back to the edge right after.
+          // THE RUNWAY IS THE HEALTH GATE'S, NOT HALF A SECOND. A live element
+          // with 0.6 s in front is exactly the state that reports `rs:2` and
+          // refuses to start: `play()` needs `HAVE_FUTURE_DATA`, and Twitch's own
+          // refill is what the user ends up waiting for. Measured in his 0.8.92
+          // ring 2026-11-15, the hand-back parked at `{ct:19.1, rs:2}` for 8.7 s
+          // ("pra destravar eu q tenho q clicar em pause despause").
+          if (b.end(i) - b.start(i) >= HEALTH_BUFFER_SEC + 0.5 && b.end(i) - ct < HEALTH_BUFFER_SEC) {
+            target = Math.max(target === null ? -Infinity : target, Math.max(b.start(i), b.end(i) - HEALTH_BUFFER_SEC));
+          }
         }
-        if (b.end(i) < v.currentTime && b.end(i) - b.start(i) >= 1) {
+        if (b.end(i) < ct && b.end(i) - b.start(i) >= 1) {
           target = Math.max(target === null ? -Infinity : target, b.end(i) - 1);
         }
       }
-      if (ahead >= 0.5 || target === null) return;
+      if (ahead >= HEALTH_BUFFER_SEC || target === null) return false;
       // Move back only into a range the element already has. Seeking to an
       // arbitrary seekable point can land in an unbuffered ad-only part and
       // leave readyState 1 (measured on kimkataguiri).
-      if (target < v.currentTime - 0.25) v.currentTime = target;
+      if (target < ct - 0.25) {
+        v.currentTime = target;
+        // EVERY MOVE OF THE CLOCK IS IN THE RING (owner order 2026-11-13: the
+        // logs are the answer, not a hint). This one is invisible by design - it
+        // rewinds inside media the element already holds - and it is exactly the
+        // kind of write that used to be impossible to find after the fact.
+        adLog('native-nudge', {
+          from: +ct.toFixed(1),
+          to: +target.toFixed(1),
+          ahead: +ahead.toFixed(1),
+          runway: +(v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) - target : 0).toFixed(1),
+          rs: v.readyState,
+        });
+        return true;
+      }
+      return false;
     } catch {
-      /* ignore */
+      return false;
     }
+  }
+
+  // THE HAND-BACK MUST UNSTICK ITSELF. Every wave that ended with "and I have to
+  // click pause/unpause to unstick it" (owner 2026-11-13, 2026-11-15 twice) was
+  // the same shape: the element is handed back at readyState < 3 with nothing in
+  // front of the playhead, the four retries call play() on it, play() is refused,
+  // and the picture only returns when the user's own click forces Twitch to
+  // rebuild. One bounded watcher replaces that click: nudge into the buffer we
+  // already hold, and if the element still has not advanced, reload the source
+  // ONCE - a live element that reloads lands at the live edge, which is where a
+  // hand-back belongs. Both halves are logged, so "it recovered by itself" and
+  // "it recovered because a timer reloaded it" are told apart by the log.
+  function armNativeRecovery(v, tag) {
+    if (!v) return;
+    try { clearTimeout(overlay.nativeRecoverTimer); } catch { /* ignore */ }
+    const ct0 = Number(v.currentTime || 0);
+    // THE FIRST CHECK IS TIMED BY THE STATE, NOT BY A CONSTANT. 2500 ms is a
+    // reasonable ceiling for "did it start playing on its own", but an element
+    // handed back at readyState < 3 is ALREADY known-bad, and waiting 2.5 s to
+    // notice is 2.5 s of frozen picture the user reports as "travou". Measured
+    // in the owner's own 0.8.92 ring 2026-11-15: hand-back at `rs:4` with
+    // `buf:4774.1`, then `rs:2` and `rs:1` 1.5 s later, recovered only by
+    // Twitch reloading its own source 1.3 s after that. `play()` needs
+    // HAVE_FUTURE_DATA, so the nudge below has to happen while the element
+    // still has data in hand.
+    const firstDelay = Number(v.readyState || 0) < 3 ? 700 : 2500;
+    overlay.nativeRecoverTimer = setTimeout(() => {
+      overlay.nativeRecoverTimer = 0;
+      if (!v.isConnected || overlay.adActive) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (resumeRefusedByUser(v)) return;
+      const ct = Number(v.currentTime || 0);
+      const advanced = ct - ct0;
+      if (!v.paused && v.readyState >= 3 && advanced > 0.2) return; // healthy
+      const nudged = nudgeNativeToBuffer(v);
+      adLogState('native-recover', {
+        tag,
+        nudged,
+        advanced: +advanced.toFixed(2),
+        ct: +ct.toFixed(1),
+        rs: v.readyState,
+        paused: !!v.paused,
+      });
+      if (nudged || v.paused) {
+        try {
+          const p = v.play();
+          if (p && p.catch) p.catch(() => {});
+        } catch { /* ignore */ }
+        return;
+      }
+      // Still frozen with data in hand: the element itself is wedged. Reloading
+      // the source is the only recovery left, and on a live stream it lands at
+      // the edge - the same thing his manual pause/unpause produced.
+      try {
+        v.load();
+        adLog('native-reload', { tag, ct: +ct.toFixed(1) });
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      } catch { /* ignore */ }
+    }, firstDelay);
   }
 
   // `seek` is only for the hand-back itself. The 300/1200/2500/4000 ms retries
@@ -1183,6 +1766,7 @@
   // ("flicked/glitched ... then advanced and returned").
   function resumeNative(v, tag, { seek = true } = {}) {
     if (!v || !v.isConnected) return;
+    let seekedNow = false;
     try {
       // Hand the native back AT THE SAME OFFSET the clean player was showing.
       // The old code seeked to `buffered end - 0.5`, which is the newest frame
@@ -1234,6 +1818,18 @@
       if (seek) {
         let want = from;
         let why = null;
+        // `cleanPos` CANNOT BE THE TARGET, and this is measured rather than a
+        // matter of taste: the clean frame's `pos` is ITS OWN media element's
+        // clock (0 when the frame mounts), while the native's `currentTime` is
+        // the page player's clock (0 when the tab loaded). Two origins, so
+        // `cleanPos - from` is meaningless - his own 0.8.95 ring shows the
+        // native at `ct 33.2 / buf 38.1` while the clean frame reported
+        // `pos 44.9 / lat 6.2`, i.e. the native's whole timeline is shorter than
+        // the clean one. Only DELTAS are comparable: `lat` (distance to the
+        // edge) and `behind` (the time the element missed). So the hand-off keeps
+        // the wall clock as its clock and LOGS the numbers that decide the
+        // recovery (`native-handoff`), instead of inventing a seek between
+        // incomparable timelines.
         if (se <= 0 && overlay.holdAt) {
           const at = overlay.holdAt;
           const ct0 = Number(overlay.holdCt || 0);
@@ -1323,6 +1919,25 @@
         // Readiness is a precondition of length, never a competitor to it.
         const readyForPodSeek = Number(v.readyState || 0) >= 3;
         if (!covered && readyForPodSeek && why === 'edge-recover' && overlay.recoverBehind >= POD_RECOVER_MIN) covered = true;
+        // THE ASK IS NOT THE LANDING (owner ring 2026-11-16: `to:39.7` with
+        // `buffered.end` 42.3 landed at 2.6 s of runway and parked the element
+        // at rs:1 until he clicked pause/unpause). Whatever the request, the
+        // landing stays HEALTH_BUFFER_SEC this side of what the element holds,
+        // and the row says the target it could not reach.
+        const askedWant = want;
+        const runwayEnd = nativeBufferedEnd(v);
+        // ONLY WHEN THE EDGE IS UNUSABLE does `buffered.end` bound the landing.
+        // A REAL seekable edge means hls.js will fetch from that offset, so a
+        // `want` behind it is legal however much is downloaded (the cold-preroll
+        // hand-back depends on it: the element sits at 0.2 s with 40 s buffered
+        // and must come back at the live edge, not at `buffered.end - 3`).
+        // A sentinel edge means nobody can tell what is seekable, and there the
+        // newest downloaded frame is the only place `play()` can start.
+        if (covered && se <= 0 && runwayEnd > 0 && want > runwayEnd - HEALTH_BUFFER_SEC) {
+          const land = +(runwayEnd - HEALTH_BUFFER_SEC).toFixed(1);
+          if (land > from + RESUME_GAP_SEC) want = land;
+          else covered = false; // nothing landable ahead: doing nothing IS the recovery
+        }
         if (!covered) {
           adLogState('native-seek-skipped', {
             why: 'no-data',
@@ -1333,6 +1948,7 @@
           });
         } else if (want > from + RESUME_GAP_SEC) {
           v.currentTime = want;
+          seekedNow = true;
           const payload = {
             from: +from.toFixed(1),
             to: +want.toFixed(1),
@@ -1342,6 +1958,13 @@
             why,
           };
           if (why.startsWith('edge-recover')) payload.behind = overlay.recoverBehind;
+          // A clamped landing is a DIFFERENT decision from the one the wall
+          // clock asked for: say both numbers, or the next reader cannot tell a
+          // 16 s recovery from a 13 s one.
+          if (want !== askedWant) {
+            payload.asked = +askedWant.toFixed(1);
+            payload.runway = +(runwayEnd - want).toFixed(1);
+          }
           overlay.recoverBehind = 0;
           adLogState(why.startsWith('edge-recover') ? 'native-edge-recover' : 'native-catchup', payload);
         }
@@ -1349,7 +1972,20 @@
       }
       // readyState 2 with paused=false is still a frozen frame. Nudge behind
       // live and call play() even when the element claims it is not paused.
-      if (v.readyState < 3) nudgeNativeToBuffer(v);
+      //
+      // AND A LIVE ELEMENT HANDED BACK WITH LESS RUNWAY THAN THE HEALTH GATE IS
+      // THE FREEZE ITSELF, however healthy it looks for the first second. The
+      // hand-back lands on the newest frame Twitch has downloaded, which on a
+      // live stream is the edge: measured in the owner's own 0.8.92 ring
+      // 2026-11-15, `native-handoff {ct:4771.9, buf:4774.1}` — 2.2 s in front of
+      // the playhead — then `rs:2` and `rs:1` inside 1.5 s ("travou, e pra
+      // destravar eu tenho q clicar em pause despause"). Rewinding inside the
+      // range costs no network and gives play() the 3 s it needs; Twitch's own
+      // live-sync pulls the picture back to the edge afterwards.
+      // A seek we just issued IS the position; rewinding it in the same tick
+      // would undo the landing (`seekedNow`). Everything else is the state the
+      // element came back in, which is what this repairs.
+      if (!seekedNow && (v.readyState < 3 || (isLiveElement(v) && forwardRunway(v) < HEALTH_BUFFER_SEC))) nudgeNativeToBuffer(v);
       if (v.paused || v.readyState < 3) {
         const p = v.play();
         if (p && p.catch) p.catch(() => {});
@@ -1357,11 +1993,21 @@
     } catch {
       /* ignore */
     }
+    // The hand-back has to answer, in one line: was it paused, did we dare move
+    // it, and HOW FAR FROM THE EDGE is the picture the user is now looking at.
+    // His 2026-11-15 question ("ao trocar pro outro player, não sei se tá em
+    // tempo real") is the `behind` field below; without it every report needed
+    // the code to be re-read instead of the log being read.
+    const edgeNow = nativeEdge(v);
+    const ctNow = Number(v.currentTime || 0);
     adLogState('native-resume', {
       tag,
       paused: v.paused,
-      ct: +v.currentTime.toFixed(1),
+      ct: +ctNow.toFixed(1),
       rs: v.readyState,
+      behind: edgeNow > 0 ? +(edgeNow - ctNow).toFixed(1) : null,
+      selfPaused: selfPausedRecently() ? Math.round((Date.now() - overlay.selfPausedAt) / 100) / 10 : 0,
+      userParked: !!overlay.pauseBeforeAd && !overlay.coldPreroll,
     });
   }
 
@@ -1481,7 +2127,7 @@
         reveals: overlay.reveals || 0,
       });
       stopAdOverlay('clean-stall');
-      if (wasStandby) requestStandby(600, true);
+      if (wasStandby) requestStandby(600, true, 'clean-stall');
     }, ms);
   }
 
@@ -1490,6 +2136,7 @@
     // player. Stopping it must not post overlay-stop (that clears the worker's
     // ad state without an ad) and must not resume/seek the native player.
     const wasStandby = !!overlay.standby && !overlay.revealed && !overlay.adActive;
+    if (!wasStandby) overlay.lastEndAt = Date.now();
     try { clearTimeout(overlay.extTimer); } catch { /* ignore */ }
     overlay.extTimer = 0;
     try { clearTimeout(overlay.adEndTimer); } catch { /* ignore */ }
@@ -1530,6 +2177,10 @@
       overlay.nudgeTries = 0;
       overlay.lastSt = null;
       overlay.catchupAt = 0;
+    overlay.catchupWaitAt = 0;
+    overlay.catchupAsked = false;
+    try { clearTimeout(overlay.revealTimer); } catch { /* ignore */ }
+    overlay.revealTimer = 0;
       overlay.unmuteTried = false; overlay.unmuteTries = 0;
       try { clearTimeout(overlay.unmuteCheck); } catch { /* ignore */ }
       overlay.unmuteCheck = 0;
@@ -1543,6 +2194,19 @@
       overlay.nativeHidden = false;
       overlay.standby = false;
       overlay.adActive = false;
+      overlay.playlistPodAt = 0;
+      // A HOLD THAT NEVER GOT A FRAME STILL PAUSED THE PLAYER. Since the hold no
+      // longer waits for the frame, this exit is now reachable WITH the native
+      // paused by it — and leaving it paused is the owner's "a live pausou e
+      // tive que despausar" (2026-11-15). Nothing to hand back to: the picture
+      // never left, so the only work is to start it again.
+      try {
+        const nv = mainVideo();
+        if (nv && nv.isConnected && nv.paused && !resumeRefusedByUser(nv)) {
+          resumeNative(nv, 'no-frame-exit');
+          armNativeRecovery(nv, 'no-frame-exit');
+        }
+      } catch { /* ignore */ }
       return;
     }
     try { clearInterval(overlay.positionTimer); } catch { /* ignore */ }
@@ -1585,6 +2249,15 @@
           // forward buffer, or a seekable end. A 9 s steady state that never
           // closes is a different bug depending on this field.
           cleanLatSrc: (overlay.lastSt && overlay.lastSt.latSrc) || null,
+          // THE INPUTS OF THE RECOVERY DECISION, in the row that starts it. The
+          // verdict could only say `recovery NEVER RAN` for his 2026-11-16
+          // hand-back, because `holdAt`/`holdCt` were consumed here and never
+          // logged: the next reader had to re-read this file to learn whether the
+          // wall clock had been stamped at all. A decision without its inputs in
+          // the log is the "os logs nao devem ser hints" defect again.
+          podAgeMs: overlay.holdAt ? Date.now() - overlay.holdAt : null,
+          holdCt: overlay.holdCt == null ? null : +Number(overlay.holdCt).toFixed(1),
+          cleanHold: overlay.lastSt && isFinite(Number(overlay.lastSt.hold)) ? +Number(overlay.lastSt.hold).toFixed(2) : null,
         });
       } catch { /* ignore */ }
       // CSS back (mute ownership never left the authority); the claim was
@@ -1600,6 +2273,10 @@
         // the user-intent guard applies here.
         if (!resumeRefusedByUser(v)) resumeNative(v, 'ad-end');
         else if (!(overlay.pauseBeforeAd && !overlay.coldPreroll)) armResumeWhenVisible(v, 'ad-end');
+        // A hand-back that lands on an element with nothing in front of its
+        // playhead stays frozen until something unsticks it. That something used
+        // to be the owner's own pause/unpause click; this watcher replaces it.
+        if (!resumeRefusedByUser(v)) armNativeRecovery(v, 'ad-end');
         // Retries resume, they do not seek: `seek: false`. Each seek after the
         // hand-back was a visible jump (measured 2026-11-11: three catchups of
         // 13, 17 and 17 s in the five seconds after ad-end).
@@ -1666,6 +2343,7 @@
     overlay.nativeHidden = false;
     overlay.standby = false;
     overlay.adActive = false;
+    overlay.playlistPodAt = 0;
     // Tell the worker the overlay is gone so a timeout/player-error can retry
     // on a later ad playlist instead of leaving adBypassActive stuck true.
     // Standby shutdowns are invisible to the ad state machine.
@@ -1678,7 +2356,7 @@
         /* overlay is optional */
       }
     }
-    if (wasStandby && String(reason || '') === 'standby-timeout') requestStandby(800);
+    if (wasStandby && String(reason || '') === 'standby-timeout') requestStandby(800, false, 'standby-timeout');
   }
 
   function revealOverlay(reason) {
@@ -1726,9 +2404,56 @@
     // A revealed player must sit at the same offset the native had. A standby
     // that is only 4-8s behind is still a visible delay against the native
     // edge, so pull it in before it is shown.
-    if (wasStandby && overlay.lastSt && Number(overlay.lastSt.lat) > cleanLatTarget() + 1.5) {
-      catchUpClean(overlay.lastSt, true);
+    // ANY frame that is not on screen yet, not only a standby: a source switch
+    // creates a fresh frame (`reason:"playing"`, `wasStandby` false) and it went
+    // up at `lat 6.3` in the owner's own 2026-11-16 ring. NEVER a revealed one:
+    // forcing a seek on a picture he is already watching is the jump-cut that
+    // `ad-time-continuity` ("a catch-up never seeks when the buffer already
+    // reaches the edge") caught the moment this gate was widened.
+    if (!overlay.revealed && overlay.lastSt && Number(overlay.lastSt.lat) > cleanLatTarget() + 1.5) {
+      // A SEEK AND A REVEAL IN THE SAME TICK IS A REVEAL AT THE OLD POSITION.
+      // The frame applies the seek asynchronously, so raising it here puts a
+      // picture on screen that is still the distance the seek was meant to
+      // close. Measured in the owner's own 0.8.92 ring 2026-11-15:
+      // `overlay-reveal {clean:{lat:6.3, hold:4.34}}` — six seconds behind live
+      // on the first picture he saw, his report "ao trocar pro outro player,
+      // não sei se tá em tempo real".
+      const lat = Number(overlay.lastSt.lat);
+      if (!overlay.catchupAsked) {
+        // Ask once. A second ask would re-seek a frame that is already moving.
+        // Nothing to seek (no buffer in hand, or it is already at the ceiling)
+        // falls through: waiting would delay the picture for a move that cannot
+        // happen.
+        if (catchUpClean(overlay.lastSt, true)) {
+          overlay.catchupAsked = true;
+          overlay.catchupWaitAt = Date.now();
+          try { clearTimeout(overlay.revealTimer); } catch { /* ignore */ }
+          overlay.revealTimer = setTimeout(() => {
+            overlay.revealTimer = 0;
+            if (!overlay.frame || overlay.revealed) return;
+            adLog('reveal-behind', {
+              ms: Date.now() - (overlay.catchupWaitAt || Date.now()),
+              lat: overlay.lastSt && Number.isFinite(Number(overlay.lastSt.lat)) ? +Number(overlay.lastSt.lat).toFixed(1) : null,
+              target: cleanLatTarget(),
+            });
+            revealOverlay('reveal-timeout');
+          }, REVEAL_AWAIT_MS);
+          return;
+        }
+      }
+      if (lat > cleanLatTarget() + 1.5 && Date.now() - overlay.catchupWaitAt < REVEAL_AWAIT_MS) {
+        return; // the seek has not been reported back yet
+      }
+      // The frame reported the new position once it moved: raise it now.
+      adLog('reveal-caught-up', {
+        ms: Date.now() - (overlay.catchupWaitAt || Date.now()),
+        lat: +lat.toFixed(1),
+        target: cleanLatTarget(),
+      });
     }
+    overlay.catchupAsked = false;
+    try { clearTimeout(overlay.revealTimer); } catch { /* ignore */ }
+    overlay.revealTimer = 0;
     if (wasStandby || reason === 'standby') bypassStats.standbyHits++;
     if (!overlay.revealed) {
       overlay.revealed = true;
@@ -1742,6 +2467,32 @@
       // switched, and its muted").
       audioClaim(true);
       overlay.audioAssertUntil = Date.now() + AUDIO_ASSERT_MS;
+      // A NEW PICTURE IS A NEW AUTOPLAY ATTEMPT. `audioRefused` is a verdict on
+      // THE FRAME THAT WAS TESTED, and it used to outlive it for the whole page
+      // load: one refusal at boot silenced every later pod's clean player
+      // (`overlay-audio {muted:true, refused:true}` at every reveal in the
+      // owner's 0.8.111 ring, while the authority published `ad:-1.00`, i.e.
+      // audible), and the only thing that cleared it was an unrelated click on
+      // the page, which unmuted the pod at a random moment - his "fica mutando e
+      // desmutando em hora errada". The frame in front of us is playing (that is
+      // why it is being revealed), so the unmute is ours to send; if Chrome
+      // still refuses, the bounded retry below declares policy again for THIS
+      // frame.
+      overlay.audioRefused = false;
+      overlay.unmuteTried = false;
+      overlay.unmuteTries = 0;
+      // ...and the native stops in the same tick: see freezeNativeForPod().
+      const frozen = freezeNativeForPod();
+      if (frozen) adLog('native-pod-freeze', { ct: +Number(frozen.currentTime || 0).toFixed(1), rs: frozen.readyState });
+      // ...and the frame is COMMANDED in that same tick, unconditionally. The
+      // command is diffed against what this frame was last told, and a standby
+      // was told `mute:true` when it was created, so the unmute that follows the
+      // claim could be swallowed as "no change" while the arbiter had just
+      // silenced the page — measured: `audio-state {audible:0, el:"1|1.00",
+      // vis:"ad", wt:"1"}` = the page muted and the frame still muted, i.e. the
+      // owner's "trocou pro player de 360p, MUTADO. antes eu tava DESMUTADO".
+      // The claim and the command belong to the same synchronous task.
+      overlay.audioSent = null;
     try { clearTimeout(overlay.coldTimer); } catch { /* ignore */ }
     overlay.coldTimer = 0;
       // The clean picture is up: drop the notice panel in the same tick as the
@@ -1754,12 +2505,29 @@
         /* frame gone */
       }
       overlay.reveals = (overlay.reveals || 0) + 1;
+      // "IS IT REAL TIME?" is the owner's own question (2026-11-15), and it is
+      // answered by the LATENCY OF THE PICTURE THAT JUST WENT UP, not by the
+      // reveal having happened. `lat`/`latSrc`/`hold` say how far behind the edge
+      // the clean player is and which instrument measured it; `edgeBehind` says
+      // the same for the native it is replacing, so the two surfaces can be
+      // compared in one row instead of across a dozen.
+      const stR = overlay.lastSt || null;
+      const natR = mainVideo();
+      const natEdge = natR ? nativeEdge(natR) : 0;
       adLogState('overlay-reveal', {
         n: overlay.reveals, // 2, 3, 4 ...: a re-reveal is now countable at a glance
         reason,
         rewound: overlay.rewound,
         playing: overlay.playing,
         sinceMs: overlay.revealedAt ? Date.now() - overlay.revealedAt : null,
+        lat: stR && Number.isFinite(Number(stR.lat)) ? +Number(stR.lat).toFixed(1) : null,
+        latSrc: (stR && stR.latSrc) || null,
+        hold: stR && Number.isFinite(Number(stR.buffered)) ? +Number(stR.buffered).toFixed(2) : null,
+        q: (stR && stR.q && stR.q.name) || null,
+        lv: stR && stR.lv != null ? stR.lv : null,
+        bw: stR && stR.bw != null ? stR.bw : null,
+        target: cleanLatTarget(),
+        edgeBehind: natEdge > 0 && natR ? +(natEdge - Number(natR.currentTime || 0)).toFixed(1) : null,
         advanced:
           overlay.lastRevealPos != null && overlay.lastSt && typeof overlay.lastSt.pos === 'number'
             ? +(Number(overlay.lastSt.pos) - Number(overlay.lastRevealPos)).toFixed(1)
@@ -1858,6 +2626,32 @@
 
   function overlayOwnsPlayback() {
     const owner = ownerAttr();
+    // THE ATTRIBUTE IS A CLAIM; THE NODE IS THE PROOF. Measured 2026-11-19 on
+    // twitch.tv/alanzoka (no kick channel, so no layer can exist at all): the
+    // ring carried `ad-ui-on` at 188911 and `ad-ui-off {adSec:29.7}` at 218566
+    // - a whole 30 s slate - with `visible {own:"kick"}` in the middle, while
+    // every heartbeat in that window said `kick:null wrapShown:false` and a
+    // live probe read `#ko-wrap` ABSENT. `overlayOwnsPlayback()` returned true
+    // on the stale publish, `adUiHold` returned at the ownership test, and the
+    // verdict could only print "NOTHING SAW AN AD" over a page that had
+    // detected one. A layer that has no node in the document cannot be the
+    // picture, whatever the attribute says - so ownership requires both.
+    // Existence, not visibility: a layer hidden for a probe frame is still a
+    // layer, and that is the flap the latch below exists for.
+    let wrap = null;
+    try {
+      wrap = document.getElementById('ko-wrap');
+    } catch {
+      wrap = null;
+    }
+    if (!wrap) {
+      // A stale publish is released immediately, latch included: there is no
+      // screen to protect, so the native is free to be defended.
+      if (owner) overlay.staleOwnerAt = Date.now();
+      overlay.ownerSeenAt = 0;
+      overlay.ownerClearAt = 0;
+      return false;
+    }
     if (owner) {
       overlay.ownerSeenAt = overlay.ownerSeenAt || Date.now();
       overlay.ownerClearAt = 0;
@@ -2007,6 +2801,12 @@
       bypassStats.frameLoads = (bypassStats.frameLoads || 0) + 1;
       overlay.frameReady = true;
       flushOverlayQueue();
+      if (standby && !standbyLife.frameLogged) {
+        standbyLife.frameLogged = true;
+        standbyLife.frameAt = Date.now();
+        const ms = standbyLife.urlAt ? standbyLife.frameAt - standbyLife.urlAt : (standbyLife.requestAt ? standbyLife.frameAt - standbyLife.requestAt : null);
+        adLog('standby-frame', { ms });
+      }
     });
     frame.addEventListener('error', () => {
       bypassStats.frameErrors = (bypassStats.frameErrors || 0) + 1;
@@ -2051,6 +2851,7 @@
     // surface; it becomes an ad only when ad-hold/ad-start sets adActive.
     overlay.standby = !!standby;
     overlay.adActive = !standby;
+    if (!standby) overlay.playlistPodAt = overlay.playlistPodAt || Date.now();
     if (!switchSource) overlay.switchTries = 0;
     if (overlay.hideTimer) {
       try { clearTimeout(overlay.hideTimer); } catch { /* ignore */ }
@@ -2153,6 +2954,10 @@
         overlaySend({ t: 'play' });
         return;
       }
+      if (m.t === 'ev' && m.e === 'standby-level') {
+        adLog('standby-level', m.d || {});
+        return;
+      }
       if (m.t === 'ev' && m.e === 'hls') {
         bypassStats.lastHls = { d: m.d, fatal: m.fatal, url: m.url, at: Date.now() };
         if (m.fatal) bypassStats.errors++;
@@ -2185,7 +2990,7 @@
           // A standby whose token went ad-only is useless. Tear it down and
           // probe a fresh clean master; the ad path remains normal meanwhile.
           stopAdOverlay('standby-ad-only');
-          requestStandby(600, true);
+          requestStandby(600, true, 'standby-ad-only');
           return;
         }
         if (overlay.badge) overlay.badge.textContent = 'sem anúncio · trocando fonte limpa…';
@@ -2204,7 +3009,7 @@
         bypassStats.errors++;
         if (overlay.standby) {
           stopAdOverlay('standby-player-error');
-          requestStandby(2000, true);
+          requestStandby(2000, true, 'standby-player-error');
           return;
         }
         stopAdOverlay('player-error');
@@ -2240,12 +3045,33 @@
         const nowSt = Date.now();
         const gap = overlay.lastStAt ? nowSt - overlay.lastStAt : 0;
         if (gap > 0) overlay.stGapMs = gap;
+        // HOW LONG THE FRAME HAS SAID IT CANNOT PLAY. A standby that just
+        // started reports `paused` while its first segment is fetched, so one
+        // report proves nothing; a RUN of them is a duration, because the frame
+        // reports at 1 Hz (`player-bridge.js`). `standbyStale()` reads this to
+        // tell a source that is warming from one a previous pod left paused and
+        // never revealed. Reset on a new frame's first report: `startAdOverlay`
+        // nulls `lastSt`, and a counter carried across frames would make every
+        // replacement look stale on its first sample.
+        const firstStForFrame = !overlay.lastSt;
+        if (firstStForFrame) overlay.standbyPausedReports = 0;
+        overlay.standbyPausedReports = m.st.paused ? (overlay.standbyPausedReports || 0) + 1 : 0;
         // Keep the PREVIOUS report beside the current one: the frozen-position
         // test below compares two samples, and `lastSt` is overwritten here.
         overlay.prevSt = overlay.lastSt;
         overlay.prevStAt = overlay.lastStAt;
         overlay.lastSt = m.st;
         overlay.lastStAt = nowSt;
+        if (overlay.standby && firstStForFrame && !standbyLife.firstStLogged) {
+          standbyLife.firstStLogged = true;
+          const base = standbyLife.frameAt || standbyLife.urlAt || standbyLife.requestAt || 0;
+          adLog('standby-firstst', {
+            ms: base ? Date.now() - base : null,
+            rs: m.st.rs == null ? null : m.st.rs,
+            pos: typeof m.st.pos === 'number' ? +Number(m.st.pos).toFixed(2) : null,
+            lat: typeof m.st.lat === 'number' ? +Number(m.st.lat).toFixed(2) : null,
+          });
+        }
         // The frame reports what its OWN element is doing. If it disagrees with
         // the state we commanded, the element was replaced or muted underneath
         // (a fresh media element starts muted, and a diffed command is never
@@ -2259,32 +3085,51 @@
         // policy, and re-sending would be the mute fight the 0.8.50 wave ended.
         if (overlay.revealed && overlay.audioSent && typeof m.st.muted === 'boolean') {
           const cmd = overlay.audioSent;
+          const sentAge = overlay.audioSentAt ? Date.now() - overlay.audioSentAt : null;
+          const inSwap = Date.now() < (overlay.audioAssertUntil || 0);
           // Agreement clears the memory, so a disagreement that RETURNS after
           // being fixed is logged again. Without this, a cleared-then-broken
           // state would be silent for the rest of the page load.
-          if (m.st.muted === cmd.muted && !(typeof m.st.volume === 'number' && Math.abs(Number(m.st.volume) - cmd.volume) > 0.02)) overlay.audioMismatchSig = null;
-          const volDiff = typeof m.st.volume === 'number' && Math.abs(Number(m.st.volume) - cmd.volume) > 0.02;
+          const volAgrees = !(typeof m.st.volume === 'number' && Math.abs(Number(m.st.volume) - cmd.volume) > 0.02);
+          if (m.st.muted === cmd.muted && volAgrees) {
+            overlay.audioDisagreeSince = 0;
+            overlay.audioStaleLogged = false;
+            overlay.audioMismatchLogged = false;
+            // HOW LONG the swap was actually silent is the number the owner
+            // asked for, and the old log could not give it: the disagreement
+            // row named a report that might predate the command. One row per
+            // command, from the command to the first report that agrees.
+            if (inSwap && !overlay.audioAgreedAt) {
+              overlay.audioAgreedAt = Date.now();
+              adLog('audio-agreed', {
+                ms: overlay.audioAgreedAt - (overlay.audioSentAt || overlay.audioAgreedAt),
+                wantMuted: !!cmd.muted,
+                wantVol: +Number(cmd.volume).toFixed(2),
+                sends: overlay.audioSends || 0,
+              });
+            }
+          }
+          const volDiff = !volAgrees;
           if (m.st.muted !== cmd.muted || volDiff) {
-            const inSwap = Date.now() < (overlay.audioAssertUntil || 0);
-            // ONE LINE PER DISTINCT DISAGREEMENT, never one per heartbeat. The
+            // ONE ROW PER DISAGREEMENT STREAK, never one per heartbeat. The
             // owner's rule for this log is transition-only ("teus logs nao e pra
             // ter dump inutil"), and this site broke it: his own 2026-11-13 ring
             // held 77 `audio-mismatch` rows of which 70 were the SAME `late`
             // signature ({wantMuted:true, frameMuted:false, both 0.76}) repeated
             // on every 1 Hz `st`. A repeated late disagreement is stable state,
             // not news, and 70 copies of it evicted the pod chronology he needed.
-            // Recorded once, and logged again only after it CLEARS (a real change
-            // of mind by the frame or by us).
-            const sig = [inSwap ? 'swap' : 'late', !!cmd.muted, !!m.st.muted,
-              +Number(cmd.volume).toFixed(2),
-              typeof m.st.volume === 'number' ? +Number(m.st.volume).toFixed(2) : 'n'].join('|');
-            // NOT a `return`: this block sits inside the `st` handler, and
-            // returning would skip the health gate, the drift check and the
-            // reveal that follow. Only the LOG is deduped; the reconciliation
-            // below still runs.
-            const firstOfKind = sig !== overlay.audioMismatchSig;
-            overlay.audioMismatchSig = sig;
-            if (firstOfKind) adLog('audio-mismatch', {
+            //
+            // `sentAge` alone cannot classify a disagreement: a re-send inside the
+            // swap window resets it, so a real remute arriving 30 ms after a
+            // re-send was excused forever — the arm "a swap disagreement the frame
+            // had time to heed is still a mismatch" caught exactly that on 0.8.101.
+            // The streak clock measures from the FIRST disagreeing report: one that
+            // survives `AUDIO_REPORT_LAG_MS` is a mute, one that does not is a
+            // report that never saw the command.
+            const now = Date.now();
+            if (!overlay.audioDisagreeSince) overlay.audioDisagreeSince = now;
+            const held = now - overlay.audioDisagreeSince;
+            const row = {
               phase: inSwap ? 'swap' : 'late',
               wantMuted: !!cmd.muted,
               frameMuted: !!m.st.muted,
@@ -2294,10 +3139,24 @@
               // NO write from us in between is the frame's own doing, and that
               // is the only way the owner's 0.93 -> 0.80 -> 0.65 -> 0.63 ramp in
               // 500 ms can be attributed.
-              sentAgeMs: overlay.audioSentAt ? Date.now() - overlay.audioSentAt : null,
+              sentAgeMs: sentAge,
+              heldMs: held,
               sends: overlay.audioSends || 0,
               asserted: inSwap,
-            });
+            };
+            // The lag excuse is for the SWAP only: it exists because a command of
+            // ours is racing the frame's own 1 Hz report. Outside that window no
+            // command is pending, so a disagreement is real on its first report
+            // (the "late" arm has always asserted exactly that).
+            if (inSwap && held < AUDIO_REPORT_LAG_MS) {
+              if (!overlay.audioStaleLogged) {
+                overlay.audioStaleLogged = true;
+                adLog('audio-stale-report', row);
+              }
+            } else if (!overlay.audioMismatchLogged) {
+              overlay.audioMismatchLogged = true;
+              adLog('audio-mismatch', row);
+            }
             if (inSwap) {
               overlay.audioSent = null; // force the next apply to re-send
               applyOverlayAudio();
@@ -2311,7 +3170,32 @@
         // CLEAN_LAT_REVEAL_MAX. Before 2026-11-07 this only ran while an ad was
         // active and only above 20s, so a warm standby could sit 5-19s behind
         // and be revealed as-is.
-        if ((overlay.adActive || overlay.standby) && typeof m.st.lat === 'number') catchUpClean(m.st);
+        // A PAUSED STANDBY THAT IS CHASED NEVER CONVERGES. `catchUpClean` seeks
+        // to `pos + hold - HEALTH_BUFFER_SEC`, and hold is the distance to the
+        // newest DOWNLOADED frame: a paused playhead never moves while that
+        // frontier advances at 1x, so the same seek fires again as soon as the
+        // buffer grows past the gap. The owner's own 0.8.96 ring (2026-11-16,
+        // twitch.tv/lua_hx, player=kick) shows it running forever:
+        // `overlay-catchup {hold:8.04, lat:8, pos:82, source:"standby"}` ->
+        // `{hold:9, lat:9, pos:87}` -> `{pos:93}` -> `{pos:103}` ... 20 rows over
+        // two minutes, `lat` never closing, each one throwing away the hls.js
+        // buffer it had just filled. A standby is caught up WHEN IT IS REVEALED
+        // (revealOverlay asks once and waits for the new position), so the
+        // paused case has nothing to gain and a decoder to lose.
+        if ((overlay.adActive || overlay.standby) && typeof m.st.lat === 'number') {
+          const pausedStandby = !!overlay.standby && !overlay.revealed && !!m.st.paused;
+          if (pausedStandby) {
+            const sig = String(Math.round(Number(m.st.lat)));
+            if (sig !== overlay.catchupSkipSig) {
+              overlay.catchupSkipSig = sig;
+              adLog('overlay-catchup-skip', { why: 'standby-paused', lat: +Number(m.st.lat).toFixed(1), pos: +Number(m.st.pos || 0).toFixed(1) });
+            }
+          } else if (catchUpClean(m.st)) {
+            overlay.catchupSkipSig = '';
+          } else {
+            overlay.catchupSkipSig = '';
+          }
+        }
         if (m.st.state === 'Playing') {
           // HAVE_FUTURE_DATA plus four seconds of forward buffer is the minimum
           // that survived the ad-heavy 2026-10-23 channels without a freeze.
@@ -2367,7 +3251,7 @@
                 lat: typeof m.st.lat === 'number' ? +Number(m.st.lat).toFixed(1) : null,
                 why: posFrozen ? 'pos-frozen' : null,
               }]).slice(-8);
-              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos, why: posFrozen ? 'pos-frozen' : null });
+              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos, why: posFrozen ? 'pos-frozen' : null, lv: m.st.lv == null ? null : m.st.lv, bw: m.st.bw == null ? null : m.st.bw });
             }
             if (!overlay.standby || m.st.pos > 2) scheduleOverlayStall('rs' + m.st.rs);
             return;
@@ -2389,7 +3273,14 @@
           overlay.watchdogTimer = 0;
           if (overlay.standby && !overlay.adActive) {
             // Warm and hidden. Do not cover the native video or show a badge.
-            if (!wasPlaying) bypassStats.standbyReady++;
+            if (!wasPlaying) {
+              bypassStats.standbyReady++;
+              if (!standbyLife.playLogged) {
+                standbyLife.playLogged = true;
+                const base = standbyLife.firstStLogged ? (standbyLife.frameAt || standbyLife.urlAt || standbyLife.requestAt || 0) : (standbyLife.requestAt || 0);
+                adLog('standby-play', { ms: base ? Date.now() - base : null });
+              }
+            }
             return;
           }
           // The clean player is actually running: now it is safe to cover the
@@ -2511,6 +3402,16 @@
         switch: !!msg.switch,
         hasUrl: !!msg.url,
         reason: msg.reason ? String(msg.reason).slice(0, 80) : null,
+        // The playlist evidence a cover was opened from, and the ceiling that
+        // closed it. `ad-hold` used to arrive here with no numbers at all.
+        from: msg.from || null,
+        adExtinf: msg.adExtinf === undefined ? null : msg.adExtinf,
+        extinf: msg.extinf === undefined ? null : msg.extinf,
+        adOnly: msg.adOnly === undefined ? null : msg.adOnly,
+        hasStitched: msg.hasStitched === undefined ? null : msg.hasStitched,
+        adChanged: msg.adChanged === undefined ? null : msg.adChanged,
+        podAgeMs: msg.podAgeMs === undefined ? null : msg.podAgeMs,
+        markerAgeMs: msg.markerAgeMs === undefined ? null : msg.markerAgeMs,
       });
       if (document.documentElement.getAttribute('data-ko-adblock') === '0') {
         stopAdOverlay('disabled');
@@ -2518,6 +3419,30 @@
       }
       if (msg.type === 'ad-hold') {
         if (!AD_OVERLAY_ENABLED) return;
+        if (
+          !overlay.adActive &&
+          overlay.lastEndAt &&
+          Date.now() - overlay.lastEndAt < AD_REOPEN_COOLDOWN_MS &&
+          // THE ESCAPE HATCH ASKS THE SAME QUESTION THE HOLD ASKS. A bare
+          // `adUiDetail()` is truthy for Twitch's PERMANENT squeezeback shell
+          // (0x0, `__wrapper-hidden`, measured 2026-11-15), so the cooldown that
+          // exists to stop a second cover could be unlocked by a node that is not
+          // an ad at all - his "tomou anuncio DE NOVO" after our player came in.
+          // `adHoldWorthy` is what decides an ad everywhere else in this file;
+          // the cooldown reads the same verdict or it reads nothing.
+          !adHoldWorthy(adUiDetail(), mainVideo())
+        ) {
+          // The playlist marker that produced the pod we just closed is still
+          // there, and the page itself shows no ad. Refusing is the whole fix:
+          // the marker cannot be trusted to say the ad is still running.
+          adLog('ad-skip', {
+            reason: 'cooldown',
+            sinceEndMs: Date.now() - overlay.lastEndAt,
+            adUi: null,
+            markerAdExtinf: msg.adExtinf === undefined ? null : msg.adExtinf,
+          });
+          return;
+        }
         if (overlayOwnsPlayback()) {
           // No cover, no claim, no native pause: the overlay player is what the
           // user is watching and it never carries this ad.
@@ -2562,7 +3487,13 @@
         // player at the same offset so the swap is invisible, and (b) refuse to
         // start a player the user had parked (a paused tab in the background).
         overlay.nativeLat = nativeLatency(v);
-        overlay.pauseBeforeAd = !!v.paused;
+        // A PAUSE WE CAUSED IS NOT A PAUSE HE CAUSED. `ad-ui-hold` pauses the
+        // native seconds before this line runs, so `!!v.paused` was reading our
+        // own hold back as "the user parked this player" - and that single
+        // misread is the freeze: `resumeRefusedByUser()` then refused every
+        // resume, and the picture stayed stopped until he clicked pause/unpause
+        // (owner report 2026-11-15). The self-pause stamp is the difference.
+        overlay.pauseBeforeAd = !!v.paused && !selfPausedRecently() && !overlay.coldPreroll;
         // The pod's cost, measured rather than assumed. Every pod freezes the
         // native (0.8.51 hold) and the clean picture is ~9 s behind the edge
         // while it is up (measured 2026-11-11 on buzzyi_: `overlay-catchup
@@ -2574,6 +3505,7 @@
         overlay.holdAt = Date.now();
         overlay.holdCt = Number(v.currentTime || 0);
         overlay.timelineReset = false;
+        overlay.playlistPodAt = overlay.playlistPodAt || overlay.holdAt;
         // A cold preroll is the ONLY case where a paused native is ours to
         // start: it has never played at all, so it sits at the very beginning.
         // A user-parked player is at some real position — never < 1s — and must
@@ -2603,7 +3535,15 @@
         // it), the badge says what is happening, and revealOverlay() only raises
         // the frame once the clean player is actually playing. If it never gets
         // there, the bound below restores the native and nothing was ever black.
-        if (overlay.frame && !overlay.revealed && !overlay.playing) {
+        // THE HOLD DOES NOT WAIT FOR THE FRAME. It used to, and `ad-hold` is
+        // posted by the worker BEFORE the clean source is minted (`ad-start`
+        // carries the url), so the branch never ran: nothing paused the ad and
+        // nothing covered it until the mint finished. Measured in the owner's
+        // own report 2026-11-15: "ad toca por uns 4 segundos até finalmente ser
+        // defendido", and in his ring the paint lands on `ad-start`, one to
+        // three seconds of ad later. The hold's job is to stop the ad NOW; the
+        // frame's job is to replace it.
+        if (!overlay.revealed && !overlay.playing) {
           overlay.coldCover = true;
           // Cover the ad, not the screen: hide the native videos and raise the
           // notice panel. An iframe with no decoded picture is a black
@@ -2653,6 +3593,7 @@
       }
       if (msg.type === 'ad-start') {
         if (!AD_OVERLAY_ENABLED) return;
+        overlay.playlistPodAt = overlay.playlistPodAt || Date.now();
         if (overlay.frame && overlay.standby) {
           overlay.adActive = true;
           // ad-start can arrive without ad-hold; the mute decision still
@@ -2662,7 +3603,7 @@
             adoptNativeMute(nv);
             if (nv) {
               overlay.nativeLat = nativeLatency(nv);
-              overlay.pauseBeforeAd = !!nv.paused;
+              overlay.pauseBeforeAd = !!nv.paused && !selfPausedRecently();
               overlay.coldPreroll = !!nv.paused && Number(nv.currentTime || 0) < 1;
             }
           }
@@ -2719,6 +3660,11 @@
         }
         if (overlay.held || overlay.adActive) return;
         if (document.visibilityState !== 'visible') return;
+        if (!standbyLife.urlAt) {
+          standbyLife.urlAt = Date.now();
+          const ms = standbyLife.requestAt ? standbyLife.urlAt - standbyLife.requestAt : null;
+          adLog('standby-url', { ms, src: String(msg.src || 'worker') });
+        }
         // Do not require the native <video> here: on a fast prewarm the clean
         // URL can be ready before Twitch creates its player. positionOverlay()
         // attaches the hidden frame once the native surface exists.
@@ -2739,10 +3685,10 @@
   // it still lands after navigation; these retries cover the window where the
   // worker hook is still installing.
   if (isChannelPath()) {
-    setTimeout(() => requestStandby(0), 200);
-    setTimeout(() => requestStandby(0), 1000);
-    setTimeout(() => requestStandby(0), 2500);
-    setTimeout(() => requestStandby(0), 5000);
+    setTimeout(() => requestStandby(0, false, 'cold-start'), 200);
+    setTimeout(() => requestStandby(0, false, 'cold-start'), 1000);
+    setTimeout(() => requestStandby(0, false, 'cold-start'), 2500);
+    setTimeout(() => requestStandby(0, false, 'cold-start'), 5000);
   }
 
   // SPA channel switch (owner report 2026-10-27: "it keeps the last stream").
@@ -2859,9 +3805,32 @@
   setInterval(() => {
     try {
       const adDetail = adUiDetail();
-      const ad = !!adDetail;
+      // Presence is not an ad: Twitch keeps a squeezeback wrapper shell in the
+      // DOM permanently, and a banner must never cost the user his picture.
+      // The same predicate that gates the hold now gates the log and the tick,
+      // so `ad-ui-on` can never name a node that is not worth pausing for.
+      const ad = adHoldWorthy(adDetail, mainVideo());
+      // A PLAYLIST POD HAS NO DOM SIGNAL TO DRIVE `adUiHoldTick`, so its freeze
+      // is re-asserted here or not at all. Measured (owner ring 0.8.111): the
+      // native ran the whole 30 s pod under a revealed frame and handed back at
+      // `buf - ct = 1.9 s`, which is the freeze at the worst possible moment.
+      // Nothing to do costs one `.paused` read; a re-pause is the page's own
+      // play() being undone, which is the hold's documented job since 0.8.51.
+      if (overlay.adActive || overlay.revealed) freezeNativeForPod();
       if (ad !== rec.ad) {
         const since = rec.adSince;
+        // THE EPISODE BOUNDARY IS THE ONLY PLACE A REASON CANNOT GO STALE. The
+        // dedupe in `adUiTickSkip` is what stops one row per 500 ms tick, and a
+        // dedupe that survives its episode is what makes the SECOND pod silent
+        // (measured 2026-11-20: 52 `ad-tick` rows and zero reason rows across a
+        // whole ring). Cleared in BOTH directions, before either handler runs.
+        const prev = {
+          why: adUiTickWhy || null,
+          held: !!adUiHeldAt,
+          heldMs: adUiHeldAt ? Date.now() - adUiHeldAt : 0,
+          reasserts: adUiReasserts,
+        };
+        adUiTickWhy = '';
         rec.ad = ad;
         if (ad) rec.adSince = Date.now();
         rec.lastTick = 0;
@@ -2869,8 +3838,56 @@
           // Never derive a duration from adSince=0; that printed epoch seconds.
           adSec: ad ? 0 : since ? Number(((Date.now() - since) / 1000).toFixed(1)) : null,
           match: adDetail,
+          // WHY THIS POD WAS OR WAS NOT HELD, ON THE ROW THAT IS ALWAYS WRITTEN.
+          // On `ad-ui-on` it is the state the hold has to work with (a warm
+          // standby is not a cover); on `ad-ui-off` it is the verdict. This is
+          // the question the ring must answer without reading the code.
+          hold: ad
+            ? {
+                standby: !!overlay.standby,
+                adActive: !!overlay.adActive,
+                revealed: !!overlay.revealed,
+                frame: !!overlay.frame,
+                own: overlayOwnsPlayback(),
+              }
+            : prev,
         });
+        // THE AD UI IS THE AD, and it appears one segment-refresh before the
+        // worker's playlist probe can prove it. Owner report 2026-11-15: "ad
+        // toca por uns 4 segundos até finalmente ser defendido". Pausing here
+        // costs nothing when the pod arrives a moment later (it pauses the
+        // same element) and covers the window where nothing else knew.
+        //
+        // AND IT IS RETRIED, BECAUSE THE DETECTION AND THE HOLD DISAGREE ABOUT
+        // HIDDEN TABS (measured 2026-11-19). `adUiDetail()` reads the DOM, which
+        // a background tab keeps updating; `adUiHold` refuses to pause a page
+        // the user is not looking at. So when a pod's whole UI appears while the
+        // tab is in the background, the ONE transition that could hold it is the
+        // one moment the hold is not allowed to - and nothing ever asked again.
+        // His ring (0.8.100, twitch.tv/alanzoka, 30.0 s of a whole pod): the ad
+        // went `ad-ui-on` at 188911 with `hidden:true` on the very next row, the
+        // same line at 200850 and 203141, and the slate cleared at 218566
+        // (`ad-ui-off {adSec:29.7}`) - `ad-ui-hold` was NEVER written, and no
+        // `ad-skip` existed to say why. `adUiHoldTick` already re-asserts a pause
+        // every tick for a tab that IS visible; the same tick now gets the
+        // chance to take it the moment the tab comes back inside the episode.
+        adUiHiddenLogged = false;
+        adUiOwnerLogged = false;
+        if (ad) {
+          // A flap inside the ad-ui-off linger must keep the pod alive.
+          try { clearTimeout(overlay.adEndTimer); } catch { /* ignore */ }
+          overlay.adEndTimer = 0;
+          overlay.adEndTries = 0;
+          adUiHold(adDetail);
+        } else {
+          adUiRelease(true);
+        }
         if (!ad) rec.adSince = 0;
+      } else if (ad) {
+        // The episode is still running and the hold has not taken yet: this is
+        // the retry. Both callees early-return on "already held", so a tick that
+        // has nothing to do costs nothing.
+        adUiHold(adDetail);
       }
       const v = sampleVideo();
       const playing = !!(v && !v.paused && v.w > 0 && v.rs >= 2);
@@ -2880,6 +3897,7 @@
         // content. Label it separately so content->ad is unambiguous.
         recLog(playing ? (ad ? 'ad-video-play' : 'content-play') : 'content-stop', { ad });
       }
+      if (ad) adUiHoldTick();
       if (ad && Date.now() - rec.lastTick > 1000) {
         rec.lastTick = Date.now();
         recLog('ad-tick', { adSec: Number(((Date.now() - rec.adSince) / 1000).toFixed(1)) });
@@ -3322,6 +4340,10 @@
     // other token types and only adopt one that actually has content segments.
     let fallbackAttemptAt = 0;
     let adBypassActive = false;
+    // The last playlist refresh that carried ad evidence, and when this pod
+    // opened. Both feed AD_POD_MAX_MS below.
+    let lastAdMarker = null;
+    let bypassStartedAt = 0;
     let bypassBusy = false;
     let lastBypassAt = 0;
     let cleanPlaylistStreak = 0;
@@ -3359,7 +4381,18 @@
     // fresh ad-start; the page rebuilds the hls.js iframe with it.
     async function switchCleanSource(channel) {
       if (bypassBusy || switchBusy) return;
-      if (Date.now() - lastSwitchAt < 4000) return;
+      // A SWITCH NEEDS AS LONG AS A LIVE LOAD, NOT 4 SECONDS. Measured in the
+      // owner's 2026-11-16 ring (twitch.tv/srdogg, 0.8.97): two `ad-start
+      // {switch:true}` 8.2 s apart, and the reveal between them reported
+      // `advanced:0.1 since:7708ms` - the first switch's frame was still filling
+      // when the second one replaced it, so the picture that went up was a
+      // rebuilt player showing its own first seconds (the "repeticoes"). A fresh
+      // live url needs ~10 s to first frames on this product's own measurement,
+      // so the floor sits above that and the refusal is a row.
+      if (Date.now() - lastSwitchAt < SWITCH_FLOOR_MS) {
+        postBypass({ type: 'switch-skip', channel: channel || lastChannel, reason: 'loading', sinceMs: Date.now() - lastSwitchAt });
+        return;
+      }
       switchBusy = true;
       lastSwitchAt = Date.now();
       try {
@@ -3451,7 +4484,27 @@
       if (Date.now() - lastBypassAt < 15000) return;
       bypassBusy = true;
       lastBypassAt = Date.now();
-      postBypass({ type: 'ad-hold', channel: lastChannel });
+      // WHO STARTED THIS POD. `ad-hold` was posted here with no row at all, so a
+      // page load with `ad-ui-on=0` and no `ad-hold` left the ring unable to say
+      // what covered the native: the owner's 2026-11-16 load on fredthefinch has
+      // `ad-rewind-skip {reason:"standby"}` and an `overlay-reveal` and nothing
+      // naming the trigger. `ad-bypass-start` is the transition that answers it,
+      // and it carries the playlist evidence that produced the decision.
+      // The worker region has no `adLog` (it is a separate eval scope: calling it
+      // threw `ReferenceError: adLog is not defined`), so the playlist evidence
+      // that opens this pod rides the message the page side already logs as
+      // `bypass-msg`. Without it a load with `ad-ui-on=0` and no DOM signal has
+      // an `overlay-reveal` and nothing naming what covered the native.
+      postBypass({
+        type: 'ad-hold',
+        channel: lastChannel,
+        from: 'playlist',
+        adExtinf: lastAdMarker ? lastAdMarker.adExtinf : undefined,
+        extinf: lastAdMarker ? lastAdMarker.extinf : undefined,
+        adOnly: lastAdMarker ? lastAdMarker.adOnly : undefined,
+        hasStitched: lastAdMarker ? lastAdMarker.hasStitched : undefined,
+        adChanged: lastAdMarker ? lastAdMarker.changed : undefined,
+      });
       try {
         let url = null;
         let prewarmAge = 0;
@@ -3477,6 +4530,7 @@
         if (!url) url = await withTimeout(findCleanHlsUrl(lastChannel), 10000);
         if (url) {
           adBypassActive = true;
+          bypassStartedAt = Date.now();
           postBypass({ type: 'ad-start', channel: lastChannel, url });
         } else {
           postBypass({ type: 'ad-fail', channel: lastChannel });
@@ -3726,6 +4780,36 @@
           const info = playlistInfo(text);
           const clean = stripAds(text);
           const liveMedia = isLiveMediaUrl(url);
+          if (liveMedia && info.extinf > 0 && info.adExtinf > 0) {
+            lastAdMarker = { at: Date.now(), adExtinf: info.adExtinf, extinf: info.extinf, adOnly: info.adOnly, hasStitched: info.hasStitched, changed: info.adExtinf !== (lastAdMarker && lastAdMarker.adExtinf) ? true : null };
+          }
+          // A POD OPENED FROM THE PLAYLIST HAS NO PAGE LIFECYCLE TO CLOSE IT.
+          // `ad-start` is posted here, not by a page element, so nothing on the
+          // page ever reports `ad-end`: the pod ends on the clean-playlist
+          // streak or on the page-side 180 s timeout. Measured in the owner's own
+          // ring 2026-11-16 (twitch.tv/fredthefinch, 0.8.97): the ad's own
+          // playlist window was `adOnly:true` for 3 s and then content came back
+          // while 16 ad segments stayed listed, so the streak never reached two
+          // and `native-handoff {podAgeMs:180008}` closed the pod THREE MINUTES
+          // after the ad was over - 360p on screen for the whole wait. A real
+          // break is under a minute, so a playlist-derived pod may not outlive
+          // AD_POD_MAX_MS; past it the native is handed back and the row says so.
+          if (adBypassActive && bypassStartedAt && Date.now() - bypassStartedAt > AD_POD_MAX_MS) {
+            const podAgeMs = Date.now() - bypassStartedAt;
+            adBypassActive = false;
+            cleanPlaylistStreak = 0;
+            bypassStartedAt = 0;
+            postBypass({
+              type: 'ad-end',
+              channel: lastChannel,
+              reason: 'pod-max',
+              podAgeMs,
+              adExtinf: info.adExtinf,
+              extinf: info.extinf,
+              adOnly: info.adOnly,
+              markerAgeMs: lastAdMarker ? Date.now() - lastAdMarker.at : undefined,
+            });
+          }
           if (info.extinf > 0) {
             if (liveMedia && info.adExtinf > 0) {
               // Any stitched ad, not just an all-ad preroll. A midroll can be
@@ -3786,55 +4870,76 @@
     };
   }
 
-  try {
-    const NativeWorker = window.Worker;
-    if (typeof NativeWorker === 'function') {
-      window.Worker = class KoAdblockWorker extends NativeWorker {
-        constructor(url, options) {
-          const src = String(url);
-          if (!isOn()) {
-            super(url, options);
-            return;
-          }
-          if (!/^blob:https:\/\/(?:www\.)?twitch\.tv\//.test(src)) {
-            super(url, options);
-            return;
-          }
-          let code = '';
-          try {
-            const x = new XMLHttpRequest();
-            x.open('GET', src, false);
-            x.overrideMimeType('text/javascript');
-            x.send();
-            code = x.responseText || '';
-          } catch {
-            stats.workerFailures++;
-          }
-          if (!code) {
-            super(url, options);
-            return;
-          }
-          try {
-            const prelude =
-              'const __KO_CLIENT_ID=' + JSON.stringify(CLIENT_ID) + ';' +
-              'const __KO_GQL_HASH=' + JSON.stringify(GQL_HASH) + ';' +
-              'const __KO_GQL_URL=' + JSON.stringify(GQL_URL) + ';' +
-              'const __KO_PLAYER_TYPE=' + JSON.stringify(PLAYER_TYPE) + ';' +
-              'const __KO_PLATFORM=' + JSON.stringify(CLEAN_PLATFORM) + ';' +
-              'const __KO_PAGE_ID=' + JSON.stringify(pageId) + ';';
-            const blob = new Blob([prelude + '(' + workerMain.toString() + ')();\n' + code], {
-              type: 'text/javascript',
-            });
-            super(URL.createObjectURL(blob), options);
-            stats.workerHooks++;
-          } catch {
-            stats.workerFailures++;
-            super(url, options);
-          }
+  // Twitch moved its player to a SHARED worker feeding `video.srcObject =
+  // MediaSourceHandle` (measured on the owner's Chrome 2026-11-15: the page
+  // video had `srcObject` of type MediaSourceHandle, and the playlist never
+  // crossed `self.fetch` in ANY context we patched). The old hook wrapped only
+  // `window.Worker`, so that entire player ran unpatched: the ring had zero
+  // `worker-playlist` rows for a whole page load while a 15 s pod played, and
+  // the only defence left was the DOM detector. Both constructors now go
+  // through one wrapper, because which one the player picks is Twitch's
+  // decision, not ours.
+  function makePatchedWorker(Native, isShared) {
+    return class KoAdblockWorker extends Native {
+      constructor(url, options) {
+        const src = String(url);
+        if (!isOn()) {
+          super(url, options);
+          return;
         }
-      };
-    }
+        if (!/^blob:https:\/\/(?:www\.)?twitch\.tv\//.test(src)) {
+          super(url, options);
+          return;
+        }
+        let code = '';
+        try {
+          const x = new XMLHttpRequest();
+          x.open('GET', src, false);
+          x.overrideMimeType('text/javascript');
+          x.send();
+          code = x.responseText || '';
+        } catch {
+          stats.workerFailures++;
+        }
+        if (!code) {
+          super(url, options);
+          return;
+        }
+        try {
+          const prelude =
+            'const __KO_CLIENT_ID=' + JSON.stringify(CLIENT_ID) + ';' +
+            'const __KO_GQL_HASH=' + JSON.stringify(GQL_HASH) + ';' +
+            'const __KO_GQL_URL=' + JSON.stringify(GQL_URL) + ';' +
+            'const __KO_PLAYER_TYPE=' + JSON.stringify(PLAYER_TYPE) + ';' +
+            'const __KO_PLATFORM=' + JSON.stringify(CLEAN_PLATFORM) + ';' +
+            'const __KO_PAGE_ID=' + JSON.stringify(pageId) + ';';
+          const blob = new Blob([prelude + '(' + workerMain.toString() + ')();\n' + code], {
+            type: 'text/javascript',
+          });
+          super(URL.createObjectURL(blob), options);
+          if (isShared) stats.workerHooksShared = (stats.workerHooksShared || 0) + 1;
+          else stats.workerHooks++;
+          // Say it out loud: "no worker-playlist rows" must never again be
+          // ambiguous between "the playlist was clean" and "we never saw it".
+          adLog('worker-hook', { kind: isShared ? 'shared' : 'worker', src: src.slice(0, 90) });
+        } catch (e) {
+          stats.workerFailures++;
+          adLog('worker-hook-fail', { kind: isShared ? 'shared' : 'worker', err: String(e).slice(0, 120) });
+          super(url, options);
+        }
+      }
+    };
+  }
+  try {
+    if (typeof window.Worker === 'function') window.Worker = makePatchedWorker(window.Worker, false);
   } catch {
     /* worker hook is optional — the GQL rewrite remains active */
+  }
+  try {
+    if (typeof window.SharedWorker === 'function') {
+      window.SharedWorker = makePatchedWorker(window.SharedWorker, true);
+    }
+  } catch {
+    /* shared-worker hook is optional */
   }
 })();

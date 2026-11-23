@@ -92,6 +92,7 @@ describe('liveRailScale', () => {
     expect(none).toEqual({
       durationSec: 0, originWall: null, origin: 'none',
       seekableStartSec: 0, seekableEndSec: 0, vod: null, green: null, red: null,
+      segments: [],
     });
   });
 
@@ -118,5 +119,82 @@ describe('liveRailScale', () => {
     });
     expect(scale.durationSec).toBe(100);
     expect(scale.origin).toBe('vod');
+  });
+});
+
+describe('liveRailSegments — what the rail paints', () => {
+  // Owner order 2026-11-19: "se a live não tem VOD, o slider não deve
+  // diferenciar essas 3 cores — um rail liso. Se tem VOD: RED = só o buraco
+  // onde assistir ao vivo NÃO é possível; clicar no vermelho vai pra o
+  // verde/azul mais próximo."
+  const seg = (durationSec: number, vod: [number, number] | null,
+    green: [number, number] | null) =>
+    liveRailScale({
+      // Wall instants chosen only to produce the zones asked for: the rail's
+      // origin is the VOD start when there is one, else the recording start.
+      vodStartWall: vod ? T - durationSec : null,
+      vodEndWall: vod ? T - durationSec + vod[1] : null,
+      liveEdgeWall: T,
+      recStartWall: green ? T - durationSec + green[0] : null,
+      recEndWall: green ? T - durationSec + green[1] : null,
+      now: T,
+    }).segments;
+
+  it('NO VOD -> exactly one plain band covering the rail, no red/green/cyan', () => {
+    const scale = liveRailScale({
+      vodStartWall: null, vodEndWall: null, liveEdgeWall: T,
+      recStartWall: T - 600, recEndWall: T - 5, now: T,
+    });
+    expect(scale.origin).toBe('recording');
+    expect(scale.segments).toEqual([{ kind: 'plain', startSec: 0, endSec: 600 }]);
+    // Not one of the three owner colours may be painted.
+    expect(scale.segments.some((s) => s.kind === 'gap' || s.kind === 'recording' || s.kind === 'vod')).toBe(false);
+  });
+
+  it('VOD lagging the live edge -> red is EXACTLY the lag, and the two covered bands tile the rest', () => {
+    // 1 h broadcast, the platform published up to T-20, we recorded the tail.
+    const segs = seg(3600, [0, 3580], [3300, 3585]);
+    expect(segs).toEqual([
+      { kind: 'vod', startSec: 0, endSec: 3300 },
+      { kind: 'recording', startSec: 3300, endSec: 3585 },
+      { kind: 'gap', startSec: 3585, endSec: 3600 },
+    ]);
+    // Red is the lag: the edge (3600) minus the newest playable second (3585).
+    const gap = segs.find((s) => s.kind === 'gap')!;
+    expect(gap.endSec - gap.startSec).toBe(3600 - 3585);
+    // No overlap, no hole: every second belongs to exactly one band.
+    for (let i = 1; i < segs.length; i += 1) expect(segs[i].startSec).toBe(segs[i - 1].endSec);
+    expect(segs[0].startSec).toBe(0);
+    expect(segs[segs.length - 1].endSec).toBe(3600);
+  });
+
+  it('both covered bands GROW with the broadcast and the red lag stays constant', () => {
+    const before = seg(3600, [0, 3580], [3300, 3585]);
+    // Two hours later: the VOD caught up the same 20 s and our recording too.
+    const after = seg(7200, [0, 7180], [6900, 7185]);
+    expect(after.find((s) => s.kind === 'vod')!.endSec).toBeGreaterThan(before.find((s) => s.kind === 'vod')!.endSec);
+    expect(after.find((s) => s.kind === 'recording')!.endSec).toBeGreaterThan(
+      before.find((s) => s.kind === 'recording')!.endSec,
+    );
+    // The publish lag is the platform's, not ours: it does not grow.
+    const lag = (s: typeof after) => s.find((x) => x.kind === 'gap')!;
+    expect(lag(after).endSec - lag(after).startSec).toBe(lag(before).endSec - lag(before).startSec);
+  });
+
+  it('a VOD AT the live edge paints no red at all', () => {
+    const segs = seg(3600, [0, 3600], [3300, 3600]);
+    expect(segs.map((s) => s.kind)).toEqual(['vod', 'recording']);
+    expect(segs.some((s) => s.kind === 'gap')).toBe(false);
+  });
+
+  it('cuts the cyan band around our recording when it starts mid-VOD and ends early', () => {
+    // The VOD is 2 h, we recorded one minute in the middle of its tail: cyan,
+    // green, cyan — three bands, in rail order.
+    const segs = seg(7200, [0, 7200], [7080, 7140]);
+    expect(segs).toEqual([
+      { kind: 'vod', startSec: 0, endSec: 7080 },
+      { kind: 'recording', startSec: 7080, endSec: 7140 },
+      { kind: 'vod', startSec: 7140, endSec: 7200 },
+    ]);
   });
 });

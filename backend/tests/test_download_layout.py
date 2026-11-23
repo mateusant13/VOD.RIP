@@ -9,14 +9,14 @@ class _Opts:
         self.download_layout = layout
 
 
-def test_flat_layout_stays_in_root():
+def test_flat_layout_stays_in_the_single_app_root():
     p = download_kind_dir(_Opts(layout='flat'), 'vods')
-    assert p == Path('D:/Videos')
+    assert p == Path('D:/Videos') / 'vodrip-downloads'
 
 
-def test_typed_layout_uses_subfolder():
+def test_typed_layout_uses_the_app_root_then_the_kind_folder():
     p = download_kind_dir(_Opts(layout='typed'), 'twitch_clips')
-    assert p == Path('D:/Videos') / 'Twitch clips'
+    assert p == Path('D:/Videos') / 'vodrip-downloads' / 'Twitch clips'
 
 
 def test_classify_twitch_clip_url():

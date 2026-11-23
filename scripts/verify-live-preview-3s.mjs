@@ -1659,6 +1659,54 @@ try {
       sawFrame = await waitFrame(30000);
     }
     if (sawFrame) ms = Date.now() - clickAt;
+    // A FRAME IS NOT A PREVIEW. Everything above stops at the first
+    // HAVE_CURRENT_DATA, so an arm can go green on a player that is torn down
+    // one second later — which is exactly what happened. Measured 2026-11-22 on
+    // the clip card: `url:card:2` was green at 648 ms while a LATE quality-label
+    // update re-created the `previewPlayback` object, the attach effect
+    // re-ran, and the element came back `paused=true currentTime=0` — the user
+    // sees a still image, not a clip. The arm now watches the same surface for
+    // `HOLD_MS` and fails if the bound source is replaced or the clock stops.
+    // Kept SHORT (1.5 s) because this is a continuity check, not the 20 s
+    // `:hold` soak: it must remain cheap enough to run on every pinned URL.
+    const HOLD_MS = 1500;
+    let continuity = 'not-checked';
+    if (sawFrame) {
+      continuity = await page
+        .waitForFunction(
+          ([sel, holdMs]) => {
+            const v = document.querySelector(sel)?.querySelector('video');
+            if (!v) return 'detached';
+            const src0 = v.currentSrc || v.querySelector('source')?.getAttribute('src') || '';
+            const t0 = v.currentTime;
+            const startedAt = performance.now();
+            return new Promise((resolve) => {
+              const tick = () => {
+                const cur = document.querySelector(sel)?.querySelector('video');
+                if (!cur) return resolve('detached');
+                const src = cur.currentSrc || cur.querySelector('source')?.getAttribute('src') || '';
+                if (src0 && src && src.split('?')[0] !== src0.split('?')[0]) {
+                  return resolve(`rebound(${src.split('/').slice(-1)[0].slice(0, 18)})`);
+                }
+                if (performance.now() - startedAt >= holdMs) {
+                  const moved = cur.currentTime - t0;
+                  // A ~1.5 s window: a playing element advances ~1.4 s; a paused
+                  // or re-attached one advances ~0. 0.4 s tolerates a stall on a
+                  // loaded box without accepting a frozen player.
+                  return resolve(moved >= 0.4 ? 'playing' : `frozen(dt=${moved.toFixed(2)})`);
+                }
+                setTimeout(tick, 100);
+              };
+              setTimeout(tick, 100);
+            });
+          },
+          [PREVIEW_SCOPE, HOLD_MS],
+          { timeout: HOLD_MS + 12000, polling: 100 },
+        )
+        .then((h) => h.jsonValue())
+        .catch(() => 'timeout');
+    }
+    const continuous = !sawFrame || continuity === 'playing';
     const phases = ready === 'single-press'
       ? `single-press=${ms === null ? 'n/a' : ms}ms`
       : ready === 'page-frame'
@@ -1683,20 +1731,22 @@ try {
     pushResult({
       arm,
       attempted: true,
-      ok: ms !== null && ms < LIMIT_MS,
+      ok: ms !== null && ms < LIMIT_MS && continuous,
       value: ms,
       note:
         ready === 'page-frame'
           ? "a <video> OUTSIDE the preview surface was ready; the card's own never was"
           : ms === null
           ? `no <video> reached HAVE_CURRENT_DATA (videos in DOM: ${mediaCount})`
-          : `${URL_PIN.slice(0, 40)} ${phases}`,
+          : !continuous
+          ? `${URL_PIN.slice(0, 40)} ${phases} but ${continuity} — the frame did not survive ${HOLD_MS} ms`
+          : `${URL_PIN.slice(0, 40)} ${phases} ${continuity}`,
     });
     line(
       arm,
       ms === null
         ? `${URL_PIN.slice(0, 60)}: NO MEDIA (videos in DOM: ${mediaCount}) ${phases}`
-        : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}`,
+        : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}  [${continuity}]`,
     );
     // Attribution, always printed: the three slowest /api/ requests the card
     // made, so a red arm names its own bottleneck on the run that caught it.

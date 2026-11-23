@@ -37,19 +37,19 @@ describe('channel content tabs', () => {
     expect(keys[0]).toBe('vods');
   });
 
-  it('multi-platform WITH YouTube visible offers VODs/Clips and NO Shorts', () => {
-    // The owner's report, pinned: a Kick+Twitch+YouTube channel with the
-    // YouTube filter on has no "Shorts" button.
-    const tabs = channelContentTabs(multiWithYouTube);
+  it('multi-platform WITHOUT YouTube offers VODs/Clips and NO Shorts', () => {
+    // The owner's report, pinned: "EM LIVE COM MAIS DE UMA PLATAFORMA, CASO
+    // YOUTUBE NAO ESTEJA FILTRADO, NAO E PRA TER O FILTRO CHAMADO 'SHORTS'".
+    // Shorts ARE YouTube rows, so with YouTube excluded the button can only
+    // ever open an empty tab.
+    const tabs = channelContentTabs(multiNoYouTube);
     expect(tabs.map((t) => t.key)).toEqual(['vods', 'clips']);
     expect(tabs.map((t) => t.key)).not.toContain('shorts');
     expect(tabs.map((t) => t.key)).not.toContain('streams');
   });
 
-  it('multi-platform WITHOUT YouTube keeps VODs/Shorts/Clips and no streams', () => {
-    // Shorts is the only filter that can show those rows when YouTube is the
-    // one platform whose rows are excluded from the other tabs, so it survives.
-    const tabs = channelContentTabs(multiNoYouTube);
+  it('multi-platform WITH YouTube visible keeps VODs/Shorts/Clips and no streams', () => {
+    const tabs = channelContentTabs(multiWithYouTube);
     expect(tabs.map((t) => t.key)).toEqual(['vods', 'shorts', 'clips']);
     expect(tabs.map((t) => t.key)).not.toContain('streams');
   });

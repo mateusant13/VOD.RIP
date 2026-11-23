@@ -8,12 +8,13 @@
  *
  * jsdom has no EventSource, so the SSE effect degrades to 'unsupported' —
  * that is exactly the state these tests rely on for the pure-backlog cases;
- * the live-append case stubs EventSource (FakeEventSource pattern from
- * LivePlayerPopup.test.tsx).
+ * the live cases stub EventSource and drive the page's single multiplexed
+ * stream (src/lib/liveEvents.ts).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import LiveChatPanel, { type LiveChatSource } from './LiveChatPanel';
+import { resetLiveEventsForTests } from '../lib/liveEvents';
 
 const HISTORY = {
   messages: [
@@ -30,16 +31,46 @@ const KICK_HISTORY = {
   ],
 };
 
-/** Stub EventSource — tests drive onopen/onmessage per instance. */
+/**
+ * Stub EventSource — the panel now rides the page's ONE multiplexed stream
+ * (src/lib/liveEvents.ts), so tests drive NAMED events (`chat`, `caption`,
+ * `offline`, `sub-error`) on a single instance instead of one message stream
+ * per platform.
+ */
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  static CLOSED = 2;
+  static OPEN = 1;
+  static CONNECTING = 0;
   onopen: (() => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
+  readyState = 0;
+  private listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
   constructor(public url: string) {
     FakeEventSource.instances.push(this);
   }
-  close() {}
+  addEventListener(name: string, fn: (ev: MessageEvent) => void) {
+    const set = this.listeners.get(name) ?? new Set();
+    set.add(fn);
+    this.listeners.set(name, set);
+  }
+  dispatch(name: string, data: unknown) {
+    for (const fn of [...(this.listeners.get(name) ?? [])]) {
+      fn({ data: JSON.stringify(data) } as MessageEvent);
+    }
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  fail() {
+    this.readyState = 2;
+    this.onerror?.();
+  }
+  close() {
+    this.readyState = 2;
+  }
 }
 
 /**
@@ -83,6 +114,8 @@ function rowTexts(): string[] {
 afterEach(() => {
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
+  // The mux is module-level state (one socket for the whole page).
+  resetLiveEventsForTests();
 });
 
 describe('LiveChatPanel backlog pre-fill', () => {
@@ -176,12 +209,14 @@ describe('LiveChatPanel backlog pre-fill', () => {
       <LiveChatPanel sources={[{ platform: 'twitch', slug: 'chan' }]} onClose={() => {}} />,
     );
     await waitFor(() => expect(document.querySelectorAll('[data-live-chat-row]')).toHaveLength(3));
-    const es = FakeEventSource.instances.find((e) => e.url.includes('platform=twitch'))!;
+    const es = FakeEventSource.instances.find((e) => e.url.includes('/api/live/stream'))!;
     expect(es).toBeTruthy();
-    es.onopen?.();
-    es.onmessage?.({
-      data: JSON.stringify({ username: 'live_user', text: 'just now' }),
-    } as MessageEvent);
+    es.open();
+    es.dispatch('chat', {
+      platform: 'twitch',
+      channel: 'chan',
+      rows: [{ username: 'live_user', text: 'just now' }],
+    });
     await waitFor(() => expect(document.querySelectorAll('[data-live-chat-row]')).toHaveLength(4));
     const texts = rowTexts();
     expect(texts[0]).toContain('old one');
@@ -230,15 +265,41 @@ describe('LiveChatPanel initial scroll position', () => {
 });
 
 describe('LiveChatPanel SSE status', () => {
-  it('shows reconnecting when EventSource errors before onopen', async () => {
+  it('shows reconnecting when the stream errors before it ever opens', async () => {
     mockPanelFetch({ twitch: { messages: [] } });
     vi.stubGlobal('EventSource', FakeEventSource);
     render(
       <LiveChatPanel sources={[{ platform: 'twitch', slug: 'chan' }]} onClose={() => {}} />,
     );
-    const es = FakeEventSource.instances.find((e) => e.url.includes('platform=twitch'))!;
-    expect(es).toBeTruthy();
-    es.onerror?.();
+    // The socket opens on a microtask (the mux coalesces subscription
+    // changes), so wait for it before driving the failure.
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+    const es = FakeEventSource.instances[0];
+    es.fail();
     await waitFor(() => expect(document.body.textContent).toContain('Reconnecting…'));
+  });
+
+  it('holds ONE stream no matter how many channels are merged', async () => {
+    mockPanelFetch();
+    vi.stubGlobal('EventSource', FakeEventSource);
+    render(
+      <LiveChatPanel
+        sources={[
+          { platform: 'twitch', slug: 'chan' },
+          { platform: 'kick', slug: 'chan' },
+          { platform: 'youtube', slug: 'chan' },
+        ]}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+    const es = FakeEventSource.instances[0];
+    es.open();
+    // Chat frames are tagged by platform, so the merged panel routes them
+    // without a socket per source.
+    es.dispatch('chat', { platform: 'kick', channel: 'chan', rows: [{ username: 'k', text: 'from kick' }] });
+    es.dispatch('chat', { platform: 'twitch', channel: 'chan', rows: [{ username: 't', text: 'from twitch' }] });
+    await waitFor(() => expect(rowTexts().some((t) => t.includes('from kick'))).toBe(true));
+    expect(rowTexts().some((t) => t.includes('from twitch'))).toBe(true);
   });
 });

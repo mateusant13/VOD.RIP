@@ -71,6 +71,15 @@ TRANSCRIBE_PRIORITY_LOW = queue_policy.PRIORITY_BACKGROUND
 TRANSCRIBE_PRIORITY_HIGH = queue_policy.PRIORITY_SEARCH    # transcript-source search jump-the-queue
 YOUTUBE_RETRY_BACKOFF_S = 3600.0     # bot-wall retry delay per video
 FAILED_JOB_FRESH_S = 3600.0          # don't re-run a job failed < 1h ago
+# A 'queued' chat row older than this is NOT proof that work is coming. The
+# producer guard below treated any queued/running row as "covered", so a row
+# the worker never claimed silenced every kick forever: MEASURED 2026-11-23,
+# `chat-twitch-2935500902` had been `queued` since 2026-11-21T02:07 (two days),
+# the worker was alive and busy transcribing, and the preview panel answered
+# `backfill: "running"` at 0.0 from a status call that only saw the row. With
+# the refill fix the worker now drains chat beside the ASR lanes; this bound
+# is the producer-side half - an abandoned row stops being a silencer.
+STALE_QUEUED_JOB_S = 1800.0          # a queued row older than 30 min is not a promise
 # Re-fetch window for the per-pass Twitch GQL channel walk: a channel whose
 # last successful ingest is fresher than this is skipped for the pass (the
 # channel_snapshots table — the same table routers/channels.py consults, same
@@ -419,7 +428,28 @@ def _chat_job_guard(platform: str, video_id: str, *, retry_fresh_failed: bool = 
         return True
     latest = archive_db.latest_job(platform, video_id, kind="chat")
     if latest and latest["status"] in ("queued", "running"):
-        return True
+        # A QUEUED ROW IS A PROMISE ONLY WHILE IT IS YOUNG. 'running' always
+        # counts (something holds it); 'queued' past STALE_QUEUED_JOB_S is an
+        # abandoned row, and treating it as coverage is how a video kept
+        # answering "already" for two days while the panel said "fetching".
+        if latest["status"] == "running":
+            return True
+        # INTERACTIVE (the user just opened the panel / searched): a queued row
+        # is not proof anyone STARTED it. Only 'running' blocks the user's own
+        # fetch. Otherwise the 2 475-row backlog froze clicks for up to
+        # STALE_QUEUED_JOB_S behind a worker that might be transcribing for an
+        # hour. The in-process `_backfill_inflight` dedupe + per-video cooldowns
+        # still bound the hammering; a duplicate fetch is incremental and
+        # INSERT-OR-IGNORE, so overlap with a background claim is harmless.
+        if retry_fresh_failed:
+            return False
+        try:
+            queued_at = datetime.fromisoformat(latest["updated_at"])
+            age = (datetime.now(timezone.utc) - queued_at).total_seconds()
+        except (TypeError, ValueError):
+            age = 0.0  # unparseable - keep today's behaviour
+        if age < STALE_QUEUED_JOB_S:
+            return True
     if latest and latest["status"] == "done":
         # Terminal markers: no-chat (done job, no rows) is permanent; a
         # partial capture with a done job stays covered unless the user
@@ -465,15 +495,34 @@ def _enqueue_chat_job(
         # PARTIAL capture the user asked to resume (the guard proved the
         # stored chat is short of the video's end, so the no-chat marker is
         # excluded by construction) — requeue it like a failed row.
-        allowed = ("failed", "done") if retry_fresh_failed else ("failed",)
-        marks = ",".join("?" * len(allowed))
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        cur = archive_db.execute(
-            "UPDATE archive_jobs SET status='queued', error=NULL, progress=0, "
-            "attempts=0, next_retry_at=NULL, updated_at=?, heartbeat=? "
-            f"WHERE id=? AND status IN ({marks})",
-            (now_iso, now_iso, job_id, *allowed),
-        )
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat(timespec="seconds")
+        if retry_fresh_failed:
+            # The INTERACTIVE lane also reclaims a STALE 'queued' row in
+            # place. A 'queued' row older than STALE_QUEUED_JOB_S is an
+            # abandoned row, and refusing to requeue it is how the stable
+            # 'tw-backfill-<vid>' id silenced every retry: MEASURED
+            # 2026-11-23, the row had been queued since 2026-11-20, backfill_chat
+            # returned stopped='queued' with 0 rows, and the panel answered
+            # 'running' forever. A YOUNG queued row is still a promise and is
+            # left to the worker (return False).
+            cutoff = (now - timedelta(seconds=STALE_QUEUED_JOB_S)).isoformat(
+                timespec="seconds"
+            )
+            cur = archive_db.execute(
+                "UPDATE archive_jobs SET status='queued', error=NULL, progress=0, "
+                "attempts=0, next_retry_at=NULL, updated_at=?, heartbeat=? "
+                "WHERE id=? AND (status IN ('failed','done') "
+                "OR (status='queued' AND updated_at < ?))",
+                (now_iso, now_iso, job_id, cutoff),
+            )
+        else:
+            cur = archive_db.execute(
+                "UPDATE archive_jobs SET status='queued', error=NULL, progress=0, "
+                "attempts=0, next_retry_at=NULL, updated_at=?, heartbeat=? "
+                "WHERE id=? AND status='failed'",
+                (now_iso, now_iso, job_id),
+            )
         return cur.rowcount == 1
 
 

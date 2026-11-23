@@ -3503,14 +3503,51 @@ def set_message_display_name(platform: str, user_id: str, display_name: str) -> 
             return cur.rowcount
 
 
-def has_chat(platform: str, video_id: str) -> bool:
-    """True when the video has at least one chat row (cheap EXISTS)."""
+def chat_row_id(platform: str, video_id: str) -> str:
+    """The row id whose CHAT belongs to this broadcast.
+
+    A stream is archived twice: our watchdog records it under a synthetic id
+    (`twitch-live-cellbit-1795289737000`) and the platform later publishes the
+    finished broadcast under its real VOD id (`2936467645`). Both rows carry
+    one `canonical_key`. The chat lands on the capture row, so a reader handed
+    the VOD id must follow that key or it sees an empty panel for a video whose
+    112 825 chat rows are right there (measured 2026-11-22, cellbit).
+
+    Returns *video_id* unchanged when it already has rows or has no sibling
+    with rows — this only ever redirects to a row that HAS chat."""
+    if has_chat_literal(platform, video_id):
+        return video_id
+    rows = query(
+        """SELECT v.video_id,
+                  (SELECT 1 FROM messages m WHERE m.platform = v.platform
+                    AND m.video_id = v.video_id LIMIT 1) AS has
+           FROM videos v
+           WHERE v.platform = ? AND v.video_id <> ?
+             AND v.canonical_key = (SELECT canonical_key FROM videos
+                                     WHERE platform = ? AND video_id = ?)
+             AND v.canonical_key IS NOT NULL
+           ORDER BY (v.kind = 'live') DESC, v.duration_sec DESC""",
+        (platform, video_id, platform, video_id),
+    )
+    for r in rows:
+        if r["has"]:
+            return str(r["video_id"])
+    return video_id
+
+
+def has_chat_literal(platform: str, video_id: str) -> bool:
+    """Chat rows stored under EXACTLY this id (no sibling follow)."""
     return bool(
         query(
             "SELECT 1 FROM messages WHERE platform = ? AND video_id = ? LIMIT 1",
             (platform, video_id),
         )
     )
+
+
+def has_chat(platform: str, video_id: str) -> bool:
+    """True when the BROADCAST has chat (this row or its archived sibling)."""
+    return has_chat_literal(platform, chat_row_id(platform, video_id))
 
 
 # A VOD's stored chat "covers" the stream when the newest row sits within
@@ -3541,12 +3578,71 @@ def chat_covered(
            FROM videos WHERE platform = ? AND video_id = ?""",
         (platform, video_id, platform, video_id),
     )
-    if not row or row[0]["m"] is None:
+    if not row:
         return False
+    m = row[0]["m"]
     dur = row[0]["duration_sec"]
+    if m is None or (dur and float(dur) > 0 and float(m) < float(dur) - float(margin_sec)):
+        # THE BROADCAST'S CHAT MAY LIVE UNDER ITS SIBLING ROW.
+        #
+        # The watchdog records a live stream under OUR OWN synthetic id
+        # (`twitch-live-cellbit-1795289737000`), and Twitch later publishes the
+        # finished broadcast as the real VOD id (`2936467645`). Both carry one
+        # `canonical_key` — that is exactly what `resolve_moment_targets` uses to
+        # remap a moment onto a playable row — but this predicate only ever
+        # looked at the id it was handed.
+        #
+        # MEASURED 2026-11-22 on cellbit: `2936467645` had 0 message rows while
+        # its sibling held 112 825 rows covering 55 s -> 40 431 s of a 40 260 s
+        # VOD (`chat_covered` sibling=True). Because this answered False,
+        # `preview_backfill_status` answered `running` FOREVER, and the preview
+        # panel polls every 2.5 s while that status is `running` — re-running
+        # `chat_slice_for` (COUNT + two window scans), `transcript_offsets`,
+        # `audio_events_for` and the two `EXISTS` probes on every poll. The API
+        # server was measured at 6 362 IO ops/s with 25 identical panel GETs in
+        # 59 s for one video, which is what the watcher billed as a stutter
+        # (`dm-08c633c466a880371f22`).
+        sibling = _chat_covered_sibling(platform, video_id, margin_sec)
+        if sibling is not None:
+            return sibling
+        if m is None:
+            return False
     if not dur or float(dur) <= 0:
         return True
-    return float(row[0]["m"]) >= float(dur) - float(margin_sec)
+    return float(m) >= float(dur) - float(margin_sec)
+
+
+def _chat_covered_sibling(
+    platform: str, video_id: str, margin_sec: float = CHAT_COVERAGE_MARGIN_SEC
+) -> Optional[bool]:
+    """Coverage of the same broadcast under one of its sibling rows.
+
+    Returns None when the video has no sibling (so the caller keeps its own
+    answer), else True/False from the sibling's chat against the sibling's
+    duration. One indexed lookup on `canonical_key`, then one MAX()."""
+    rows = query(
+        """SELECT v.video_id, v.duration_sec,
+                  (SELECT MAX(m.offset_sec) FROM messages m
+                    WHERE m.platform = v.platform AND m.video_id = v.video_id) AS m
+           FROM videos v
+           WHERE v.platform = ? AND v.video_id <> ?
+             AND v.canonical_key = (SELECT canonical_key FROM videos
+                                     WHERE platform = ? AND video_id = ?)
+             AND v.canonical_key IS NOT NULL""",
+        (platform, video_id, platform, video_id),
+    )
+    if not rows:
+        return None
+    for r in rows:
+        m = r["m"]
+        if m is None:
+            continue
+        dur = r["duration_sec"]
+        if not dur or float(dur) <= 0:
+            return True
+        if float(m) >= float(dur) - float(margin_sec):
+            return True
+    return False
 
 
 # YouTube auto-caption tracks emit the same cue text twice (same words at
@@ -3659,9 +3755,14 @@ def chat_for(platform: str, video_id: str, limit: int = 200_000) -> list[dict]:
     rows = query(
         "SELECT platform, video_id, offset_sec, text, username, spam_count, color "
         "FROM messages WHERE platform = ? AND video_id = ? ORDER BY offset_sec LIMIT ?",
-        (platform, video_id, limit),
+        (platform, chat_row_id(platform, video_id), limit),
     )
-    return [dict(r) for r in rows]
+    out = [dict(r) for r in rows]
+    # The CALLER's id stays on every row: group-aware consumers key on it, and
+    # which row the capture happened to be stored under is not their business.
+    for r in out:
+        r["video_id"] = video_id
+    return out
 
 
 def count_messages(platform: str, video_id: str) -> int:
@@ -3669,7 +3770,7 @@ def count_messages(platform: str, video_id: str) -> int:
     return int(
         query(
             "SELECT COUNT(*) n FROM messages WHERE platform = ? AND video_id = ?",
-            (platform, video_id),
+            (platform, chat_row_id(platform, video_id)),
         )[0]["n"]
     )
 
@@ -3694,7 +3795,13 @@ def chat_slice_for(
     the head of the timeline), so the panel's ±150-row render + binary
     search stay exact while responses stay bounded. The
     (platform, video_id, offset_sec) index serves every query."""
-    total = count_messages(platform, video_id)
+    row_id = chat_row_id(platform, video_id)
+    total = int(
+        query(
+            "SELECT COUNT(*) n FROM messages WHERE platform = ? AND video_id = ?",
+            (platform, row_id),
+        )[0]["n"]
+    )
     if total == 0:
         return [], 0
     half = max(1, slice_rows // 2)
@@ -3706,7 +3813,7 @@ def chat_slice_for(
                 query(
                     "SELECT COUNT(*) n FROM messages "
                     "WHERE platform = ? AND video_id = ? AND offset_sec < ?",
-                    (platform, video_id, float(offset_sec)),
+                    (platform, row_id, float(offset_sec)),
                 )[0]["n"]
             ),
             total - 1,
@@ -3716,9 +3823,12 @@ def chat_slice_for(
     rows = query(
         "SELECT platform, video_id, offset_sec, text, username, spam_count, color "
         "FROM messages WHERE platform = ? AND video_id = ? ORDER BY offset_sec LIMIT ? OFFSET ?",
-        (platform, video_id, take, start),
+        (platform, row_id, take, start),
     )
-    return [dict(r) for r in rows], total
+    out = [dict(r) for r in rows]
+    for r in out:
+        r["video_id"] = video_id
+    return out, total
 
 
 # --- transcripts ----------------------------------------------------------
@@ -4009,6 +4119,215 @@ def delete_audio_events(platform: str, video_id: str) -> int:
         (platform, video_id),
     )
     return cur.rowcount
+
+
+def chat_sources(
+    platform: str,
+    video_id: str,
+    platforms: Optional[Sequence[str]] = None,
+) -> list[dict]:
+    """Every `(platform, video_id)` holding this broadcast's chat.
+
+    The caller's own row first (after `chat_row_id` redirects a VOD id to the
+    live-capture row that actually holds the rows), then every sibling of the
+    same `canonical_key` — the simulcast twins on the other platforms.
+    `platforms` narrows the list. Order is deterministic so the UI's filter
+    chips do not reshuffle between requests.
+    """
+    row_id = chat_row_id(platform, video_id)
+    wanted = {str(p).strip().lower() for p in (platforms or ()) if str(p).strip()}
+    seen: set[tuple[str, str]] = set()
+    sources: list[dict] = []
+
+    def add(plat: str, vid: str) -> None:
+        key = (plat.lower(), vid)
+        if key in seen or (wanted and key[0] not in wanted):
+            return
+        seen.add(key)
+        sources.append({"platform": plat, "video_id": vid})
+
+    add(platform, row_id)
+    try:
+        key_row = query(
+            "SELECT canonical_key FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+        canonical = (key_row[0]["canonical_key"] if key_row else None) or ""
+        if canonical:
+            for sib in query(
+                "SELECT platform, video_id FROM videos WHERE canonical_key = ? "
+                "ORDER BY (kind = 'live') DESC, duration_sec DESC",
+                (canonical,),
+            ):
+                sib_plat = str(sib["platform"])
+                add(sib_plat, chat_row_id(sib_plat, str(sib["video_id"])))
+    except Exception:  # noqa: BLE001 - a sibling lookup must never break the map
+        logger.debug("chat_sources: sibling lookup failed", exc_info=True)
+    return sources
+
+
+def chat_heatmap(
+    platform: str,
+    video_id: str,
+    bucket_sec: float = 10.0,
+    duration_sec: Optional[float] = None,
+    platforms: Optional[Sequence[str]] = None,
+) -> dict:
+    """Chat activity over the whole broadcast, bucketed — the heatmap feed.
+
+    One GROUP BY over the `(platform, video_id, offset_sec)` index, so a
+    full 11 h VOD is a single range scan and two cheap aggregates, not a
+    row-by-row Python loop over 112 825 messages.
+
+    CROSS-PLATFORM BY DEFAULT (owner order 2026-11-23: "a streamer que
+    multistreamed twitch kick e youtube, deveria ter o heatmap baseado em todos
+    eles... mas eu deveria poder filtrar"). A simulcast is one `canonical_key`
+    over several `(platform, video_id)` rows, so the same broadcast viewed on
+    Kick sums the chat of its Twitch and YouTube twins; `platforms` narrows the
+    sum back to the ones the user ticked. Chat that lives under a live-capture
+    sibling resolves through `chat_row_id` first, as before.
+
+    Returns per-bucket counts plus a smoothed curve and the detector's own
+    verdict (a bucket is "viral" when it clears `median * VIRAL_MULTIPLE`
+    inside a `VIRAL_WINDOW_SEC` window), so the UI draws bumps instead of
+    inventing its own threshold and disagreeing with the API.
+    """
+    row_id = chat_row_id(platform, video_id)
+    sources: list[dict] = []
+    wanted = {str(p).strip().lower() for p in (platforms or ()) if str(p).strip()}
+    seen: set[tuple[str, str]] = set()
+
+    def add_source(plat: str, vid: str) -> None:
+        key = (plat.lower(), vid)
+        if key in seen:
+            return
+        if wanted and key[0] not in wanted:
+            return
+        seen.add(key)
+        sources.append({"platform": plat, "video_id": vid})
+
+    add_source(platform, row_id)
+    try:
+        key_row = query(
+            "SELECT canonical_key FROM videos WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+        canonical = (key_row[0]["canonical_key"] if key_row else None) or ""
+        if canonical:
+            siblings = query(
+                "SELECT platform, video_id FROM videos WHERE canonical_key = ? "
+                "ORDER BY (kind = 'live') DESC, duration_sec DESC",
+                (canonical,),
+            )
+            for sib in siblings:
+                sib_plat = str(sib["platform"])
+                # Follow a capture row whose chat is stored under its own id.
+                add_source(sib_plat, chat_row_id(sib_plat, str(sib["video_id"])))
+    except Exception:  # noqa: BLE001 - a sibling lookup must never break the map
+        logger.debug("chat_heatmap: sibling lookup failed", exc_info=True)
+
+    step = max(1.0, float(bucket_sec))
+    if len(sources) == 1:
+        where = "platform = ? AND video_id = ?"
+        params: tuple = (platform, row_id)
+    else:
+        where = " OR ".join("(platform = ? AND video_id = ?)" for _ in sources)
+        params = tuple(v for s in sources for v in (s["platform"], s["video_id"]))
+    rows = query(
+        "SELECT CAST(offset_sec / ? AS INTEGER) AS b, COUNT(*) AS n, "
+        "COUNT(DISTINCT username) AS users "
+        f"FROM messages WHERE {where} "
+        "GROUP BY b ORDER BY b",
+        (step, *params),
+    )
+    by_platform: dict[str, int] = {}
+    if len(sources) > 1:
+        try:
+            for r in query(
+                "SELECT platform, COUNT(*) AS n FROM messages "
+                f"WHERE {where} GROUP BY platform",
+                params,
+            ):
+                by_platform[str(r["platform"]).lower()] = int(r["n"])
+        except Exception:  # noqa: BLE001 - a per-platform count is advisory
+            logger.debug("chat_heatmap: per-platform count failed", exc_info=True)
+    if not rows:
+        return {
+            "platform": platform, "video_id": video_id, "bucket_sec": step,
+            "total_rows": 0, "duration_sec": duration_sec or 0.0,
+            "buckets": [], "curve": [], "moments": [], "baseline_per_min": 0.0,
+            "sources": sources, "by_platform": by_platform,
+        }
+
+    duration = float(duration_sec or 0.0)
+    if duration <= 0:
+        last = query(
+            "SELECT MAX(offset_sec) m FROM messages WHERE platform = ? AND video_id = ?",
+            (platform, row_id),
+        )
+        duration = float((last[0]["m"] if last else 0) or 0)
+
+    nb = int(duration // step) + 1 if duration else int(rows[-1]["b"]) + 1
+    counts = [0] * nb
+    users = [0] * nb
+    for r in rows:
+        b = int(r["b"])
+        if 0 <= b < nb:
+            counts[b] = int(r["n"])
+            users[b] = int(r["users"])
+
+    # Smooth with a 60 s triangular kernel: a burst is a minute of noise, and a
+    # single 3 s spike is not what a viewer remembers.
+    half = max(1, int(round(60.0 / step / 2)))
+    kernel = [half + 1 - abs(i) for i in range(-half, half + 1)]
+    ksum = sum(kernel)
+    curve = []
+    for i in range(nb):
+        acc = 0
+        for j, w in enumerate(kernel):
+            k = i + j - half
+            if 0 <= k < nb:
+                acc += counts[k] * w
+        curve.append(round(acc / ksum, 2))
+
+    positive = sorted(c for c in curve if c > 0)
+    median = positive[len(positive) // 2] if positive else 0.0
+    VIRAL_MULTIPLE = 3.0
+    threshold = max(median * VIRAL_MULTIPLE, median + 1.0)
+
+    moments: list[dict] = []
+    i = 0
+    while i < nb:
+        if curve[i] < threshold:
+            i += 1
+            continue
+        j = i
+        peak = i
+        while j < nb and curve[j] >= threshold * 0.6:
+            if curve[j] > curve[peak]:
+                peak = j
+            j += 1
+        moments.append({
+            "start_sec": round(i * step, 1),
+            "end_sec": round(min(j, nb) * step, 1),
+            "peak_sec": round(peak * step, 1),
+            "peak_per_min": round(curve[peak] * (60.0 / step), 1),
+            "peak_users": users[peak],
+        })
+        i = j
+
+    minutes = max(1.0, duration / 60.0)
+    return {
+        "platform": platform,
+        "video_id": video_id,
+        "bucket_sec": step,
+        "total_rows": sum(counts),
+        "duration_sec": round(duration, 1),
+        "baseline_per_min": round(sum(counts) / minutes, 2),
+        "buckets": [{"t": round(i * step, 1), "n": counts[i], "u": users[i]} for i in range(nb)],
+        "curve": curve,
+        "moments": moments,
+    }
 
 
 def audio_events_for(
@@ -7861,6 +8180,234 @@ def _channel_lang_exclusion(table: str = "t", video: str = "v") -> str:
         f" OR {fam} = lower({video}.channel_language)"
         f" OR NOT {sib})"
     )
+
+
+_MOMENT_POOL_LIMIT = 4000
+"""Rows a clue-bag moment pass may pull before clustering. Bounded because the
+pool is the proof: measured 2026-11-20, a 5-term bag over an archived 5-hour
+Twitch channel returned 0 hits from the ranking pass while `mandy pia` — two
+terms — found the cluster, because the flat result list is capped ~3 rows per
+video. This pool is fetched with its own LIMIT and never feeds the hit list,
+so it cannot inflate a page; 4000 rows is ~2 MB of text and clusters in ms."""
+
+_MOMENT_POOL_MIN_HITS = 40
+"""Page size below which the moment pool is worth its own query. A page at or
+above this already contains the clusters (measured 2026-11-20: 'mandy pia'
+returns 46 hits and clusters into 6 moments with no extra read at all), so the
+extra FTS pass buys nothing and only adds latency. Under it the ranking has
+already failed and the pool IS the fix."""
+
+_MOMENT_QUERY_TIMEOUT_S = 8.0
+"""The moment pool is advisory: if the archive is thrashing, answer the search
+without moments instead of parking the request (same rule as the pass gates)."""
+
+
+def collect_moment_pool(
+    q: str,
+    *,
+    platform: Optional[str] = None,
+    channel: Optional[str] = None,
+    source: str = "both",
+    video_id: Optional[str] = None,
+    limit: int = _MOMENT_POOL_LIMIT,
+) -> list[dict]:
+    """Fetch the rows a clue-bag moment pass clusters, INDEPENDENTLY of the
+    per-video cap that shapes the visible hit list.
+
+    A bag of half-remembered words needs to see every cluster of a video, and
+    the result page cannot (3 hits/video by `_cap_for_limit`). One FTS pass per
+    table with an OR prefilter is enough — the ranking, not the matching, is
+    what rejected the wide bags. Rows carry the same fields the hit list does
+    (platform, video_id, offset_sec, text, channel, title, date, video_kind)."""
+    want = [t for t in _fold_tokens(q) if len(t) > 2]
+    if not want:
+        return []
+    tables: list[tuple[str, str]] = []
+    src = (source or "both").strip().lower()
+    if src in ("both", ""):
+        tables = [("transcripts", "transcripts_fts"), ("messages", "messages_fts")]
+    elif src == "transcript":
+        tables = [("transcripts", "transcripts_fts")]
+    elif src == "chat":
+        tables = [("messages", "messages_fts")]
+    if not tables:
+        return []
+    match = " OR ".join(_fts_phrase(t) + "*" for t in want[:8])
+    where: list[str] = []
+    params: list[Any] = []
+    if platform:
+        plats = [p.strip().lower() for p in platform.split(",") if p.strip()]
+        if plats:
+            where.append("lower(x.platform) IN (" + ",".join("?" * len(plats)) + ")")
+            params.extend(plats)
+    if channel:
+        slugs = [c.strip().lower() for c in channel.split(",") if c.strip()]
+        if slugs:
+            where.append("lower(v.channel) IN (" + ",".join("?" * len(slugs)) + ")")
+            params.extend(slugs)
+    if video_id:
+        where.append("x.video_id = ?")
+        params.append(video_id)
+    extra = (" AND " + " AND ".join(where)) if where else ""
+    out: list[dict] = []
+    for table, fts in tables:
+        if table == "transcripts":
+            select = (
+                "SELECT x.platform, x.video_id, x.start_sec AS offset_sec, x.text, "
+                "v.channel, COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
+                "v.started_at AS date, v.kind AS video_kind "
+                "FROM {fts} f JOIN transcripts x ON x.id = f.rowid "
+                "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id "
+                "WHERE {fts} MATCH ?"
+            )
+        else:
+            select = (
+                "SELECT x.platform, x.video_id, x.offset_sec, x.text, "
+                "v.channel, COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
+                "v.started_at AS date, v.kind AS video_kind "
+                "FROM {fts} f JOIN messages x ON x.id = f.rowid "
+                "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id "
+                "WHERE {fts} MATCH ?"
+            )
+        sql = select.format(fts=fts) + extra + " ORDER BY f.rank LIMIT ?"
+        try:
+            rows = query(sql, [match, *params, int(limit)])
+        except sqlite3.Error:
+            logger.debug("moment pool pass failed on %s", fts, exc_info=True)
+            continue
+        for r in rows:
+            r = dict(r)
+            r["kind"] = "transcript" if table == "transcripts" else "message"
+            r["score"] = 0.0
+            out.append(r)
+    return out
+
+
+_LIVE_SYNTHETIC_ID = re.compile(r"^[a-z]+-live-[a-z0-9_]+-\d+$")
+"""A live CAPTURE row: our own recorder's id (`twitch-live-alanzoka-1794...`),
+not a platform video id. It has no public URL, so it can never be the jump
+target of a moment."""
+
+
+def resolve_moment_targets(moments: list[dict]) -> list[dict]:
+    """Give every moment a PLAYABLE jump target.
+
+    A moment is computed from whatever rows carry the words — and for a live
+    stream that is our own capture (`kind='live'`, synthetic id), whose chat
+    and transcript are all we archived but which has no URL to open. The same
+    broadcast almost always has a real VOD row sharing `canonical_key`
+    (measured: `twitch-live-alanzoka-1794997474000` and `2932200023` both
+    `vice-city-babyyyyyyyyyyy|2026-11-18`), so the moment is remapped onto it
+    and its offset shifted by the start-time delta.
+
+    Pure SQL over the moments' own videos — one query, no scan. Moments that
+    already point at a playable id are returned untouched. A capture with no
+    known sibling keeps its row and gains `playable=False`, so the UI can say
+    'not openable' instead of rendering a button that does nothing."""
+    targets = [
+        m for m in moments
+        if _LIVE_SYNTHETIC_ID.match(str(m.get("video_id") or ""))
+    ]
+    if not targets:
+        for m in moments:
+            m["playable"] = not _LIVE_SYNTHETIC_ID.match(str(m.get("video_id") or ""))
+        return moments
+    keys: dict[str, list[dict]] = {}
+    placeholders: list[str] = []
+    params: list[Any] = []
+    for m in targets:
+        vid = str(m.get("video_id"))
+        if vid not in keys:
+            keys[vid] = []
+            placeholders.append("?")
+            params.append(vid)
+    try:
+        rows = query(
+            "SELECT video_id, canonical_key, started_at, kind, channel FROM videos "
+            "WHERE video_id IN (" + ",".join(placeholders) + ")",
+            params,
+        )
+    except sqlite3.Error:
+        logger.debug("moment target read failed", exc_info=True)
+        rows = []
+    src: dict[str, dict] = {str(r["video_id"]): dict(r) for r in rows}
+    canon: dict[str, list[dict]] = {}
+    for row in src.values():
+        ck = str(row.get("canonical_key") or "")
+        if ck:
+            canon.setdefault(ck, [])
+    if canon:
+        try:
+            for row in query(
+                "SELECT video_id, canonical_key, started_at, kind, channel FROM videos "
+                "WHERE canonical_key IN (" + ",".join("?" * len(canon)) + ") "
+                "AND kind IN ('vod', 'clip', 'video')",
+                list(canon),
+            ):
+                r = dict(row)
+                canon[str(r["canonical_key"])].append(r)
+        except sqlite3.Error:
+            logger.debug("canonical sibling read failed", exc_info=True)
+    for m in moments:
+        vid = str(m.get("video_id") or "")
+        m["playable"] = not _LIVE_SYNTHETIC_ID.match(vid)
+        if m["playable"]:
+            continue
+        mine = src.get(vid)
+        if not mine:
+            continue
+        sibs = canon.get(str(mine.get("canonical_key") or ""), [])
+        if not sibs:
+            continue
+        best = sibs[0]
+        # Same broadcast, different recording start: shift the offset by the
+        # delta so the seek lands on the same exchange.
+        shift = 0.0
+        try:
+            t_mine = _parse_iso(mine.get("started_at"))
+            t_sib = _parse_iso(best.get("started_at"))
+            if t_mine is not None and t_sib is not None:
+                shift = t_mine - t_sib
+        except (TypeError, ValueError):
+            shift = 0.0
+        # Everything moves together: the bucket bounds AND the jump row. The
+        # offset lives on `hit`, never on the moment itself.
+        hit = dict(m.get("hit") or {})
+        try:
+            jump = max(0.0, float(hit.get("offset_sec") or 0.0) + shift)
+        except (TypeError, ValueError):
+            jump = 0.0
+        hit.update({
+            "platform": str(best.get("platform") or m.get("platform") or ""),
+            "video_id": str(best.get("video_id") or ""),
+            "channel": str(best.get("channel") or m.get("channel") or "") or None,
+            "offset_sec": jump,
+        })
+        m["hit"] = hit
+        m["start_sec"] = max(0.0, float(m.get("start_sec") or 0.0) + shift)
+        m["end_sec"] = max(0.0, float(m.get("end_sec") or 0.0) + shift)
+        m["platform"] = hit["platform"]
+        m["video_id"] = hit["video_id"]
+        m["channel"] = hit["channel"]
+        m["playable"] = True
+        m["capture_video_id"] = vid
+    return moments
+
+
+def _parse_iso(value: Any) -> Optional[float]:
+    """ISO-8601 → epoch seconds, None when absent/unparseable. Accepts the
+    archive's 'Z' and '+00:00' spellings (both appear in `videos.started_at`)."""
+    from datetime import datetime
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
 
 
 _MOMENT_BUCKET_SEC = 180.0

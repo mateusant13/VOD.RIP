@@ -238,16 +238,20 @@ describe('resolveClipEra — the owner scenario', () => {
     expect(resolveClipEra(0, tallyClipEras([], COMPLETE, NOW))).toBe(0);
   });
 
-  it('does not skip past an era a truncated page cannot rule out', () => {
+  it('never leaves an empty list when a truncated page holds rows elsewhere', () => {
     // Measured 2026-11-19, jynxzi: the month page reached only 6.3 days back
     // while the backend held 21 clips at 7-14 d. The page's floor (6.3 d) does
-    // not license calling 7-14 d empty, so the walk parks there instead of
-    // jumping to All and leaving the clips one button back.
+    // not license calling 7-14 d EMPTY — but parking there showed a blank list
+    // with five rows in hand, which is exactly what the owner forbade
+    // (2026-11-23: "it should not show none"). The walk still refuses to
+    // INVENT a populated era; it moves to the widest era whose rows it holds.
     const page = [0.7, 1.7, 2.6, 4.5, 6.3].map((d) => ({ created_at: at(d) }));
     const tally = tallyClipEras(page, TRUNCATED, NOW);
     expect(tally.counts[14]).toBe(0);
     expect(tally.proven[14]).toBe(false);
-    expect(resolveClipEra(14, tally)).toBe(14);
+    const chosen = resolveClipEra(14, tally);
+    expect(chosen).toBe(0);
+    expect(tally.counts[chosen]).toBe(page.length);
   });
 
   it('walks past a proven-empty era to the next one that has clips', () => {
