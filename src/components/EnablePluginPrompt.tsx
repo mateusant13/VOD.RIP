@@ -57,6 +57,10 @@ export interface EnablePluginPromptProps {
   variant?: 'block' | 'strip';
   /** When given, a dismiss X is rendered (the surface forwards its own close). */
   onDismiss?: () => void;
+  /** Overrides the "{name} is off" title. Needed because pt-BR agrees the
+   *  adjective with the noun — the generic template produced "Transcrição está
+   *  desligado" (owner report 2026-11-23). */
+  offTitle?: string;
   className?: string;
 }
 
@@ -64,6 +68,7 @@ export function EnablePluginPrompt({
   pluginId,
   variant = 'block',
   onDismiss,
+  offTitle,
   className = '',
 }: EnablePluginPromptProps) {
   const { t } = useI18n();
@@ -125,7 +130,7 @@ export function EnablePluginPrompt({
       >
         <div className="min-w-0">
           <div className="truncate text-[10px] font-black uppercase tracking-wide text-white">
-            {t('plugins.prompt.title', { name })}
+            {offTitle ?? t('plugins.prompt.title', { name })}
           </div>
           <div className="truncate font-mono text-[9px] text-zinc-400" data-plugin-cost>
             {costText}
@@ -144,7 +149,7 @@ export function EnablePluginPrompt({
       className={`relative flex flex-col gap-1.5 border-2 border-zinc-700 bg-zinc-900 px-3 py-2.5 text-left ${className}`}
     >
       <div className="pr-5 text-[11px] font-black uppercase tracking-wide text-white">
-        {t('plugins.prompt.title', { name })}
+        {offTitle ?? t('plugins.prompt.title', { name })}
       </div>
       <div className="font-mono text-[10px] text-zinc-400">{t('plugins.prompt.body')}</div>
       <div className="font-mono text-[10px] text-zinc-500" data-plugin-cost>

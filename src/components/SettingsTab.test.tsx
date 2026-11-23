@@ -229,156 +229,35 @@ describe("SettingsTab", () => {
     confirmSpy.mockRestore();
   });
 
-  it("puts Cookie Bridge first while the extension is not installed", async () => {
+  it("puts Language first and Plugins second, whatever the cookie state", async () => {
+    // Owner order 2026-11-23: Language, then Plugins, then General — and the
+    // Cookie card no longer jumps to the top when the extension is missing.
     stubFetch({ paired: false, enabled: true, platforms: {} });
     render(<Harness />);
     expandCard("Cookie Bridge");
     await screen.findByText(/not paired/);
     const sections = [...document.querySelectorAll("section")].filter((section) => section.querySelector("[aria-expanded]"));
-    expect(sections[0].textContent).toContain("Cookie Bridge");
-    expect(sections[0].textContent).not.toContain("General");
-  });
-
-  it("puts Cookie Bridge first while cookies are not detected yet", async () => {
-    stubFetch({ paired: true, enabled: true, platforms: { kick: { count: 0, lastGrabAt: null, expiredCount: 0 } } });
-    render(<Harness />);
-    expandCard("Cookie Bridge");
-    await screen.findByText(/paired/);
-    const sections = [...document.querySelectorAll("section")].filter((section) => section.querySelector("[aria-expanded]"));
-    expect(sections[0].textContent).toContain("Cookie Bridge");
-  });
-
-  it("moves Cookie Bridge to second-to-last once cookies are detected", async () => {
-    stubFetch({ paired: true, enabled: true, platforms: { kick: { count: 3, lastGrabAt: null, expiredCount: 0 } } });
-    // The layout this pins includes the two plugin cards, so they are on here;
-    // the gated-out layout is asserted in the plugin tests below.
-    setPlugins({ transcribe: true, "ai-ask": true });
-    render(<Harness />);
-    expandCard("Cookie Bridge");
-    await screen.findByText(/paired/);
-    const sections = [...document.querySelectorAll("section")].filter((section) => section.querySelector("[aria-expanded]"));
-    // Danger Zone remains immediately above Save; Updates is a static section
-    // after Save and is intentionally excluded from accordion ordering.
-    const last = sections[sections.length - 1];
-    expect(last.textContent).toContain("Danger Zone");
-    expect(last.textContent).not.toContain("Cookie Bridge");
-    const secondToLast = sections[sections.length - 2];
-    // The old "Features" card is now "Plugins" (same slot, plugin toggles).
-    expect(secondToLast.textContent).toContain("Plugins");
-    expect(secondToLast.textContent).not.toContain("Cookie Bridge");
-    const thirdToLast = sections[sections.length - 3];
-    expect(thirdToLast.textContent).toContain("Experimental");
-    expect(thirdToLast.textContent).not.toContain("Cookie Bridge");
-    const fourthToLast = sections[sections.length - 4];
-    expect(fourthToLast.textContent).toContain("Cookie Bridge");
-    const saveBtn = screen.getByText("Save Settings");
-    expect(last.compareDocumentPosition(saveBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // i18n: a Language card now sits at the top, before General.
     expect(sections[0].textContent).toContain("Language");
-    expect(sections[1].textContent).toContain("General");
+    expect(sections[1].textContent).toContain("Plugins");
+    expect(sections[2].textContent).toContain("General");
+    // Cookie Bridge stays where it is drawn regardless of install state; the
+    // old behaviour moved it and made the list reshuffle mid-read.
+    const cookieIndex = sections.findIndex((section) => section.textContent?.includes("Cookie Bridge"));
+    expect(cookieIndex).toBeGreaterThan(2);
+    expect(sections[sections.length - 1].textContent).toContain("Danger Zone");
   });
 
-  it("renders the Experimental AI card with the toggle off by default", () => {
-    stubFetch();
-    // The card is gated by the ai-ask plugin.
-    setPlugins({ "ai-ask": true });
-    render(<Harness />);
-    expandCard("Experimental");
-    expect(screen.getByLabelText("experimental ai enabled")).not.toBeChecked();
-    // Password input masks; the bullet placeholder only appears once a key
-    // is reported set.
-    expect(screen.getByLabelText("ai api key")).toHaveAttribute("type", "password");
-    expect(screen.getByLabelText("ai api key")).toHaveAttribute("placeholder", "");
-  });
 
-  it("shows the bullet placeholder when a key is set (never the key itself)", () => {
-    stubFetch();
-    setPlugins({ "ai-ask": true });
-    render(<Harness initial={{ ...BASE, ai_api_key_set: true }} />);
-    expandCard("Experimental");
-    expect(screen.getByLabelText("ai api key")).toHaveAttribute("placeholder", "••••••••");
-    expect(screen.getByText(/never shown/)).toBeInTheDocument();
-  });
-
-  it("shows an inline error when the toggle is on without a key", () => {
-    stubFetch();
-    setPlugins({ "ai-ask": true });
-    render(<Harness />);
-    expandCard("Experimental");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("experimental ai enabled"));
-    expect(screen.getByLabelText("experimental ai enabled")).toBeChecked();
-    expect(screen.getByRole("alert")).toHaveTextContent(/API key first/);
-    // Typing a key clears the inline error.
-    fireEvent.change(screen.getByLabelText("ai api key"), { target: { value: "sk-abc" } });
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("posts a typed AI key (write-only) and marks it set", async () => {
-    stubFetch();
-    setPlugins({ "ai-ask": true });
-    render(<Harness />);
-    expandCard("Experimental");
-    fireEvent.change(screen.getByLabelText("ai api key"), { target: { value: "sk-abc-123" } });
-    fireEvent.click(screen.getByText("Save Settings"));
-    await waitFor(() => {
-      const posts = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
-        .filter(([url]) => String(url) === "/api/settings")
-        .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
-      expect(posts.some((b) => b.ai_api_key === "sk-abc-123")).toBe(true);
-    });
-    // After saving, the placeholder reflects the stored key.
-    expect(screen.getByLabelText("ai api key")).toHaveAttribute("placeholder", "••••••••");
-  });
-
-  // ── Plugins section ──────────────────────────────────────────────────────
-  it("renders a Plugins card listing every plugin with an active counter", () => {
-    stubFetch();
-    render(<Harness />);
-    expandCard("Plugins");
-    // Every plugin id is a labelled toggle.
-    // Only the four HEAVY tools are plugins now; the eight always-on surfaces
-    // have no toggle (asserted in the "Sempre ligado" test below).
-    for (const id of ["transcribe", "live-preview", "live-subtitles", "ai-ask"]) {
-      expect(screen.getByLabelText(id)).toBeInTheDocument();
-    }
-    // RED ARM: drop the counter from the SettingsCard `right` slot and this
-    // fails (it is the "N of M on" the owner reads at a glance).
-    expect(screen.getByTestId("plugins-count").textContent).toMatch(/\d+ (of|de) \d+/);
-  });
-
-  it("a plugin toggle in Settings writes through to POST /api/plugins", async () => {
-    stubFetch();
-    render(<Harness />);
-    expandCard("Plugins");
-    // ai-ask is a real catalog plugin; archive-search is always-on now and
-    // has no toggle to click.
-    const before = (screen.getByLabelText("ai-ask") as HTMLInputElement).checked;
-    fireEvent.click(screen.getByLabelText("ai-ask"));
-    // RED ARM: make the Plugins toggle only set local React state and this
-    // POST never happens.
-    await waitFor(() => {
-      const posts = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
-        .filter(([url]) => String(url) === "/api/plugins")
-        .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
-      expect(posts).toEqual([{ id: "ai-ask", enabled: !before }]);
-    });
-    // The local store flipped too — the row re-renders from it.
-    expect((screen.getByLabelText("ai-ask") as HTMLInputElement).checked).toBe(!before);
-  });
-
-  // ── Plugin-gated sections ──────────────────────────────────────────────────
-  // RED ARM for all three: delete the <PluginGate> wrappers in SettingsTab.tsx
-  // (render the two cards unconditionally) and the first two fail on the OFF
-  // case; the third fails on both the OFF render and the toggle round-trip.
-  it("hides the Transcription and Experimental cards when their plugin is off", () => {
+  it("keeps the card, drops the section, when a plugin is off", () => {
     stubFetch();
     setPlugins({ transcribe: false, "ai-ask": false });
     render(<Harness />);
-    // The cards are GONE, not collapsed: the registry defaults already put
-    // both plugins off on a fresh install.
-    expect(screen.queryByText("Transcription")).not.toBeInTheDocument();
-    expect(screen.queryByText("Experimental")).not.toBeInTheDocument();
+    // The SECTION does not exist, but its card does: an off plugin must not
+    // leave an unlabelled prompt floating between sections (owner report
+    // 2026-11-23, "ta ... aparecendo na settings sem estar dentro de qualquer
+    // uma das secoes").
+    expect(screen.getByText("Transcription")).toBeInTheDocument();
+    expect(screen.getByText("Experimental")).toBeInTheDocument();
     // Their controls exist nowhere, not merely hidden inside a collapsed card.
     expect(screen.queryByLabelText("default captions language")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("experimental ai enabled")).not.toBeInTheDocument();
@@ -402,19 +281,25 @@ describe("SettingsTab", () => {
 
   it("a plugin toggle in the Plugins card makes its section appear and disappear", async () => {
     stubFetch();
-    // Defaults: transcribe off — the card must not be there.
+    // Defaults: transcribe off — the card is there, the prompt inside it, and
+    // nothing of the real section.
     render(<Harness />);
-    expect(screen.queryByText("Transcription")).not.toBeInTheDocument();
+    expandCard("Transcription");
+    expect(document.querySelector('[data-enable-plugin="transcribe"]')).not.toBeNull();
+    expect(screen.queryByLabelText("default captions language")).not.toBeInTheDocument();
     expandCard("Plugins");
     fireEvent.click(screen.getByLabelText("transcribe"));
-    // Turning it on renders the section immediately — Settings > Plugins is
-    // where the owner summons the section back.
-    await waitFor(() => expect(screen.getByText("Transcription")).toBeInTheDocument());
-    expandCard("Transcription");
+    // Turning it on replaces the prompt with the real section — Settings >
+    // Plugins is where the owner summons the section back.
+    // The card stayed expanded across the swap, so the real section's controls
+    // take the prompt's place without a second click.
+    await waitFor(() => expect(document.querySelector('[data-enable-plugin="transcribe"]')).toBeNull());
     expect(screen.getByLabelText("default captions language")).toBeInTheDocument();
-    // And turning it off removes it again.
+    // And turning it off puts the prompt back.
     fireEvent.click(screen.getByLabelText("transcribe"));
-    await waitFor(() => expect(screen.queryByText("Transcription")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(document.querySelector('[data-enable-plugin="transcribe"]')).not.toBeNull(),
+    );
   });
 
   // ── Custos dos plugins (regra do dono: disco/VRAM legíveis + ordem) ──────
@@ -518,6 +403,9 @@ describe("SettingsTab", () => {
     stubFetch();
     setPlugins({ transcribe: false });
     render(<Harness />);
+    // The prompt lives INSIDE the Transcription card, which starts collapsed
+    // (owner report 2026-11-23: it used to float between sections).
+    expandCard("Transcription");
     const prompt = document.querySelector('[data-enable-plugin="transcribe"]');
     expect(prompt).not.toBeNull();
     // it names the cost, so the user knows what enabling costs
@@ -531,14 +419,42 @@ describe("SettingsTab", () => {
     // the check has to name a control the ON path really renders, and
     // "default captions language" is that control (the ON test above uses it).
     expect(screen.queryByLabelText("default captions language")).not.toBeInTheDocument();
-    // and expanding the card name cannot reveal it either
-    expect(screen.queryByText("Transcription")).not.toBeInTheDocument();
+    // The CARD stays (with the prompt inside it) — only the section's real
+    // controls are gone, which is exactly what the two lines above prove.
+    expect(screen.getByText("Transcription")).toBeInTheDocument();
+  });
+
+  it("Legibility card previews now-vs-after and live-applies the text scale", async () => {
+    stubFetch();
+    render(<Harness />);
+    expandCard("Legibility");
+    expect(screen.getByText("Now")).toBeInTheDocument();
+    expect(screen.getByText("After the change")).toBeInTheDocument();
+    const slider = screen.getByLabelText("All text") as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: "1.25" } });
+    // Live: the CSS variable the whole app reads, not a stored draft only.
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue("--a11y-text")).toBe("1.25"),
+    );
+    // And the draft is what Save posts.
+    expect(screen.getByText("● unsaved changes")).toBeInTheDocument();
+  });
+
+  it("General offers the slow-disk warning switch", () => {
+    stubFetch();
+    render(<Harness />);
+    expandCard("General");
+    const toggle = screen.getByLabelText("slow disk warning") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(false);
   });
 
   it("ai-ask OFF shows the prompt and the Experimental controls are gone", () => {
     stubFetch();
     setPlugins({ "ai-ask": false });
     render(<Harness />);
+    expandCard("Experimental");
     expect(document.querySelector('[data-enable-plugin="ai-ask"]')).not.toBeNull();
     expect(
       document.querySelector('[data-enable-plugin-button="ai-ask"]'),

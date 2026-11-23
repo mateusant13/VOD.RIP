@@ -138,6 +138,20 @@ export interface AppSettings {
   auto_install_extension?: boolean;
   /** Pause/resume the saved-channel and manual-term transcript watcher. */
   entity_watch_enabled?: boolean;
+  /** Owner switch (Settings > Danger Zone): stop slow-and-steady background
+   *  work — transcriptions, chat backfill, warm sweeps, archive scheduler.
+   *  Anything the owner clicks still runs. Persisted across restarts. */
+  background_paused?: boolean;
+  /** Slow-disk warning (services/disk_burden.py): "don't show again". */
+  disk_warning_hidden?: boolean;
+  /** Settings > Legibilidade: text scale per surface + contrast preset. */
+  a11y?: {
+    text: number;
+    chat: number;
+    transcript: number;
+    search: number;
+    contrast: 'normal' | 'high' | 'max';
+  };
   /** Post-merge field (VOD retention slice); absent on older backends -> default 5. */
   archive_vod_keep_count?: number;
   /** AI-models folder — home of all model weights (parakeet, embed ONNX,

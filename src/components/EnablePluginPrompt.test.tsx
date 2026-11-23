@@ -134,7 +134,7 @@ describe('EnablePluginPrompt', () => {
     seed({ transcribe: false });
     render(<EnablePluginPrompt pluginId="transcribe" />);
 
-    expect(screen.getByText('Transcrição está desligado')).toBeTruthy();
+    expect(screen.getByText('Plugin desativado: Transcrição')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Habilitar' })).toBeTruthy();
   });
 

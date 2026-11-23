@@ -142,7 +142,7 @@ describe('i18n', () => {
  *  PreviewMiniEditor.tsx and TwitchClipPopup.tsx — those belong to other
  *  owners and are tracked as a backlog, not hidden behind an allowlist here. */
 const PARITY_COVERED_SURFACES = [
-  'components/RateGovernorSection.tsx',
+  'components/LegibilitySection.tsx',
   'components/CookieBridgeSection.tsx',
   'components/ErrorBoundary.tsx',
 ]

@@ -98,3 +98,36 @@ def reset_for_tests() -> None:
     global _last_active
     with _lock:
         _last_active = 0.0
+    global _background_paused
+    _background_paused = False
+
+
+# ─── Owner-controlled pause of slow-and-steady work ──────────────────────────
+# Owner order 2026-11-23, verbatim: *"bota sair do app, e pausar o 'slow and
+# steady' ou entao o run de qualquer coisa em background que nao seja fruto do
+# que o usuario interagiu diretamente. só esses."*
+#
+# The rule is narrow on purpose: this stops work the USER did not ask for —
+# transcriptions, chat backfill, warm passes, the archive scheduler. It never
+# stops a request a click caused (a preview, a download, a search), and it never
+# cancels a slow-and-steady job in flight; it only stops the next unit.
+_background_paused = False
+
+
+def set_background_paused(paused: bool) -> None:
+    """Owner switch. Called by the settings save and at startup. Never raises."""
+    global _background_paused
+    try:
+        _background_paused = bool(paused)
+        logger.info("background work %s by owner", "PAUSED" if _background_paused else "resumed")
+    except Exception:  # noqa: BLE001 - a switch must never fail a request
+        logger.debug("user_activity: pause switch swallowed", exc_info=True)
+
+
+def background_paused() -> bool:
+    """True when the owner paused slow-and-steady work.
+
+    Background chokepoints ask this BEFORE starting a unit of work and between
+    units; interactive paths must never consult it.
+    """
+    return _background_paused

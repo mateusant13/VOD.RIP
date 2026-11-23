@@ -27,6 +27,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["system"])
 
 
+@router.get("/api/system/disk-burden")
+def disk_burden_status():
+    """Is this app making the owner's slow disk crawl? (`services/disk_burden.py`)
+
+    Answers from the last 5 s sample; `active` is only true after ~30 s of
+    sustained pressure on a volume whose MEASURED latency says HDD, and only
+    while VOD.RIP contributes writes or has background work in flight. The
+    frontend shows the warning once per load and the checkbox persists
+    `disk_warning_hidden`.
+    """
+    from services import disk_burden
+
+    return disk_burden.status()
+
+
 @router.get("/api/local/media")
 async def local_media(path: str):
     """Stream a completed download from disk (Range-aware)."""

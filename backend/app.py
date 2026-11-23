@@ -376,6 +376,32 @@ async def _app_lifespan(_app: FastAPI):
     if hidden_spawn.raise_api_priority():
         logger.info("api priority: ABOVE_NORMAL (archive work runs BELOW_NORMAL)")
 
+    # Owner switch (Settings > Danger Zone) is persistent: a restart must not
+    # silently resume slow-and-steady work the owner paused. Read once here so
+    # the scheduler/transcribe/warm gates see it from the first tick.
+    try:
+        from services import user_activity
+
+        user_activity.set_background_paused(bool(settings_mgr.get().background_paused))
+    except Exception:
+        logger.debug("background pause seed skipped", exc_info=True)
+
+    # Slow-disk warning sampler (services/disk_burden.py). Watches every volume
+    # this app writes to, because the owner's data (`H:`, SSD) and the disk he
+    # feels (`I:`, HDD) are different devices; one ioctl per volume per 5 s.
+    try:
+        from services import disk_burden, archive_db as _adb
+        from utils import downloads_root as _downloads_root
+
+        roots = [_adb._db_path()]
+        try:
+            roots.append(str(_downloads_root(settings_mgr.get())))
+        except Exception:  # noqa: BLE001 - optional second volume
+            logger.debug("disk burden: downloads root unavailable", exc_info=True)
+        disk_burden.start([r for r in roots if r])
+    except Exception:
+        logger.debug("disk burden sampler skipped", exc_info=True)
+
     # Boot maintenance — disk hygiene (orphaned temp/preview/selfcheck
     # sweeps), archive retention, chat dedupe, FTS optimize, and the
     # embed-model warm all run on a daemon

@@ -161,9 +161,39 @@ const ptBR: Record<string, string> = {
   'Check for Updates': 'Verificar atualizações',
   'Checking…': 'Verificando…',
   'Danger Zone': 'Zona de perigo',
+  'Legibility': 'Legibilidade',
+  'Slow disk right now': 'Disco lento neste momento',
+  'Disk {drive} is {busy}% busy with {latency} ms latency, and VOD.RIP is writing {rate} MB/s to it. Everything else on that disk will feel slow until this finishes.':
+    'O disco {drive} está {busy}% ocupado com {latency} ms de latência, e o VOD.RIP está gravando {rate} MB/s nele. Tudo o mais nesse disco vai ficar lento até isso terminar.',
+  "Don't show this again (Settings can bring it back)":
+    'Não mostrar de novo (dá para reativar nas configurações)',
+  'Got it': 'Entendi',
+  'Slow disk warning': 'Aviso de disco lento',
+  'Warns on page load when VOD.RIP is keeping a slow disk busy. Turn it off here to bring the warning back after "don\'t show again".':
+    'Avisa ao carregar a página quando o VOD.RIP está deixando um disco lento ocupado. Desligue aqui para o aviso voltar depois de "não mostrar de novo".',
+
+  'All text': 'Todo o texto',
+  'Chat text': 'Texto do chat',
+  'Transcription text': 'Texto da transcrição',
+  'Search results text': 'Texto dos resultados de busca',
+  'Contrast': 'Contraste',
+  'Normal': 'Normal',
+  'High': 'Alto',
+  'Maximum': 'Máximo',
+  'Now': 'Agora',
+  'After the change': 'Como fica',
+  'Preview using your archive':
+    'A prévia usa o seu arquivo: a mensagem de chat e o trecho de transcrição mais recentes.',
+  'Default sample — your archive has no chat or transcription yet':
+    'Exemplo padrão — seu arquivo ainda não tem chat nem transcrição.',
+  'Reset legibility': 'Restaurar legibilidade',
+
   'Exits VOD.RIP — cancels all downloads and closes the app.':
     'Fecha o VOD.RIP — cancela todos os downloads e fecha o aplicativo.',
   'Exit VOD.RIP': 'Sair do VOD.RIP',
+  'Pause background work': 'Pausar trabalho em segundo plano',
+  'Stops transcriptions, chat history and cache warming you did not ask for. Anything you click still runs.':
+    'Para transcrições, histórico de chat e aquecimento de cache que você não pediu. O que você clica continua funcionando.',
   'Exit VOD.RIP? All downloads will be cancelled and the app will close.':
     'Sair do VOD.RIP? Todos os downloads serão cancelados e o aplicativo fechará.',
   'Save Settings': 'Salvar configurações',
@@ -867,7 +897,8 @@ const ptBR: Record<string, string> = {
   'included (same model)': 'incluso (mesmo modelo)',
   'Selected total': 'Total selecionado',
   // ── EnablePluginPrompt (a plugin-off surface asks to be enabled) ──
-  'plugins.prompt.title': '{name} está desligado',
+  'plugins.prompt.title': 'Plugin desativado: {name}',
+  'Transcription is off': 'Transcrição está desligada',
   'plugins.prompt.body': 'Esta função precisa deste plugin. Ligue-o para usar.',
   'plugins.enable': 'Habilitar',
   'plugins.cost.disk': 'Disco: {size}',
@@ -881,6 +912,7 @@ const en: Record<string, string> = {
   'plugins.onCount': '{on} of {total} on',
   // EnablePluginPrompt (namespaced, so the English source is explicit here).
   'plugins.prompt.title': '{name} is off',
+  'Transcription is off': 'Transcription is off',
   'plugins.prompt.body': 'This feature needs this plugin. Turn it on to use it.',
   'plugins.enable': 'Enable',
   'plugins.cost.disk': 'Disk: {size}',
@@ -1122,8 +1154,38 @@ const es: Record<string, string> = {
   'Check for Updates': 'Buscar actualizaciones',
   'Checking…': 'Comprobando…',
   'Danger Zone': 'Zona de peligro',
+  'Legibility': 'Legibilidad',
+  'Slow disk right now': 'Disco lento en este momento',
+  'Disk {drive} is {busy}% busy with {latency} ms latency, and VOD.RIP is writing {rate} MB/s to it. Everything else on that disk will feel slow until this finishes.':
+    'El disco {drive} está {busy}% ocupado con {latency} ms de latencia, y VOD.RIP está escribiendo {rate} MB/s en él. Todo lo demás en ese disco se sentirá lento hasta que esto termine.',
+  "Don't show this again (Settings can bring it back)":
+    'No mostrar de nuevo (se puede reactivar en la configuración)',
+  'Got it': 'Entendido',
+  'Slow disk warning': 'Aviso de disco lento',
+  'Warns on page load when VOD.RIP is keeping a slow disk busy. Turn it off here to bring the warning back after "don\'t show again".':
+    'Avisa al cargar la página cuando VOD.RIP está manteniendo ocupado un disco lento. Desactívalo aquí para que el aviso vuelva tras "no mostrar de nuevo".',
+
+  'All text': 'Todo el texto',
+  'Chat text': 'Texto del chat',
+  'Transcription text': 'Texto de la transcripción',
+  'Search results text': 'Texto de los resultados de búsqueda',
+  'Contrast': 'Contraste',
+  'Normal': 'Normal',
+  'High': 'Alto',
+  'Maximum': 'Máximo',
+  'Now': 'Ahora',
+  'After the change': 'Cómo queda',
+  'Preview using your archive':
+    'La vista previa usa tu archivo: el mensaje de chat y el fragmento de transcripción más recientes.',
+  'Default sample — your archive has no chat or transcription yet':
+    'Ejemplo predeterminado — tu archivo aún no tiene chat ni transcripción.',
+  'Reset legibility': 'Restaurar legibilidad',
+
   'Exits VOD.RIP — cancels all downloads and closes the app.': 'Sale de VOD.RIP — cancela todas las descargas y cierra la app.',
   'Exit VOD.RIP': 'Salir de VOD.RIP',
+  'Pause background work': 'Pausar el trabajo en segundo plano',
+  'Stops transcriptions, chat history and cache warming you did not ask for. Anything you click still runs.':
+    'Detiene transcripciones, historial de chat y precalentamiento de caché que no pediste. Lo que haces clic sigue funcionando.',
   'Exit VOD.RIP? All downloads will be cancelled and the app will close.': '¿Salir de VOD.RIP? Se cancelarán todas las descargas y la app se cerrará.',
   'Save Settings': 'Guardar ajustes',
   'Saved!': '¡Guardado!',
@@ -1780,7 +1842,8 @@ const es: Record<string, string> = {
   'included (same model)': 'incluido (mismo modelo)',
   'Selected total': 'Total seleccionado',
   // ── EnablePluginPrompt (una superficie apagada pide activarse) ──
-  'plugins.prompt.title': '{name} está apagado',
+  'plugins.prompt.title': 'Plugin desactivado: {name}',
+  'Transcription is off': 'La transcripción está desactivada',
   'plugins.prompt.body': 'Esta función necesita este plugin. Actívalo para usar.',
   'plugins.enable': 'Activar',
   'plugins.cost.disk': 'Disco: {size}',

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { apiDelete, apiGet, apiPost, apiPut } from '../hooks/useApiClient';
 import { useI18n } from '../i18n';
+import { applyListSort, loadListSort, nextListSort, saveListSort } from '../listSort';
 import Toggle from './Toggle';
 
 type Entity = {
@@ -242,8 +243,18 @@ export default function EntityWatchSection({
     });
   };
 
-  const autos = entities.filter((entity) => entity.kind === 'auto');
-  const manuals = entities.filter((entity) => entity.kind === 'manual');
+  // Owner order 2026-11-23: saved words get the same Added / A–Z control as
+  // the channel list, a second click flipping direction.
+  const autos = applyListSort(
+    entities.filter((entity) => entity.kind === 'auto'),
+    sort,
+    (entity) => entity.text,
+  );
+  const manuals = applyListSort(
+    entities.filter((entity) => entity.kind === 'manual'),
+    sort,
+    (entity) => entity.text,
+  );
 
   return (
     <div className="flex flex-col gap-3" data-testid="entity-watch-section">

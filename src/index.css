@@ -51,7 +51,16 @@
 
 html {
   --ui-scale: 1;
-  font-size: calc(16px * var(--ui-scale));
+  /* Legibility prefs (Settings > Legibilidade), written by
+     `src/a11yPrefs.ts` on <html>. `text` multiplies the whole rem ramp, so
+     every Tailwind `text-*` step grows together and no component re-renders;
+     the three surface scales are read by the chat / transcript / search
+     rows themselves (see the `[data-a11y]` block below). */
+  --a11y-text: 1;
+  --a11y-chat: 1;
+  --a11y-transcript: 1;
+  --a11y-search: 1;
+  font-size: calc(16px * var(--ui-scale) * var(--a11y-text));
 }
 
 html,
@@ -537,3 +546,72 @@ html[data-viewport="narrow"] .vod-layout-row {
   width: calc(18px * var(--ui-scale));
   height: calc(18px * var(--ui-scale));
 }
+
+/* ── Legibility: contrast presets ──────────────────────────────────────────
+   Owner order 2026-11-23: raise contrast "de diversos lugares do vodrip".
+   The app's secondary text is the zinc-400/500/600 ramp; each preset lifts
+   exactly those steps (and the faint borders) without touching brand colors,
+   platform badges or the danger red. Applied on <html> by `src/a11yPrefs.ts`,
+   so a preset costs one attribute change and no re-render. */
+/* Two scopes: the live app reads the preset from <html>; each preview column
+   reads its OWN attribute. The preview selector keeps the extra
+   [data-a11y-preview] specificity, so the "now" column holds its saved preset
+   even while <html> already carries the draft one — and an explicit `normal`
+   arm restores the class colours there, so the saved column never inherits
+   the draft preset through <html>. */
+html[data-a11y-contrast="high"] .text-zinc-600 { color: #a1a1aa !important; }
+html[data-a11y-contrast="high"] .text-zinc-500 { color: #d4d4d8 !important; }
+html[data-a11y-contrast="high"] .text-zinc-400 { color: #e4e4e7 !important; }
+html[data-a11y-contrast="high"] .border-zinc-800 { border-color: #3f3f46 !important; }
+html[data-a11y-contrast="high"] .border-zinc-700 { border-color: #71717a !important; }
+
+html[data-a11y-contrast="max"] .text-zinc-600,
+html[data-a11y-contrast="max"] .text-zinc-500,
+html[data-a11y-contrast="max"] .text-zinc-400 { color: #fafafa !important; }
+html[data-a11y-contrast="max"] .text-zinc-300 { color: #ffffff !important; }
+html[data-a11y-contrast="max"] .border-zinc-900,
+html[data-a11y-contrast="max"] .border-zinc-800,
+html[data-a11y-contrast="max"] .border-zinc-700 { border-color: #a1a1aa !important; }
+html[data-a11y-contrast="max"] .bg-zinc-950\/60,
+html[data-a11y-contrast="max"] .bg-zinc-950\/80 { background-color: #000 !important; }
+
+[data-a11y-preview] [data-a11y-contrast="high"] .text-zinc-600 { color: #a1a1aa !important; }
+[data-a11y-preview] [data-a11y-contrast="high"] .text-zinc-500 { color: #d4d4d8 !important; }
+[data-a11y-preview] [data-a11y-contrast="high"] .text-zinc-400 { color: #e4e4e7 !important; }
+[data-a11y-preview] [data-a11y-contrast="high"] .border-zinc-800 { border-color: #3f3f46 !important; }
+[data-a11y-preview] [data-a11y-contrast="high"] .border-zinc-700 { border-color: #71717a !important; }
+
+[data-a11y-preview] [data-a11y-contrast="max"] .text-zinc-600,
+[data-a11y-preview] [data-a11y-contrast="max"] .text-zinc-500,
+[data-a11y-preview] [data-a11y-contrast="max"] .text-zinc-400 { color: #fafafa !important; }
+[data-a11y-preview] [data-a11y-contrast="max"] .text-zinc-300 { color: #ffffff !important; }
+[data-a11y-preview] [data-a11y-contrast="max"] .border-zinc-900,
+[data-a11y-preview] [data-a11y-contrast="max"] .border-zinc-800,
+[data-a11y-preview] [data-a11y-contrast="max"] .border-zinc-700 { border-color: #a1a1aa !important; }
+[data-a11y-preview] [data-a11y-contrast="max"] .bg-zinc-950\/60,
+[data-a11y-preview] [data-a11y-contrast="max"] .bg-zinc-950\/80 { background-color: #000 !important; }
+
+/* `normal` needs the class colours restated: without it the saved column
+   would still inherit a `max`/`high` preset from <html>. */
+[data-a11y-preview] [data-a11y-contrast="normal"] .text-zinc-600 { color: #52525b !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .text-zinc-500 { color: #71717a !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .text-zinc-400 { color: #a3a3a3 !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .text-zinc-300 { color: #d4d4d8 !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .border-zinc-900 { border-color: #18181b !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .border-zinc-800 { border-color: #27272a !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .border-zinc-700 { border-color: #3f3f46 !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .bg-zinc-950\/60 { background-color: rgb(9 9 11 / 0.6) !important; }
+[data-a11y-preview] [data-a11y-contrast="normal"] .bg-zinc-950\/80 { background-color: rgb(9 9 11 / 0.8) !important; }
+
+/* ── Legibility: per-surface text scale ────────────────────────────────────
+   The chat rows and transcript cues are virtualized with a JS-computed pixel
+   height (`style={{height}}`). Scaling their text with `zoom` would desync
+   that math and clip the text, so each surface multiplies BOTH its font step
+   and its row height by the same variable (the height half lives next to
+   `CHAT_ROW_H` in PreviewChatPanel). These rules only carry the font half. */
+[data-a11y="chat"] .text-\[10px\] { font-size: calc(10px * var(--a11y-chat)) !important; }
+[data-a11y="chat"] .text-\[9px\] { font-size: calc(9px * var(--a11y-chat)) !important; }
+[data-a11y="transcript"] .text-ui-xs { font-size: calc(0.6875rem * var(--a11y-transcript)) !important; }
+[data-a11y="transcript"] .text-ui-sm { font-size: calc(0.8125rem * var(--a11y-transcript)) !important; }
+[data-a11y="search"] .text-ui-xs { font-size: calc(0.6875rem * var(--a11y-search)) !important; }
+[data-a11y="search"] .text-\[10px\] { font-size: calc(10px * var(--a11y-search)) !important; }

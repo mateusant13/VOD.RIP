@@ -82,6 +82,11 @@ const CSS_VAR: Record<Exclude<keyof A11yPrefs, 'contrast'>, string> = {
   search: '--a11y-search',
 };
 
+/** Fired after `applyA11y` writes the variables, so the few surfaces that must
+ *  re-layout (virtualized rows multiply their row height) can read the new
+ *  number without a global state store. */
+export const A11Y_CHANGED_EVENT = 'vodrip:a11y-changed';
+
 /** Apply to any element. `<html>` for the live app; a preview column passes
  *  its own root, which is what makes "now vs after" exact — the preview runs
  *  the SAME variables the real surfaces read. */
@@ -92,6 +97,9 @@ export function applyA11y(prefs: A11yPrefs, root: HTMLElement | null = null): vo
     el.style.setProperty(CSS_VAR[key], String(prefs[key]));
   }
   el.dataset.a11yContrast = prefs.contrast;
+  if (typeof window !== 'undefined' && el === document.documentElement) {
+    window.dispatchEvent(new Event(A11Y_CHANGED_EVENT));
+  }
 }
 
 /** Percent label for the sliders ("115 %"). */

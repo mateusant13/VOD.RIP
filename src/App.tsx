@@ -178,6 +178,8 @@ import FrameToggle from './components/FrameToggle';
 import FrameOverlay from './components/FrameOverlay';
 import PanelResizer from './components/PanelResizer';
 import LiveNowStrip, { type LiveNowChannel } from './LiveNowStrip';
+import { applyA11y, normalizeA11y } from './a11yPrefs';
+import DiskWarningPopup from './components/DiskWarningPopup';
 import './styles/frame.css';
 import {
   decodeFrameDragPayload,
@@ -1432,6 +1434,12 @@ export default function App() {
   // Settings — initialized with defaults so the Settings tab renders immediately;
   // useSettingsSync (below) replaces them with the server values on mount.
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  // Legibility prefs are CSS variables on <html> (src/a11yPrefs.ts): applied
+  // once per persisted change and on boot, so the app opens with the owner's
+  // chosen text size instead of snapping to it after the first interaction.
+  useEffect(() => {
+    applyA11y(normalizeA11y(settings?.a11y));
+  }, [settings?.a11y]);
 
   // First-run cookie-extension install offer: probed once on mount. The modal
   // opens only while cookies are NOT paired and the 'cookieInstall' tutorial
@@ -8094,6 +8102,10 @@ export default function App() {
         )}
         onConfirm={() => void executeStartDownload()}
         onCancel={() => setDownloadConfirmOpen(false)}
+      />
+      <DiskWarningPopup
+        hidden={settings?.disk_warning_hidden === true}
+        onHide={() => setSettings((prev) => ({ ...prev, disk_warning_hidden: true }))}
       />
       <FrameToggle frameMode={frameMode} setFrameMode={setFrameMode} zIndex={frameToggleZ} />
       {frameMode && (

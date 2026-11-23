@@ -1,17 +1,18 @@
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useState } from 'react';
 import {
-  Activity, AlertTriangle, CheckCircle2, ChevronDown, Eye, FolderOpen, HardDrive, Languages, Loader2, Mic, Puzzle, RefreshCw, Settings2, ShieldCheck, Sparkles, StopCircle,
+  Accessibility, AlertTriangle, CheckCircle2, ChevronDown, Eye, FolderOpen, HardDrive, Languages, Loader2, Mic, Puzzle, RefreshCw, Settings2, ShieldCheck, Sparkles, StopCircle,
   type LucideIcon,
 } from 'lucide-react';
 import FieldCaption from './FieldCaption';
 import InfoHint from './InfoHint';
-import CookieBridgeSection, { type BridgeStatus } from './CookieBridgeSection';
+import CookieBridgeSection from './CookieBridgeSection';
 import DiskSection from './DiskSection';
 import EntityWatchSection from './EntityWatchSection';
-import RateGovernorSection from './RateGovernorSection';
 import TranscriptionSection from './TranscriptionSection';
 import NumberField from './NumberField';
 import Toggle from './Toggle';
+import LegibilitySection, { a11yFromSettings } from './LegibilitySection';
+import { applyA11y, type A11yPrefs } from '../a11yPrefs';
 import { apiGet, apiPost } from '../hooks/useApiClient';
 import { resetAll as resetFirstTimeFlags } from '../lib/firstTime';
 import { useI18n, type Lang } from '../i18n';
@@ -47,6 +48,9 @@ const SETTING_KEYS = [
   'auto_install_extension',
   'entity_watch_enabled',
   'experimental_ai_enabled',
+  'background_paused',
+  'a11y',
+  'disk_warning_hidden',
 ] as const;
 const settingsSignature = (s: AppSettings) =>
   JSON.stringify(SETTING_KEYS.map((k) => s[k] ?? null));
@@ -163,6 +167,24 @@ export default function SettingsTab({
   /** Accordion: every card starts collapsed; expanding one never closes the
    *  others (independent chevron toggles, state keyed by card id). */
   const [openCards, setOpenCards] = useState<Record<string, boolean>>({});
+  // Legibility draft: the sliders are LIVE (owner: "em tempo real"), while the
+  // save button persists. `a11ySaved` is the last persisted set — the preview's
+  // "agora" column and the value restored when Settings is left unsaved.
+  const [a11ySaved, setA11ySaved] = useState<A11yPrefs>(() => a11yFromSettings(settings?.a11y));
+  const [a11yDraft, setA11yDraft] = useState<A11yPrefs>(() => a11yFromSettings(settings?.a11y));
+  useEffect(() => {
+    // One CSS-variable write per change; no app subtree reads this state.
+    applyA11y(a11yDraft);
+  }, [a11yDraft]);
+  useEffect(
+    () => () => {
+      // Left without saving: the app goes back to the persisted look instead
+      // of keeping a draft the owner never confirmed.
+      applyA11y(a11ySaved);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const toggleCard = (id: string) =>
     setOpenCards((m) => ({ ...m, [id]: !m[id] }));
 
@@ -193,17 +215,6 @@ export default function SettingsTab({
     void apiPost('/api/settings', { ui_language: l }).catch(() => {});
   };
 
-  /** Latest Cookie Bridge status — drives card placement. Null until the
-   *  first fetch resolves; the card then sits at its normal (last) spot so
-   *  paired users don't see it jump on every Settings open. */
-  const [cookieStatus, setCookieStatus] = useState<BridgeStatus | null>(null);
-  const cookieCount = cookieStatus
-    ? Object.values(cookieStatus.platforms ?? {}).reduce((n, p) => n + p.count, 0)
-    : 0;
-  /** Not installed yet OR no cookies in the app → surface the install first. */
-  const needsCookieSetup =
-    cookieStatus !== null && (!cookieStatus.paired || cookieCount === 0);
-
   /** Tutorial reset — re-arms every first-time message (cookie offer etc.). */
   const [tutorialToast, setTutorialToast] = useState(false);
   const resetTutorials = () => {
@@ -233,7 +244,7 @@ export default function SettingsTab({
         onChange={(c) => setSettings({ ...settings, auto_install_extension: c })}
         ariaLabel="auto install cookie extension"
       />
-      <CookieBridgeSection onStatusChange={setCookieStatus} />
+      <CookieBridgeSection />
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -268,6 +279,20 @@ export default function SettingsTab({
       return;
     }
     setSavedSig(settingsSignature(settings));
+    setA11ySaved(a11yDraft);
+  };
+
+  /** Owner order 2026-11-23: the pause switch is the second half of the
+   *  Danger Zone ("só esses": exit + pause). It saves IMMEDIATELY — the owner
+   *  flipped it to stop the machine working on its own, so waiting for the
+   *  Save button would defeat the point — and a failed POST is reverted. */
+  const setBackgroundPaused = (next: boolean) => {
+    const prev = settings;
+    const nextSettings = { ...settings, background_paused: next };
+    setSettings(nextSettings);
+    void apiPost('/api/settings', { background_paused: next })
+      .then(() => setSavedSig(settingsSignature(nextSettings)))
+      .catch(() => setSettings(prev));
   };
 
   const exit = () => {
@@ -360,7 +385,9 @@ export default function SettingsTab({
         </div>
       </SettingsCard>
 
+      {/* ── Plugins (owner order: second, right after Language) ── */}
       {pluginsCard}
+
       {/* ── General ─────────────────────────────────────────────── */}
       <SettingsCard
         icon={Settings2}
@@ -480,11 +507,38 @@ export default function SettingsTab({
           ariaLabel="warm youtube at startup"
         />
         <Toggle
+          label={t('Slow disk warning')}
+          info={t('Warns on page load when VOD.RIP is keeping a slow disk busy. Turn it off here to bring the warning back after "don\'t show again".')}
+          checked={settings.disk_warning_hidden !== true}
+          onChange={(c) => setSettings({ ...settings, disk_warning_hidden: !c })}
+          ariaLabel="slow disk warning"
+        />
+        <Toggle
           label={t('Start with Windows')}
           info={t('Launches hidden in the tray at boot and keeps transcribing, indexing and chat capture running quietly in the background')}
           checked={!!settings.start_with_windows}
           onChange={(c) => setSettings({ ...settings, start_with_windows: c })}
           ariaLabel="start with windows"
+        />
+      </SettingsCard>
+
+      {/* ── Legibilidade (owner order 2026-11-23): pickers over the app's own
+          ramp — every text, contrast, per surface — live through CSS vars,
+          with a "now vs after" preview on the real archive sample when it
+          exists and a labelled default when it does not. ── */}
+      <SettingsCard
+        icon={Accessibility}
+        title={t('Legibility')}
+        open={!!openCards.legibility}
+        onToggle={() => toggleCard('legibility')}
+      >
+        <LegibilitySection
+          value={a11yDraft}
+          saved={a11ySaved}
+          onChange={(next) => {
+            setA11yDraft(next);
+            setSettings({ ...settings, a11y: next });
+          }}
         />
       </SettingsCard>
 
@@ -614,58 +668,6 @@ export default function SettingsTab({
         </SettingsCard>
       )}
 
-      <SettingsCard
-        icon={Puzzle}
-        title={t('Plugins')}
-        right={
-          <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0 pr-1" data-testid="plugins-count">
-            {t('plugins.onCount', {
-              on: plugins.filter(p => p.enabled).length,
-              total: plugins.length,
-            })}
-          </span>
-        }
-        open={!!openCards.plugins}
-        onToggle={() => toggleCard('plugins')}
-      >
-        <p className="text-[11px] font-mono text-zinc-500">{t('Plugins are the extra tools. The heavy ones start off — turn them on whenever you need them, here or in Settings → Plugins.')}</p>
-        {/* A ordem é a que o backend mandou (ligados -> recomendados -> mais
-            barato -> id): NÃO reordenar aqui. */}
-        <div className="flex flex-col gap-3 mt-2">
-          {plugins.map(p => (
-            <div key={p.id} className="flex flex-col gap-0.5">
-              <Toggle
-                label={p.name}
-                checked={p.enabled}
-                onChange={c => { void setPluginEnabled(p.id, c); }}
-                ariaLabel={p.id}
-              />
-              <span className="text-[10px] font-mono text-zinc-500">{p.blurb}</span>
-              <PluginCostLine plugin={p} enabledIds={enabledIds} />
-            </div>
-          ))}
-        </div>
-        {/* Resumo do selecionado: total de disco e VRAM. */}
-        <div className="flex items-center justify-between gap-2 mt-1" data-testid="plugins-totals">
-          <span className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Selected total')}</span>
-          <span className="text-[10px] font-mono text-zinc-300 tabular-nums">
-            {t('{size} on disk', { size: formatMb(totals.disk_mb) })}
-            {' · '}
-            {t('{size} of VRAM', { size: formatMb(totals.vram_mb) })}
-          </span>
-        </div>
-        {/* "Sempre ligado": as 8 superfícies que SÃO o app — sem toggle. */}
-        <div className="mt-2 pt-2 border-t-2 border-zinc-800" data-testid="plugins-always-on">
-          <div className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Always on')}</div>
-          <div className="flex flex-wrap gap-1.5 mt-1.5">
-            {ALWAYS_ON.map(a => (
-              <span key={a.id} title={a.blurb} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
-                {a.name}
-              </span>
-            ))}
-          </div>
-        </div>
-      </SettingsCard>
       {/* ── Danger Zone (user request: directly above Save — exit stays */}
       <SettingsCard
         icon={AlertTriangle}
@@ -675,6 +677,13 @@ export default function SettingsTab({
         open={!!openCards.danger}
         onToggle={() => toggleCard('danger')}
       >
+        <Toggle
+          label={t('Pause background work')}
+          info={t('Stops transcriptions, chat history and cache warming you did not ask for. Anything you click still runs.')}
+          checked={settings.background_paused === true}
+          onChange={setBackgroundPaused}
+          ariaLabel="pause background work"
+        />
         <button
           type="button"
           onClick={exit}

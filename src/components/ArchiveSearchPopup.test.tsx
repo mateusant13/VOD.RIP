@@ -61,6 +61,7 @@ function mockFetch(
   extra: Record<string, unknown> = {},
   remote: unknown = undefined,
   deep: unknown = undefined,
+  avatars: unknown = { items: [] },
 ) {
   const fn = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -93,6 +94,12 @@ function mockFetch(
     }
     if (url.includes('/api/archive/search')) {
       return new Response(JSON.stringify({ hits, ...extra }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/archive/channel-avatars')) {
+      return new Response(JSON.stringify(avatars), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -1213,6 +1220,25 @@ describe('ArchiveSearchPopup', () => {
     const totals = container.querySelector('[data-channel-totals]');
     expect(totals?.textContent).toContain('@srdogg 2');
     expect(totals?.textContent).toContain('@srdoglol 1');
+  });
+
+  it('renders the channel\'s REAL captured avatar in the row, not only initials', async () => {
+    const url = 'https://static-cdn.jtvnw.net/jtv_user_pictures/srdogg-300x300.png';
+    mockFetch(
+      [{ ...HIT, video_id: 'v1', channel: 'srdogg' }],
+      {},
+      undefined,
+      undefined,
+      { items: [{ channel: 'srdogg', avatars: { twitch: url } }] },
+    );
+    const { container } = render(
+      <ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />,
+    );
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    await waitFor(() => {
+      const img = container.querySelector('img[alt="srdogg"]');
+      expect(img?.getAttribute('src')).toBe(url);
+    });
   });
 
   it('appends NDJSON batches as they arrive, then takes the canonical meta page', async () => {

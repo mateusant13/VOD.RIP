@@ -68,6 +68,7 @@ import type { SavedChannel } from '../types';
 import PlatformVodIcon from './PlatformVodIcon';
 import { ChatPlatformBadge, ChatRoleBadges } from './ChatRowBadges';
 import { ChannelAvatar } from './ChannelAvatar';
+import { fetchChannelAvatars, type ChannelAvatarMap } from '../channelAvatars';
 
 interface ArchiveSearchPopupProps {
   zIndex: number;
@@ -272,6 +273,9 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     visibleCountRef.current = visibleCount;
   }, [visibleCount]);
   const [videos, setVideos] = useState<Record<string, ArchiveVideoRow>>({});
+  /** Real avatars captured from platform payloads, keyed by lowercase channel.
+   *  A missing key is not an error: ChannelAvatar keeps the initials. */
+  const [avatars, setAvatars] = useState<Record<string, ChannelAvatarMap>>({});
   const [selected, setSelected] = useState<{ hit: ArchiveSearchHit; video: ArchiveVideoRow | undefined } | null>(null);
   const [chat, setChat] = useState<ArchiveChatMessage[] | null>(null);
   const [chatStatus, setChatStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -810,6 +814,49 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         setStatus('error');
       });
   }, [query, channelFilter, platformFilter, kindFilter, dateFrom, dateTo, retryTick, sourceFilter, scopeActive, scopeVideoId, everyDay, langFilter, hintDisabled, searchMode, userFilter, remoteStreamEnabled, remoteYtHandle]);
+
+  // Real avatars for every channel the current result set mentions. One
+  // request per distinct channel list (the helper chunks at the backend's
+  // 60-channel cap); a channel without a captured URL keeps the initials.
+  const avatarChannels = useMemo(() => {
+    const names = new Set<string>();
+    const push = (c?: string | null) => {
+      const name = (c || '').trim().toLowerCase();
+      if (name) names.add(name);
+    };
+    for (const hit of [...hits, ...remoteHits]) {
+      push(hit.channel ?? videos[`${(hit.platform || '').toLowerCase()}:${hit.video_id}`]?.channel);
+    }
+    for (const m of chat ?? []) {
+      push(videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel);
+    }
+    return Array.from(names);
+  }, [hits, remoteHits, chat, videos]);
+  const avatarKey = avatarChannels.join(',');
+  useEffect(() => {
+    if (!avatarKey) return;
+    let alive = true;
+    fetchChannelAvatars(avatarKey.split(','))
+      .then((items) => {
+        if (!alive || !items.length) return;
+        setAvatars((prev) => {
+          const next = { ...prev };
+          for (const item of items) {
+            const key = item.channel.toLowerCase();
+            next[key] = { ...(prev[key] ?? {}), ...item.avatars };
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        /* initials stay; avatars are decoration, never an error surface */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [avatarKey]);
+  const avatarFor = (channel?: string | null) =>
+    channel ? avatars[channel.trim().toLowerCase()] : undefined;
 
   // Remote YouTube channel-title search: the local index only holds the
   // newest ~100 uploads per saved channel (the panel fetch cap), so old
@@ -2114,6 +2161,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                 >
                   <ChannelAvatar
                     channel={videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel}
+                    avatars={avatarFor(videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel)}
                     size={16}
                   />
                   <ChatPlatformBadge platform={m.platform} />

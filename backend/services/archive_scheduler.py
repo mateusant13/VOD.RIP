@@ -1031,8 +1031,12 @@ def _owner_took_over(stage: str) -> bool:
     """
     global _owner_yield_streak
     try:
-        from services.user_activity import user_is_active
+        from services.user_activity import background_paused, user_is_active
 
+        # Owner switch (Settings > Danger Zone): paused means NO next unit,
+        # unbounded — unlike the activity gate below, which must open by itself.
+        if background_paused():
+            return True
         if not user_is_active():
             with _owner_yield_lock:
                 _owner_yield_streak = 0
@@ -1057,6 +1061,12 @@ def _owner_took_over(stage: str) -> bool:
 
 
 def _run_pass() -> None:
+    # Owner order 2026-11-23: while background work is paused, a pass never
+    # starts. The next tick after resume picks the work back up; nothing is lost.
+    from services.user_activity import background_paused
+
+    if background_paused():
+        return
     channels = _channels()
     if not channels:
         return

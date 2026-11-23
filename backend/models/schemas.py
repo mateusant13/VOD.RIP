@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, List, Literal, Optional
 from pathlib import Path
 
 class VideoInfo(BaseModel):
@@ -104,6 +104,21 @@ def _default_download_folder() -> str:
     return str(Path.home() / "Downloads")
 
 
+class A11yPrefs(BaseModel):
+    """Legibility picker (Settings > Legibilidade, owner order 2026-11-23).
+
+    Bounds are the same ones the frontend clamps to (`src/a11yPrefs.ts`), so a
+    hand-edited settings file cannot render the UI at 7x. `contrast` is a named
+    preset, not a free colour, because the presets are the app's own ramp.
+    """
+
+    text: float = Field(default=1.0, ge=0.85, le=1.6)
+    chat: float = Field(default=1.0, ge=0.85, le=1.6)
+    transcript: float = Field(default=1.0, ge=0.85, le=1.6)
+    search: float = Field(default=1.0, ge=0.85, le=1.6)
+    contrast: Literal["normal", "high", "max"] = "normal"
+
+
 class AppSettings(BaseModel):
     download_folder: str = Field(default_factory=_default_download_folder)
     download_folder_confirmed: bool = False
@@ -154,6 +169,17 @@ class AppSettings(BaseModel):
     # (cookie_extension_auto_install.ps1); OFF = manual drag-and-drop only. Absent on older backends -> ON (getattr).
     auto_install_extension: bool = True
     entity_watch_enabled: bool = True
+    # Owner switch (Settings > Danger Zone, order 2026-11-23): when True the
+    # app stops slow-and-steady background work — transcriptions, chat
+    # backfill, warm sweeps, the archive scheduler. Anything the owner clicks
+    # still runs. Persisted so a restart does not silently resume the noise.
+    background_paused: bool = False
+    # Settings > Legibilidade: text scale + contrast presets. Absent on older
+    # backends -> defaults (all 1.0, normal contrast).
+    a11y: A11yPrefs = Field(default_factory=A11yPrefs)
+    # Slow-disk warning (services/disk_burden.py): once the owner ticks "don't
+    # show again" this stays true; the Settings toggle is the way back.
+    disk_warning_hidden: bool = False
     # Archived VOD retention: keep only the newest N video FILES per
     # (platform, channel); older files are deleted but DB rows/transcripts/chat
     # stay forever. A VOD mirrored on two platforms keeps one file only.
@@ -296,6 +322,9 @@ class SettingsUpdate(BaseModel):
     cookie_bridge_enabled: Optional[bool] = None
     auto_install_extension: Optional[bool] = None
     entity_watch_enabled: Optional[bool] = None
+    background_paused: Optional[bool] = None
+    a11y: Optional[A11yPrefs] = None
+    disk_warning_hidden: Optional[bool] = None
     archive_vod_keep_count: Optional[int] = None
     whisper_model_cache: Optional[str] = None
     yt_subtitles_first: Optional[bool] = None

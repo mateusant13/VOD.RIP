@@ -10949,6 +10949,12 @@ def _run_worker(
                     not _network_only_clamped
                     and len(pending) - _chat_in_flight() < budget
                 )
+                # Owner order 2026-11-23: paused = claim nothing. A job the
+                # owner enqueued by hand still runs; this stops the pump.
+                from services.user_activity import background_paused as _bg_paused
+
+                if _bg_paused():
+                    return
                 job = _claim_next_job(
                     exclude_ids=once_seen_ids if once else None,
                     allow_chat=chat_has_room,
