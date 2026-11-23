@@ -698,11 +698,7 @@ const ptBR: Record<string, string> = {
   'cookieAuto.toggleInfo': 'Mostra a oferta de instalação com um clique quando os cookies ainda não estão pareados. Desligue para instalar apenas manualmente.',
   'cookieBridge.silentHint': 'Instalação automática em segundo plano — sem abrir chrome://extensions nem pastas na frente de você. Fallback manual: abra extensões, modo desenvolvedor ON, arraste VOD.RIP-cookies.',
   'cookieBridge.manualOpen': 'Instalar manualmente (abrir extensões)',
-  // ── Cookie Bridge panel: pairing, consent, age-gate capture ────────
-  // The age-gate capture recipe below is the instruction the owner follows to
-  // release a parked video, so the two invariants in it must survive every
-  // translation: a private window is never cookie-rotated, and the Cookie
-  // Bridge must stay enabled or the exported session never reaches the app.
+  // ── Cookie Bridge panel: consent and install state ────────────────
   'Delete all stored bridge cookies from this machine?':
     'Excluir todos os cookies do bridge armazenados nesta máquina?',
   'Could not clear stored cookies — backend unreachable?':
@@ -714,32 +710,20 @@ const ptBR: Record<string, string> = {
   // a real translation. Correcting the source string would change the `en`
   // render, which this dictionary-only change must not do.
   'Apagar cookies armazenados': 'Apagar cookies armazenados',
-  'YouTube sign-in:': 'Login do YouTube:',
-  'session connected — age-restricted videos will work.':
-    'sessão conectada — vídeos com restrição de idade vão funcionar.',
-  'not connected — age-restricted videos cannot be downloaded. Sign in below.':
-    'não conectado — vídeos com restrição de idade não podem ser baixados. Entre no YouTube abaixo.',
-  'unknown': 'desconhecido',
-  'Age-restricted video? Capture the YouTube session so it lasts':
-    'Vídeo com restrição de idade? Capture a sessão do YouTube para que ela dure',
-  'Open a private/incognito window and sign in to YouTube. Use a throwaway account if you can — a personal account risks a YouTube ban.':
-    'Abra uma janela privada/incógnita e entre no YouTube. Use uma conta descartável, se puder — uma conta pessoal corre o risco de ser banida do YouTube.',
-  'In that same window, go to https://www.youtube.com/robots.txt':
-    'Nessa mesma janela, acesse https://www.youtube.com/robots.txt',
-  'Export the youtube.com cookies from this window, then close the window immediately — a closed window is never rotated.':
-    'Exporte os cookies de youtube.com desta janela e feche-a imediatamente — uma janela fechada nunca sofre rotação de cookies.',
-  'Keep the Cookie Bridge enabled so the session reaches this app. Do NOT point an exporter at a normal tab: those cookies rotate within hours.':
-    'Mantenha o Cookie Bridge ativado para que a sessão chegue a este app. NÃO aponte um exportador para uma aba normal: esses cookies são rotacionados em poucas horas.',
-  'Then retry the failed job — it picks up on its own.':
-    'Depois repita o trabalho que falhou — ele retoma sozinho.',
+  'cookieBridge.sessionPurpose':
+    'Uma sessão conectada serve para vídeos privados ou de membros que você pede ao VOD.RIP. Vídeos com restrição de idade são ignorados — seus cookies não são usados para eles.',
+  'cookieBridge.extensionState': 'Extensão',
+  'cookieBridge.extensionInstalled': 'instalada',
+  'cookieBridge.extensionNotInstalled': 'não instalada',
+  'cookieBridge.extensionUnknown': 'indeterminada (sem sinal da extensão)',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Legendas pausadas',
   'captionsPark.noSession':
-    'O YouTube não serve legendas a uma requisição anônima, e nenhuma sessão autenticada do YouTube está configurada. Este vídeo está esperando seu login — não está quebrado.',
+    'Vídeo com restrição de idade — ignorado para que seus cookies e sua conta não sejam usados.',
   'captionsPark.rejectedSession':
-    'A sessão do YouTube que este app tem foi rejeitada, então nenhuma legenda pôde ser lida. Entre de novo e este vídeo volta para a varredura de legendas.',
+    'Vídeo com restrição de idade — ignorado para que seus cookies e sua conta não sejam usados.',
   'captionsPark.unknown':
-    'Este vídeo é restrito por idade, então nenhuma legenda pôde ser lida. Entre no YouTube e ele volta para a varredura de legendas.',
+    'Vídeo com restrição de idade — ignorado para que seus cookies e sua conta não sejam usados.',
   // ── Frontend crash boundary (crash.*) ──────────────────────────────────
   'crash.title': 'O app encontrou um erro',
   'crash.body':
@@ -753,9 +737,9 @@ const ptBR: Record<string, string> = {
   'crash.persistedNote': 'Salvo neste navegador em vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'Ocorreu um erro desconhecido.',
   'captionsPark.reversible':
-    'Não é uma falha, e nada se perde: o bloqueio se solta sozinho assim que o YouTube estiver autenticado.',
+    'O VOD.RIP não usa cookies em vídeos com restrição de idade, então ele fica ignorado.',
   'captionsPark.openSettings': 'Abrir Cookie Bridge',
-  'captionsPark.sweepClause': '{count} pausados — entre no YouTube para liberá-los',
+  'captionsPark.sweepClause': '{count} ignorados por restrição de idade',
   // ── Pausas de canal aprendidas (channelPark.*) ────────────────────
   'channelPark.title': 'Canais pausados',
   'channelPark.subtitle': 'Condições que a varredura de canais aprendeu e agora pula em vez de provar de novo. A memória não é um veredito.',
@@ -944,14 +928,20 @@ const en: Record<string, string> = {
   'tutorial.resetToast': 'Tutorial messages re-enabled',
   'cookieBridge.silentHint': 'Automatic background install — no chrome://extensions tab or folder popups in front of you. Manual fallback: open extensions, Developer mode ON, drag VOD.RIP-cookies.',
   'cookieBridge.manualOpen': 'Manual install (open extensions)',
+  'cookieBridge.sessionPurpose':
+    'A signed-in session is for private or members-only videos you ask VOD.RIP to open. Age-restricted videos are skipped — your cookies are not used for them.',
+  'cookieBridge.extensionState': 'Extension',
+  'cookieBridge.extensionInstalled': 'installed',
+  'cookieBridge.extensionNotInstalled': 'not installed',
+  'cookieBridge.extensionUnknown': 'unknown (no signal from the extension)',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Captions paused',
   'captionsPark.noSession':
-    'YouTube serves no captions to an anonymous request, and no signed-in YouTube session is configured. This video is waiting on your sign-in, not broken.',
+    'Age-restricted video — skipped so your account/cookies are not used.',
   'captionsPark.rejectedSession':
-    'The YouTube session this app has was rejected, so no captions could be read. Sign in again and this video goes back into the caption sweep.',
+    'Age-restricted video — skipped so your account/cookies are not used.',
   'captionsPark.unknown':
-    'This video is age-restricted, so no captions could be read. Sign in to YouTube and it goes back into the caption sweep.',
+    'Age-restricted video — skipped so your account/cookies are not used.',
   // ── Frontend crash boundary (crash.*) ──────────────────────────────────
   'crash.title': 'The app hit an error',
   'crash.body':
@@ -965,9 +955,9 @@ const en: Record<string, string> = {
   'crash.persistedNote': 'Saved in this browser under vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'An unknown error occurred.',
   'captionsPark.reversible':
-    'Not a failure, and nothing is lost: the park releases itself the moment YouTube is signed in.',
+    'VOD.RIP does not use cookies on age-restricted videos, so it stays skipped.',
   'captionsPark.openSettings': 'Open Cookie Bridge',
-  'captionsPark.sweepClause': '{count} parked — sign in to YouTube to release them',
+  'captionsPark.sweepClause': '{count} skipped — age-restricted',
   // ── Learned per-channel yt-dlp parks (channelPark.*) ─────────────────
   'channelPark.title': 'Parked channels',
   'channelPark.subtitle': 'Conditions the channel walk learned and now skips instead of re-proving. The memory is not a verdict.',
@@ -1624,11 +1614,7 @@ const es: Record<string, string> = {
   'cookieAuto.toggleInfo': 'Ofrece la instalación con un clic cuando las cookies aún no están vinculadas. Desactívalo para instalar solo manualmente.',
   'cookieBridge.silentHint': 'Instalación automática en segundo plano — sin abrir chrome://extensions ni ventanas de carpetas delante de ti. Fallback manual: abre extensiones, modo desarrollador ON, arrastra VOD.RIP-cookies.',
   'cookieBridge.manualOpen': 'Instalar manualmente (abrir extensiones)',
-  // ── Cookie Bridge panel: pairing, consent, age-gate capture ────────
-  // The age-gate capture recipe below is the instruction the owner follows to
-  // release a parked video, so the two invariants in it must survive every
-  // translation: a private window is never cookie-rotated, and the Cookie
-  // Bridge must stay enabled or the exported session never reaches the app.
+  // ── Cookie Bridge panel: consent and install state ────────────────
   'Delete all stored bridge cookies from this machine?':
     '¿Eliminar todas las cookies del bridge guardadas en este equipo?',
   'Could not clear stored cookies — backend unreachable?':
@@ -1636,32 +1622,20 @@ const es: Record<string, string> = {
   'Could not reach the backend to start install.':
     'No se pudo contactar con el backend para iniciar la instalación.',
   'Apagar cookies armazenados': 'Eliminar cookies guardadas',
-  'YouTube sign-in:': 'Inicio de sesión de YouTube:',
-  'session connected — age-restricted videos will work.':
-    'sesión conectada: los vídeos con restricción de edad funcionarán.',
-  'not connected — age-restricted videos cannot be downloaded. Sign in below.':
-    'no conectada: los vídeos con restricción de edad no se pueden descargar. Inicia sesión abajo.',
-  'unknown': 'desconocido',
-  'Age-restricted video? Capture the YouTube session so it lasts':
-    '¿Vídeo con restricción de edad? Captura la sesión de YouTube para que dure',
-  'Open a private/incognito window and sign in to YouTube. Use a throwaway account if you can — a personal account risks a YouTube ban.':
-    'Abre una ventana privada/incógnito e inicia sesión en YouTube. Usa una cuenta desechable si puedes: una cuenta personal arriesga un baneo de YouTube.',
-  'In that same window, go to https://www.youtube.com/robots.txt':
-    'En esa misma ventana, ve a https://www.youtube.com/robots.txt',
-  'Export the youtube.com cookies from this window, then close the window immediately — a closed window is never rotated.':
-    'Exporta las cookies de youtube.com desde esa ventana y ciérrala de inmediato: una ventana cerrada nunca ve sus cookies rotadas.',
-  'Keep the Cookie Bridge enabled so the session reaches this app. Do NOT point an exporter at a normal tab: those cookies rotate within hours.':
-    'Mantén el Cookie Bridge activado para que la sesión llegue a esta app. NO apuntes un exportador a una pestaña normal: esas cookies rotan en pocas horas.',
-  'Then retry the failed job — it picks up on its own.':
-    'Luego reintenta el trabajo que falló: lo retoma por sí solo.',
+  'cookieBridge.sessionPurpose':
+    'Una sesión iniciada sirve para vídeos privados o de miembros que pides a VOD.RIP. Los vídeos con restricción de edad se omiten: tus cookies no se usan para ellos.',
+  'cookieBridge.extensionState': 'Extensión',
+  'cookieBridge.extensionInstalled': 'instalada',
+  'cookieBridge.extensionNotInstalled': 'no instalada',
+  'cookieBridge.extensionUnknown': 'desconocida (sin señal de la extensión)',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Subtítulos pausados',
   'captionsPark.noSession':
-    'YouTube no sirve subtítulos a una petición anónima, y no hay ninguna sesión de YouTube autenticada configurada. Este vídeo está esperando tu inicio de sesión, no está roto.',
+    'Vídeo con restricción de edad: omitido para no usar tus cookies ni tu cuenta.',
   'captionsPark.rejectedSession':
-    'La sesión de YouTube que tiene esta app fue rechazada, así que no se pudieron leer subtítulos. Inicia sesión de nuevo y este vídeo vuelve al barrido de subtítulos.',
+    'Vídeo con restricción de edad: omitido para no usar tus cookies ni tu cuenta.',
   'captionsPark.unknown':
-    'Este vídeo tiene restricción de edad, así que no se pudieron leer subtítulos. Inicia sesión en YouTube y vuelve al barrido de subtítulos.',
+    'Vídeo con restricción de edad: omitido para no usar tus cookies ni tu cuenta.',
   // ── Frontend crash boundary (crash.*) ──────────────────────────────────
   'crash.title': 'La app encontró un error',
   'crash.body':
@@ -1675,9 +1649,9 @@ const es: Record<string, string> = {
   'crash.persistedNote': 'Guardado en este navegador en vodrip.ui.frontendCrashLog.',
   'crash.unknownError': 'Ocurrió un error desconocido.',
   'captionsPark.reversible':
-    'No es un fallo, y no se pierde nada: el bloqueo se libera solo en cuanto YouTube tenga la sesión iniciada.',
+    'VOD.RIP no usa cookies en vídeos con restricción de edad, así que sigue omitido.',
   'captionsPark.openSettings': 'Abrir Cookie Bridge',
-  'captionsPark.sweepClause': '{count} pausados - inicia sesión en YouTube para liberarlos',
+  'captionsPark.sweepClause': '{count} omitidos por restricción de edad',
   // ── Pausas de canal aprendidas (channelPark.*) ─────────────────────
   'channelPark.title': 'Canales pausados',
   'channelPark.subtitle': 'Condiciones que el recorrido de canales aprendió y ahora se salta en vez de volver a probarlas. La memoria no es un veredicto.',

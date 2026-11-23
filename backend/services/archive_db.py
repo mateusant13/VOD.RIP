@@ -34,7 +34,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from services import settings as _settings
 from services.language_names import display_name_to_code
@@ -338,6 +338,18 @@ CREATE TABLE IF NOT EXISTS user_focus (
   PRIMARY KEY (platform, video_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_focus_at ON user_focus(focused_at);
+
+-- Real channel avatars, captured from payloads the app ALREADY fetches for a
+-- channel (Kick /api/v2/channels user.profile_pic, Twitch GQL user.profileImageURL,
+-- YouTube channel-tab thumbnails). A URL is never derived from a slug: if no
+-- payload carried one, there is simply no row and the UI shows initials.
+CREATE TABLE IF NOT EXISTS channel_avatars (
+  platform   TEXT NOT NULL CHECK (platform IN ('twitch','kick','youtube')),
+  channel    TEXT NOT NULL,   -- lowercase, @ stripped
+  url        TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (platform, channel)
+);
 """ + _RL_EVENT_DDL
 
 
@@ -2639,6 +2651,75 @@ def channel_snapshot_age_sec(platform: str, channel_key: str) -> Optional[float]
     return _snapshot_get(f"snap_age:{platform}:{channel_key}", 2.0, _produce)
 
 
+# --- real channel avatars ---------------------------------------------------
+# Captured from payloads already in flight, never guessed from a slug. These
+# helpers are best-effort by contract: a metadata fetch must not fail because
+# a picture could not be stored.
+AVATAR_PLATFORMS = ("twitch", "kick", "youtube")
+
+
+def upsert_channel_avatar(platform: str, channel: str, url: Any) -> None:
+    """Store one REAL avatar URL, keyed by lowercase channel. No-op on junk."""
+    p = str(platform or "").strip().lower()
+    name = str(channel or "").strip().lstrip("@").lower()
+    value = str(url or "").strip()
+    # YouTube's InnerTube channel renderer returns protocol-relative URLs.
+    if value.startswith("//"):
+        value = "https:" + value
+    if (
+        p not in AVATAR_PLATFORMS
+        or not name
+        or not value.lower().startswith(("http://", "https://"))
+        or any(ch.isspace() for ch in value)
+    ):
+        return
+    try:
+        execute(
+            """INSERT INTO channel_avatars (platform, channel, url, fetched_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(platform, channel) DO UPDATE SET
+                 url=excluded.url, fetched_at=excluded.fetched_at""",
+            (p, name, value, _now_iso()),
+        )
+    except Exception:  # noqa: BLE001 - storage of a picture is never fatal
+        logger.debug("channel avatar upsert failed for %s/%s", p, name, exc_info=True)
+
+
+def channel_avatars(channels: list[str]) -> list[dict]:
+    """Only channels WITH a stored avatar, in request order, Twitch first.
+
+    An empty DB returns no items: the caller's initials path owns the missing
+    case, so a row here always means a real URL was once captured.
+    """
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw in channels or []:
+        name = str(raw or "").strip().lstrip("@").lower()
+        if name and name not in seen:
+            seen.add(name)
+            keys.append(name)
+    if not keys:
+        return []
+    found: dict[str, dict[str, str]] = {}
+    try:
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            marks = ",".join("?" for _ in chunk)
+            for row in query(
+                f"SELECT channel, platform, url FROM channel_avatars WHERE channel IN ({marks})",
+                tuple(chunk),
+            ):
+                found.setdefault(row["channel"], {})[row["platform"]] = row["url"]
+    except Exception:  # noqa: BLE001 - a missing table degrades to no avatars
+        logger.debug("channel avatars read failed", exc_info=True)
+        return []
+    return [
+        {"channel": name, "avatars": {p: found[name][p] for p in AVATAR_PLATFORMS if p in found[name]}}
+        for name in keys
+        if name in found
+    ]
+
+
 # --- scheduler top-priority windows --------------------------------------
 
 # Default window a channel stays top-priority after being added or viewed.
@@ -3753,7 +3834,7 @@ def chat_for(platform: str, video_id: str, limit: int = 200_000) -> list[dict]:
     platform/video_id stay on every row so group-aware consumers (multi-
     platform canonical VODs) can attribute merged rows."""
     rows = query(
-        "SELECT platform, video_id, offset_sec, text, username, spam_count, color "
+        "SELECT platform, video_id, offset_sec, text, username, spam_count, color, badges "
         "FROM messages WHERE platform = ? AND video_id = ? ORDER BY offset_sec LIMIT ?",
         (platform, chat_row_id(platform, video_id), limit),
     )
@@ -3821,7 +3902,7 @@ def chat_slice_for(
     start = max(0, anchor - half)
     take = min(total - start, slice_rows)
     rows = query(
-        "SELECT platform, video_id, offset_sec, text, username, spam_count, color "
+        "SELECT platform, video_id, offset_sec, text, username, spam_count, color, badges "
         "FROM messages WHERE platform = ? AND video_id = ? ORDER BY offset_sec LIMIT ? OFFSET ?",
         (platform, row_id, take, start),
     )
@@ -4121,6 +4202,50 @@ def delete_audio_events(platform: str, video_id: str) -> int:
     return cur.rowcount
 
 
+def chat_near(
+    platform: str,
+    video_id: str,
+    at_sec: float,
+    window_sec: float = 30.0,
+    limit: int = 20,
+    platforms: Optional[Sequence[str]] = None,
+) -> list[dict]:
+    """The messages around one second of the broadcast — the heatmap's hover.
+
+    Owner order 2026-11-23: "the markers of heatmap, on hover, should show what
+    the chat was talking". A peak with no words is a number; the messages ARE
+    the answer to "what happened here". Sums the same `canonical_key` siblings
+    the curve does, so the text matches the bar under the cursor.
+    """
+    sources = chat_sources(platform, video_id, platforms)
+    if not sources:
+        return []
+    at = max(0.0, float(at_sec))
+    half = max(1.0, float(window_sec)) / 2.0
+    where = " OR ".join("(platform = ? AND video_id = ?)" for _ in sources)
+    params: list = [at - half, at + half]
+    params.extend(v for s in sources for v in (s["platform"], s["video_id"]))
+    try:
+        rows = query(
+            "SELECT platform, username, text, offset_sec "
+            f"FROM messages WHERE offset_sec BETWEEN ? AND ? AND ({where}) "
+            "ORDER BY offset_sec LIMIT ?",
+            (*params, max(1, int(limit))),
+        )
+    except Exception:  # noqa: BLE001 - hover text is advisory, never fatal
+        logger.debug("chat_near failed", exc_info=True)
+        return []
+    return [
+        {
+            "platform": str(r["platform"]).lower(),
+            "username": r["username"],
+            "text": r["text"],
+            "offset_sec": round(float(r["offset_sec"]), 1),
+        }
+        for r in rows
+    ]
+
+
 def chat_sources(
     platform: str,
     video_id: str,
@@ -4192,44 +4317,14 @@ def chat_heatmap(
     inside a `VIRAL_WINDOW_SEC` window), so the UI draws bumps instead of
     inventing its own threshold and disagreeing with the API.
     """
+    sources = chat_sources(platform, video_id, platforms)
     row_id = chat_row_id(platform, video_id)
-    sources: list[dict] = []
-    wanted = {str(p).strip().lower() for p in (platforms or ()) if str(p).strip()}
-    seen: set[tuple[str, str]] = set()
-
-    def add_source(plat: str, vid: str) -> None:
-        key = (plat.lower(), vid)
-        if key in seen:
-            return
-        if wanted and key[0] not in wanted:
-            return
-        seen.add(key)
-        sources.append({"platform": plat, "video_id": vid})
-
-    add_source(platform, row_id)
-    try:
-        key_row = query(
-            "SELECT canonical_key FROM videos WHERE platform = ? AND video_id = ?",
-            (platform, video_id),
-        )
-        canonical = (key_row[0]["canonical_key"] if key_row else None) or ""
-        if canonical:
-            siblings = query(
-                "SELECT platform, video_id FROM videos WHERE canonical_key = ? "
-                "ORDER BY (kind = 'live') DESC, duration_sec DESC",
-                (canonical,),
-            )
-            for sib in siblings:
-                sib_plat = str(sib["platform"])
-                # Follow a capture row whose chat is stored under its own id.
-                add_source(sib_plat, chat_row_id(sib_plat, str(sib["video_id"])))
-    except Exception:  # noqa: BLE001 - a sibling lookup must never break the map
-        logger.debug("chat_heatmap: sibling lookup failed", exc_info=True)
-
     step = max(1.0, float(bucket_sec))
     if len(sources) == 1:
         where = "platform = ? AND video_id = ?"
-        params: tuple = (platform, row_id)
+        # NOT the caller's (platform, row_id): a platform filter can leave a
+        # single SIBLING as the only source.
+        params: tuple = (sources[0]["platform"], sources[0]["video_id"])
     else:
         where = " OR ".join("(platform = ? AND video_id = ?)" for _ in sources)
         params = tuple(v for s in sources for v in (s["platform"], s["video_id"]))
@@ -4327,6 +4422,8 @@ def chat_heatmap(
         "buckets": [{"t": round(i * step, 1), "n": counts[i], "u": users[i]} for i in range(nb)],
         "curve": curve,
         "moments": moments,
+        "sources": sources,
+        "by_platform": by_platform,
     }
 
 
@@ -4765,16 +4862,12 @@ def update_job(job_id: str, *, status: Optional[str] = None,
             or ("ASR unsupported" in err)
             or ("ASR unavailable" in err)
         )
-        # Age gate — terminal AND parked, not merely "retried until attempts
-        # run out". YouTube serves this refusal for an UNAUTHENTICATED request
-        # and no anonymous player client passes it anymore, so every retry
-        # fails identically; only credentials can change the outcome. Left in
-        # the normal path it re-queued on the exponential curve forever (the
-        # job was neither terminal nor rate-classified), which is what the user
-        # saw as a job failing every 30s with no explanation. Parked here: the
-        # job goes 'failed' with the actionable message, and
-        # _requeue_failed_transcribe_job keeps it parked until an
-        # authenticated session exists.
+        # Age gate — terminal. VOD.RIP never spends stored cookies to pass
+        # an age gate, so every retry fails identically (or uses the user's
+        # account in a way the app has decided not to). Left in the normal
+        # path the job re-queued on the exponential curve forever. Parked
+        # here: the job goes 'failed' with the plain skip reason, and
+        # _requeue_failed_transcribe_job keeps it there permanently.
         try:
             from services.youtube_diag import is_age_gate_job_error
 
@@ -6640,6 +6733,19 @@ def transcript_coverage(ttl_s: float = 60.0) -> dict:
     return dict(data)
 
 
+def _emit_search_batch(
+    on_batch: Optional[Callable[[str, list[dict]], None]],
+    kind: str,
+    rows: Iterable[dict],
+) -> None:
+    """Publish one pass' rows to the NDJSON stream, without search-private keys."""
+    if on_batch is None:
+        return
+    on_batch(kind, [
+        {k: v for k, v in r.items() if not k.startswith("_")} for r in rows
+    ])
+
+
 def search(
     q: str,
     *,
@@ -6658,6 +6764,7 @@ def search(
     username: Optional[str] = None,
     _semantic_out: Optional[dict] = None,
     deadline: Optional[float] = None,
+    on_batch: Optional[Callable[[str, list[dict]], None]] = None,
 ) -> list[dict]:
     """BM25 across transcripts + messages, memoised on the exact arguments.
 
@@ -6725,6 +6832,7 @@ def search(
             # the route answers a distinct status from it, so a hit replays it.
             if _semantic_out is not None and hit[4] is not None:
                 _semantic_out.update(hit[4])
+            _emit_search_batch(on_batch, "final", hit[1])
             return list(hit[1])
     hits = _search_uncached(
         q,
@@ -6743,6 +6851,7 @@ def search(
         username=username,
         _semantic_out=sem_box,
         deadline=time.monotonic() + _SEARCH_WORK_BUDGET_S,
+        on_batch=on_batch,
     )
     hint = _channel_hint_out[0] if _channel_hint_out else None
     memoise = len(hits) <= _SEARCH_CACHE_MAX_HITS
@@ -6786,6 +6895,7 @@ def _search_uncached(
     username: Optional[str] = None,
     _semantic_out: Optional[dict] = None,
     deadline: Optional[float] = None,
+    on_batch: Optional[Callable[[str, list[dict]], None]] = None,
 ) -> list[dict]:
     """BM25 across transcripts + messages. Returns unified hits ordered by
     relevance: complete matches lead (exact phrase, then all-words), partial
@@ -6887,12 +6997,14 @@ def _search_uncached(
         # Chat-author-only mode: every message from the chosen author(s),
         # newest video first then newest message — no text matching, no
         # per-video cap (the point is the author's whole history).
-        return _attach_platforms(_username_only_search(
+        author_rows = _attach_platforms(_username_only_search(
             fetch=max(int(limit) * 3, 3),
             platforms=platforms, video_id=video_id, channel=channel,
             kinds=kinds, date_from=date_from, date_to=date_to,
             username=username, want_yt_video=want_yt_video,
         )[:int(limit)])
+        _emit_search_batch(on_batch, "chat", author_rows)
+        return author_rows
     if channel is None and _channel_hint_out is not None:
         hint = _channel_hint_for(raw_q)
         if hint is not None:
@@ -7221,6 +7333,7 @@ def _search_uncached(
             (h["score"] for h in table_rows if not h.get("_phrase") and not h.get("_and")),
             default=0.0,
         )
+        pass_start = len(merged)
         for h in table_rows:
             phr = h.pop("_phrase", False)
             andf = h.pop("_and", False)
@@ -7255,6 +7368,7 @@ def _search_uncached(
             # so the bigger value ranks first.
             h["_tbl"] = 2 - tbl_idx
             merged.append(h)
+        _emit_search_batch(on_batch, f"literal:{hit_kind}", merged[pass_start:])
     # Video-title pass: matching titles surface saved-channel uploads that
     # have no transcript/chat yet (the channel index accumulates every
     # upload the panel has ever fetched). Included in "both" (titles are
@@ -7285,6 +7399,7 @@ def _search_uncached(
             # the global merge sorts the rest (a "foi"-only title ranks at
             # 0.25 among the partials).
             merged.extend(title_rows)
+            _emit_search_batch(on_batch, "title", title_rows)
     # Dedupe by (platform, video_id), capping ~3 hits per video, then slice.
     # Relevance is the primary order: complete matches (partial False —
     # exact phrase 1.5, then all-words 1.25) lead, partial (subset-of-tokens)
@@ -7404,12 +7519,15 @@ def _search_uncached(
             _semantic_out.update(sem_status)
         if sem:
             out = _merge_semantic_hits(out, sem, limit=int(limit))
+            _emit_search_batch(on_batch, "semantic", out)
             return _attach_platforms(out)
     elif semantic and _semantic_out is not None:
         _semantic_out.update(
             served=False, reason=SEMANTIC_NO_TRANSCRIPT_SOURCE, matches=0
         )
-    return _attach_platforms(out[:limit])
+    final_rows = _attach_platforms(out[:limit])
+    _emit_search_batch(on_batch, "final", final_rows)
+    return final_rows
 
 
 def _fold_tokens(text: str) -> list[str]:
@@ -7776,11 +7894,13 @@ def _table_search(
         if hit_kind == "message"
         else "NULL AS author, "
     )
+    roles_col = "t.badges AS badges, " if hit_kind == "message" else "NULL AS badges, "
     sql = (
         f"SELECT t.rowid AS _rowid, -bm25({fts}) AS score, "
         f"t.platform, t.video_id, {offcol} AS offset_sec, t.text, "
         f"{langcol} AS lang, "
         f"{author_col}"
+        f"{roles_col}"
         "v.channel, "
         # WS-4: hit titles display the original (non-translated) YouTube
         # title when the backfill stored one; content matching is on t.text.
@@ -7888,6 +8008,7 @@ def _table_search(
             "offset_sec": r["offset_sec"],
             "text": r["text"],
             "author": r["author"],
+            "badges": r["badges"],
             "score": r["score"],
             "lang": r["lang"],
             "channel": r["channel"],
@@ -7962,6 +8083,7 @@ def _username_only_search(
     sql = (
         "SELECT m.id AS _rowid, 1.0 AS score, m.platform, m.video_id, m.offset_sec, "
         "m.text, NULL AS lang, COALESCE(m.display_name, m.username) AS author, "
+        "m.badges AS badges, "
         "v.channel AS channel, "
         "COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
         "v.started_at AS date, v.kind AS video_kind, "
@@ -8001,6 +8123,7 @@ def _username_only_search(
             "offset_sec": r["offset_sec"],
             "text": r["text"],
             "author": r["author"],
+            "badges": r["badges"],
             "score": 1.0,
             "lang": None,
             "channel": r["channel"],
@@ -9417,6 +9540,84 @@ def _migrate_one_pair(
         n, d, source["size"], new_size, n * 4,
     )
     return "migrated"
+
+
+# --- legibility sample (Settings "now vs after" preview) ---------------------
+#
+# The preview shows a REAL chat row and a REAL transcript cue when the archive
+# has them. Two tail queries (rowid DESC, so no full-table scan) memoised 60s
+# on the DB path: the Settings panel can poll/refresh for free, and a stale
+# sample for one minute is preferable to walking a 25M-row table per poll.
+_SAMPLE_TEXT_TTL_S = 60.0
+_SAMPLE_CHAT_CANDIDATES = 200  # newest N valid rows considered for a badged one
+_sample_text_lock = threading.Lock()
+_sample_text_cache: dict[str, tuple[float, dict]] = {}
+
+
+def invalidate_sample_text_cache() -> None:
+    """Drop the memoised legibility sample (tests / explicit refresh)."""
+    with _sample_text_lock:
+        _sample_text_cache.clear()
+
+
+def _sample_text_uncached() -> dict:
+    """Two tiny tail reads, no network, no model load."""
+    rows = query(
+        "SELECT platform, username, text, badges, offset_sec, video_id "
+        "FROM messages "
+        "WHERE TRIM(COALESCE(text, '')) <> '' AND TRIM(COALESCE(username, '')) <> '' "
+        "ORDER BY id DESC LIMIT ?",
+        (_SAMPLE_CHAT_CANDIDATES,),
+    )
+    chat = None
+    if rows:
+        # Prefer a row that ACTUALLY carries badges so the preview can show
+        # role chips; never fabricate one when the newest rows have none.
+        pick = rows[0]
+        for candidate in rows:
+            badges = candidate["badges"]
+            if badges and str(badges).strip() not in ("", "[]"):
+                pick = candidate
+                break
+        chat = {
+            "platform": pick["platform"],
+            "username": pick["username"],
+            "text": pick["text"],
+            "badges": pick["badges"],
+            "offset_sec": pick["offset_sec"],
+            "video_id": pick["video_id"],
+        }
+    cues = query(
+        "SELECT platform, text, start_sec, video_id FROM transcripts "
+        "WHERE TRIM(COALESCE(text, '')) <> '' ORDER BY id DESC LIMIT 1"
+    )
+    transcript = None
+    if cues:
+        cue = cues[0]
+        transcript = {
+            "platform": cue["platform"],
+            "text": cue["text"],
+            "start_sec": cue["start_sec"],
+            "video_id": cue["video_id"],
+        }
+    return {"chat": chat, "transcript": transcript}
+
+
+def sample_text() -> dict:
+    """One real chat row + one real transcript cue, cached 60s per DB path.
+
+    Empty archives answer {"chat": None, "transcript": None} (never an error),
+    so the caller can fall back to its built-in sample.
+    """
+    key = str(_db_path())
+    now = time.monotonic()
+    with _sample_text_lock:
+        hit = _sample_text_cache.get(key)
+        if hit is not None and now - hit[0] < _SAMPLE_TEXT_TTL_S:
+            return hit[1]
+        result = _sample_text_uncached()
+        _sample_text_cache[key] = (now, result)
+        return result
 
 
 def _utc_now() -> str:

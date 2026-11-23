@@ -12,7 +12,7 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, FileText, Loader2, MessageSquare, RefreshCw, Search, X } from 'lucide-react';
-import { ApiError, apiGet, apiPost } from '../hooks/useApiClient';
+import { ApiError, apiGet, apiPost, apiStreamNdjson } from '../hooks/useApiClient';
 import {
   EXPLORE_PANEL_BOX_MIN_H,
   EXPLORE_PANEL_BOX_MIN_W,
@@ -66,6 +66,8 @@ import { useI18n } from '../i18n';
 import { usePlugin } from '../lib/plugins';
 import type { SavedChannel } from '../types';
 import PlatformVodIcon from './PlatformVodIcon';
+import { ChatPlatformBadge, ChatRoleBadges } from './ChatRowBadges';
+import { ChannelAvatar } from './ChannelAvatar';
 
 interface ArchiveSearchPopupProps {
   zIndex: number;
@@ -336,6 +338,8 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   const deepJobRef = useRef<DeepJobStatus | null>(null);
   const mountedRef = useRef(true);
   const searchGenRef = useRef(0);
+  /** Aborts the in-flight search stream when a new query/chip changes it. */
+  const searchAbortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<number | null>(null);
   const chatGenRef = useRef(0);
   // `scope` is a caller-supplied object literal — App rebuilds the
@@ -378,6 +382,21 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         count: counts.get(k) ?? 0,
       }));
   }, [displayHits, t]);
+
+  /** Per-channel totals from the SAME rows the list renders — no second
+   *  request, and they follow the platform chips because displayHits does. */
+  const hitChannelTotals = useMemo(() => {
+    const counts = new Map<string, { name: string; count: number }>();
+    for (const h of displayHits) {
+      const name = (h.channel ?? '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const entry = counts.get(key);
+      if (entry) entry.count += 1;
+      else counts.set(key, { name, count: 1 });
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count);
+  }, [displayHits]);
 
   /** Per-video hit counts, keyed exactly like the rows (platform:video_id), so
    *  a mirrored hit never splits a group. Drives the group headers: without
@@ -598,6 +617,15 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     }
     return slugs[0];
   }, [channelFilter, channelHint, hintDisabled, savedChannels]);
+  /** The main local search stream performs the remote pass itself when this
+   *  is true, so the separate remote effect must not duplicate the request. */
+  const remoteStreamEnabled = Boolean(
+    query.trim() && !scopeActive
+    && sourceFilter.includes('transcript') && sourceFilter.includes('chat')
+    && (!platformFilter.length || platformFilter.includes('youtube'))
+    && (!kindFilter.length || kindFilter.includes('vod'))
+    && remoteYtHandle,
+  );
 
   deepJobIdRef.current = deepJobId;
   deepJobRef.current = deepJob;
@@ -649,6 +677,9 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   }, [query, channelFilter]);
 
   useEffect(() => {
+    // A new query (or an empty/idle one) cancels the previous stream; the
+    // generation guard below still drops any batch already queued in JS.
+    searchAbortRef.current?.abort();
     // Empty query is still a valid search when the chat-author filter is
     // set: the backend returns that author's whole history, newest first.
     if (!query && !userFilter.trim()) {
@@ -692,7 +723,15 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     const fromOk = rangeActive && isValidDateParam(dateFrom);
     const toOk = rangeActive && isValidDateParam(dateTo);
     const today = todayIso();
-    const url = buildSearchUrl({
+    type StreamItem = Partial<ArchiveSearchResponse> & {
+      kind?: 'hits' | 'meta' | 'remote';
+      source?: string;
+      hits?: ArchiveSearchHit[];
+      error?: string | null;
+    };
+    const hitKey = (h: ArchiveSearchHit) =>
+      `${h.kind ?? ''}:${h.platform ?? ''}:${h.video_id ?? ''}:${h.offset_sec ?? ''}:${h.author ?? ''}`;
+    const baseUrl = buildSearchUrl({
       query,
       // The hint is an implicit backend scope — echoing it here as an
       // explicit channel param suppresses the hint and re-fires the search
@@ -711,40 +750,66 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       hint: hintDisabled ? false : undefined,
       semantic: searchMode === 'semantic' && sourceFilter.includes('transcript'),
       mode: searchMode,  // always on the wire — backend default is 'broad'
-    });
-    void apiGet<ArchiveSearchResponse>(url)
-      .then((res) => {
-        if (!mountedRef.current || gen !== searchGenRef.current) return;
-        // A 200 carrying `error` means the backend gave up (the request-path
-        // timeout), not "nothing matched" — surface it as the retryable
-        // error banner instead of an empty result list.
-        if (res.error) {
-          setHits([]);
-          setMoments([]);
-          setEnriching([]);
-          setSemanticStatus(null);
-          setError(res.error);
-          setStatus('error');
-          return;
-        }
-        setHits(res.hits ?? []);
-        setMoments(res.moments ?? []);
-        setVisibleCount(HITS_RENDER_CHUNK);
-        if (hitsScrollRef.current) hitsScrollRef.current.scrollTop = 0;
-        setEnriching(res.enriching ?? []);
-        setChannelHint(res.channel_hint ?? null);
-        setSemanticStatus(res.semantic ?? null);
+    }).replace('/api/archive/search?', '/api/archive/search/stream?');
+    const url = remoteStreamEnabled && remoteYtHandle
+      ? `${baseUrl}&remote_channel=${encodeURIComponent(remoteYtHandle)}`
+      : baseUrl;
+    const abort = new AbortController();
+    searchAbortRef.current = abort;
+
+    const apply = (item: StreamItem) => {
+      if (!mountedRef.current || gen !== searchGenRef.current) return;
+      if (item.kind === 'remote') {
+        setRemoteHits(item.hits ?? []);
+        setRemoteError(item.error ?? null);
+        setRemoteStatus('done');
+        return;
+      }
+      if (item.kind === 'hits') {
+        // First answer from a pass: show it immediately. Later passes append
+        // only rows we have not seen (a row can appear in several tiers).
+        setHits((prev) => {
+          const seen = new Set(prev.map(hitKey));
+          return [...prev, ...(item.hits ?? []).filter(
+            (h) => !seen.has(hitKey(h)),
+          )];
+        });
         setStatus('done');
-      })
+        return;
+      }
+      // meta (or a single plain-JSON envelope when a proxy buffers NDJSON).
+      // The backend re-sends the canonical page here, so replace any partial
+      // batches rather than appending their rows a second time.
+      if (item.error) {
+        setHits([]);
+        setMoments([]);
+        setEnriching([]);
+        setSemanticStatus(null);
+        setError(item.error);
+        setStatus('error');
+        return;
+      }
+      setHits(item.hits ?? []);
+      setMoments(item.moments ?? []);
+      setVisibleCount(HITS_RENDER_CHUNK);
+      if (hitsScrollRef.current) hitsScrollRef.current.scrollTop = 0;
+      setEnriching(item.enriching ?? []);
+      setChannelHint(item.channel_hint ?? null);
+      setSemanticStatus(item.semantic ?? null);
+      setStatus('done');
+    };
+
+    void apiStreamNdjson<StreamItem>(url, apply, { signal: abort.signal })
       .catch((err: unknown) => {
         if (!mountedRef.current || gen !== searchGenRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         setHits([]);
         setMoments([]);
         setSemanticStatus(null);
         setError(err instanceof Error ? err.message : t('Archive search is unavailable — is the backend running?'));
         setStatus('error');
       });
-  }, [query, channelFilter, platformFilter, kindFilter, dateFrom, dateTo, retryTick, sourceFilter, scopeActive, scopeVideoId, everyDay, langFilter, hintDisabled, searchMode, userFilter]);
+  }, [query, channelFilter, platformFilter, kindFilter, dateFrom, dateTo, retryTick, sourceFilter, scopeActive, scopeVideoId, everyDay, langFilter, hintDisabled, searchMode, userFilter, remoteStreamEnabled, remoteYtHandle]);
 
   // Remote YouTube channel-title search: the local index only holds the
   // newest ~100 uploads per saved channel (the panel fetch cap), so old
@@ -755,6 +820,8 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   // title chip is irrelevant here — it never widens this pair.
   useEffect(() => {
     remoteGenRef.current += 1;
+    // The local stream already emits a `remote` batch when gating allows it.
+    if (remoteStreamEnabled) return;
     const excludedPlatform = platformFilter.length > 0 && !platformFilter.includes('youtube');
     const excludedKind = kindFilter.length > 0 && !kindFilter.includes('vod');
     const allSources = sourceFilter.includes('transcript') && sourceFilter.includes('chat');
@@ -781,7 +848,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         setRemoteError(err instanceof Error ? err.message : t('YouTube search unavailable'));
         setRemoteStatus('error');
       });
-  }, [query, scopeActive, sourceFilter, platformFilter, kindFilter, remoteYtHandle]);
+  }, [query, scopeActive, sourceFilter, platformFilter, kindFilter, remoteYtHandle, remoteStreamEnabled]);
 
   // Deep sweep polling — while a job is running, GET its status every 2s.
   // The ref guard keeps a stale in-flight poll from resurrecting a job the
@@ -1492,6 +1559,16 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
               <span className="text-zinc-600"> · +{remoteHits.length} YouTube</span>
             )}
           </span>
+          <span data-channel-totals className="flex items-center gap-2 flex-wrap min-w-0 text-[9px] font-mono text-zinc-500">
+            {hitChannelTotals.slice(0, 4).map(({ name, count }) => (
+              <span key={name.toLowerCase()} className="shrink-0">
+                @{name} <span className="text-zinc-300">{count}</span>
+              </span>
+            ))}
+            {hitChannelTotals.length > 4 && (
+              <span className="shrink-0 text-zinc-600">+{hitChannelTotals.length - 4}</span>
+            )}
+          </span>
           <span className="flex items-center gap-1.5 shrink-0">
             {!displayHits.some((h) => !h.partial) && (
               <span className="text-[9px] font-mono uppercase tracking-widest text-amber-500/80">
@@ -1562,6 +1639,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       {status !== 'loading' && displayHits.length > 0 && (
         <div
           ref={hitsScrollRef}
+          data-a11y="search"
           onScroll={() => {
             const el = hitsScrollRef.current;
             if (!el) return;
@@ -1607,6 +1685,11 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                     data-hit-group={groupKey}
                     className="sticky top-0 z-[1] flex items-center gap-1.5 min-w-0 bg-zinc-950/95 backdrop-blur-sm border-b border-zinc-800 px-1 pt-1.5 pb-1"
                   >
+                    <ChannelAvatar
+                      channel={hit.channel ?? video?.channel}
+                      avatars={avatarFor(hit.channel ?? video?.channel)}
+                      size={20}
+                    />
                     <span className="text-[11px] font-bold text-zinc-100 truncate min-w-0 flex-1">
                       {videoTitle(video, hit)}
                     </span>
@@ -1646,6 +1729,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                       CTX
                     </span>
                   )}
+                  <ChatPlatformBadge platform={hit.platform} />
                   {hitPlatforms(hit).map((p) => (
                     <PlatformVodIcon key={p} platform={PLATFORM_ICON_NAME[p] ?? p} className="w-3.5 h-3.5" />
                   ))}
@@ -1674,6 +1758,12 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                   {hit.kind === 'message' && hit.author ? (
                     <span className="text-yellow-200/80 mr-1 shrink-0">{hit.author}:</span>
                   ) : null}
+                  {hit.kind === 'message' && <ChatRoleBadges badges={hit.badges} />}
+                  <ChannelAvatar
+                    channel={hit.channel ?? video?.channel}
+                    avatars={avatarFor(hit.channel ?? video?.channel)}
+                    size={16}
+                  />
                   {(hit.channel ?? video?.channel) ? (
                     <span className="text-zinc-500 mr-1">@{(hit.channel ?? video?.channel)}</span>
                   ) : null}
@@ -2022,11 +2112,14 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                   title={onSeekOffset ? t('Seek to {offset}', { offset: formatArchiveOffset(m.offset_sec) }) : undefined}
                   className={`text-[10px] leading-snug text-zinc-200 break-words ${onSeekOffset ? 'cursor-pointer select-none' : ''}`}
                 >
-                  {chatPlatforms.length > 1 && (
-                    <PlatformVodIcon platform={PLATFORM_ICON_NAME[m.platform] ?? m.platform} className="w-2.5 h-2.5 inline-block align-baseline mr-1 opacity-70" />
-                  )}
+                  <ChannelAvatar
+                    channel={videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel}
+                    size={16}
+                  />
+                  <ChatPlatformBadge platform={m.platform} />
                   <span className="text-zinc-400 font-mono mr-1">{formatArchiveOffset(m.offset_sec)}</span>
-                  <span className="font-bold" style={{ color: resolveChatColor(m.color, m.username, m.platform) }}>{m.username}:</span> {m.text}
+                  <span className="font-bold" style={{ color: resolveChatColor(m.color, m.username, m.platform) }}>{m.username}:</span>
+                  <ChatRoleBadges badges={m.badges} /> {m.text}
                   {typeof m.spam_count === 'number' && m.spam_count > 1 && (
                     <span className="text-[9px] font-mono text-zinc-500 ml-1" title={t('{count} identical messages collapsed', { count: m.spam_count })}>
                       ×{m.spam_count}

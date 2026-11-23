@@ -149,6 +149,55 @@ export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
   });
 }
 
+/** Read a batched NDJSON response, invoking `onItem` per line as it arrives.
+ *  A JSON body is delivered as one item — the same shape the non-streaming
+ *  search route answers, so a proxy that buffers still yields a full page. */
+export async function apiStreamNdjson<T>(
+  path: string,
+  onItem: (item: T) => void,
+  init?: RequestInit,
+): Promise<void> {
+  const res = await apiFetch(path, {
+    ...init,
+    headers: { Accept: 'application/x-ndjson', ...init?.headers },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+  }
+  // Check the content type BEFORE touching res.body: getReader() locks the
+  // stream, and a locked body can no longer be consumed by res.json().
+  if (!(res.headers.get('content-type') || '').includes('ndjson')) {
+    onItem(await res.json() as T);
+    return;
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    onItem(await res.json() as T);
+    return;
+  }
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) onItem(JSON.parse(line) as T);
+        nl = buffer.indexOf('\n');
+      }
+    }
+    if (buffer.trim()) onItem(JSON.parse(buffer) as T);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * One in-flight GET per path, shared by every caller.
  *

@@ -4,14 +4,13 @@ Research (yt-dlp 2026.07.04 source + yt-dlp wiki, verified live 2026-08-12):
 YouTube's age gate is NOT bypassable by any anonymous player client anymore —
 web, web_embedded, android_vr and web_safari all return "Sign in to confirm
 your age" (even yt-dlp's own "works with web_embedded" test video HtVdAasjOgU).
-A po_token attests the client, not age verification. The only working path is
-logged-in cookies — the app's cookie_bridge / browser-cookie flow, already
-wired in _build_ydl_opts + apply_ytdlp_cookie_opts. This suite pins the two
-guardrails around that reality:
+A po_token attests the client, not age verification. A logged-in session could
+pass it, but VOD.RIP deliberately does not spend the user's cookies on an age
+gate: the account risk is not worth a video. This suite pins the guardrails:
   1. age_limit is pinned high so yt-dlp never *skips* age-restricted videos
-     after extraction (the CLI default 0 would silently drop age_limit>=18).
-  2. age-gate errors surface a definitive "sign in" message + 403 — NOT the
-     transient "try again in a moment" that bot-gate errors get.
+     after extraction (the CLI default 0 would silently drop age_limit>=18);
+  2. age-gate errors surface a plain skip reason + 403 — NOT a sign-in
+     instruction or the transient "try again" that bot-gate errors get.
 
 No real download of age-restricted content — config/classification only.
 
@@ -50,11 +49,12 @@ def test_age_limit_pinned_high_on_youtube_downloads():
 
 
 def test_age_gate_error_is_definitive_not_transient():
-    """'Sign in to confirm your age' must NOT map to the transient 'try again'
-    — retry never succeeds without a logged-in account."""
+    """'Sign in to confirm your age' must NOT map to 'try again' or a sign-in
+    procedure — the video is skipped without spending stored cookies."""
     msg = sanitize_download_error(AGE_GATE_ERROR)
     assert "age-restricted" in msg.lower()
-    assert "sign in" in msg.lower()
+    assert "skipped so your account/cookies are not used" in msg.lower()
+    assert "sign in" not in msg.lower()
     assert "try again" not in msg.lower()
     # API/preview paths get the same definitive classification.
     assert "age-restricted" in youtube_user_message(AGE_GATE_ERROR, preview=True).lower()

@@ -1292,6 +1292,65 @@ def _drop_head(bin_path: Path) -> int:
     return freed
 
 
+def prune_prog_heads(
+    keep_ids: set, *, min_age_sec: float = _PROG_HEAD_MIN_EVICT_AGE_SEC
+) -> Tuple[int, int]:
+    """Delete YouTube head tiers the warm plan no longer names.
+
+    Owner order 2026-11-23: the warm must never grow forever. Only the newest
+    eight rendered rows of each channel stay on disk; when a new video is
+    detected the ninth head leaves the tier. Its meta and class files go with
+    it — orphaned `.json` files were the part the byte budget could not see.
+    A file younger than the 180 s in-flight grace survives even when its id is
+    unplanned: it may be a rename still in progress.
+
+    Returns (heads, bytes): one head per id that lost a file, and the exact
+    bytes unlinked. Never raises.
+    """
+    keep = set(keep_ids or ())
+    cutoff = time.time() - max(0.0, float(min_age_sec))
+    heads = 0
+    freed = 0
+    try:
+        victims: dict = {}
+        with os.scandir(_prog_head_dir()) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.endswith(".bin"):
+                    key = name[:-4].rsplit("_", 1)[0]
+                elif name.endswith(".json"):
+                    stem = name[:-5]
+                    key = (
+                        stem.rsplit(".", 1)[0]
+                        if stem.endswith((".noprog", ".hls"))
+                        else stem
+                    ).rsplit("_", 1)[0]
+                else:
+                    continue
+                if not key or key in keep:
+                    continue
+                victims.setdefault(key, []).append(Path(entry.path))
+        for paths in victims.values():
+            removed = False
+            for path in paths:
+                try:
+                    st = path.stat()
+                    if st.st_mtime > cutoff:
+                        continue
+                    size = st.st_size
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                freed += size
+                removed = True
+            heads += int(removed)
+    except Exception:  # noqa: BLE001 - a prune must never break a pass
+        logger.debug("prog head: prune failed", exc_info=True)
+    if heads:
+        invalidate_prog_head_index()
+    return heads, freed
+
+
 def _lru_heads(directory: Path, min_age_sec: float) -> List[Tuple[float, Path]]:
     """Heads of ONE tier at least *min_age_sec* old, oldest first.
 

@@ -732,6 +732,19 @@ def _fetch_channel_live_payload(
             # opening the tile does not pay it again. No thread, no warmer.
             _live_resolve_prime(plat, ident, info)
 
+    # No YouTube slug yet? Ask discovery to find the account the streamer
+    # actually broadcasts from (owner order 2026-11-23: `cellbit`'s live account
+    # is `cellbitlives`; `rodil`'s is `canalrodil`). Fire and forget — this poll
+    # must never wait on a YouTube search, and the cooldown inside the module
+    # keeps a 45 s cycle from queueing a thread per cycle.
+    if not ys and (ts or ks):
+        try:
+            from services.channel_discovery import request_discovery
+
+            request_discovery(str(channel.get("id") or ""))
+        except Exception:
+            logger.debug("channel discovery kick skipped", exc_info=True)
+
     if jobs and ok_fetches == 0:
         # Every platform errored. Caching the empty payload here is how a
         # grid of live channels renders as "nothing is live" for a whole TTL

@@ -1650,6 +1650,8 @@ def get_video_info_sync(url_or_id: str, source: str = "user") -> Dict[str, Any]:
 TWITCH_STREAM_STATUS_QUERY = """
 query ChannelStream($login: String!) {
   user(login: $login) {
+    # Free on this payload: width=128 answers "service error", 300 is served.
+    profileImageURL(width: 300)
     stream {
       id
       title
@@ -1682,7 +1684,10 @@ def get_channel_stream_status_sync(login: str) -> Optional[dict]:
         return None
     try:
         data = _gql_request(TWITCH_STREAM_STATUS_QUERY, {"login": login})
-        stream = ((data or {}).get("user") or {}).get("stream")
+        user = (data or {}).get("user") or {}
+        stream = user.get("stream")
+        from services import archive_db
+        archive_db.upsert_channel_avatar("twitch", login, user.get("profileImageURL"))
     except Exception:
         return None
     if not stream:

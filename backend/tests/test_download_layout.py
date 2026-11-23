@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from utils import classify_download_kind, download_kind_dir
+from utils import classify_download_kind, download_kind_dir, downloads_root
 
 
 class _Opts:
@@ -14,9 +14,24 @@ def test_flat_layout_stays_in_the_single_app_root():
     assert p == Path('D:/Videos') / 'vodrip-downloads'
 
 
-def test_typed_layout_uses_the_app_root_then_the_kind_folder():
-    p = download_kind_dir(_Opts(layout='typed'), 'twitch_clips')
-    assert p == Path('D:/Videos') / 'vodrip-downloads' / 'Twitch clips'
+def test_all_clip_kinds_share_one_folder():
+    # Owner 2026-11-23: cuts, clips and Twitch clips are one subfolder.
+    expected = Path('D:/Videos') / 'vodrip-downloads' / 'Clips'
+    for kind in ('cuts', 'clips', 'twitch_clips'):
+        assert download_kind_dir(_Opts(layout='typed'), kind) == expected
+
+
+def test_resolving_a_fresh_folder_creates_nothing(tmp_path):
+    opts = _Opts(folder=str(tmp_path))
+    root = downloads_root(opts)
+    # The harness pre-creates VOD.RIP in tmp_path; only NEW folders fail this.
+    before = set(tmp_path.iterdir())
+    for layout in ('typed', 'flat'):
+        opts.download_layout = layout
+        for kind in ('vods', 'cuts', 'clips', 'twitch_clips', 'live', 'audio', 'chat'):
+            download_kind_dir(opts, kind)
+    assert not root.exists()
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_classify_twitch_clip_url():

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LIVE_POPUP_ACTIVE_Z } from '../layoutUtils';
 
 const STORAGE_KEY = 'vodrip.ui.frameMode';
 
@@ -42,9 +43,13 @@ export function useFrameMode() {
 export default function FrameToggle({
   frameMode,
   setFrameMode,
+  zIndex = LIVE_POPUP_ACTIVE_Z,
 }: {
   frameMode: boolean;
   setFrameMode: (v: boolean | ((prev: boolean) => boolean)) => void;
+  /** Must outrank EXPLORE_POPUP_Z + rank (9999 + n): at z 50 the bottom-right
+   *  frame control disappeared under any live/explore player docked over it. */
+  zIndex?: number;
 }) {
   return (
     <label
@@ -53,7 +58,8 @@ export default function FrameToggle({
         position: 'fixed',
         right: 12,
         bottom: 12,
-        zIndex: 50,
+        // Rank-aware z is passed from App (default: above the 5-popup ladder).
+        zIndex,
         display: 'flex',
         alignItems: 'center',
         gap: 6,

@@ -1,8 +1,9 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { useI18n } from '../i18n';
 import { formatHmsFull } from '../utils';
 import { usePreviewTime } from '../hooks/usePreviewTime';
 import ClipDurationAdjustButtons from './ClipDurationAdjustButtons';
+import VodHeatmap from './VodHeatmap';
 import { secToFrac, fracToSec, type TrimViewWindow } from '../trimUtils';
 
 /**
@@ -36,6 +37,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
   onNeedleDrag,
   setPanelHeight,
   bumpPreviewFsControls,
+  heatmap,
 }: {
   trimView: TrimViewWindow;
   trimStart: number;
@@ -64,9 +66,19 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
   onNeedleDrag: (e: React.PointerEvent<HTMLElement>, which: 'in' | 'out') => void;
   setPanelHeight: (h: number) => void;
   bumpPreviewFsControls: () => void;
+  /** Inline chat heatmap for the FULL broadcast, drawn under the clip rail
+   *  (owner order 2026-11-23: "across the whole bar/slider of the video, not a
+   *  new ui"). Absent → no strip, and the separate heatmap panel stays the
+   *  surface, which is the revert path. */
+  heatmap?: {
+    platform: string | null;
+    videoId: string | null;
+    durationSec?: number | null;
+  } | null;
 }) {
   const { t } = useI18n();
   const previewTime = usePreviewTime();
+  const [heatmapHoverSec, setHeatmapHoverSec] = useState<number | null>(null);
 
   let startPct = 0;
   let endPct = 0;
@@ -105,6 +117,16 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
               fullscreen ? 'bg-white/10' : 'bg-zinc-800/80'
             }`}
             title={t('Drag needles to set preview clip range')}
+            onMouseMove={(e) => {
+              if (!heatmap?.videoId || vodDurationSec <= 0) return;
+              const rail = needleEndpoints.rail.current;
+              if (!rail) return;
+              const rect = rail.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              setHeatmapHoverSec(fracToSec(frac, trimView));
+            }}
+            onMouseLeave={() => setHeatmapHoverSec(null)}
             onClick={(e) => {
               if (e.target !== e.currentTarget) return;
               const rail = needleEndpoints.rail.current;
@@ -114,6 +136,23 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
               onSeek(fracToSec(frac, trimView));
             }}
           >
+            {/* Inline heatmap (owner order 2026-11-23): the whole broadcast's
+                chat activity drawn along the same rail the needles use, twice
+                in a row with no second surface — the separate panel stays the
+                revert path because this only mounts when `heatmap` is given. */}
+            {heatmap?.videoId && (
+              <div className="absolute inset-0 z-0 pointer-events-none">
+                <VodHeatmap
+                  variant="inline"
+                  platform={heatmap.platform}
+                  videoId={heatmap.videoId}
+                  durationSec={heatmap.durationSec ?? vodDurationSec}
+                  hoverSec={heatmapHoverSec}
+                  height={14}
+                  onSeek={onSeek ? (sec) => onSeek(sec) : undefined}
+                />
+              </div>
+            )}
             <div
               className="preview-needle-region absolute top-1/2 -translate-y-1/2 h-1 pointer-events-none"
               style={{

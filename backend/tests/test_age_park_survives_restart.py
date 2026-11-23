@@ -16,12 +16,11 @@ What the park actually is: the per-video no-captions marker
 and it is what these tests read back after a simulated restart. Two invariants
 the fix must not lose:
 
-  * REVERSIBILITY. A park that survives a restart but cannot be RELEASED would
-    be worse than the bug: the user is told the video is waiting on their
-    sign-in, signs in, and nothing happens. So the release path is exercised
-    across a restart, not just the park.
-  * NOT A TERMINAL VERDICT. The park deliberately rides the reversible marker
-    and never transcript_kind='blocked'.
+  * NO REMEDY LOOP. A park that survives a restart must also survive a sign-in:
+    VOD.RIP does not spend the user's cookies on an age gate. Signing in must
+    not clear the marker or re-arm the video.
+  * NOT transcript_kind='blocked'. The park rides the no-captions marker with
+    an age-gate code, never the irreversible ASR verdict.
 
 "Simulated restart" here means exactly what a process restart destroys: the
 module-global registries (the in-memory deep-job map and the age-park set) are
@@ -314,17 +313,13 @@ def test_a_successful_ingest_clears_the_park_and_its_code(monkeypatch, fast_pace
     assert _parked_reason_from_api(GATED) is None
 
 
-# --- the park is still reversible, across a restart ------------------------
+# --- the park survives a restart AND a later sign-in -----------------------
 
 
-def test_signing_in_releases_a_park_that_predates_the_restart(
+def test_a_park_predating_the_restart_survives_a_new_session(
     monkeypatch, fast_pace, no_session, signed_in
 ):
-    """THE half of the bug that would be worse than the bug.
-
-    Before the fix the release walked an in-memory set, so a park written
-    before the restart was never released: the user is told the video is
-    waiting on their sign-in, signs in, and nothing happens."""
+    """A new session is NOT a release event: cookies stay unused."""
     videos = [_video(GATED)]
     _seed(videos)
     calls: list[str] = []
@@ -335,32 +330,19 @@ def test_signing_in_releases_a_park_that_predates_the_restart(
 
     _run_sweep(monkeypatch, videos, fetcher)
     assert len(calls) == 1
+    _simulate_restart()
     assert archive_db.captions_unavailable_at("youtube", GATED)
 
-    # The process dies and comes back. Nothing about the park is in memory now
-    # — only the video row, which is what the release has to read.
-    _simulate_restart()
-    assert archive_db.captions_unavailable_at("youtube", GATED), (
-        "precondition: the park is on the row, not in this process"
-    )
-
-    assert archive._unpark_age_gated_if_authenticated() == 1, (
-        "signing in must release a park that was written before the restart"
-    )
-    assert archive_db.captions_unavailable_at("youtube", GATED) is None
-    assert archive_db.captions_unavailable_kind("youtube", GATED) is None
-    assert archive._age_parked_snapshot() == {}
-    assert _parked_reason_from_api(GATED) is None
-
-    # ...so the next sweep genuinely re-attempts it.
+    # The session now exists. There is no un-park path to call; the row alone
+    # decides, and the next sweep must still skip the video.
+    assert not hasattr(archive, "_unpark_age_gated_if_authenticated")
     _run_sweep(monkeypatch, videos, fetcher)
-    assert len(calls) == 2, "an authenticated sweep must re-attempt the un-parked video"
+    assert len(calls) == 1, "an authenticated sweep must not retry an age-gated video"
+    assert _parked_reason_from_api(GATED), "the reason survives the restart"
 
 
-def test_a_park_predating_the_restart_stays_put_while_no_session_exists(
-    monkeypatch, fast_pace, no_session
-):
-    """The release must not fire on a failed/absent session probe."""
+def test_a_park_predating_the_restart_stays_put(monkeypatch, fast_pace, no_session):
+    """The marker alone is the state — no process memory, no probe."""
     videos = [_video(GATED)]
     _seed(videos)
     calls: list[str] = []
@@ -372,19 +354,16 @@ def test_a_park_predating_the_restart_stays_put_while_no_session_exists(
     _run_sweep(monkeypatch, videos, fetcher)
     _simulate_restart()
 
-    assert archive._unpark_age_gated_if_authenticated() == 0
     assert archive_db.captions_unavailable_at("youtube", GATED)
-    assert _parked_code_from_api(GATED) == NO_SESSION, "the park must survive with no session"
+    assert _parked_code_from_api(GATED) == NO_SESSION
 
     _run_sweep(monkeypatch, videos, fetcher)
-    assert len(calls) == 1, "a still-signed-out sweep must not re-attempt it"
+    assert len(calls) == 1, "a parked video must not be re-attempted"
 
 
-def test_an_expired_park_stops_being_reported_as_a_park():
-    """A stamp older than the no-captions cooldown is a candidate again.
-
-    The sweep re-attempts it on its own, so continuing to tell the user it is
-    parked on their sign-in would be a claim the archive no longer makes."""
+def test_an_expired_park_stops_being_reported_but_is_still_skipped():
+    """A stamp older than the cooldown is not REPORTED as a park, but the
+    age-gate code still holds it out of the sweep: no cookie-backed retry."""
     from services.archive_scheduler import CAPTIONS_UNAVAILABLE_FRESH_S
 
     _seed([_video(GATED)])
@@ -400,13 +379,17 @@ def test_an_expired_park_stops_being_reported_as_a_park():
     _simulate_restart()
 
     assert archive_db.captions_unavailable_at("youtube", GATED), "the row is still marked"
-    assert archive._age_parked_map() == {}, "an expired park is not a park"
+    assert archive._age_parked_map() == {}, "an expired park is not reported"
     assert _parked_reason_from_api(GATED) is None
     assert _parked_code_from_api(GATED) is None
+    # The covered-set probe honours the code regardless of the stamp's age.
+    assert GATED in archive._deep_covered_ids([GATED])[1]
 
 
-def test_an_expired_park_is_still_released_once_a_session_exists(no_session, signed_in):
-    """Expiry stops the REPORT; a later sign-in still clears the stale stamp."""
+
+
+def test_an_expired_park_is_not_released_by_a_session(no_session, signed_in):
+    """A later session does not clear an expired stamp either: no retry."""
     from services.archive_scheduler import CAPTIONS_UNAVAILABLE_FRESH_S
 
     _seed([_video(GATED)])
@@ -421,18 +404,18 @@ def test_an_expired_park_is_still_released_once_a_session_exists(no_session, sig
     )
     _simulate_restart()
 
-    assert archive._unpark_age_gated_if_authenticated() == 1
-    assert archive_db.captions_unavailable_at("youtube", GATED) is None
-    assert archive_db.captions_unavailable_kind("youtube", GATED) is None
+    assert not hasattr(archive, "_unpark_age_gated_if_authenticated")
+    assert archive_db.captions_unavailable_at("youtube", GATED)
+    assert archive_db.captions_unavailable_kind("youtube", GATED) == NO_SESSION
 
 
-def test_park_is_not_widened_into_a_terminal_verdict(
+def test_park_uses_the_age_gate_marker_not_the_asr_verdict(
     monkeypatch, fast_pace, no_session
 ):
-    """The park deliberately reuses the reversible marker, not 'blocked'.
+    """The park is terminal for the sweep but never transcript_kind='blocked'.
 
-    transcript_kind='blocked' is the irreversible ASR verdict — a park that
-    wrote it would never be re-attempted, and signing in could not release it.
+    'blocked' is the irreversible ASR verdict; the age gate uses the
+    no-captions marker with its age-gate code so the UI can say WHY.
     """
     videos = [_video(GATED)]
     _seed(videos)
@@ -446,7 +429,7 @@ def test_park_is_not_widened_into_a_terminal_verdict(
         (GATED,),
     )
     assert not row or row[0]["transcript_kind"] != "blocked", (
-        "an age-gate park must stay reversible — it is credential-bound"
+        "an age-gate park must not be stamped as the ASR verdict"
     )
 
 
@@ -614,22 +597,16 @@ def test_parked_video_exposes_a_stable_reason_code(
     )
 
 
-def test_the_reason_text_is_derived_from_the_stored_code(no_session):
-    """A rejected-session park keeps its text even if the probe would differ.
-
-    The code records what was true when the video was gated; the sentence is
-    rendered from it, so the UI never describes a state the row does not hold.
-    """
+def test_the_reason_text_is_the_plain_skip_for_both_codes(no_session):
+    """Both stored codes render the same plain reason — no sign-in remedy."""
     _seed([_video(GATED)])
     archive_db.mark_captions_unavailable("youtube", GATED, kind=REJECTED_SESSION)
     _simulate_restart()
 
-    # The live session probe says "not configured"; the stored code is the
-    # rejected-session one, and the text must follow the code.
     assert _parked_code_from_api(GATED) == REJECTED_SESSION
     reason = _parked_reason_from_api(GATED)
-    assert "rejected" in reason.lower(), reason
+    assert "skipped so your account/cookies are not used" in reason.lower()
     assert reason == archive._age_gate_park_text(REJECTED_SESSION)
-    assert reason != archive._age_gate_park_text(NO_SESSION), (
-        "the two codes must be distinguishable without matching prose"
-    )
+    assert reason == archive._age_gate_park_text(NO_SESSION)
+    for lure in ("sign in", "cookie bridge", "retry"):
+        assert lure not in reason.lower(), reason

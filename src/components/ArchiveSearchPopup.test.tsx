@@ -78,6 +78,19 @@ function mockFetch(
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
+    if (url.includes('/api/archive/search/stream')) {
+      const lines = [JSON.stringify({ kind: 'meta', hits, ...extra })];
+      if (url.includes('remote_channel')) {
+        lines.push(JSON.stringify({
+          kind: 'remote',
+          ...(remote === undefined ? { hits: [], error: null } : remote as object),
+        }));
+      }
+      return new Response(lines.join('\n') + '\n', {
+        status: 200,
+        headers: { 'Content-Type': 'application/x-ndjson' },
+      });
+    }
     if (url.includes('/api/archive/search')) {
       return new Response(JSON.stringify({ hits, ...extra }), {
         status: 200,
@@ -988,7 +1001,7 @@ describe('ArchiveSearchPopup', () => {
     // search forever in a request loop). The remote channel-search request
     // legitimately carries channel= — exclude it from this assertion.
     const localUrls = (list: string[]) =>
-      list.filter((u) => u.includes('q=zebra') && !u.includes('/api/archive/search/remote'));
+      list.filter((u) => u.includes('q=zebra') && !u.includes('remote_channel='));
     const urls = localUrls(searchUrls(fetchMock));
     expect(urls[urls.length - 1]).not.toContain('channel=');
 
@@ -1044,7 +1057,7 @@ describe('ArchiveSearchPopup', () => {
     // fires when the hint arrives and would pollute a raw count.
     const localSearchCount = () =>
       searchUrls(fetchMock).filter(
-        (u) => u.includes('q=maranguape') && !u.includes('/api/archive/search/remote'),
+        (u) => u.includes('q=maranguape') && !u.includes('remote_channel='),
       ).length;
 
     const { rerender } = render(
@@ -1124,6 +1137,127 @@ describe('ArchiveSearchPopup', () => {
     expect(screen.getByText(/end of vod/i)).toBeInTheDocument();
     // Marker line preserved at the hit offset.
     expect(screen.getByText(/Hit moment 00:42/)).toBeInTheDocument();
+  });
+
+  it('multistream chat rows label each message platform and its own role badges', async () => {
+    const messageHit = {
+      ...HIT,
+      kind: 'message' as const,
+      author: 'alice',
+      badges: '["moderator/1"]',
+      platforms: ['twitch', 'kick'],
+    };
+    const fetchMock = mockFetch([messageHit], {});
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/archive/search')) {
+        return new Response(JSON.stringify({ hits: [messageHit], enriching: [] }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/chat')) {
+        return new Response(JSON.stringify({
+          messages: [
+            { platform: 'twitch', video_id: 'v1', offset_sec: 42, username: 'alice',
+              text: 'twitch message', badges: '["moderator/1"]' },
+            { platform: 'kick', video_id: 'k1', offset_sec: 43, username: 'alice',
+              text: 'kick message', badges: '[{"name":"subscriber"}]' },
+          ],
+          truncated: false,
+          platforms: ['twitch', 'kick'],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/archive/video')) {
+        return new Response(JSON.stringify(ARCHIVE_VIDEOS), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    const { container } = render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    const row = await screen.findByRole('button', { name: /zebra stripes/i });
+    // The HIT row itself names the platform the matched message came from.
+    expect(row.querySelector('[data-platform-badge="twitch"]')).toBeTruthy();
+    expect(row.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
+    expect(row.querySelector('[data-channel-avatar="srdogg"]')).toBeTruthy();
+    expect(container.querySelector('[data-hit-group] [data-channel-avatar="srdogg"]')).toBeTruthy();
+    fireEvent.click(row);
+    await screen.findByText(/kick message/i);
+    const chatRow = (text: string) =>
+      Array.from(document.querySelectorAll('p'))
+        .find((el) => el.textContent?.includes(text));
+    const twitchChat = chatRow('twitch message');
+    expect(twitchChat?.querySelector('[data-platform-badge="twitch"]')).toBeTruthy();
+    expect(twitchChat?.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
+    expect(twitchChat?.querySelector('[data-channel-avatar]')).toBeTruthy();
+    const kickChat = chatRow('kick message');
+    expect(kickChat?.querySelector('[data-platform-badge="kick"]')).toBeTruthy();
+    expect(kickChat?.querySelector('[data-role-badge="SUB"]')).toBeTruthy();
+  });
+
+  it('shows a per-channel total beside the global result count', async () => {
+    const hits = [
+      { ...HIT, video_id: 'v1', channel: 'srdogg' },
+      { ...HIT, video_id: 'v2', channel: 'srdogg' },
+      { ...HIT, video_id: 'k1', channel: 'srdoglol', platform: 'kick' },
+    ];
+    mockFetch(hits, {});
+    const { container } = render(
+      <ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />,
+    );
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    await waitFor(() => expect(container.querySelector('[data-channel-totals]')).toBeTruthy());
+    const scroll = container.querySelector('[data-a11y="search"]');
+    expect(scroll?.querySelector('[data-platform-badge]')).toBeTruthy();
+    const totals = container.querySelector('[data-channel-totals]');
+    expect(totals?.textContent).toContain('@srdogg 2');
+    expect(totals?.textContent).toContain('@srdoglol 1');
+  });
+
+  it('appends NDJSON batches as they arrive, then takes the canonical meta page', async () => {
+    const first = { ...HIT, video_id: 'v1', text: 'first batch zebra' };
+    const second = { ...HIT, video_id: 'v2', text: 'second batch zebra' };
+    let push: (line: object | null) => void = () => {};
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(JSON.stringify({
+          kind: 'hits', hits: [first],
+        }) + '\n'));
+        push = (line) => {
+          if (!line) { controller.close(); return; }
+          controller.enqueue(encoder.encode(JSON.stringify(line) + '\n'));
+        };
+      },
+    });
+    const fetchMock = mockFetch();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/archive/search/stream')) {
+        return new Response(body, {
+          status: 200, headers: { 'Content-Type': 'application/x-ndjson' },
+        });
+      }
+      if (url.includes('/api/archive/video')) {
+        return new Response(JSON.stringify(ARCHIVE_VIDEOS), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    const { container } = render(
+      <ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />,
+    );
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    await waitFor(() => expect(container.textContent).toContain('first batch zebra'));
+    expect(container.textContent).not.toContain('second batch zebra');
+
+    push({ kind: 'hits', hits: [second, first] }); // `first` repeats across tiers
+    await waitFor(() => expect(container.textContent).toContain('second batch zebra'));
+    expect(container.textContent?.match(/first batch zebra/g)).toHaveLength(1);
+
+    push({ kind: 'meta', hits: [first, second] });
+    await waitFor(() => expect(container.textContent?.match(/second batch zebra/g)).toHaveLength(1));
+    push(null);
   });
 
   it('loads a truncated chat history in continuation pages — append, no duplicates, note clears', async () => {
@@ -1325,8 +1459,8 @@ describe('ArchiveSearchPopup', () => {
     );
     const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
     await typeQuery(input, 'vale da estranheza');
-    await waitFor(() => expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toBeTruthy());
-    expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toContain('channel=gaveta');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'remote_channel=')).toBeTruthy());
+    expect(searchUrlWith(fetchMock, 'remote_channel=')).toContain('remote_channel=gaveta');
     await screen.findByText('YouTube results · @gaveta');
     const row = await screen.findByRole('button', { name: /VALE DA ESTRANHEZA #5/i });
     fireEvent.click(row);
@@ -1361,8 +1495,8 @@ describe('ArchiveSearchPopup', () => {
     );
     const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
     await typeQuery(input, 'zebra');
-    await waitFor(() => expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toBeTruthy());
-    expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toContain('channel=srdogg');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'remote_channel=')).toBeTruthy());
+    expect(searchUrlWith(fetchMock, 'remote_channel=')).toContain('remote_channel=srdogg');
     await screen.findByText('ARCHIVED ONLY HIT');
   });
 
@@ -1389,7 +1523,7 @@ describe('ArchiveSearchPopup', () => {
     );
     const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
     await typeQuery(input, 'zebra');
-    await waitFor(() => expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toBeTruthy());
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'remote_channel=')).toBeTruthy());
     await screen.findByText('YouTube search timed out — try again');
     // Local hit still renders alongside the remote error note.
     expect(await screen.findByRole('button', { name: /zebra stripes/i })).toBeInTheDocument();
@@ -1854,7 +1988,7 @@ describe('ArchiveSearchPopup deep transcript search', () => {
       screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'),
       'vale da estranheza',
     );
-    await waitFor(() => expect(searchUrlWith(fetchMock, '/api/archive/search/remote')).toBeTruthy());
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'remote_channel=gaveta')).toBeTruthy());
   }
 
   const startBtn = () =>
@@ -2147,7 +2281,7 @@ describe('ArchiveSearchPopup deep transcript search', () => {
   it('remote YouTube section is gated on transcript+chat, never on the title chip', async () => {
     const fetchMock = mockFetch([], {}, { hits: [], error: null });
     const remoteCalls = () =>
-      fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/archive/search/remote')).length;
+      fetchMock.mock.calls.filter((c) => String(c[0]).includes('remote_channel=')).length;
     await openWithQuery(fetchMock);
     // Title OFF (the default) does NOT suppress the remote pass.
     expect(remoteCalls()).toBe(1);

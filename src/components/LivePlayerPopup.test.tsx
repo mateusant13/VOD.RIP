@@ -2917,3 +2917,144 @@ describe('LivePlayerPopup record button (F-4)', () => {
     expect(screen.queryByTitle('Record this live stream to disk')).toBeNull();
   });
 });
+
+describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function flushSession() {
+    for (let i = 0; i < 30 && !document.querySelector('[data-live-transport]'); i++) {
+      await act(async () => {});
+    }
+    expect(document.querySelector('[data-live-transport]')).toBeTruthy();
+  }
+
+  function liveHls(): InstanceType<typeof FakeHls> | undefined {
+    return (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls;
+  }
+
+  const LADDER = [
+    { height: 360, bitrate: 1_000_000 },
+    { height: 720, bitrate: 3_000_000 },
+    { height: 1080, bitrate: 6_000_000 },
+  ];
+
+  it('does not blank a decoding live frame for a waiting event', async () => {
+    vi.useFakeTimers();
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const video = document.querySelector('video') as HTMLVideoElement;
+    // First decoded frame → the initial spinner is gone, so a paint below
+    // would be the BUFFERING overlay rather than the load spinner.
+    fireEvent(video, new Event('loadeddata'));
+    fireEvent(video, new Event('playing'));
+    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    Object.defineProperty(video, 'buffered', {
+      value: { length: 1, start: () => 0, end: () => 100 }, configurable: true,
+    });
+    video.currentTime = 10;
+    fireEvent.timeUpdate(video);
+    video.currentTime = 10.2;
+    fireEvent.timeUpdate(video);
+    // A live-edge `waiting` that recovers inside a segment must not paint the
+    // 1.2 s overlay over a picture that is still moving.
+    fireEvent(video, new Event('waiting'));
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(document.querySelector('[data-player-buffering="live"]')).toBeNull();
+  });
+
+  it('keeps the session and the latched level warm when the tab hides and returns', async () => {
+    const fetchMock = mockFetchWithLiveSrc();
+    renderPopup();
+    await flushSession();
+    const hls = liveHls()!;
+    hls.levels = LADDER;
+    await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    expect(hls.currentLevel).toBe(-1);
+    await act(async () => {
+      hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } });
+    });
+    expect(hls.currentLevel).toBe(0);
+    fsElement = document.querySelector('[data-live-popup]');
+    document.dispatchEvent(new Event('fullscreenchange'));
+    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    await act(async () => { hls.trigger(FakeHls.Events.LEVEL_SWITCHED, { level: 2 }); });
+
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    const posts = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/preview/live')).length;
+    const postsBefore = posts();
+    const loadsBefore = hls.loadSource.mock.calls.length;
+
+    hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(posts()).toBe(postsBefore);
+    expect(hls.loadSource.mock.calls.length).toBe(loadsBefore);
+
+    // A suspended tab can drop the pin; returning must re-assert the remembered
+    // level on the SAME player, never rebuild it at the lowest rung.
+    hls.currentLevel = 0;
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    expect(posts()).toBe(postsBefore);
+    expect(hls.loadSource.mock.calls.length).toBe(loadsBefore);
+  });
+
+  it('restores the remembered live quality on replay → live without dropping to the lowest rung', async () => {
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/live')) {
+        return new Response(JSON.stringify({
+          session_id: 's1', kind: 'hls',
+          master_url: 'https://edge/live/master.m3u8',
+          playback_url: 'https://edge/live/master.m3u8', archive_duration: 100,
+        }), { status: 200 });
+      }
+      if (url.includes('/api/preview/hls/s1/resource')) {
+        return new Response(
+          '#EXTM3U\n#EXT-X-TARGETDURATION:50\n#EXTINF:50,a\nseg0.ts\n#EXTINF:50,b\nseg1.ts\n#EXT-X-ENDLIST\n',
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/live/captions/available')) {
+        return new Response(JSON.stringify({
+          available: true, pending: false, reason: null, translation_available: true, low_latency: false,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fn);
+    renderPopup();
+    await flushSession();
+    const hls1 = liveHls()!;
+    hls1.levels = LADDER;
+    await act(async () => {
+      hls1.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } });
+    });
+    expect(hls1.currentLevel).toBe(0);
+    fsElement = document.querySelector('[data-live-popup]');
+    document.dispatchEvent(new Event('fullscreenchange'));
+    await waitFor(() => expect(hls1.currentLevel).toBe(2));
+    await act(async () => { hls1.trigger(FakeHls.Events.LEVEL_SWITCHED, { level: 2 }); });
+
+    const video = document.querySelector('video') as HTMLVideoElement;
+    fireEvent(video, new Event('playing')); // triggers the lazy archive probe
+    const rail = await screen.findByRole('slider', { name: 'Seek back into the broadcast (replay)' }) as HTMLInputElement;
+    await waitFor(() => expect(rail.disabled).toBe(false));
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => expect(liveHls()).not.toBe(hls1));
+    const hls2 = liveHls()!;
+    await act(async () => { hls2.levels = LADDER; hls2.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    await screen.findByRole('slider', { name: 'Seek within replay' });
+
+    fireEvent.click(screen.getByTestId('live-snap-button'));
+    await waitFor(() => expect(liveHls()).not.toBe(hls2));
+    const hls3 = liveHls()!;
+    await act(async () => { hls3.levels = LADDER; hls3.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    // LivePlayerPopup.tsx MANIFEST_PARSED: lastLiveLevelRef height 1080 is
+    // matched against the fresh ladder and pinned BEFORE any low-rung frame.
+    expect(hls3.currentLevel).toBe(2);
+  });
+});

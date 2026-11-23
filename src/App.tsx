@@ -41,6 +41,7 @@ import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBu
 import { syncFromBackend } from './lib/featureFlags';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { liveArchiveContext, appendLivePopup } from './livePlayerLevels';
+import { noteLiveTileWatch, sortByLiveClicks } from './liveClickOrder';
 import {
   PREVIEW_CLIP_DEFAULT_HEIGHT,
 
@@ -222,6 +223,8 @@ interface LivePopupItem {
   entries: ChannelLiveStatus['live'];
   channelName: string;
   channel: SavedChannel | null;
+  /** Opened from a tile's CHAT button — chat only, no video until armed. */
+  chatOnly?: boolean;
 }
 const USE_MSE_DIRECT = import.meta.env.VITE_PREVIEW_MSE_DIRECT === "true";
 // Expose the flag for e2e probes (see e2e/tests/preview-mse-direct.spec.ts).
@@ -453,8 +456,6 @@ export default function App() {
   const [previewQualityMenuOpen, setPreviewQualityMenuOpen] = useState(false);
   const [channelVodPanelOpen, setChannelVodPanelOpen] = useState(false);
   const [previewChannelBadge, setPreviewChannelBadge] = useState<ChannelPreviewBadge | null>(null);
-  /** URL tab hidden from bar after picking a VOD from channels; restored only on page refresh. */
-  const [urlTabBarHidden, setUrlTabBarHidden] = useState(false);
   const [previewTrimStart, setPreviewTrimStart] = useState(0);
   const [previewTrimEnd, setPreviewTrimEnd] = useState(3600);
   /** Twitch clip editor open — transient notice shown in the transport row. */
@@ -808,6 +809,11 @@ export default function App() {
    *  local-file). zIndex = EXPLORE_POPUP_Z + rank — the last pointer-down
    *  wins across types, so any player can be dragged above any other. */
   const [popupZOrder, setPopupZOrder] = useState<Record<string, number>>({});
+  // The bottom-right frame control must stay clickable when a floating player
+  // covers it. The old z 50 lost to every popup (EXPLORE_POPUP_Z = 9999 plus
+  // rank); a fixed LIVE_POPUP_ACTIVE_Z loses once the monotonic rank passes 5.
+  // One above the CURRENT maximum rank keeps it on top without raising modals.
+  const frameToggleZ = EXPLORE_POPUP_Z + Math.max(0, ...Object.values(popupZOrder)) + 1;
   /** Per-explore-pane SILENCE callbacks (see previewPlaybackBus): calling one
    *  mutes that pane, it never pauses it. */
   const exploreSilenceMapRef = useRef(new Map<string, () => void>());
@@ -1078,6 +1084,9 @@ export default function App() {
   const livePopupsRef = useRef<LivePopupItem[]>([]);
   const livePopupIdRef = useRef(0);
   const [livePopupNotice, setLivePopupNotice] = useState<string | null>(null);
+  /** Bumped when a live tile is clicked so the strip re-sorts by click count
+   *  on the next render (the localStorage log is not reactive by itself). */
+  const [liveClickTick, setLiveClickTick] = useState(0);
   const channelListRef = useRef<HTMLDivElement>(null);
   const channelsPersistReadyRef = useRef(false);
   const channelsSaveTimerRef = useRef<number | null>(null);
@@ -6283,7 +6292,7 @@ export default function App() {
     }
   }, []);
 
-  const openLivePreview = useCallback(async (entry: ChannelLiveStatus['live'][number], entries: ChannelLiveStatus['live'], channelName?: string, channel?: SavedChannel | null): Promise<void> => {
+  const openLivePreview = useCallback(async (entry: ChannelLiveStatus['live'][number], entries: ChannelLiveStatus['live'], channelName?: string, channel?: SavedChannel | null, opts?: { chatOnly?: boolean }): Promise<void> => {
     if (!entry?.url) return;
     // A live click opens the SAME socket race the VOD create does, and until now
     // only the VOD path claimed it: `createPreviewSessionWithRetry` calls
@@ -6296,6 +6305,12 @@ export default function App() {
     // them. The window aborts the background requests and caps the rest at one
     // socket until it closes on its own.
     beginPreviewPriorityWindow();
+    // A watch click is what orders the strip (owner: order by what I click to
+    // WATCH). The CHAT button is a different intent and logs nothing.
+    if (!opts?.chatOnly) {
+      noteLiveTileWatch(String(channel?.id ?? channelName ?? entry.url));
+      setLiveClickTick((t) => t + 1);
+    }
     const name = channelName || entry.platform || 'Live';
     // Dedupe by URL so duplicated platform rows don't feed the popup duplicate
     // fallback/platform entries (matches ChannelRow's badge dedupe).
@@ -6306,12 +6321,24 @@ export default function App() {
       entries: deduped.length > 0 ? deduped : [entry],
       channelName: name,
       channel: channel ?? null,
+      chatOnly: Boolean(opts?.chatOnly),
     };
     // Dedupe by live URL: clicking a live that already has an open popup
     // FOCUSES the existing one instead of spawning a duplicate popup + a
     // second backend session (mirrors the explore-popup dedup, f189b99d).
     const res = appendLivePopup(livePopupsRef.current, item, MAX_LIVE_POPUPS, (p) => p.entry.url);
     if (res.existing) {
+      // The tile thumbnail clicked while a CHAT-ONLY popup of the same stream
+      // is open: arm that popup instead of leaving a chat window the owner
+      // already asked to watch (owner order 2026-11-23). Same popup, chat
+      // stays docked.
+      if (!opts?.chatOnly && res.existing.chatOnly) {
+        const armedItems = res.items.map((p) =>
+          p.id === res.existing!.id ? { ...p, chatOnly: false } : p,
+        );
+        livePopupsRef.current = armedItems;
+        setLivePopups(armedItems);
+      }
       bringPopupToFront(String(res.existing.id));
       return;
     }
@@ -6514,7 +6541,6 @@ export default function App() {
     }, PREVIEW_OPEN_INFO_DEADLINE_MS);
     setUrl(vodUrl);
     setChannelVodPanelOpen(true);
-    setUrlTabBarHidden(true);
     setPreviewChannelBadge(badge ?? null);
     void fetchVideoInfo(vodUrl, hint);
   }, [fetchVideoInfo]);
@@ -6669,8 +6695,8 @@ export default function App() {
         entries: live,
       });
     }
-    return out;
-  }, [savedChannels, channelLiveStatuses]);
+    return sortByLiveClicks(out, (c) => c.channelId);
+  }, [savedChannels, channelLiveStatuses, liveClickTick]);
 
   // WARM THE STRIP AT RENDER, NOT ON HOVER (2026-10-30).
   //
@@ -6706,7 +6732,7 @@ export default function App() {
     // six backend live sessions nobody can click (each one holds a session
     // until its TTL). Same gate as the render below.
     const entries =
-      tab === 'channels' || !livePreviewPluginOn
+      tab !== 'url' || !livePreviewPluginOn
         ? []
         : liveNowChannels
             .flatMap((c) => c.entries as unknown as ChannelLiveStatus['live'])
@@ -6833,25 +6859,31 @@ export default function App() {
   const urlPanelAside = showUrlInSidebar || showUrlInPreviewMiddle;
   const splitLayout = urlPanelAside;
   const triplePanelLayout = previewOpen && urlPanelAside;
-  const showUrlInMainCard = tab === 'url' && !urlPanelAside && !urlTabBarHidden;
+  const showUrlInMainCard = tab === 'url' && !urlPanelAside;
   const urlMainCompact = showUrlInMainCard && Boolean(videoInfo);
   const mainCardHeaderCompact = triplePanelLayout || urlMainCompact;
   // Plugin-gated nav: a plugin that is off removes its tab entirely, so a
   // surface the user switched off never shows a dead button.
+  //
+  // THE URL TAB COMES BACK (owner report 2026-11-23: "a tab url some e nao
+  // volta"). It used to be latched off by a `urlTabBarHidden` flag the moment a
+  // VOD was opened from a channel list, and only a page refresh cleared it. It
+  // now follows the SURFACE instead: hidden while the preview/VOD panel it
+  // opened is engaged, back the moment that closes.
   const visibleTabs: Tab[] = useMemo(
     () => tabsForPlugins<Tab>(
-      urlPanelAside || urlTabBarHidden
+      urlPanelAside
         ? ['channels', 'queue', 'settings']
         : ['url', 'channels', 'queue', 'settings'],
     ),
-    [urlPanelAside, urlTabBarHidden, channelsPluginOn],
+    [urlPanelAside, channelsPluginOn],
   );
 
   useEffect(() => {
-    if ((urlPanelAside || urlTabBarHidden) && tab === 'url') {
+    if (urlPanelAside && tab === 'url') {
       setTab('channels');
     }
-  }, [urlPanelAside, urlTabBarHidden, tab]);
+  }, [urlPanelAside, tab]);
 
   // A tab whose plugin was switched off while it was selected must not stay
   // selected — fall back to the first tab still on screen.
@@ -7225,6 +7257,11 @@ export default function App() {
       onNeedleDrag={beginPreviewNeedleDrag}
       setPanelHeight={setTrimPanelHeight}
       bumpPreviewFsControls={bumpPreviewFsControls}
+      heatmap={
+        previewArchiveVideoId
+          ? { platform: activePlatform, videoId: previewArchiveVideoId, durationSec: videoInfo?.duration ?? vodDurationSec }
+          : null
+      }
     />
   );
 
@@ -7690,11 +7727,22 @@ export default function App() {
         )}
 
         {/* ═══════════════ LIVE NOW — the start view, before Channels ═══════════════ */}
-        {livePreviewPluginOn && tab !== 'channels' && liveNowChannels.length > 0 && (
+        {livePreviewPluginOn && tab === 'url' && liveNowChannels.length > 0 && (
           <LiveNowStrip
             channels={liveNowChannels}
             onHover={(_channel, entry) => {
               void warmLiveTile(entry as unknown as ChannelLiveStatus['live'][number]);
+            }}
+            onOpenChat={(channel, entry) => {
+              // Chat only: no playback, no session (owner order 2026-11-23).
+              const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
+              void openLivePreview(
+                entry as unknown as ChannelLiveStatus['live'][number],
+                channel.entries as unknown as ChannelLiveStatus['live'],
+                channel.channelName,
+                saved,
+                { chatOnly: true },
+              );
             }}
             onOpen={(channel, entry) => {
               const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
@@ -7927,6 +7975,7 @@ export default function App() {
             savedChannels={savedChannels}
             liveSessionPrefetchRef={liveSessionPrefetchRef}
             onRecordLive={handleRecordLive}
+            chatOnly={popup.chatOnly === true}
             onNotFoundChannel={(name) => {
               openChannelFromName(name);
               closeLivePopup(popup.id);
@@ -8046,7 +8095,7 @@ export default function App() {
         onConfirm={() => void executeStartDownload()}
         onCancel={() => setDownloadConfirmOpen(false)}
       />
-      <FrameToggle frameMode={frameMode} setFrameMode={setFrameMode} />
+      <FrameToggle frameMode={frameMode} setFrameMode={setFrameMode} zIndex={frameToggleZ} />
       {frameMode && (
         <div
           style={{

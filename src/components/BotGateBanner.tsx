@@ -74,7 +74,12 @@ export default function BotGateBanner({
     setError(null);
     try {
       const res = await runSilentCookieExtensionInstall();
-      if (!res.ok) {
+      if (res.ok) {
+        // One status read after the install attempt — no polling loop. The
+        // banner stays honest until a real signal (gate lift / pairing) lands.
+        const s = await apiGet<GateStatus>('/api/session/cookies/status').catch(() => null);
+        if (s) setGate(s);
+      } else {
         setError(res.error ? t('cookieAuto.failed', { error: res.error }) : t('cookieAuto.failedGeneric'));
       }
     } catch (err: unknown) {

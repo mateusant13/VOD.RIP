@@ -49,6 +49,7 @@ import {
 import { createConcurrencyLane, type ConcurrencyLane } from '../lib/backgroundBudget';
 import { apiGet, apiPost } from '../hooks/useApiClient';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useA11yScale } from '../useA11y';
 import { t, useI18n } from '../i18n';
 import { activePanelRowIndex } from '../previewPlayerUtils';
 import { formatArchiveOffset } from '../archiveSearchUtils';
@@ -57,6 +58,7 @@ import { seekToTimestamp } from '../seekToTimestamp';
 import { ChatEmoteText, useChatEmotes, type EmoteMap } from '../chatEmotes';
 import { captionsState, fetchParkedReason } from '../captionsPark';
 import CaptionsParkedNotice from './CaptionsParkedNotice';
+import { ChatPlatformBadge, ChatRoleBadges } from './ChatRowBadges';
 import {
   applyChatMarker,
   ChatMarkerChips,
@@ -77,6 +79,10 @@ export interface PreviewPanelChatRow {
   spam_count: number;
   /** Platform-provided username color (#RRGGBB); null = palette fallback. */
   color?: string | null;
+  /** Source platform of THIS message (multistream rows can differ). */
+  platform?: string | null;
+  /** Stored platform badge payload (JSON text in the archive DB). */
+  badges?: string | null;
 }
 /** PANNs acoustic detection (LAUGH, CLAP, ...) with real boundaries. */
 export interface PreviewPanelEventRow {
@@ -259,19 +265,20 @@ function rowOffsetsFor(
   kind: 'chat' | 'timeline',
   textWidthPx: number,
   expanded: ReadonlySet<number>,
+  scale: number = 1,
 ): number[] {
   const offsets = new Array<number>(list.length + 1);
   offsets[0] = 0;
   for (let i = 0; i < list.length; i++) {
     const row = list[i];
     let h: number;
-    if (kind === 'chat') h = CHAT_ROW_H;
+    if (kind === 'chat') h = CHAT_ROW_H * scale;
     else {
       const tl = row as TimelineRow;
       h =
         tl.kind === 'event'
           ? EVENT_ROW_H
-          : transcriptCueHeight(transcriptCueLines(tl.text, textWidthPx, expanded.has(tl.offset_sec)));
+          : transcriptCueHeight(transcriptCueLines(tl.text, textWidthPx, expanded.has(tl.offset_sec))) * scale;
     }
     offsets[i + 1] = offsets[i] + h;
   }
@@ -388,12 +395,14 @@ const ChatRow = memo(function ChatRow({
   ref?: React.Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
+  const scale = useA11yScale('chat');
   return (
     <div
       ref={ref}
       data-panel-row
+      data-a11y="chat"
       aria-current={active ? 'true' : undefined}
-      style={{ height: CHAT_ROW_H }}
+      style={{ height: CHAT_ROW_H * scale }}
       onClick={onSeek ? () => seekToTimestamp(row.offset_sec, onSeek) : undefined}
       title={onSeek ? t('Seek to {offset}', { offset: formatArchiveOffset(row.offset_sec) }) : undefined}
       className={`relative group/marker flex items-baseline gap-1 px-2 overflow-hidden border-l-2 whitespace-nowrap ${
@@ -405,13 +414,15 @@ const ChatRow = memo(function ChatRow({
       <span className="text-zinc-300 font-mono text-[9px] shrink-0">
         {formatArchiveOffset(row.offset_sec)}
       </span>
+      <ChatPlatformBadge platform={row.platform ?? platform} />
       <span
         className="font-bold text-[10px] shrink-0"
         style={{ color: resolveChatColor(row.color, row.username, platform) }}
       >
         {row.username}:
       </span>
-      <span className="text-[10px] leading-snug truncate" title={row.text}>
+      <ChatRoleBadges badges={row.badges} />
+      <span className="text-[10px] leading-snug truncate min-w-0" title={row.text}>
         <ChatEmoteText text={row.text} emotes={emotes} />
       </span>
       {typeof row.spam_count === 'number' && row.spam_count > 1 && (
@@ -454,6 +465,7 @@ const TranscriptRow = memo(function TranscriptRow({
   ref?: React.Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
+  const scale = useA11yScale('transcript');
   const offset = formatArchiveOffset(row.offset_sec);
   // Only offer the toggle when expanding actually reveals more text.
   const clamped = expandable || expanded;
@@ -481,8 +493,9 @@ const TranscriptRow = memo(function TranscriptRow({
       ref={ref}
       data-panel-row
       data-panel-cue-row={row.offset_sec}
+      data-a11y="transcript"
       aria-current={active ? 'true' : undefined}
-      style={{ height }}
+      style={{ height: height * scale }}
       className={`relative flex items-stretch overflow-hidden border-l-2 ${
         active
           ? 'bg-yellow-300/10 border-yellow-300'
@@ -1174,14 +1187,19 @@ export function PreviewChatPanel({
   /** Rows the virtualised list renders (chat + transcript; the subtitles tab
    *  shows one caption at a time). */
   const list = tab === 'chat' ? chatList : timelineList;
+  const chatScale = useA11yScale('chat');
+  const transcriptScale = useA11yScale('transcript');
   const activeIdx = tab === 'chat' ? activeChatIdx : activeTimelineIdx;
   activeIdxRef.current = activeIdx;
   /** Prefix-sum offsets for the rendered list — the wrap model replaces the
    *  old fixed `rowH`, so spacers, scroll→row mapping and the search cursor
    *  all read the same table. */
   const rowOffsets = useMemo(
-    () => rowOffsetsFor(list, tab === 'chat' ? 'chat' : 'timeline', cueTextW, expandedCues),
-    [list, tab, cueTextW, expandedCues],
+    () => rowOffsetsFor(
+      list, tab === 'chat' ? 'chat' : 'timeline', cueTextW, expandedCues,
+      tab === 'chat' ? chatScale : transcriptScale,
+    ),
+    [list, tab, cueTextW, expandedCues, chatScale, transcriptScale],
   );
   const rowOffsetsRef = useRef(rowOffsets);
   rowOffsetsRef.current = rowOffsets;

@@ -91,6 +91,12 @@ export default function EntityWatchSection({
 }) {
   const { t } = useI18n();
   const [entities, setEntities] = useState<Entity[]>([]);
+  const [sort, setSort] = useState(() => loadListSort('vodrip.entities.sort'));
+  const changeSort = (key: 'added' | 'name') => {
+    const next = nextListSort(sort, key);
+    setSort(next);
+    saveListSort('vodrip.entities.sort', next);
+  };
   const [hits, setHits] = useState<Hit[]>([]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
@@ -256,6 +262,22 @@ export default function EntityWatchSection({
 
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[10px] font-black uppercase tracking-wide text-zinc-400">{t('Watched channels')}</h3>
+        <div className="flex items-center gap-1" role="group" aria-label={t('Saved words order')}>
+          {(['added', 'name'] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={sort.key === key}
+              onClick={() => changeSort(key)}
+              className={`px-1.5 py-0.5 border-2 font-mono text-[9px] uppercase tracking-wider ${
+                sort.key === key ? 'border-white text-white' : 'border-zinc-800 text-zinc-500 hover:text-white'
+              }`}
+            >
+              {key === 'added' ? t('Added') : t('A–Z')}
+              {sort.key === key ? (sort.dir === 1 ? ' ↑' : ' ↓') : ''}
+            </button>
+          ))}
+        </div>
         {loading ? <Loader2 size={13} className="animate-spin text-zinc-500" aria-label={t('Loading')} /> : null}
       </div>
       {autos.length ? (

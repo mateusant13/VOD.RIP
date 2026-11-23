@@ -214,6 +214,60 @@ def test_a_kick_clip_is_warmed_not_reported_unsupported(monkeypatch):
     assert seen == ["Kick"], seen
 
 
+def test_a_kick_clip_info_is_fetched_once_for_warm_click_and_metadata(monkeypatch):
+    """One clip id, ONE Kick API call, no matter how many hops ask for it.
+
+    MEASURED 2026-11-23 on a real saved clip (`xqc`, 30 s): cold resolve 415 ms,
+    the metadata kickoff's second fetch 604 ms, and a repeat click still 45 ms
+    with nothing cached. The hover warm, the click and the duration fill are
+    three callers of `get_clip_info_api` for the same immutable clip, so the
+    memo lives there, keyed on the clip id (not the URL and not the height).
+    """
+    from services import kick_api_service as ka
+    from services.preview import session as preview_session
+
+    cid = "clip_01M84F46MH6BHK50AC66B76Q8X"
+    url = f"https://kick.com/xqc/clips/{cid}"
+    payload = {"clip": {
+        "id": cid,
+        "title": "a clip",
+        "duration": 30,
+        "views": 7,
+        "channel": {"slug": "xqc"},
+        "clip_url": f"https://clips.kick.com/clips/6b/{cid}/playlist.m3u8",
+    }}
+    calls = []
+
+    def _fake_get_json(path, referer, **kw):
+        calls.append(path)
+        return payload
+
+    monkeypatch.setattr(ka, "_get_json", _fake_get_json)
+    monkeypatch.setattr(
+        "services.size_estimate.enrich_info_dict", lambda info, **kw: info
+    )
+    ka._clip_info_cache.clear()
+    try:
+        warm = preview_session.resolve_stream_info(url, prefer_height=360, origin="user")
+        click = preview_session.resolve_stream_info(url, prefer_height=720, origin="user")
+        # A different spelling of the SAME id must share the entry.
+        other = preview_session.resolve_stream_info(
+            url.replace("xqc", "XQC").replace(cid, cid.lower()),
+            prefer_height=360, origin="user",
+        )
+        meta = ka.get_clip_info_sync(url, origin="user")
+    finally:
+        ka._clip_info_cache.clear()
+
+    assert calls == [f"/api/v2/clips/{cid}"], calls
+    assert warm[0] == click[0] == other[0], (warm[0], click[0], other[0])
+    assert (warm[2], warm[4]) == ("Kick", "hls")
+    assert float(meta["duration"]) == 30.0
+    from services.preview._state import _RESOLVED_STREAM_TTL_SEC
+
+    assert ka._CLIP_INFO_TTL_SEC == _RESOLVED_STREAM_TTL_SEC
+
+
 def test_an_unsupported_platform_spends_no_network_call(monkeypatch):
     """The negative arm of the row above: a platform with no clip leg at all."""
     from services.preview import session as preview_session

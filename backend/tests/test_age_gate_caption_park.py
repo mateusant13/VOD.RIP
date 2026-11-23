@@ -1,22 +1,17 @@
-"""Age-gated caption fetch: park it, once, reversibly.
+"""Age-gated caption fetch: park it once, skip it permanently.
 
 The defect this pins: the caption sweep classified an age-gate refusal as the
 IP-level bot gate (the refusal text "Sign in to confirm your age" CONTAINS the
 bot gate's "sign in to confirm" marker), and that branch deliberately writes no
 per-video marker because a bot wall is IP state, not a verdict about the video.
-Correct reasoning, wrong verdict: an age gate IS a per-video verdict. So the
-same video was re-attempted on an endless loop — 33 identical rate-limit events
-in 24h, all naming one video, and it could never succeed without cookies.
+Correct reasoning, wrong verdict: the same video was re-attempted on an endless
+loop — 33 identical rate-limit events in 24h, all naming one video.
 
-The fix parks it the way the transcribe path already parks an age-gated JOB
-(archive_ytdlp.ingest_video -> AGE_GATE_JOB_MARKER -> archive_db.update_job ->
-archive_scheduler._requeue_failed_transcribe_job): terminal now, reversible
-later. Reversibility here means the per-video captions_unavailable_at marker
-plus an explicit un-park once an authenticated YouTube session exists.
-
-The bot-gate branch is deliberately NOT changed — a genuine IP bot wall must
-still avoid a per-video marker. That is pinned too, so this fix cannot be
-"reverted" by removing the distinction.
+Owner decision 2026-11-23: using the user's cookies on an age gate risks their
+account, so VOD.RIP does not do it. A parked video is skipped permanently — no
+un-park when a session appears, no retry after the cooldown. The bot-gate
+branch is deliberately NOT changed — a genuine IP bot wall must still avoid a
+per-video marker. That is pinned too.
 
 Seams monkeypatched (_deep_enumerate / _deep_fetch_transcript) — no network.
 
@@ -116,9 +111,10 @@ def no_session(monkeypatch):
     return False
 
 
+
 @pytest.fixture()
 def signed_in(monkeypatch):
-    """An authenticated YouTube session exists."""
+    """An authenticated YouTube session appears AFTER the park was written."""
     import services.youtube_session as ys
 
     monkeypatch.setattr(ys, "youtube_session_configured", lambda: True, raising=False)
@@ -209,13 +205,13 @@ def test_parked_video_is_not_reattempted_by_a_later_sweep(
     )
 
 
-def test_park_is_reversible_once_a_session_is_configured(
+def test_park_is_not_released_when_a_session_is_configured(
     monkeypatch, fast_pace, no_session, signed_in
 ):
-    """Signing in releases the park: the video becomes processable again.
+    """A session appearing is NOT a reason to spend cookies on an age gate.
 
-    This is what separates a park from the irreversible 'blocked' verdict — the
-    owner signs in, and the video drains without a manual DB edit.
+    The old code un-parked here and the next sweep re-attempted the video with
+    the authenticated session. That is exactly the risk the owner ruled out.
     """
     calls: list[str] = []
 
@@ -229,17 +225,14 @@ def test_park_is_reversible_once_a_session_is_configured(
     assert archive_db.captions_unavailable_at("youtube", "VzuPKrGl0z8")
 
     # The session now exists (the `signed_in` fixture re-patched the predicate).
-    assert archive._unpark_age_gated_if_authenticated() == 1
-    assert not archive_db.captions_unavailable_at("youtube", "VzuPKrGl0z8")
-    assert archive._age_parked_snapshot() == {}
-
-    # ...so the next sweep genuinely re-attempts it.
+    # No un-park function exists; the marker stays and the next sweep skips it.
+    assert not hasattr(archive, "_unpark_age_gated_if_authenticated")
     _run(monkeypatch, videos, fetcher)
-    assert len(calls) == 2, "an authenticated sweep must re-attempt the un-parked video"
+    assert len(calls) == 1, "an authenticated sweep must not retry an age-gated video"
 
 
 def test_park_stays_put_while_no_session_exists(monkeypatch, fast_pace, no_session):
-    """The whole point: no credentials configured -> stay parked, don't churn."""
+    """No credentials configured -> stay parked, don't churn."""
     calls: list[str] = []
 
     def fetcher(vid: str) -> dict:
@@ -248,16 +241,13 @@ def test_park_stays_put_while_no_session_exists(monkeypatch, fast_pace, no_sessi
 
     videos = [_video("VzuPKrGl0z8")]
     _run(monkeypatch, videos, fetcher)
-    assert archive._unpark_age_gated_if_authenticated() == 0
     _run(monkeypatch, videos, fetcher)
     assert len(calls) == 1
-    assert archive._age_parked_snapshot(), "the park must survive with no session"
+    assert archive._age_parked_snapshot(), "the park must survive"
 
 
-def test_park_reason_names_the_cause_and_the_remedy(monkeypatch, fast_pace, no_session):
-    """Parking must be visible: the video says WHY it has no captions and what
-    would fix it, in the same two states the age gate reports everywhere else
-    (cookie-bridge `youtube_authenticated` / age_gate_actionable_message)."""
+def test_park_reason_is_plain_and_names_no_remedy(monkeypatch, fast_pace, no_session):
+    """Parking says why the video was skipped, without a sign-in procedure."""
     def fetcher(vid: str) -> dict:
         raise RuntimeError(AGE_GATE_ERROR)
 
@@ -266,14 +256,16 @@ def test_park_reason_names_the_cause_and_the_remedy(monkeypatch, fast_pace, no_s
     reason = archive._age_parked_snapshot()["VzuPKrGl0z8"]
     low = reason.lower()
     assert "age-restricted" in low, reason
-    assert "no signed-in youtube session is configured" in low, reason
-    assert "cookie bridge" in low, f"must name the remedy, got: {reason}"
+    assert "skipped so your account/cookies are not used" in low, reason
+    for lure in ("sign in", "cookie bridge", "retry", "re-run"):
+        assert lure not in low, f"park reason must not promise a remedy: {reason}"
 
     # And it reaches the user through the videos API.
     body = archive.archive_videos(platform="youtube")  # sync since the router stopped being async
     row = [v for v in body["videos"] if v.get("video_id") == "VzuPKrGl0z8"]
     assert row, "parked video missing from the videos API"
     assert row[0]["captions_parked_reason"] == reason
+
 
 
 def test_sweep_status_endpoint_reports_the_park(monkeypatch, fast_pace, no_session):

@@ -1064,11 +1064,11 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
             # retry deadline tracks the freeze instead of hot-retrying.
             #
             # Age gate is checked FIRST and is neither gate nor retryable: it
-            # is a per-video refusal for an UNAUTHENTICATED request, and no
-            # anonymous client passes it anymore. It must not be confused with
-            # the IP-level bot gate (whose "sign in to confirm" marker this
-            # text also contains) and must not fall through to the generic
-            # branch, which requeued it on the exponential curve forever.
+            # is a per-video refusal, and VOD.RIP deliberately does not spend
+            # the user's stored cookies on age-restricted videos. It must not
+            # be confused with the IP-level bot gate (whose "sign in to
+            # confirm" marker this text also contains) and must not fall
+            # through to the generic branch, which requeued it forever.
             if is_age_gate_error(exc):
                 from services.youtube_diag import (
                     AGE_GATE_JOB_MARKER,
@@ -1076,8 +1076,7 @@ def ingest_video(id_or_url: str, *, temp_dir: Optional[Path] = None) -> dict:
                 )
 
                 logger.warning(
-                    "youtube %s age-gated (no authenticated session) — parked, "
-                    "not retried: %s",
+                    "youtube %s age-gated — skipped, cookies not used: %s",
                     video_id, exc,
                 )
                 # Marker first: job errors are truncated to 400 chars and the

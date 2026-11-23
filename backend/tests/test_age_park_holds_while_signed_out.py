@@ -1,23 +1,10 @@
-"""An age-gate park holds while the box is signed out; an ordinary captionless
-verdict still expires on its cooldown.
+"""An age-gate park holds for good; an ordinary captionless verdict still expires.
 
-The decision this pins. An age gate is CREDENTIAL-bound: YouTube answers
-"Sign in to confirm your age" to an anonymous request and no anonymous client
-passes it anymore, so a re-attempt while no session is configured cannot
-succeed. The marker's 24h cooldown is right for an ordinary "no captions"
-verdict (the uploader may add captions later, so re-test it) but for an age
-gate it bought exactly one wasted fetch per video per day, forever, on a box
-that is signed out by definition.
-
-So: while signed out, an age-gate park outlives its cooldown and the sweep
-pre-skips it; the moment a session exists, the park is released and the video
-becomes a candidate again. This is the same call the transcribe lane already
-made for the identical condition (archive_scheduler._requeue_failed_
-transcribe_job keeps an age-gated job parked "while no session is configured").
-
-The ordinary verdict keeps its TTL. If it silently inherited the hold, a video
-whose captions were added after the marker would never be re-tested — trading
-one invisible loop for a worse one.
+Owner decision 2026-11-23: using the user's cookies on an age-restricted video
+risks their account, so VOD.RIP never does it. The age-gate park therefore does
+not expire when a session appears — there is no un-park path and no session
+probe in the sweep. The marker's 24h cooldown remains right for an ordinary
+"no captions" verdict (the uploader may add captions later, so re-test it).
 
 Seams monkeypatched (_deep_enumerate / _deep_fetch_transcript) — no network.
 
@@ -86,24 +73,10 @@ def isolate_deep_jobs():
     _clear()
 
 
-@pytest.fixture()
-def no_session(monkeypatch):
-    import services.youtube_session as ys
-
-    monkeypatch.setattr(ys, "youtube_session_configured", lambda: False, raising=False)
-
-
-@pytest.fixture()
-def signed_in(monkeypatch):
-    import services.youtube_session as ys
-
-    monkeypatch.setattr(ys, "youtube_session_configured", lambda: True, raising=False)
-
-
 def _seed_expired(vid: str, kind: str | None) -> None:
     """Seed *vid* with a no-captions marker OLDER than the cooldown.
 
-    An expired marker is the interesting case: before this change it was
+    An expired marker is the interesting case: under the old TTL it was
     automatically a re-attempt candidate.
     """
     archive._deep_seed_video_rows("deepchan", [_video(vid)])
@@ -119,40 +92,35 @@ def _seed_expired(vid: str, kind: str | None) -> None:
 @pytest.mark.parametrize(
     "kind", [CAPTIONS_PARK_AGE_GATE_NO_SESSION, CAPTIONS_PARK_AGE_GATE_SESSION_REJECTED]
 )
-def test_expired_age_gate_park_is_still_held_while_signed_out(no_session, kind):
-    """THE decision: a 30-day-old age-gate park is STILL a park while signed
-    out, so the sweep makes zero fetches for it."""
+def test_expired_age_gate_park_is_still_held(kind):
+    """A 30-day-old age-gate park is STILL a park: zero fetches, any session."""
     _seed_expired(GATED, kind)
     _covered, marked = archive._deep_covered_ids([GATED])
-    assert GATED in marked, (
-        "an expired age-gate park must not become a re-attempt candidate while "
-        "no authenticated session exists — the retry cannot pass the gate"
-    )
+    assert GATED in marked, "an age-gate park must never become a re-attempt candidate"
 
 
-def test_expired_age_gate_park_is_a_candidate_once_signed_in(signed_in):
-    """The hold is not a permanent park: a session exists, so the ordinary
-    cooldown applies and the un-park path can release it."""
+def test_expired_age_gate_park_is_not_rearmed_by_a_session(monkeypatch):
+    """A signed-in session does not make the sweep spend cookies on the gate."""
+    import services.youtube_session as ys
+
+    monkeypatch.setattr(ys, "youtube_session_configured", lambda: True, raising=False)
     _seed_expired(GATED, CAPTIONS_PARK_AGE_GATE_NO_SESSION)
     _covered, marked = archive._deep_covered_ids([GATED])
-    assert GATED not in marked, "with a session present the park must not hold"
+    assert GATED in marked, "a session must not release or expire the age-gate park"
 
 
-def test_expired_ordinary_verdict_still_expires_while_signed_out(no_session):
-    """The TTL must NOT extend to ordinary verdicts. If it did, a video whose
-    captions were added after the marker would never be re-tested — a worse
-    silent loop than the one this change removes."""
+def test_expired_ordinary_verdict_still_expires():
+    """Only the age-gate kind holds; ordinary verdicts keep their TTL."""
     _seed_expired(PLAIN, None)
     _covered, marked = archive._deep_covered_ids([PLAIN])
     assert PLAIN not in marked, (
         "an ordinary no-captions verdict must keep expiring so added captions "
-        "are re-tested; only a credential-bound park holds"
+        "are re-tested; only an age-gate park holds"
     )
 
 
-def test_fresh_age_gate_park_is_held_either_way(no_session, signed_in):
-    """A FRESH park was already held by the cooldown; this must not regress
-    when a session appears (the un-park releases it, not the probe)."""
+def test_fresh_age_gate_park_is_held():
+    """The fresh park was already held by the cooldown; that must not regress."""
     _seed_expired(GATED, CAPTIONS_PARK_AGE_GATE_NO_SESSION)
     now = datetime.now(timezone.utc).isoformat()
     archive_db.execute(
@@ -164,9 +132,8 @@ def test_fresh_age_gate_park_is_held_either_way(no_session, signed_in):
     assert GATED in marked
 
 
-def test_held_park_means_the_sweep_makes_zero_fetches(monkeypatch, fast_pace, no_session):
-    """End-to-end: the held park is invisible to the sweep, which is the whole
-    point — zero attempts, not one wasted fetch per day."""
+def test_held_park_means_the_sweep_makes_zero_fetches(monkeypatch, fast_pace):
+    """End-to-end: the held park is invisible to the sweep — zero attempts."""
     _seed_expired(GATED, CAPTIONS_PARK_AGE_GATE_NO_SESSION)
     calls: list[str] = []
 
@@ -193,24 +160,23 @@ def test_held_park_means_the_sweep_makes_zero_fetches(monkeypatch, fast_pace, no
         raise AssertionError("deep job did not settle in 10s")
 
     assert job["status"] == "done"
-    # The age-gated, expired, signed-out video is never fetched; the ordinary
-    # expired verdict is a candidate again and IS fetched (correctly).
     assert GATED not in calls, (
         f"sweep re-attempted a held age-gate park {calls.count(GATED)} time(s)"
     )
+    # The ordinary expired verdict is a candidate again and IS fetched.
+    assert PLAIN in calls
 
 
-def test_probe_failure_does_not_park_forever(monkeypatch):
-    """A broken session probe must fall back to the OLD cooldown behaviour, not
-    hold every age-gate park indefinitely on a misconfigured box."""
+def test_probe_failure_cannot_release_a_park(monkeypatch):
+    """A broken session probe cannot re-arm an age gate: no probe, no risk."""
     import services.youtube_session as ys
 
     def _boom():
         raise RuntimeError("session probe unavailable")
 
     monkeypatch.setattr(ys, "youtube_session_configured", _boom, raising=False)
-    assert archive._age_park_holds_while_signed_out() is False
+    assert not hasattr(archive, "_age_park_holds_while_signed_out")
 
     _seed_expired(GATED, CAPTIONS_PARK_AGE_GATE_NO_SESSION)
     _covered, marked = archive._deep_covered_ids([GATED])
-    assert GATED not in marked
+    assert GATED in marked

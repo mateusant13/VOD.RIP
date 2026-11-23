@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from services.channel_cache import ChannelCache
 from services import kick_gate, rl_counter
 from services.rate_budget import MAX_AUTO_WAIT_S, acquire, note_limit
 from services.kick_models import (
@@ -30,6 +31,15 @@ from services.kick_models import (
     format_duration,
 )
 from services.ytdlp_service import is_clip_url
+
+# A clip is immutable: the hover warm, the click resolve and the background
+# duration fill all ask for the SAME /api/v2/clips/{id} answer. Measured
+# 2026-11-23 on a real saved clip: 415 ms cold resolve, 604 ms for the
+# duration kickoff's second fetch, 45 ms for a repeat click with no memo.
+# One bounded, TTL'd entry per clip id (the preview resolve cache's 1 h
+# window) makes all three hops read one answer.
+_CLIP_INFO_TTL_SEC = 3600.0
+_clip_info_cache = ChannelCache(default_ttl_sec=_CLIP_INFO_TTL_SEC, max_entries=256)
 
 logger = logging.getLogger(__name__)
 
@@ -545,6 +555,10 @@ def get_clip_info_api(url: str, *, origin: str = "auto") -> KickVideo:
     clip_id = extract_clip_id(url)
     if not clip_id:
         raise ValueError(f"Not a Kick clip URL: {url}")
+    cache_key = clip_id.lower()
+    cached = _clip_info_cache.get_cached(cache_key)
+    if cached is not None:
+        return cached
     slug = extract_slug(url)
     referer = url if url.startswith("http") else f"{_BASE}/{slug}/clips/{clip_id}"
     data = _get_json(f"/api/v2/clips/{clip_id}", referer, origin=origin, not_found="Kick clip")
@@ -561,7 +575,7 @@ def get_clip_info_api(url: str, *, origin: str = "auto") -> KickVideo:
     views = clip.get("views")
     if views is None:
         views = clip.get("view_count")
-    return KickVideo(
+    info = KickVideo(
         id=str(clip.get("id") or clip_id),
         title=str(clip.get("title") or "Untitled"),
         duration=duration,
@@ -572,6 +586,8 @@ def get_clip_info_api(url: str, *, origin: str = "auto") -> KickVideo:
         url=url if url.startswith("http") else f"{_BASE}/{ch_slug}/clips/{clip_id}",
         m3u8_url=m3u8.strip(),
     )
+    _clip_info_cache.set_cached(cache_key, info)
+    return info
 
 
 def get_video_info_api(url: str, *, origin: str = "auto") -> KickVideo:
@@ -597,6 +613,8 @@ def get_channel_api(url: str, *, origin: str = "auto") -> KickChannel:
     if not isinstance(data, dict):
         raise RuntimeError("Unexpected Kick channel API response")
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    from services import archive_db
+    archive_db.upsert_channel_avatar("kick", slug, user.get("profile_pic"))
     ls = data.get("livestream") if isinstance(data.get("livestream"), dict) else None
     return KickChannel(
         slug=slug,
@@ -630,6 +648,8 @@ def get_channel_language_sync(slug: str, *, origin: str = "auto") -> Optional[st
     try:
         data = _get_json(f"/api/v2/channels/{slug}", f"{_BASE}/{slug}", origin=origin)
         user = data.get("user") if isinstance(data.get("user"), dict) else {}
+        from services import archive_db
+        archive_db.upsert_channel_avatar("kick", slug, user.get("profile_pic"))
         # Kick puts the language under livestream, NOT under user/channel root.
         # Measured 2026-10-16 against the live API for six real channels:
         #

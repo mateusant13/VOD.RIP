@@ -299,10 +299,19 @@ def _kickoff_clip_metadata(session, url: str) -> None:
         def _run() -> None:
             try:
                 if is_kick:
-                    from services.kick_api_service import get_clip_info_sync as _clip_info
+                    # The preview only needs the length. `get_clip_info_sync`
+                    # also sends size_estimate to fetch the clip's HLS master
+                    # (measured 771 ms 2026-11-23) for a DOWNLOAD size estimate
+                    # the player never reads. `get_clip_info_api` reads the
+                    # per-clip-id memo the click's resolve just filled.
+                    from services.kick_api_service import get_clip_info_api as _clip_info
+
+                    v = _clip_info(url)
+                    info = {"duration": v.duration, "platform": "Kick"}
                 else:
                     from services.twitch_gql_service import get_clip_info_sync as _clip_info
-                info = _clip_info(url) or {}
+
+                    info = _clip_info(url) or {}
                 try:
                     seconds = float(info.get("duration") or 0.0)
                 except (TypeError, ValueError):
@@ -1435,7 +1444,10 @@ async def preview_heatmap(
     video_id: str,
     bucket_sec: float = Query(10.0, ge=1.0, le=120.0),
     duration_sec: Optional[float] = Query(None, ge=0),
-    platforms: Optional[str] = Query(None, description="Comma-joined platform filter (twitch,kick,youtube)"),
+    # Plain default, NOT `= Query(None)`: the test suite awaits this handler
+    # directly and a Query marker is truthy/unsplittable (see the module-level
+    # note on archive_search's parameters).
+    platforms: Optional[str] = None,
 ):
     """Chat heatmap for the whole broadcast: per-bucket counts, a 60 s smoothed
     curve, and the viral moments the same threshold produces.
@@ -1487,6 +1499,37 @@ async def preview_heatmap(
     return await loop.run_in_executor(
         PANEL_EXECUTOR, _heatmap
     )
+
+
+@router.get("/api/preview/heatmap/{platform}/{video_id}/chat")
+async def preview_heatmap_chat(
+    platform: str,
+    video_id: str,
+    at: float = Query(..., ge=0),
+    window: float = 30.0,
+    limit: int = 20,
+    platforms: Optional[str] = None,
+):
+    """Messages around one second — what the heatmap hover shows.
+
+    Same `canonical_key` sibling set as the curve, so the words under the cursor
+    belong to the bars that drew it.
+    """
+    p = (platform or "").strip().lower()
+    if p not in archive_db.PLATFORMS:
+        raise HTTPException(status_code=400, detail="Unknown platform")
+    if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
+        raise HTTPException(status_code=400, detail="Invalid video ID")
+    wanted = [tok.strip().lower() for tok in (platforms or "").split(",") if tok.strip()]
+    bad = [w for w in wanted if w not in archive_db.PLATFORMS]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Unknown platform in platforms: {bad[0]}")
+    loop = asyncio.get_running_loop()
+    rows = await loop.run_in_executor(
+        PANEL_EXECUTOR,
+        lambda: archive_db.chat_near(p, video_id, at, window, limit, platforms=wanted or None),
+    )
+    return {"at": at, "window": window, "messages": rows}
 
 
 @router.get("/api/preview/cache/stats")

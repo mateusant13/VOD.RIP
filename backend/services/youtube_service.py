@@ -917,6 +917,15 @@ def list_channel_videos_sync(
     # own handle is the reference; entries that name a different channel are
     # dropped here, before anything can stamp the requested channel on them.
     _tab_handle = tab_channel_handle(info)
+    # The tab extract already carries the channel's own avatar thumbnails;
+    # store them only under the identity the payload itself claims.
+    _tab_thumbs = (info or {}).get("thumbnails") or []
+    if _tab_thumbs and isinstance(_tab_thumbs[0], dict) and _tab_thumbs[0].get("url"):
+        from services import archive_db
+
+        archive_db.upsert_channel_avatar("youtube", _tab_handle, _tab_thumbs[0]["url"])
+        if _tab_handle and _tab_handle == _channel_handle(channel_ref):
+            archive_db.upsert_channel_avatar("youtube", channel_ref, _tab_thumbs[0]["url"])
     entries, _dropped = drop_foreign_entries(entries, _tab_handle)
     if _dropped:
         logger.warning(

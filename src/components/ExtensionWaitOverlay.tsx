@@ -6,9 +6,9 @@ import { useI18n } from '../i18n';
 import { MODAL_Z } from '../layoutUtils';
 import type { BridgeStatus } from './CookieBridgeSection';
 
-/** Poll cadence for the cookie status endpoint while the overlay is open. */
+/** Cadence for the bounded status checks while the overlay is open. */
 export const POLL_INTERVAL_MS = 2000;
-/** After this long without cookies landing, show the "still waiting" hint. */
+/** Stop after this long without cookies landing; say so instead of polling on. */
 export const STILL_WAITING_MS = 30_000;
 
 /**
@@ -46,27 +46,31 @@ export default function ExtensionWaitOverlay({
   useEffect(() => {
     if (!open || success) return;
     let stopped = false;
-    const poll = async () => {
-      try {
-        const s = await apiGet<BridgeStatus>('/api/session/cookies/status');
-        if (stopped) return;
-        onStatus?.(s);
-        if (s.paired && Object.values(s.platforms).some((p) => p.count > 0)) {
-          setSuccess(true);
+    // Bounded retries on mount, not an interval: the overlay stops asking
+    // after STILL_WAITING_MS and reports that it has no signal yet.
+    const maxChecks = Math.ceil(STILL_WAITING_MS / POLL_INTERVAL_MS);
+    const check = async () => {
+      for (let i = 0; i < maxChecks && !stopped; i++) {
+        try {
+          const s = await apiGet<BridgeStatus>('/api/session/cookies/status');
+          if (stopped) return;
+          onStatus?.(s);
+          if (s.paired && Object.values(s.platforms).some((p) => p.count > 0)) {
+            setSuccess(true);
+            return;
+          }
+        } catch {
+          /* transient backend hiccup — keep the bounded retries */
         }
-      } catch {
-        /* transient backend hiccup — keep waiting; the hint covers no-progress */
+        if (i === maxChecks - 1) break;
+        // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+        await new Promise<void>((resolve) => window.setTimeout(resolve, POLL_INTERVAL_MS));
       }
-    };
-    void poll(); // check immediately — the user may already be paired
-    const interval = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
-    const hint = window.setTimeout(() => {
       if (!stopped) setStillWaiting(true);
-    }, STILL_WAITING_MS);
+    };
+    void check();
     return () => {
       stopped = true;
-      window.clearInterval(interval);
-      window.clearTimeout(hint);
     };
   }, [open, success, onStatus]);
 

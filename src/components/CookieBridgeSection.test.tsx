@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CookieBridgeSection from './CookieBridgeSection';
+import { detectCookieExtensionInstallState } from '../lib/cookieAutoInstall';
 
 // Not-yet-paired state: the install-flow tests exercise the waiting overlay,
 // so the fixture must never satisfy the success condition (paired + count>0).
@@ -64,6 +65,52 @@ function mockFetch(overrides: Record<string, unknown> = {}) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('cookie extension install-state detector', () => {
+  it('reads a real signal and says unknown when there is none', () => {
+    // The extension's own token push is the handshake — no timer involved.
+    expect(detectCookieExtensionInstallState({ paired: true })).toBe('installed');
+    expect(
+      detectCookieExtensionInstallState({
+        paired: false,
+        auto_install: { state: 'done', installed: false, error: null },
+      }),
+    ).toBe('not_installed');
+    expect(detectCookieExtensionInstallState({ paired: false })).toBe('unknown');
+  });
+});
+
+describe('CookieBridgeSection age gate copy', () => {
+  it('drops the alarmist age-restriction procedure', async () => {
+    mockFetch();
+    render(<CookieBridgeSection />);
+    await screen.findByText(/A signed-in session is for private or members-only videos/);
+    for (const panic of [
+      /throwaway account/i,
+      /risks a YouTube ban/i,
+      /age-restricted videos will work/i,
+      /Capture the YouTube session/i,
+    ]) {
+      expect(screen.queryByText(panic)).toBeNull();
+    }
+  });
+
+  it('shows the install state from the backend handshake', async () => {
+    mockFetch();
+    render(<CookieBridgeSection />);
+    const state = await screen.findByText(/unknown \(no signal from the extension\)/);
+    expect(state).toBeTruthy();
+    expect(screen.getByText('Install now')).toBeTruthy();
+  });
+
+  it('reports installed from a verified install fact', async () => {
+    mockFetch({
+      autoInstallStatus: { state: 'done', installed: true, error: null },
+    });
+    render(<CookieBridgeSection />);
+    expect(await screen.findByText(/Extension: installed/)).toBeTruthy();
+  });
 });
 
 describe('CookieBridgeSection extension install flow', () => {

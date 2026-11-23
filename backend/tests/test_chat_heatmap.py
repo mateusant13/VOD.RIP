@@ -84,6 +84,43 @@ def test_chat_under_a_live_sibling_still_draws_the_heatmap(scratch):
     )
 
 
+def test_a_simulcast_sums_its_sibling_platforms_and_can_be_filtered(scratch):
+    """Owner order 2026-11-23: one broadcast, one heatmap, every platform.
+
+    A Twitch+Kick+YouTube simulcast shares `canonical_key`; the curve on ANY of
+    the three must be the sum, and the platform filter must narrow it back.
+    """
+    for plat, vid in (("twitch", "t1"), ("kick", "k1"), ("youtube", "y1")):
+        db.execute(
+            "INSERT OR REPLACE INTO videos (platform, video_id, channel, title, "
+            "duration_sec, canonical_key, kind, created_at, updated_at) "
+            "VALUES (?,?,'c','t',600,'simulcast','vod','2026-11-21T00:00:00Z','2026-11-21T00:00:00Z')",
+            (plat, vid),
+        )
+    for i in range(10):
+        _msg("t1", i * 2.0, platform="twitch")
+    for i in range(20):
+        _msg("k1", i * 2.0, platform="kick")
+    for i in range(5):
+        _msg("y1", i * 2.0, platform="youtube")
+
+    full = db.chat_heatmap("twitch", "t1", 10.0, 600.0)
+    assert full["total_rows"] == 35, "the same broadcast on any platform sums all its chat"
+    assert full["by_platform"] == {"twitch": 10, "kick": 20, "youtube": 5}
+    assert {s["platform"] for s in full["sources"]} == {"twitch", "kick", "youtube"}
+
+    kick_only = db.chat_heatmap("twitch", "t1", 10.0, 600.0, platforms=["kick"])
+    assert kick_only["total_rows"] == 20
+    assert [s["platform"] for s in kick_only["sources"]] == ["kick"]
+
+    # The hover text follows the same source set: what the bar means.
+    near = db.chat_near("twitch", "t1", 10.0, 6.0, 50)
+    assert near, "a hover with no words is a number, not an answer"
+    assert {m["platform"] for m in near} == {"twitch", "kick", "youtube"}
+    only_kick = db.chat_near("twitch", "t1", 10.0, 6.0, 50, platforms=["kick"])
+    assert {m["platform"] for m in only_kick} == {"kick"}
+
+
 def test_an_empty_heatmap_reports_the_backfill_state(scratch, monkeypatch):
     """`total_rows == 0` must NOT be presented as "no chat exists".
 

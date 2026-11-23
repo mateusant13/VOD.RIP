@@ -10,6 +10,7 @@
 
 import { Fragment, memo, useMemo, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react';
 import { GripVertical, Loader2, Pencil, RefreshCw, Search, X } from 'lucide-react';
+import { applyListSort, loadListSort, saveListSort } from '../listSort';
 import { useI18n } from '../i18n';
 import { channelInsertIndex, dedupeLiveEntries, reorderChannelsById } from '../channelUtils';
 import { warmChannelRowVod } from '../previewPlayerUtils';
@@ -314,26 +315,11 @@ interface ChannelSort {
 const SORT_KEY = 'vodrip.channels.sort';
 
 function loadChannelSort(): ChannelSort {
-  try {
-    const raw = localStorage.getItem(SORT_KEY);
-    if (raw) {
-      const p = JSON.parse(raw) as Partial<ChannelSort>;
-      if ((p.key === 'added' || p.key === 'name') && (p.dir === 1 || p.dir === -1)) {
-        return { key: p.key, dir: p.dir };
-      }
-    }
-  } catch {
-    /* a corrupt/absent preference is the default, never a crash */
-  }
-  return { key: 'added', dir: 1 };
+  return loadListSort(SORT_KEY);
 }
 
 function saveChannelSort(s: ChannelSort): void {
-  try {
-    localStorage.setItem(SORT_KEY, JSON.stringify(s));
-  } catch {
-    /* private mode / quota: the order still applies for this session */
-  }
+  saveListSort(SORT_KEY, s);
 }
 
 /** Apply the sort to the saved array. `added` returns the array untouched
@@ -342,16 +328,7 @@ export function sortChannels<T extends { displayName?: string | null }>(
   channels: readonly T[],
   sort: ChannelSort,
 ): T[] {
-  if (sort.key === 'added') {
-    return sort.dir === 1 ? [...channels] : [...channels].reverse();
-  }
-  const out = [...channels].sort((a, b) =>
-    String(a.displayName ?? '').localeCompare(String(b.displayName ?? ''), undefined, {
-      sensitivity: 'base',
-      numeric: true,
-    }),
-  );
-  return sort.dir === 1 ? out : out.reverse();
+  return applyListSort(channels, sort, (c) => String(c.displayName ?? ''));
 }
 
 // ─── LIST ───────────────────────────────────────────────────────────────────

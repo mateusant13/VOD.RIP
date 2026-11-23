@@ -16,6 +16,31 @@
  * the "Canais pausados" mistake again (a permanent banner describing a normal
  * state).
  */
+import { useEffect, useState } from 'react';
+
+/** Platforms in the order the owner reads them (Twitch, then Kick, then
+ *  YouTube), so the "where it is live" line never shuffles. */
+const PLATFORM_ORDER = ['twitch', 'kick', 'youtube'];
+
+/** Where the channel is live, Twitch → Kick → YouTube, with per-platform
+ *  viewers; the tile shows the sum. */
+function placement(entries: LiveNowEntry[]) {
+  const m = new Map<string, number>();
+  for (const e of entries) {
+    const p = (e.platform || '').toLowerCase();
+    if (p) m.set(p, (m.get(p) ?? 0) + (e.viewers ?? 0));
+  }
+  return [...m.entries()]
+    .sort((a, b) => {
+      const ia = PLATFORM_ORDER.indexOf(a[0]);
+      const ib = PLATFORM_ORDER.indexOf(b[0]);
+      return (ia < 0 ? 9 : ia) - (ib < 0 ? 9 : ib);
+    })
+    .map(([platform, viewers]) => ({ platform, viewers }));
+}
+/** A live thumbnail is refreshed this often (owner: "a cada 30 segundos"). */
+const THUMB_REFRESH_MS = 30_000;
+
 export interface LiveNowEntry {
   platform: string;
   is_live: boolean;
@@ -70,6 +95,9 @@ interface LiveNowStripProps {
    * hover, it just pays the chain itself.
    */
   onHover?: (channel: LiveNowChannel, entry: LiveNowEntry) => void;
+  /** Open THIS channel's live chat without starting playback (owner order
+   *  2026-11-23: "abrir o chat ao vivo nao necessariamente vai dar play"). */
+  onOpenChat?: (channel: LiveNowChannel, entry: LiveNowEntry) => void;
 }
 
 function viewerLabel(count: number | undefined): string | null {
@@ -79,7 +107,39 @@ function viewerLabel(count: number | undefined): string | null {
   return String(count);
 }
 
-export default function LiveNowStrip({ channels, onOpen, onHover }: LiveNowStripProps) {
+/** Recent live frame for a tile, re-fetched every 30 s (owner: "a cada 30
+ *  segundos"). The platform thumbnail URL is stable per stream, so the refresh
+ *  is a cache-busting tick rather than a new resolve; no request is made when
+ *  the entry carries no thumbnail at all. */
+function LiveThumb({ entry }: { entry: LiveNowEntry }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), THUMB_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, []);
+  const src = entry.thumbnail_url
+    ? `${entry.thumbnail_url}${entry.thumbnail_url.includes('?') ? '&' : '?'}vodrip_t=${tick}`
+    : null;
+  return (
+    <span className="block relative w-full aspect-video bg-black overflow-hidden">
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono uppercase text-zinc-600">
+          {entry.platform}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export default function LiveNowStrip({ channels, onOpen, onHover, onOpenChat }: LiveNowStripProps) {
   if (!channels.length) return null;
 
   const liveCount = channels.reduce((n, c) => n + c.entries.length, 0);
@@ -98,25 +158,55 @@ export default function LiveNowStrip({ channels, onOpen, onHover }: LiveNowStrip
           {liveCount} live
         </span>
       </div>
-      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5 pb-0.5">
         {channels.map((channel) => {
           const entry = channel.entries[0];
-          const viewers = viewerLabel(entry.viewers);
+          const where = placement(channel.entries);
+          const total = where.reduce((n, p) => n + p.viewers, 0);
+          const label = viewerLabel(total);
           return (
-            <button
+            <div
               key={channel.channelId}
-              type="button"
-              onClick={() => onOpen(channel, entry)}
-              onMouseEnter={onHover ? () => onHover(channel, entry) : undefined}
-              onFocus={onHover ? () => onHover(channel, entry) : undefined}
-              title={entry.title || channel.channelName}
-              className="shrink-0 flex items-center gap-1.5 bg-zinc-900 border-2 border-zinc-800 hover:border-white focus:outline-none focus:border-white px-2 py-1 text-[10px] font-mono uppercase text-white min-h-0"
+              className="group relative bg-zinc-900 border-2 border-zinc-800 hover:border-white min-w-0"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500" aria-hidden="true" />
-              <span className="font-black">{channel.channelName}</span>
-              <span className="text-zinc-500">{entry.platform}</span>
-              {viewers && <span className="text-zinc-400">{viewers}</span>}
-            </button>
+              <button
+                type="button"
+                onClick={() => onOpen(channel, entry)}
+                onMouseEnter={onHover ? () => onHover(channel, entry) : undefined}
+                onFocus={onHover ? () => onHover(channel, entry) : undefined}
+                title={entry.title || channel.channelName}
+                className="block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white"
+              >
+                <LiveThumb entry={entry} />
+                <span className="flex items-center gap-1.5 px-1.5 py-1 text-[10px] font-mono uppercase text-white min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" aria-hidden="true" />
+                  <span className="font-black truncate">{channel.channelName}</span>
+                  {label && <span className="text-zinc-400 shrink-0">{label}</span>}
+                </span>
+                <span className="flex items-center gap-1 px-1.5 pb-1 text-[9px] font-mono uppercase text-zinc-500 min-w-0">
+                  {where.map((p) => (
+                    <span key={p.platform} className="truncate">
+                      {p.platform}
+                      {p.viewers > 0 ? ` ${viewerLabel(p.viewers)}` : ''}
+                    </span>
+                  ))}
+                </span>
+              </button>
+              {onOpenChat && (
+                <button
+                  type="button"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onOpenChat(channel, entry);
+                  }}
+                  title="Open live chat"
+                  aria-label={`Open live chat for ${channel.channelName}`}
+                  className="absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white hover:text-black"
+                >
+                  CHAT
+                </button>
+              )}
+            </div>
           );
         })}
       </div>

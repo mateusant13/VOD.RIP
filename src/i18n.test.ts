@@ -220,21 +220,26 @@ describe('locale parity', () => {
     }
   })
 
-  it('the age-gate capture recipe is translated in pt-BR and es', () => {
-    // This is the instruction the owner follows to release a parked video, so
-    // the steps that keep the exported session valid must all be present: the
-    // private window, the immediate close, and keeping the bridge enabled.
-    const recipe = [
-      'Age-restricted video? Capture the YouTube session so it lasts',
-      'Open a private/incognito window and sign in to YouTube. Use a throwaway account if you can — a personal account risks a YouTube ban.',
-      'In that same window, go to https://www.youtube.com/robots.txt',
-      'Export the youtube.com cookies from this window, then close the window immediately — a closed window is never rotated.',
-      'Keep the Cookie Bridge enabled so the session reaches this app. Do NOT point an exporter at a normal tab: those cookies rotate within hours.',
-      'Then retry the failed job — it picks up on its own.',
+  it('the age-gate skip copy is translated in pt-BR and es', () => {
+    // Owner decision 2026-11-23: no sign-in procedure for age-restricted
+    // videos. The only copy left is the plain skip reason and the install
+    // state; both must be localized.
+    const keys = [
+      'cookieBridge.sessionPurpose',
+      'cookieBridge.extensionState',
+      'cookieBridge.extensionInstalled',
+      'cookieBridge.extensionNotInstalled',
+      'cookieBridge.extensionUnknown',
+      'captionsPark.noSession',
+      'captionsPark.reversible',
+      'captionsPark.sweepClause',
     ]
     for (const lang of ['pt-BR', 'es'] as const) {
-      for (const key of recipe) {
-        expect(DICTS[lang][key], `${lang} is missing "${key.slice(0, 48)}…"`).toBeTruthy()
+      for (const key of keys) {
+        expect(DICTS[lang][key], `${lang} is missing "${key}"`).toBeTruthy()
+        expect(DICTS[lang][key], `${lang} kept English panic copy at "${key}"`).not.toMatch(
+          /throwaway|ban|sign in/i,
+        )
       }
     }
   })

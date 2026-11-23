@@ -125,7 +125,7 @@ const DEEP_ROW = [
 ];
 
 describe('deep sweep — age_parked is reported apart from no_transcript', () => {
-  it('names the parked count and the sign-in that releases it', async () => {
+  it('names the parked count without promising a sign-in release', async () => {
     mockFetch({
       status: 'done',
       scanned: 12,
@@ -141,8 +141,8 @@ describe('deep sweep — age_parked is reported apart from no_transcript', () =>
     // The pre-existing clause is untouched...
     expect(summary()).toContain('12 scanned · 5 without captions');
     // ...and the park is added as its own fact, not folded into the 5.
-    expect(summary()).toContain('3 parked');
-    expect(summary()).toContain('sign in to YouTube to release them');
+    expect(summary()).toContain('3 skipped — age-restricted');
+    expect(summary()).not.toContain('sign in');
     // 20s, not the 5s default: this test measures ~2s alone and crossed 5s when
     // the whole suite ran in parallel, turning a correct render into a timeout.
     // The assertions are unchanged - only the deadline moved.
@@ -224,14 +224,12 @@ describe('deep sweep — age_parked is reported apart from no_transcript', () =>
       results: DEEP_ROW,
     });
     await runSweepToDone();
-    await waitFor(() => expect(summary()).toContain('1 parked'));
+    await waitFor(() => expect(summary()).toContain('1 skipped — age-restricted'));
 
     setLanguage('pt-BR');
-    await waitFor(() => expect(summary()).toContain('1 pausado'));
-    expect(summary()).toContain('entre no YouTube para liberá-los');
+    await waitFor(() => expect(summary()).toContain('1 ignorados por restrição de idade'));
 
     setLanguage('es');
-    await waitFor(() => expect(summary()).toContain('1 pausados'));
-    expect(summary()).toContain('inicia sesión en YouTube para liberarlos');
+    await waitFor(() => expect(summary()).toContain('1 omitidos por restricción de edad'));
   });
 });

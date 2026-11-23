@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { act, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import PreviewChatPanel, { type PreviewPanelPayload } from './PreviewChatPanel';
+import { A11Y_CHANGED_EVENT } from '../a11yPrefs';
 
 const PAYLOAD: PreviewPanelPayload = {
   transcript: [
@@ -164,6 +165,65 @@ describe('PreviewChatPanel', () => {
     expect(badge.getAttribute('title')).toContain('identical messages collapsed');
     // spam_count === 1 rows carry no badge.
     expect(screen.queryByText('×1')).toBeNull();
+  });
+
+  it('labels each chat row with its own platform and stored role badges', async () => {
+    mockPanelFetch({
+      ...PAYLOAD,
+      chat: [
+        { offset_sec: 1, text: 'gg', username: 'alice', spam_count: 1, platform: 'kick',
+          badges: '[{"name":"moderator"}]' },
+        { offset_sec: 3, text: 'LETS GO', username: 'bob', spam_count: 1, platform: 'twitch',
+          badges: '["lead_moderator/1","subscriber/12","vip/1"]' },
+        { offset_sec: 8, text: 'hi', username: 'carol', spam_count: 1, platform: 'youtube',
+          badges: '["Moderador"]' },
+      ],
+    });
+    render(<PreviewChatPanel platform="twitch" videoId="v1" currentTime={0} />);
+    await waitFor(() => expect(screen.getByText('alice:')).toBeTruthy());
+    const rowFor = (name: string) =>
+      Array.from(document.querySelectorAll('[data-panel-row]'))
+        .find((el) => el.textContent?.includes(name));
+    const kick = rowFor('alice:');
+    expect(kick?.querySelector('[data-platform-badge="kick"]')).toBeTruthy();
+    expect(kick?.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
+    const twitch = rowFor('bob:');
+    expect(twitch?.querySelector('[data-platform-badge="twitch"]')).toBeTruthy();
+    expect(twitch?.querySelector('[data-role-badge="SUB"]')).toBeTruthy();
+    expect(twitch?.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
+    const youtube = rowFor('carol:');
+    expect(youtube?.querySelector('[data-platform-badge="youtube"]')).toBeTruthy();
+    expect(youtube?.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
+  });
+
+  it('chat and transcript rows carry a11y hooks and multiply their real row height', async () => {
+    mockPanelFetch(PAYLOAD);
+    rtlRender(<PreviewChatPanel platform="twitch" videoId="v1" currentTime={0} />);
+    await waitFor(() => expect(screen.getByText('hello world')).toBeTruthy());
+    const cue = document.querySelector('[data-a11y="transcript"][data-panel-cue-row]') as HTMLElement;
+    expect(cue).toBeTruthy();
+    const cueH = parseFloat(cue.style.height);
+    expect(cueH).toBeGreaterThan(0);
+    act(() => {
+      document.documentElement.style.setProperty('--a11y-transcript', '1.5');
+      window.dispatchEvent(new Event(A11Y_CHANGED_EVENT));
+    });
+    expect(parseFloat(cue.style.height)).toBeCloseTo(cueH * 1.5);
+    document.documentElement.style.removeProperty('--a11y-transcript');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }));
+    await waitFor(() => expect(screen.getByText('LETS GO')).toBeTruthy());
+    const chat = document.querySelector('[data-a11y="chat"][data-panel-row]') as HTMLElement;
+    expect(chat).toBeTruthy();
+    const chatH = parseFloat(chat.style.height);
+    expect(chatH).toBe(24);
+    act(() => {
+      document.documentElement.style.setProperty('--a11y-chat', '1.5');
+      window.dispatchEvent(new Event(A11Y_CHANGED_EVENT));
+    });
+    expect(parseFloat(chat.style.height)).toBeCloseTo(chatH * 1.5);
+    document.documentElement.style.removeProperty('--a11y-chat');
+    act(() => window.dispatchEvent(new Event(A11Y_CHANGED_EVENT)));
   });
 
   it('opens on transcription tab by default and preserves an explicit chat selection', async () => {

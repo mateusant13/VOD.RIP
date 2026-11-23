@@ -108,18 +108,19 @@ def is_age_gate_error(exc: BaseException) -> bool:
     """True when the error is a definitive YouTube age gate (login required).
 
     Distinct from the transient bot gate ("Sign in to confirm you're not a
-    bot") — retrying an age-gated video NEVER succeeds without logged-in
-    cookies. Verified against yt-dlp 2026.07.04 + current wiki (2026-08-12):
-    no anonymous player client (web, web_embedded, android_vr, web_safari)
-    passes the age gate anymore; the app's cookie_bridge login flow is the
-    only path.
+    bot"): retrying an age-gated video NEVER succeeds anonymously. Verified
+    against yt-dlp 2026.07.04 + current wiki (2026-08-12): no anonymous player
+    client (web, web_embedded, android_vr, web_safari) passes the age gate.
+    VOD.RIP does not spend the user's signed-in cookies on it either — the
+    gate is a terminal skip, not a credential problem to solve.
 
     Marker matching is case-insensitive and must stay LANGUAGE-COMPLETE: this
     predicate drives the 403-vs-503 status, the user-facing text, and the
     terminal (no-retry) decision. A marker miss on a non-English refusal makes
-    the app report a permanent, credential-blocked failure as a transient
-    "try again" and re-queue it forever.
+    the app report a permanent failure as transient "try again" and re-queue
+    it forever.
     """
+
     low = str(exc).lower()
     return any(marker in low for marker in _AGE_GATE_MARKERS)
 
@@ -127,8 +128,9 @@ def is_age_gate_error(exc: BaseException) -> bool:
 # Stamped into an archive_jobs.error for an age-gate failure so the queue's
 # terminal check (archive_db.update_job) can recognise it from the error TEXT
 # alone — the same contract the existing terminal markers use. It must survive
-# the [:400] truncation applied to job errors, so it goes at the FRONT.
-AGE_GATE_JOB_MARKER = "age-gate-needs-login"
+# the [:400] truncation applied to job errors, so it goes at the FRONT. The job
+# is never requeued: retrying would spend the user's cookies on an age gate.
+AGE_GATE_JOB_MARKER = "age-gated-skipped"
 
 
 def is_age_gate_job_error(error: Optional[str]) -> bool:
@@ -467,7 +469,7 @@ def youtube_http_status(
     """
     kind = _english_failure_class(exc)
     if kind == "age_gate":
-        return 403  # needs a logged-in account — retrying never helps
+        return 403  # skipped, never retried — do not spend stored cookies
     if kind == "transient":
         return 503
     if kind in ("members", "private"):
@@ -481,37 +483,17 @@ def youtube_http_status(
 
 
 def age_gate_actionable_message(*, preview: bool = False) -> str:
-    """Actionable text for an age-gate refusal, honest about session state.
+    """Plain reason for skipping an age-gated video.
 
-    Two states, because they need different user actions and telling the user
-    to "sign in" when they already did is worse than saying nothing:
-
-      no session configured -> set up the app's own YouTube sign-in
-      session rejected      -> re-capture (cookies were rotated)
-
-    An age-restricted video is public; it just needs a signed-in,
-    age-verified account. YouTube has closed the anonymous paths, so no
-    amount of retrying substitutes for credentials — the message must not
-    imply a retry could fix it."""
+    VOD.RIP never uses the user's stored cookies to pass an age gate: putting
+    a signed-in session on that path risks the user's account. The video is
+    skipped once, with no sign-in instruction and no retry promise, on every
+    surface (download, preview, captions, job error).
+    """
     verb = "watched" if preview else "downloaded"
-    try:
-        from services.youtube_session import youtube_session_configured
-
-        configured = youtube_session_configured()
-    except Exception:
-        # Never let a probe failure turn an honest message into a generic one.
-        configured = False
-    if not configured:
-        return (
-            f"Age-restricted video — no signed-in YouTube session is configured, "
-            f"so it cannot be {verb}. Open Settings > Cookie Bridge, sign in to "
-            f"YouTube, then retry this job."
-        )
     return (
-        f"Age-restricted video — the configured YouTube session was rejected "
-        f"(YouTube rotates account cookies while a YouTube tab is open), so it "
-        f"cannot be {verb}. Sign in again from a private window via "
-        f"Settings > Cookie Bridge, then retry this job."
+        f"Age-restricted video — skipped so your account/cookies are not used; "
+        f"it cannot be {verb}."
     )
 
 
@@ -530,8 +512,8 @@ def youtube_user_message(
     youtube_http_status; pass it when one error becomes both a status and a
     message, so the two cannot disagree about the record.
     """
-    # Definitive age gate — retrying never helps without a logged-in account;
-    # the app's YouTube sign-in flow (cookie_bridge) is the only unlock.
+    # Definitive age gate — skipped, never retried: VOD.RIP does not spend
+    # stored cookies on age-restricted videos.
     kind = _english_failure_class(exc)
     if kind == "age_gate":
         return age_gate_actionable_message(preview=preview)
@@ -584,9 +566,10 @@ def youtube_error_response(
 
 assert "restricted" in youtube_user_message(RuntimeError("cookie database locked"), preview=True).lower()
 assert "restricted" in youtube_user_message(RuntimeError("Sign in to confirm you're not a bot"), preview=True).lower()
-# Age gate is definitive (needs login, 403, explicit message) — bot gate stays
-# transient (503, "try again"). Verified 2026-08-12 against yt-dlp 2026.07.04:
-# no anonymous client passes the age gate, so retry messaging would be a lie.
+# Age gate is definitive: skipped, 403, plain reason — bot gate stays transient
+# (503, "try again"). Verified 2026-08-12 against yt-dlp 2026.07.04: no
+# anonymous client passes the age gate, and the app deliberately does not use
+# signed-in cookies for it.
 assert is_age_gate_error(RuntimeError("Sign in to confirm your age"))
 assert is_age_gate_error(RuntimeError("This video is age-restricted"))
 assert not is_age_gate_error(RuntimeError("Sign in to confirm you're not a bot"))
@@ -594,6 +577,7 @@ assert not is_age_gate_error(RuntimeError("This video is unavailable"))
 assert "age-restricted" in youtube_user_message(RuntimeError("Sign in to confirm your age"), preview=True).lower()
 assert "age-restricted" in youtube_user_message(RuntimeError("This video is age-restricted"), preview=False).lower()
 assert "try again" not in youtube_user_message(RuntimeError("Sign in to confirm your age"), preview=False).lower()
+assert "sign in" not in age_gate_actionable_message().lower()
 # Transient gate collapses map to 503, definitive dead-video messages to 404 —
 # a soft "Video unavailable" must never surface as a hard 404.
 assert youtube_http_status(RuntimeError("YouTube preview unavailable for this video")) == 503

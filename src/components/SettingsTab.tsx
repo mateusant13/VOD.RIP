@@ -276,12 +276,63 @@ export default function SettingsTab({
     void apiPost('/api/exit', {}).catch(() => {});
   };
 
+  // Owner order 2026-11-23: the Plugins section is the SECOND one — right
+  // after Language, before General. Hoisted so its position is one line in the
+  // render body instead of a 50-line block to move around.
+  const pluginsCard = (
+    <SettingsCard
+      icon={Puzzle}
+      title={t('Plugins')}
+      right={
+        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0 pr-1" data-testid="plugins-count">
+          {t('plugins.onCount', { on: plugins.filter(p => p.enabled).length, total: plugins.length })}
+        </span>
+      }
+      open={!!openCards.plugins}
+      onToggle={() => toggleCard('plugins')}
+    >
+      <p className="text-[11px] font-mono text-zinc-500">{t('Plugins are the extra tools. The heavy ones start off — turn them on whenever you need them, here or in Settings → Plugins.')}</p>
+      {/* A ordem é a que o backend mandou (ligados -> recomendados -> mais
+          barato -> id): NÃO reordenar aqui. */}
+      <div className="flex flex-col gap-3 mt-2">
+        {plugins.map(p => (
+          <div key={p.id} className="flex flex-col gap-0.5">
+            <Toggle
+              label={p.name}
+              checked={p.enabled}
+              onChange={c => { void setPluginEnabled(p.id, c); }}
+              ariaLabel={p.id}
+            />
+            <span className="text-[10px] font-mono text-zinc-500">{p.blurb}</span>
+            <PluginCostLine plugin={p} enabledIds={enabledIds} />
+          </div>
+        ))}
+      </div>
+      {/* Resumo do selecionado: total de disco e VRAM. */}
+      <div className="flex items-center justify-between gap-2 mt-1" data-testid="plugins-totals">
+        <span className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Selected total')}</span>
+        <span className="text-[10px] font-mono text-zinc-300 tabular-nums">
+          {t('{size} on disk', { size: formatMb(totals.disk_mb) })}
+          {' · '}
+          {t('{size} of VRAM', { size: formatMb(totals.vram_mb) })}
+        </span>
+      </div>
+      {/* "Sempre ligado": as 8 superfícies que SÃO o app — sem toggle. */}
+      <div className="mt-2 pt-2 border-t-2 border-zinc-800" data-testid="plugins-always-on">
+        <div className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Always on')}</div>
+        <div className="flex flex-wrap gap-1.5 mt-1.5">
+          {ALWAYS_ON.map(a => (
+            <span key={a.id} title={a.blurb} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
+              {a.name}
+            </span>
+          ))}
+        </div>
+      </div>
+    </SettingsCard>
+  );
+
   return (
     <div className="flex flex-col gap-3">
-      {/* Cookie Bridge first until the extension is installed and cookies
-          are detected — after that it moves to the very bottom. */}
-      {needsCookieSetup ? cookieCard : null}
-
       {/* ── Language ─────────────────────────────────────────── */}
       <SettingsCard
         icon={Languages}
@@ -309,6 +360,7 @@ export default function SettingsTab({
         </div>
       </SettingsCard>
 
+      {pluginsCard}
       {/* ── General ─────────────────────────────────────────────── */}
       <SettingsCard
         icon={Settings2}
@@ -458,8 +510,18 @@ export default function SettingsTab({
           />
         </SettingsCard>
       ) : (
-          <EnablePluginPrompt pluginId="transcribe" />
-        )}
+        // Inside its own card: a bare prompt between cards read as a stray
+        // line with no section (owner report 2026-11-23), and pt-BR now agrees
+        // the adjective with "Transcrição" instead of the generic template.
+        <SettingsCard
+          icon={Mic}
+          title={t('Transcription')}
+          open={!!openCards.transcription}
+          onToggle={() => toggleCard('transcription')}
+        >
+          <EnablePluginPrompt pluginId="transcribe" offTitle={t('Transcription is off')} />
+        </SettingsCard>
+      )}
 
       {/* ── Disk & Storage ──────────────────────────────────────── */}
       <SettingsCard
@@ -471,20 +533,10 @@ export default function SettingsTab({
         <DiskSection settings={settings} setSettings={setSettings} />
       </SettingsCard>
 
-      {/* ── Platform Requests ──────────────────────────────────────
-          Sits with the other infrastructure cards, directly above the
-          Cookie Bridge (also platform behaviour): this is where a user
-          looks when a platform is being slow or a download is pacing
-          itself. Mounted INSIDE the card, so nothing is fetched until
-          the card is actually opened. */}
-      <SettingsCard
-        icon={Activity}
-        title={t('Platform Requests')}
-        open={!!openCards.rate}
-        onToggle={() => toggleCard('rate')}
-      >
-        <RateGovernorSection />
-      </SettingsCard>
+      {/* Owner order 2026-11-23: request pacing is NOT a setting. The rate
+          governor already learns each platform's ceiling from real trips
+          (backend/services/rate_budget.py) and its read-only panel was deleted
+          with the card — there is nothing here for a user to decide. */}
 
       <SettingsCard
         icon={Eye}
@@ -499,8 +551,11 @@ export default function SettingsTab({
       </SettingsCard>
 
 
-      {/* ── Cookie Bridge (detected → above Save) ── */}
-      {needsCookieSetup ? null : cookieCard}
+      {/* ── Cookie Bridge ─────────────────────────────────────────
+          Fixed position (owner order 2026-11-23): the card used to jump to the
+          top until setup finished, so the settings list reshuffled under the
+          user's eyes while they were reading it. */}
+      {cookieCard}
 
       {/* ── Experimental ────────────────────────────────────────
           Plugin 'ai-ask' (the AI search & answers feature is the whole card).
@@ -549,8 +604,15 @@ export default function SettingsTab({
           ) : null}
         </SettingsCard>
       ) : (
+        <SettingsCard
+          icon={Sparkles}
+          title={t('Experimental')}
+          open={!!openCards.experimental}
+          onToggle={() => toggleCard('experimental')}
+        >
           <EnablePluginPrompt pluginId="ai-ask" />
-        )}
+        </SettingsCard>
+      )}
 
       <SettingsCard
         icon={Puzzle}
@@ -604,7 +666,6 @@ export default function SettingsTab({
           </div>
         </div>
       </SettingsCard>
-
       {/* ── Danger Zone (user request: directly above Save — exit stays */}
       <SettingsCard
         icon={AlertTriangle}

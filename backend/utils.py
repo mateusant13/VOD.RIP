@@ -95,9 +95,12 @@ def download_dir(opts) -> Path:
 
 DOWNLOAD_KIND_FOLDERS = {
     "vods": "VODs",
-    "cuts": "Cuts",
+    # Owner 2026-11-23: cuts, clips and Twitch clips look like the same folder
+    # to him — one Clips folder. classify_download_kind stays granular: the
+    # kind still drives behavior elsewhere, only their folder is shared.
+    "cuts": "Clips",
     "clips": "Clips",
-    "twitch_clips": "Twitch clips",
+    "twitch_clips": "Clips",
     "live": "Live",
     "audio": "Audio",
     "chat": "Chat",
@@ -109,6 +112,9 @@ DOWNLOAD_KIND_FOLDERS = {
 # `<that folder>/vodrip-downloads/`, never loose next to the user's own
 # Downloads. Before this, `VODs/`, `Clips/`, `Live/`… landed directly in the
 # chosen folder and could not be told apart from anything else in it.
+# These are pure path constructors: nothing is created until the code that
+# writes a file creates its own parent (owner 2026-11-23: no folders sprouted
+# when the user picks a storage folder).
 DOWNLOADS_ROOT_NAME = "vodrip-downloads"
 
 

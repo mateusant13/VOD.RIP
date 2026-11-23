@@ -133,6 +133,15 @@ interface LivePlayerPopupProps {
    *  Absent → the record button is not rendered (the popup stays usable in
    *  hosts that have no download manager wired). */
   onRecordLive?: (entry: LiveEntry) => void | Promise<void>;
+  /** Opened from a tile's CHAT button: dock the live chat and do NOT start
+   *  playback. The player is armed by the panel's own PLAY button, and App
+   *  arms it directly when the tile thumbnail is clicked on the same stream
+   *  (owner order 2026-11-23: "abrir o chat ao vivo nao necessariamente vai dar
+   *  play na stream... se o chat tiver aberto, e eu clicar na stream, ja abre o
+   *  mini player/preview com o chat aberto acoplado"). */
+  chatOnly?: boolean;
+  /** Start with the chat docked open (the thumbnail-click path in the strip). */
+  initialChatOpen?: boolean;
 }
 
 interface LevelInfo {
@@ -447,7 +456,7 @@ export function LivePlayerPopup(props: LivePlayerPopupProps) {
   return <LivePlayerPopupBody {...props} />;
 }
 
-function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug, channel, vodUrl, onOpenHit, onNotFoundChannel, savedChannels, cascadeIndex = 0, zIndex, onBringToFront, liveSessionPrefetchRef, popupId, frameMode = false, frameSnapRect = null, onUnsnap, onRecordLive }: LivePlayerPopupProps) {
+function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug, channel, vodUrl, onOpenHit, onNotFoundChannel, savedChannels, cascadeIndex = 0, zIndex, onBringToFront, liveSessionPrefetchRef, popupId, frameMode = false, frameSnapRect = null, onUnsnap, onRecordLive, chatOnly = false, initialChatOpen }: LivePlayerPopupProps) {
   const { t } = useI18n();
   // Plugin gates for the two surfaces INSIDE the player. Each one removes its
   // control from the screen when its plugin is off (the owner's "plugin
@@ -490,6 +499,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // Bumped when a session is created or torn down: `sessionIdRef` is a ref, and the
   // recording poller needs a render-visible trigger to re-arm on the new session.
   const [sessionTick, setSessionTick] = useState(0);
+  /** Chat-only open (a tile's CHAT button) fetches NO video until playback is
+   *  asked for — neither the session POST nor hls.js. Arming also happens from
+   *  outside: App clears `chatOnly` when the tile thumbnail is clicked, so the
+   *  same popup becomes the playing preview with chat docked. */
+  const [armed, setArmed] = useState(!chatOnly);
+  useEffect(() => {
+    if (!chatOnly) setArmed(true);
+  }, [chatOnly]);
   const sessionRef = useRef<PreviewSessionResponse | null>(null);
   // Fallback chain: the popup opens on entries[0]; on session failure it
   // advances through the rest, one attempt each (see nextLiveEntry). The
@@ -566,8 +583,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const videoAspectRef = useRef<number>(PREVIEW_VIDEO_ASPECT_DEFAULT);
   // Live chat docks right of the video — open by default so the feature is
   // visible; the popup opens wide enough that the video keeps 480px.
-  const [chatOpen, setChatOpen] = useState(INITIAL_CHAT_OPEN);
-  const chatOpenRef = useRef(INITIAL_CHAT_OPEN);
+  const [chatOpen, setChatOpen] = useState(initialChatOpen ?? INITIAL_CHAT_OPEN);
+  const chatOpenRef = useRef(initialChatOpen ?? INITIAL_CHAT_OPEN);
   useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
   /** Twitch clip mini-preview — opened at the live playhead (120s window,
    *  user trims there and creates the clip). Mirrors the preview clip popup
@@ -678,6 +695,27 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
    *  fired). The buffering overlay is suppressed during the initial load
    *  spinner and only shows after playback has started then stalled. */
   const hasPlayedOnceRef = useRef(false);
+
+  /** A `waiting` event is NOT a stall while the element is still decoding a
+   *  frame or has a real forward runway. Live playlists emit `waiting` on
+   *  their own cadence (level switch, live-sync nudge, playlist refresh) and
+   *  hls.js recovers inside one segment; painting an opaque overlay while the
+   *  picture is still moving is the owner's "buffers for several seconds".
+   *  Both the clock proof (lastAdvanceRef) and the media element's own buffer
+   *  are read here, never a timer: a recovering stream clears itself the
+   *  moment data arrives. */
+  const livePlaybackHealthy = useCallback(() => {
+    const video = videoRef.current;
+    // HAVE_CURRENT_DATA (2) still has a decoded frame on screen; with a real
+    // forward runway it is an edge churn `waiting`, not a blanked picture.
+    if (!video || video.paused || video.ended || video.readyState < 2) return false;
+    const adv = lastAdvanceRef.current;
+    const clockMoving = adv.ct > 0
+      && Math.abs(video.currentTime - adv.ct) <= 1.5
+      && Date.now() - adv.at < 1500;
+    const ahead = forwardBufferSec(video);
+    return clockMoving || (ahead !== null && ahead > 1);
+  }, []);
   const pendingReplaySeekRef = useRef<number | null>(null);
   // True when the user paused (togglePlay) — unexpected pauses (e.g. the
   // play() promise aborting on a live-sync seek) auto-resume instead.
@@ -1286,6 +1324,37 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     hls.currentLevel = idx;
     setCurrentLevel(idx);
     lastLiveLevelRef.current = { idx, height: hls.levels[idx]?.height || 0 };
+  }, []);
+
+  /**
+   * Owner order 2026-11-23: the live stream stays WARM in the background at
+   * the level it was playing. Nothing in this file tears down the session or
+   * the hls.js instance on `visibilitychange` — the only teardown paths are
+   * unmount, a fatal error and an explicit REPLAY/rail switch — so HIDING
+   * must not POST, destroy or loadSource either. Chromium can suspend a
+   * hidden tab's `play()` promise; on return, resume the SAME element and
+   * re-assert the remembered level (height first, index fallback) without
+   * rebuilding the player.
+   */
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden || modeRef.current !== 'live') return;
+      const video = videoRef.current;
+      const hls = hlsRef.current;
+      if (!video || !hls || !sessionIdRef.current) return;
+      if (video.paused && !userPausedRef.current) void video.play().catch(() => {});
+      const remembered = lastLiveLevelRef.current;
+      if (!remembered || !hls.levels.length) return;
+      const idx = remembered.height > 0
+        ? hls.levels.findIndex((l) => (l.height || 0) === remembered.height)
+        : remembered.idx;
+      if (idx >= 0 && hls.currentLevel !== idx) {
+        hls.currentLevel = idx;
+        setCurrentLevel(idx);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
   /** Arm + apply the quality-policy level. Called from FRAG_BUFFERED once
@@ -2083,7 +2152,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       }
       const liveStallNetwork = modeRef.current === 'live' && data?.fatal === true
         && data?.type === Hls.ErrorTypes.NETWORK_ERROR;
-      if (liveStallNetwork && tryAdvanceEntry()) return;
+      // A fatal segment fetch does NOT mean the picture stopped: the element
+      // keeps decoding buffered media while hls.js retries. The old immediate
+      // tryAdvanceEntry() deleted this session and rebuilt the player for a
+      // gap the viewer never saw. A still-decoding stream returns here; a
+      // genuinely dead one falls through to the bounded retry ladder, whose
+      // last resort (below) advances the entry.
+      if (liveStallNetwork && livePlaybackHealthy()) return;
       // A NON-FATAL ERROR IS HLS.JS'S OWN BUSINESS, AND REACTING TO IT COSTS A
       // FULL SESSION RECREATE.
       //
@@ -2142,6 +2217,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             }, networkRetries * 1000);
             break;
           }
+          // Only after the cheap retries AND the one per-popup session
+          // recreate are spent is this entry really dead. A transient gap
+          // must never swap channels (that POSTs a new session at a different
+          // live edge and is what the owner reads as a rebuild/freeze).
+          if (modeRef.current === 'live' && tryAdvanceEntry()) break;
           paintPlaybackError();
           break;
         case Hls.ErrorTypes.MEDIA_ERROR:
@@ -2160,7 +2240,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
     if (startPos >= 0 && modeRef.current !== 'replay') hls.startLoad(startPos);
     else if (modeRef.current !== 'replay') hls.startLoad();
-  }, [destroyHls, onAdRotation, clearRetry, clearFirstFrameWatchdog, markPreviewError, tryAdvanceEntry, recreateSessionInvisible, armQualityPin]); // maybeTuneCaptionLiveSync removed — only called from a separate useEffect, never inside createHlsPlayer; including it caused CC toggle to cascade into HLS player destroy/recreate
+  }, [destroyHls, onAdRotation, clearRetry, clearFirstFrameWatchdog, markPreviewError, tryAdvanceEntry, recreateSessionInvisible, armQualityPin, livePlaybackHealthy]); // maybeTuneCaptionLiveSync removed — only called from a separate useEffect, never inside createHlsPlayer; including it caused CC toggle to cascade into HLS player destroy/recreate
 
   // Cleanup player on unmount
   const cleanup = useCallback(() => {
@@ -2215,6 +2295,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // error (not just AbortError), and consumes a pre-warmed session from
   // liveSessionPrefetchRef when available.
   useEffect(() => {
+    // Chat-only open: no session, no hls.js, no bytes — the popup is a chat
+    // window until playback is requested (see `armed`).
+    if (!armed) return;
     let cancelled = false;
     // Start the hls.js chunk load in parallel with the session POST — the
     // ~900KB dynamic import used to sit on the playback critical path
@@ -2440,7 +2523,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       }
       destroyHls();
     };
-  }, [activeEntry.url, activeEntry.headers, activeEntry.platform, vodUrl, abortRef, createHlsPlayer, destroyHls, retryTick, markPreviewError, clearRetry, tryAdvanceEntry, liveSessionPrefetchRef, markVodLength]);
+  }, [activeEntry.url, activeEntry.headers, activeEntry.platform, vodUrl, abortRef, createHlsPlayer, destroyHls, retryTick, markPreviewError, clearRetry, tryAdvanceEntry, liveSessionPrefetchRef, markVodLength, armed]);
 
   // Sync transport state from the video element
   useEffect(() => {
@@ -2448,6 +2531,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (!video) return;
     const bufferingHandle = attachPreviewBufferingListeners(video, (stalling) => {
       if (stalling && !hasPlayedOnceRef.current) return;
+      if (stalling && livePlaybackHealthy()) {
+        // The edge's own cadence fired `waiting`, but a frame is still
+        // decoded or a real runway is buffered. Clear the pending timer so a
+        // late timer cannot blank a healthy picture several seconds later.
+        bufferingHandleRef.current?.clearStall();
+        setBuffering(false);
+        return;
+      }
       setBuffering(stalling);
     }, bufferingPaintMsFor(true));
     bufferingHandleRef.current = bufferingHandle;
@@ -2588,12 +2679,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       setError((current) => (current ? null : current));
       clearRetry();
     };
+
+    // A frozen element stops firing timeupdate, so waiting only for the clock
+    // to clear an already-painted overlay leaves it up for the whole stall.
+    // `progress` fires when the segment lands, before the next decoded frame.
+    const onProgressClearBuffer = () => {
+      if (hasPlayedOnceRef.current && livePlaybackHealthy()) bufferingHandle.clearStall();
+    };
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('volumechange', onVolumeChange);
     video.addEventListener('timeupdate', onTime);
     video.addEventListener('durationchange', onDuration);
     video.addEventListener('timeupdate', onTimeClearBuffer);
+    video.addEventListener('progress', onProgressClearBuffer);
     video.addEventListener('timeupdate', onTimeRecover);
     video.addEventListener('playing', onPlayingMarkPlayed);
     video.addEventListener('error', onMediaError);
@@ -2615,10 +2714,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       video.removeEventListener('timeupdate', onFirstFrame);
       video.removeEventListener('timeupdate', onTimeClearBuffer);
       video.removeEventListener('timeupdate', onTimeRecover);
+      video.removeEventListener('progress', onProgressClearBuffer);
       video.removeEventListener('canplay', onPlayingMarkPlayed);
       video.removeEventListener('loadeddata', onLoadedData);
     };
-  }, [captionClockSync, clearFirstFrameWatchdog, clearRetry, failFirstFrameWatchdog, liveSessionStartEpoch, markVodLength]);
+  }, [captionClockSync, clearFirstFrameWatchdog, clearRetry, failFirstFrameWatchdog, liveSessionStartEpoch, markVodLength, livePlaybackHealthy]);
 
   useEffect(() => {
     clearFirstFrameWatchdog();
@@ -2972,6 +3072,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   // --- Live chat dock toggle ---
   const toggleChat = useCallback(() => {
+    // Pinned: the CELL owns the window box and `repinKey` flips on this toggle.
+    // Without the guard, closing chat first subtracts the panel width from the
+    // size state and the re-pin writes the cell size straight back — one
+    // visible shrink/grow per click (the owner's grow/shrink loop).
+    if (frameSnapRect) return;
     const next = !chatOpenRef.current;
     chatOpenRef.current = next;
     setChatOpen(next);
@@ -2986,7 +3091,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // Video width unchanged → aspect height unchanged (aspect-lock holds).
       setSize({ w, h: s.h });
     }
-  }, []);
+  }, [frameSnapRect]);
 
   // --- Twitch clip mini-preview (identical to the preview clip buttons) ---
   const showClipNotice = useCallback((msg: string) => {
@@ -3088,7 +3193,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // distort the picture.
       return { w: Math.max(1, inner.w), h: Math.max(1, inner.h) };
     },
-    onPin: (next) => setSize(next),
+    // React bails out on Object.is, so a fresh {w,h} is a NEW state even when
+    // the cell did not change: every re-pin re-rendered the popup and rewrote
+    // its geometry, which is the visible grow/shrink churn. Keep the previous
+    // object when the numbers are equal.
+    onPin: (next) => setSize((prev) => (
+      prev.w === next.w && prev.h === next.h ? prev : next
+    )),
     // The pin only depends on the CELL and on the fit math, and `fit` fills the
     // cell outright — so the header's measured height must NOT be part of this
     // key. It used to be `headerRef.current?.offsetHeight`, read during render:
@@ -3517,7 +3628,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         ref={headerRef}
         data-live-header
         onPointerDown={beginDrag}
-        className={`flex items-start justify-between gap-2 px-2 py-1.5 overflow-hidden bg-zinc-900 border-b-2 border-zinc-800 select-none shrink-0 transition-opacity duration-300 ${
+        className={`flex flex-wrap items-start justify-between gap-x-2 gap-y-1 px-2 py-1.5 overflow-hidden bg-zinc-900 border-b-2 border-zinc-800 select-none shrink-0 transition-opacity duration-300 ${
           controlsHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
         style={{ cursor: 'grab' }}
@@ -3569,7 +3680,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           {/* RECORD: the only affordance that reaches POST /api/download/live.
               Before this button the endpoint had ZERO callers while README
               line 22 promised "Record live streams" — the feature was shipped
@@ -3607,7 +3718,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               type="button"
               onClick={() => setSearchOpen((o) => !o)}
               aria-pressed={searchOpen}
-              className={`live-popup-search flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+              className={`live-popup-search flex max-w-full min-w-0 items-center gap-1 overflow-hidden border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                 searchOpen
                   ? 'bg-white text-black border-white'
                   : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
@@ -3615,7 +3726,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               title={t('Search the local archive (transcripts + chat)')}
             >
               <Search size={10} className="shrink-0" />
-              {searchOpen ? t('CLOSE SEARCH') : t('SEARCH ARCHIVE')}
+              <span className="truncate">{searchOpen ? t('CLOSE SEARCH') : t('SEARCH ARCHIVE')}</span>
             </button>
           )}
           {/* Live chat dock toggle — same chrome language as SEARCH ARCHIVE.
@@ -3626,7 +3737,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               type="button"
               onClick={toggleChat}
               aria-pressed={chatOpen}
-              className={`live-popup-chat flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+              className={`live-popup-chat flex max-w-full min-w-0 items-center gap-1 overflow-hidden border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                 chatOpen
                   ? 'bg-white text-black border-white'
                   : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
@@ -3634,7 +3745,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               title={chatOpen ? t('Close live chat') : t('Live chat')}
             >
               <MessageSquare size={10} className="shrink-0" />
-              {chatOpen ? t('Close live chat') : t('Live chat')}
+              <span className="truncate">{chatOpen ? t('Close live chat') : t('Live chat')}</span>
             </button>
           )}
           <button
@@ -3674,12 +3785,27 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             // A drag that ends over the video still delivers a click; without
             // this the popup jumps AND toggles play at the same time.
             if (dragPointerRef.current?.moved) return;
+            if (!armed) {
+              setArmed(true);
+              return;
+            }
             if (!loading && !error) togglePlay();
           }}
         >
+          {!armed && (
+            <button
+              type="button"
+              data-live-arm-play
+              onClick={() => setArmed(true)}
+              className="absolute inset-0 z-[1] flex flex-col items-center justify-center gap-2 bg-black/70 text-white text-[10px] font-black uppercase tracking-widest hover:bg-black/60"
+            >
+              <Play size={30} />
+              {t('Play stream')}
+            </button>
+          )}
           <video
             ref={videoRef}
-            autoPlay
+            autoPlay={armed}
             playsInline
             muted
             // Chromium makes media natively draggable; that payload is a URL,
@@ -3799,8 +3925,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               zIndex: 10,
             }}
           >
-            <div className="flex items-center gap-1.5">
-              <span className="w-11 shrink-0 font-mono text-[9px] text-zinc-300">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="w-11 shrink-0 truncate font-mono text-[9px] text-zinc-300">
                 {fmtDuration(currentSec)}
               </span>
               <div className="relative flex-1 min-w-0">
@@ -3863,11 +3989,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                   </span>
                 )}
               </div>
-              <span className="w-11 shrink-0 text-right font-mono text-[9px] text-zinc-400">
+              <span className="w-11 shrink-0 truncate text-right font-mono text-[9px] text-zinc-400">
                 {fmtDuration(displayTotal)}
               </span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
               <button
                 type="button"
                 onClick={togglePlay}
@@ -4048,7 +4174,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 </div>
               )}
 
-              <div className="ml-auto flex items-center gap-1.5">
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                 <button
                   type="button"
                   data-testid="live-snap-button"

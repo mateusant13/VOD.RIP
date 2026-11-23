@@ -54,6 +54,7 @@ from services.preview.prog_head import (
     _enforce_dir_budget,
     _head_bytes_per_sec,
     _head_bytes_target,
+    _PROG_HEAD_MIN_EVICT_AGE_SEC,
     _prog_head_range,
 )
 
@@ -357,6 +358,66 @@ def playlist_age_sec(platform: str, vid: str) -> Optional[float]:
 
 def _vod_head_enforce_budget() -> None:
     _enforce_dir_budget(_vod_head_dir(), _VOD_HEAD_MAX_BYTES, "vod head")
+
+
+def prune_vod_heads(
+    keep_keys: set, *, min_age_sec: float = _PROG_HEAD_MIN_EVICT_AGE_SEC
+) -> Tuple[int, int]:
+    """Delete Twitch/Kick head tiers the warm plan no longer names.
+
+    Owner order 2026-11-23: "make sure the warm never just grows forever of the
+    previews." Every file of an unplanned identity goes — the tier's `.bin`
+    and `.json`, its `_pl_*.m3u8` bodies and its `.hls_master.json` class file.
+    Splitting those groups left orphaned playlists and class files behind, and
+    the byte budget only trims under pressure, so the tier never shrank back to
+    the plan. A file younger than the 180 s in-flight grace survives even when
+    its key is unplanned: it may be a write still in progress.
+
+    Returns (heads, bytes): one head per key that lost a file, and the exact
+    bytes unlinked. Never raises.
+    """
+    keep = set(keep_keys or ())
+    cutoff = time.time() - max(0.0, float(min_age_sec))
+    heads = 0
+    freed = 0
+    try:
+        victims: dict = {}
+        with os.scandir(_vod_head_dir()) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.endswith(".m3u8") and "_pl_" in name:
+                    key = name.split("_pl_", 1)[0]
+                elif name.endswith((".bin", ".json")):
+                    stem = name.rsplit(".", 1)[0]
+                    key = (
+                        stem[: -len(".hls_master")]
+                        if stem.endswith(".hls_master")
+                        else stem.rsplit("_", 1)[0]
+                    )
+                else:
+                    continue
+                if not key or key in keep:
+                    continue
+                victims.setdefault(key, []).append(Path(entry.path))
+        for paths in victims.values():
+            removed = False
+            for path in paths:
+                try:
+                    st = path.stat()
+                    if st.st_mtime > cutoff:
+                        continue
+                    size = st.st_size
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                freed += size
+                removed = True
+            heads += int(removed)
+    except Exception:  # noqa: BLE001 - a prune must never break a pass
+        logger.debug("vod head: prune failed", exc_info=True)
+    if heads:
+        invalidate_head_index()
+    return heads, freed
 
 
 def _budget_refused_key(platform: str, vid: str) -> str:

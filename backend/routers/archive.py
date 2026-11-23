@@ -4,6 +4,7 @@ index, dedupe, job queue). Consumers: ingestion adapters (YouTube/Twitch/Kick)
 and the search UI.
 """
 import asyncio
+import json
 import logging
 import re
 import sqlite3
@@ -16,13 +17,42 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Depends
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from services import archive_db, archive_twitch, queue_policy
 from services.archive_scheduler import TRANSCRIBE_PRIORITY_HIGH, _chat_job_guard
 
+
 logger = logging.getLogger(__name__)
+
+
+class _StreamSink:
+    """NDJSON sink shared by the local search handler and its stream route."""
+
+    def __init__(self, queue: asyncio.Queue) -> None:
+        self.queue = queue
+        self.loop = asyncio.get_running_loop()
+        self.thread = threading.current_thread()
+
+    def _put(self, obj: dict) -> None:
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        if threading.current_thread() is self.thread:
+            self.queue.put_nowait(line)
+        else:
+            # archive_db.search runs in a worker thread; asyncio.Queue is not
+            # thread-safe, so pass flushes hop back onto the request loop.
+            self.loop.call_soon_threadsafe(self.queue.put_nowait, line)
+
+    def hits(self, source: str, rows: list[dict]) -> None:
+        self._put({"kind": "hits", "source": source, "hits": rows})
+
+    def meta(self, payload: dict) -> None:
+        self._put({"kind": "meta", **payload})
+
+
+def _no_stream_sink() -> None:
+    return None
 
 # Hard ceiling on ONE local /api/archive/search call. See the wait_for at the
 # call site for the reasoning; the remote sibling uses 25s for a network
@@ -767,6 +797,61 @@ def archive_video_index(platform: str | None = None):
     return {"videos": [dict(r) for r in rows]}
 
 
+@router.get("/api/archive/sample-text")
+def archive_sample_text():
+    """One real chat row + one real transcript cue for the Settings preview.
+
+    Read-only, cached 60s in-process; an empty archive answers with nulls.
+    """
+    return archive_db.sample_text()
+
+
+# --- real channel avatars ----------------------------------------------------
+# One GET per popup load, not one per row. The cache is keyed on the SORTED
+# channel set so two callers listing the same channels in a different order
+# share one answer; a TTL of 60s bounds staleness when a channel changes its
+# picture.
+AVATAR_MAX_CHANNELS = 60
+AVATAR_CACHE_TTL_S = 60.0
+_avatar_cache: dict[tuple[str, ...], tuple[float, list[dict]]] = {}
+_avatar_cache_lock = threading.Lock()
+
+
+def _avatar_key(channels: list[str]) -> tuple[str, ...]:
+    return tuple(sorted({
+        c.strip().lower().lstrip("@") for c in channels if c and c.strip()
+    }))[:AVATAR_MAX_CHANNELS]
+
+
+def _avatar_items(channels: list[str]) -> list[dict]:
+    key = _avatar_key(channels)
+    if not key:
+        return []
+    now = time.monotonic()
+    with _avatar_cache_lock:
+        hit = _avatar_cache.get(key)
+        if hit and now - hit[0] < AVATAR_CACHE_TTL_S:
+            return [
+                {"channel": item["channel"], "avatars": dict(item["avatars"])}
+                for item in hit[1]
+            ]
+    items = archive_db.channel_avatars(list(key))
+    with _avatar_cache_lock:
+        _avatar_cache[key] = (now, items)
+        for old_key, (stamp, _) in list(_avatar_cache.items()):
+            if now - stamp >= AVATAR_CACHE_TTL_S:
+                _avatar_cache.pop(old_key, None)
+    return items
+
+
+@router.get("/api/archive/channel-avatars")
+def archive_channel_avatars(
+    channels: str = Query("", description="comma-separated channel names"),
+):
+    """Only channels with a REAL captured avatar; max 60 per call."""
+    return {"items": _avatar_items([part for part in channels.split(",")])}
+
+
 @router.post("/api/archive/videos")
 def archive_videos_upsert(video: dict):
     try:
@@ -903,7 +988,21 @@ async def archive_search(
     # UI asks once on mount, not per keystroke - the COUNT is cached for 60 s,
     # but it is still a 19k-row aggregate and does not belong in a typing path.
     coverage: Annotated[bool, Query()] = False,
+    _stream_sink: Any = Depends(_no_stream_sink),
 ):
+    # FastAPI resolves Depends at request time; direct handler tests pass no
+    # sink and would otherwise see the unevaluated Depends marker here.
+    sink = _stream_sink if isinstance(_stream_sink, _StreamSink) else None
+    on_batch = (
+        (lambda kind, rows: sink.hits(kind, rows))
+        if sink is not None else None
+    )
+
+    def _finish(payload: dict):
+        if sink is None:
+            return payload
+        sink.meta(payload)
+        return None
     # Semantic (embedding) search is expensive per candidate — its cap stays
     # tight. Literal-word queries may page through every match ("infinite
     # results"): the frontend asks for a large limit and renders incrementally.
@@ -1019,9 +1118,9 @@ async def archive_search(
             logger.debug("semantic_status failed", exc_info=True)
             sem_state = {"available": False, "reason": "status_unavailable", "index": {}}
         if not sem_state.get("available"):
-            return _semantic_refusal(
+            return _finish(_semantic_refusal(
                 sem_state, sem_state.get("reason") or "embedder_unavailable"
-            )
+            ))
     # Bounded like the remote path below (wait_for, not a bare to_thread): a
     # pathological query — a 1-char token that expands to a huge fuzzy tier,
     # a broad-mode chain of passes over a multi-million-row archive, a DB
@@ -1051,6 +1150,7 @@ async def archive_search(
                 _channel_hint_out=hint_box if hint else None,
                 username=username or None,
                 _semantic_out=_semantic_sink,
+                on_batch=on_batch,
             ),
             timeout=_SEARCH_TIMEOUT_S,
         )
@@ -1061,12 +1161,12 @@ async def archive_search(
         # this route refuses below, so it gets the distinct status instead.
         logger.warning("archive search timed out after %ss (q=%r mode=%s)", _SEARCH_TIMEOUT_S, q[:80], mode)
         if semantic:
-            return _semantic_refusal(sem_state, "search_timeout")
-        return {
+            return _finish(_semantic_refusal(sem_state, "search_timeout"))
+        return _finish({
             "hits": [],
             "enriching": [],
             "error": "Search took too long — narrow it with a channel, date or kind filter.",
-        }
+        })
     channel_hint = hint_box[0] if hint_box else None
     # Targeted enrichment: lazily kick chat backfill / enqueue transcribe
     # jobs for videos in scope. Runs inline but only fires background tasks;
@@ -1153,9 +1253,9 @@ async def archive_search(
     if semantic:
         # The pass reports what actually ran. No `served` -> no hit list.
         if not _semantic_sink.get("served"):
-            return _semantic_refusal(
+            return _finish(_semantic_refusal(
                 sem_state, _semantic_sink.get("reason") or "semantic_unavailable"
-            )
+            ))
         # Every served semantic answer carries the index state: indexed
         # segments, coverage fraction, head id and the matrix snapshot date,
         # so "33.5 % and frozen 2026-08-17" is visible instead of implied.
@@ -1184,7 +1284,85 @@ async def archive_search(
         resp["channel_hint"] = channel_hint
     if username:
         _maybe_resolve_display_names()
-    return resp
+    return _finish(resp)
+
+
+@router.get("/api/archive/search/stream")
+async def archive_search_stream(request: Request):
+    """Batched NDJSON sibling of ``/api/archive/search``.
+
+    Same handler, same validation, same memoised query internals — the only
+    difference is the sink: each search pass is flushed as soon as it answers
+    instead of waiting for the whole envelope. Lines are one JSON object each:
+    ``{"kind":"hits","source":...,"hits":[...]}``, then ``kind:"meta"`` with
+    the usual envelope, then ``kind:"remote"`` when the caller supplied a
+    YouTube handle. That last line reuses the existing ``archive_search_remote``
+    handler — the frontend makes no second remote request.
+    """
+    qp = request.query_params
+
+    def _bool(name: str, default: bool = False) -> bool:
+        raw = qp.get(name)
+        return default if raw is None else raw.strip().lower() in ("1", "true", "yes", "on")
+
+    def _int(name: str, default: int) -> int:
+        try:
+            return int(qp.get(name, default))
+        except (TypeError, ValueError):
+            return default
+
+    queue: asyncio.Queue = asyncio.Queue()
+    sink = _StreamSink(queue)
+    q = qp.get("q", "")
+    remote_channel = (qp.get("remote_channel") or "").strip()
+    kwargs = dict(
+        q=q,
+        platform=qp.get("platform") or None,
+        channel=qp.get("channel") or None,
+        date_from=qp.get("date_from") or None,
+        date_to=qp.get("date_to") or None,
+        kind=qp.get("kind") or None,
+        source=qp.get("source", "both"),
+        video_id=qp.get("video_id") or None,
+        lang=qp.get("lang") or None,
+        limit=max(1, min(_int("limit", 20), 1000)),
+        hint=_bool("hint", True),
+        semantic=_bool("semantic", False),
+        mode=qp.get("mode", "broad"),
+        coverage=_bool("coverage", False),
+        username=qp.get("username") or None,
+        _stream_sink=sink,
+    )
+
+    async def run() -> None:
+        try:
+            await archive_search(**kwargs)
+            if q.strip() and remote_channel:
+                remote = await archive_search_remote(
+                    q=q, channel=remote_channel, limit=20,
+                )
+                queue.put_nowait(json.dumps(
+                    {"kind": "remote", **remote}, ensure_ascii=False,
+                ) + "\n")
+        except Exception as exc:  # noqa: BLE001 - a stream must always close
+            logger.debug("archive search stream failed: %s", exc, exc_info=True)
+            sink.meta({"error": str(exc)})
+        finally:
+            queue.put_nowait(None)
+
+    async def lines():
+        task = asyncio.create_task(run())
+        while True:
+            line = await queue.get()
+            if line is None:
+                break
+            yield line
+        await task
+
+    return StreamingResponse(
+        lines(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/api/archive/search/remote")
@@ -2076,33 +2254,6 @@ def _deep_store_transcript(video_id: str, payload: dict) -> list[tuple[float, st
     return [(float(r.get("offset_sec") or 0.0), str(r.get("text") or "")) for r in rows]
 
 
-def _age_park_holds_while_signed_out() -> bool:
-    """True while an age-gate park must NOT expire on its cooldown.
-
-    An age gate is CREDENTIAL-bound: YouTube answers "Sign in to confirm your
-    age" to an anonymous request and no anonymous client passes it anymore, so
-    a re-attempt while no session is configured cannot succeed. The marker's
-    24h cooldown (CAPTIONS_UNAVAILABLE_FRESH_S) is right for an ordinary
-    "no captions" verdict, which may clear when the uploader adds captions --
-    but for an age gate it only bought one wasted fetch per video per day,
-    forever, on a box that is signed out by definition.
-
-    This mirrors the decision the transcribe lane already made for the same
-    condition: archive_scheduler._requeue_failed_transcribe_job keeps an
-    age-gated job 'failed' with its actionable message "while no session is
-    configured" instead of cycling once an hour. The caption sweep now agrees
-    with it: the park holds until a session exists, and
-    _unpark_age_gated_if_authenticated() releases it the moment one does.
-
-    A failed probe returns False (keep the cooldown, do NOT park forever): the
-    safe direction is the one the existing TTL already had.
-    """
-    try:
-        from services.youtube_session import youtube_session_configured
-
-        return not bool(youtube_session_configured())
-    except Exception:
-        return False
 
 
 def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
@@ -2113,9 +2264,9 @@ def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
     covered: set[str] = set()
     marked: set[str] = set()
     now = datetime.now(timezone.utc)
-    # Read the classification so an age-gate park can outlive its cooldown
-    # while the box is signed out (see _age_park_holds_while_signed_out).
-    hold_age_parks = _age_park_holds_while_signed_out()
+    # An age gate is terminal in this product: retrying would spend the
+    # user's stored cookies on an age-restricted video, so the park never
+    # expires. Ordinary no-captions verdicts still use the freshness window.
     try:
         from services.archive_db import CAPTIONS_PARK_AGE_GATE_KINDS
 
@@ -2136,9 +2287,9 @@ def _deep_covered_ids(video_ids: list[str]) -> tuple[set[str], set[str]]:
             f"WHERE platform='youtube' AND video_id IN ({ph}) AND captions_unavailable_at IS NOT NULL",
             chunk,
         ):
-            # A credential-bound park is still a park one day later: re-fetching
-            # cannot pass the gate, and the un-park below is what releases it.
-            if hold_age_parks and str(r["captions_unavailable_kind"] or "") in age_park_kinds:
+            # Age-gate parks never expire — no stored cookies are spent on
+            # an age-restricted video, signed in or not.
+            if str(r["captions_unavailable_kind"] or "") in age_park_kinds:
                 marked.add(str(r["video_id"]))
                 continue
             try:
@@ -2452,9 +2603,7 @@ def _run_channel_caption_ingest(
 
         _deep_seed_video_rows(handle, videos)
         ids = [str(v.get("id") or "") for v in videos]
-        # Same un-park as the deep sweep: an age-gated video is credential-
-        # bound, so a signed-in session makes it a caption candidate again.
-        _unpark_age_gated_if_authenticated()
+        # Age-gated parks are terminal: no un-park before the covered probe.
         covered, _marked = _deep_covered_ids(
             ids[cursor:] if cursor < len(ids) else []
         )
@@ -2553,28 +2702,17 @@ def _yt_default_budget() -> int:
     return int(_yt_ingest_budget())
 
 
-# --- age-gated caption park (reversible) -------------------------------------
+# --- age-gated caption park (terminal) --------------------------------------
 #
-# An age-gated video is a TERMINAL no-captions verdict for an anonymous
-# request: YouTube answers "Sign in to confirm your age" and no amount of
-# retrying substitutes for credentials (no anonymous player client passes it
-# anymore — see youtube_diag.is_age_gate_error). It must NOT be confused with
-# the IP-level bot gate: the refusal text contains the gate's "sign in to
-# confirm" marker, so yt_gate.classify_youtube_gate_error claims it and it
-# lands in the branch that deliberately writes NO per-video marker ("that is
-# IP state, not a verdict about the video"). Correct for a bot wall, fatal
-# here: the same video was re-attempted on an endless ~30-minute loop — 33
-# identical rate-limit events in 24h, all naming one video.
-#
-# Parked the way the transcribe path already parks an age-gated JOB
-# (archive_ytdlp.ingest_video -> AGE_GATE_JOB_MARKER -> archive_db.update_job
-# terminal check -> archive_scheduler._requeue_failed_transcribe_job): terminal
-# NOW, reversible LATER. The marker is the existing videos.captions_unavailable_at
-# stamp this sweep already honours — NOT transcript_kind='blocked', which is
-# the irreversible ASR verdict. It is cleared by any successful caption
-# ingest, and _unpark_age_gated_if_authenticated() clears it the moment an
-# authenticated YouTube session exists (the same predicate the sibling fix and
-# the cookie-bridge `youtube_authenticated` signal use).
+# An age-gated video is a TERMINAL no-captions verdict for VOD.RIP: using the
+# user's signed-in cookies to pass the gate risks their account, so the app
+# parks it once and never retries it with those cookies. This is not the
+# IP-level bot gate: the refusal text contains the gate's "sign in to confirm"
+# marker, so yt_gate.classify_youtube_gate_error claims it and lands in the
+# branch that deliberately writes NO per-video marker ("IP state, not a
+# verdict about the video"). Correct for a bot wall, fatal here: the same
+# video was re-attempted on an endless ~30-minute loop (33 identical
+# rate-limit events in 24h, all naming one video).
 #
 # The park is read from the video row, never from a process-lifetime set: an
 # earlier version kept {video_id: reason} in a module dict, so the UI rendered
@@ -2582,21 +2720,15 @@ def _yt_default_budget() -> int:
 # reported age_parked 0 for every DB-recovered job). The marker row is the only
 # state; the sentence the UI shows is derived from the stored code below.
 
-
 def _age_gate_park_code() -> str:
     """WHICH age-gate park this is, as a persisted code.
 
-    Deliberately the same two states the age gate already reports elsewhere
-    (youtube_diag.age_gate_actionable_message on the download/transcribe job
-    error, and the cookie-bridge `youtube_authenticated` signal): no session
-    configured vs a session that was rejected. They need different user
-    actions, and the caption sweep is the path that actually hit the gate, so
-    the classification has to name the remedy here too.
-
-    A CODE, not a sentence: this value is what lands in
-    videos.captions_unavailable_kind, and the sentence the UI renders is
-    derived from it at read time (_age_gate_park_text). A client can then
-    branch on the state without matching English prose."""
+    The two codes record what the session probe said at park time; neither one
+    promises a remedy. The user-facing reason is the same plain skip for both
+    (see _age_gate_park_text), and no code re-arms the video. A CODE, not a
+    sentence: this value lands in videos.captions_unavailable_kind and the UI
+    derives its text from it at read time.
+    """
     try:
         from services.youtube_session import youtube_session_configured
 
@@ -2610,25 +2742,16 @@ def _age_gate_park_code() -> str:
 
 
 def _age_gate_park_text(code: str) -> str:
-    """The user-facing reason for a persisted park code.
+    """The plain user-facing reason for a persisted age-gate park.
 
-    Wording is caption-specific — the download path's "cannot be
-    downloaded/watched" verb is wrong for a video that simply has no captions.
-    Derived from the STORED code, never from a fresh probe: the park records
-    what was true when the video was gated, and the text must match that code
-    or the UI would describe a state the row does not hold."""
-    if code == archive_db.CAPTIONS_PARK_AGE_GATE_SESSION_REJECTED:
-        return (
-            "Age-restricted video — the configured YouTube session was rejected "
-            "(YouTube rotates account cookies while a YouTube tab is open), so no "
-            "captions could be read. Sign in again from a private window via "
-            "Settings > Cookie Bridge, then re-run the caption sweep."
-        )
+    One reason for both codes: VOD.RIP does not use stored cookies to pass an
+    age gate, signed in or not, so there is no sign-in or re-capture remedy to
+    describe. Derived from the STORED code, never from a fresh probe, so the
+    text matches the row the UI is showing.
+    """
     return (
-        "Age-restricted video — YouTube serves no captions to an "
-        "anonymous request, and no signed-in YouTube session is "
-        "configured. Open Settings > Cookie Bridge, sign in to YouTube, "
-        "then re-run the caption sweep."
+        "Age-restricted video — skipped so your account/cookies are not used. "
+        "VOD.RIP does not use stored cookies for age-restricted videos."
     )
 
 
@@ -2648,7 +2771,7 @@ def _park_age_gated(video_id: str) -> str:
         archive_db.mark_captions_unavailable("youtube", vid, kind=code)
     except Exception:
         logger.debug("age-gate park marker failed for %s", vid, exc_info=True)
-    logger.info("youtube %s age-gated — parked (no captions without a signed-in session)", vid)
+    logger.info("youtube %s age-gated — parked (cookies not used)", vid)
     return _age_gate_park_text(code)
 
 
@@ -2658,9 +2781,9 @@ def _age_parked_map(*, fresh_only: bool = True) -> dict[str, str]:
     The park is PERSISTED, so this is the same set before and after a restart
     and for a job recovered from the database. fresh_only honours the same
     cooldown the sweep does: a stamp older than the no-captions freshness
-    window is a re-attempt candidate, not a park, so it must not be reported to
-    the user as one (it would claim a sign-in is still pending when the next
-    sweep is already retrying the video on its own)."""
+    window is not reported as a park, because the ordinary marker is a
+    re-attempt candidate. The covered-set probe still holds the age-gate kind
+    permanently, so an expired stamp is not re-fetched either."""
     try:
         rows = archive_db.age_gate_parked_videos(
             "youtube",
@@ -2672,41 +2795,6 @@ def _age_parked_map(*, fresh_only: bool = True) -> dict[str, str]:
     return {r["video_id"]: r["kind"] for r in rows}
 
 
-def _unpark_age_gated_if_authenticated() -> int:
-    """Release age-gated caption parks once a signed-in YouTube session exists.
-
-    The mirror of archive_scheduler._requeue_failed_transcribe_job: an age
-    gate is credential-bound, so it resolves the moment an authenticated
-    session appears. Clearing the marker makes the video a caption-sweep
-    candidate again — that is the difference between "sign in and it works"
-    and a video that never processes. Returns how many were released.
-
-    Reads the PERSISTED park list, not an in-process set: the release has to
-    work for a park written before the restart, or the promise the park text
-    makes ("sign in and re-run the sweep") would be a lie across exactly the
-    restart the park now survives."""
-    try:
-        from services.youtube_session import youtube_session_configured
-
-        if not youtube_session_configured():
-            return 0
-    except Exception:
-        return 0  # probe failed — stay parked rather than hammer
-    released = 0
-    for row in archive_db.age_gate_parked_videos("youtube"):
-        vid = row["video_id"]
-        try:
-            archive_db.clear_captions_unavailable("youtube", vid)
-        except Exception:
-            logger.debug("age-gate un-park failed for %s", vid, exc_info=True)
-            continue
-        released += 1
-    if released:
-        logger.info(
-            "released %d age-gated caption park(s) — authenticated YouTube session present",
-            released,
-        )
-    return released
 
 
 def _age_parked_snapshot() -> dict[str, str]:
@@ -2727,8 +2815,8 @@ def _paced_caption_fetch(video_id: str, handle: str) -> bool:
     no-captions verdict or failure (the failure stamps the negative marker
     so it is not re-fetched for a day). Bot-gate classification mirrors the
     deep-search worker: transport errors are stamped; IP-gate errors park
-    and are NOT stamped as video verdicts; an age gate is parked as a
-    reversible per-video verdict (see the note above _park_age_gated)."""
+    and are NOT stamped as video verdicts; an age gate is parked terminally
+    (see the note above _park_age_gated)."""
     from services import yt_gate
     from services.youtube_diag import is_age_gate_error
 
@@ -2990,10 +3078,6 @@ def _run_deep_job(job_id: str, handle: str, query: str) -> None:
             job["enumerated_total"] = enumerated_total
         _deep_seed_video_rows(handle, videos)
         _persist()  # record total/enumerated_total up front
-        # Release any age-gated park before the covered/marked probe, so a
-        # video parked while the user was signed out becomes a candidate again
-        # the moment they sign in (the probe reads the marker this clears).
-        _unpark_age_gated_if_authenticated()
         ids = [str(v.get("id") or "") for v in videos]
         videos_by_id = {
             str(v.get("id") or ""): v

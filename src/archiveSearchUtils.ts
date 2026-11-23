@@ -36,6 +36,8 @@ export interface ArchiveSearchHit {
   semantic?: boolean;
   /** True when the hit matched fewer than all query tokens (closest-match). */
   partial?: boolean;
+  /** Chat role badges (message hits only), stored as JSON text in the archive DB. */
+  badges?: string | null;
 }
 
 /**

@@ -84,6 +84,17 @@ channel's Kick newest-8 while the Twitch twins were warm; the same shape on
 owner's contract is the newest eight of EVERY (channel, platform), so a row is
 now only a duplicate when it names the SAME (platform, id): a true copy of one
 video across two saved channels.
+
+DISK OBEYS THE PLAN TOO (owner order 2026-11-23)
+------------------------------------------------
+"Make sure the warm never just grows forever of the previews. The last 8 of
+each platform is warm. If a new video is detected, the 8th is removed from the
+disk to create a new warm." `_CHANNEL_WARM_SLOTS_MAX` bounded in-memory
+snapshots, and the byte budgets only trimmed under pressure, so a channel that
+rotated its top-8 left the older heads on disk until the tier filled. Each pass
+now prunes both tiers to the identities the plan still names, keeping files
+younger than 180 s so an in-flight write is never cut. Every head reader is
+disk-only, so a pruned row that is planned again just misses and is re-warmed.
 """
 from __future__ import annotations
 
@@ -1600,9 +1611,10 @@ def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
     """Warm ONE clip row: pre-resolve it AND keep `_HEAD_TARGET_SEC` of bytes.
 
     Two halves, and the clip needs BOTH:
-    * the resolve fills `twclip:<slug>:<height>`, the key the click reads, so the
-      click never pays the GQL round trip (measured 2026-11-15: 0 ms on the
-      cached key against 1.1-1.7 s cold);
+    * the resolve fills the memo the click reads — `twclip:<slug>:<height>` on
+      Twitch, the per-clip-id `kick_api_service` entry on Kick — so the click
+      never pays the round trip again (measured 2026-11-15: 0 ms on the Twitch
+      key against 1.1-1.7 s cold; 2026-11-23: 0 ms on the Kick clip memo);
     * the HEAD puts `index + 6 s` of the media on disk (`_HEAD_TARGET_SEC`,
       `vod_head._warm_progressive`), which is the owner's "warm for 5 or 8
       seconds until the video is truly loaded cold" — the first frames come off
@@ -1611,11 +1623,9 @@ def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
     BOTH PLATFORMS, and the halves differ by what each one HAS:
     * Twitch pre-resolves into `twclip:<slug>:<height>` (the signed GQL variant
       call), because that is the key its click reads;
-    * Kick has no such key — its clip resolves through the generic HLS path,
-      measured 921 ms cold on `clips.kick.com/.../playlist.m3u8` — so a Kick
-      clip takes ONLY the head half here. That is still the half the owner
-      asked for ("warm for 5 or 8 seconds until the video is truly loaded
-      cold"): the first frames come off local bytes.
+    * Kick resolves through `kick_api_service.get_clip_info_api`, which memoizes
+      the immutable clip by id (measured 2026-11-23: 317-626 ms cold, 0 ms on
+      the repeat click), so the warm removes the click's resolve too.
     MEASURED 2026-11-15: 100 saved Kick clip rows were planned by nothing before
     `vod_identity` learned the shape, so this branch had no caller and its
     Twitch-only guard never surfaced. With the identity in place the plan
@@ -1631,19 +1641,17 @@ def _capture_clip(row: Dict[str, Any], started: float) -> Dict[str, Any]:
     try:
         from services.preview.vod_head import warm_vod_head_blocking
 
-        # A TALLER HEIGHT THAN THE CLICK'S DEFAULT, deliberately: the click asks
-        # for 360 and `_get_resolved_stream_cached` is an EXACT key match, so
-        # warming at the plan's 720 would miss every click. 360 is what the
-        # preview route asks for and what the falsifier measured.
+        # 360 for the Twitch cache: the click asks for 360 and
+        # `_get_resolved_stream_cached` is an EXACT key match, so warming at the
+        # plan's 720 would miss every click. 360 is what the falsifier measured.
         #
         # `resolve_stream_info` stores `twclip:<slug>:<height>` itself
         # (session.py, the `is_clip_url` branch, `_put_resolved_stream_cache`),
         # so this function must NOT write a second copy: two writers for one key
-        # is how the two halves drift.
+        # is how the two halves drift. Kick now memoizes by clip id in
+        # `kick_api_service`, so it needs no second write either.
         if plat == "Kick":
-            # Kick needs no cache write of its own (see the branch note above):
-            # resolving it here is what makes the HEAD half below possible, and
-            # a resolve that fails must not fail the warm.
+            # A failed resolve must not fail the head half.
             try:
                 resolved = resolve_stream_info(url, prefer_height=_CLIP_WARM_HEIGHT)
             except Exception:  # noqa: BLE001 - the head half is still worth it
@@ -2500,6 +2508,34 @@ def warm_youtube_rows(
     return counts
 
 
+
+def _prune_pass_heads(plan_keys, youtube_ids) -> Tuple[int, int]:
+    """One plan-scoped disk prune per pass, before any capture lands. Never raises.
+
+    Owner order 2026-11-23: the disk must hold the newest eight of each
+    (channel, platform), not every head a channel ever had. The keep sets ARE
+    the plan: Twitch/Kick keys from `build_plan`, YouTube ids from the panel's
+    rendered rows. A row past rank 8, expired or deduped out of the plan loses
+    its head on the next pass; every reader of these tiers is disk-only, so a
+    row planned again simply misses and is re-warmed.
+    """
+    from services.preview import prog_head, vod_head
+
+    heads = 0
+    freed = 0
+    for prune, keep in (
+        (vod_head.prune_vod_heads, set(plan_keys)),
+        (prog_head.prune_prog_heads, set(youtube_ids)),
+    ):
+        try:
+            h, b = prune(keep)
+            heads += h
+            freed += b
+        except Exception:  # noqa: BLE001 - one tier's failure is not the pass's
+            logger.debug("vod warm refresh: disk prune failed", exc_info=True)
+    return heads, freed
+
+
 def run_pass(
     *,
     stop: Optional[threading.Event] = None,
@@ -2616,6 +2652,10 @@ def run_pass(
             "resolve_calls": 0,
             "resolve_refreshed": 0,
             "bytes": 0,
+            # Owner order 2026-11-23: the head tiers must shed the rows the
+            # plan dropped, and the pass has to say what it removed.
+            "pruned_heads": 0,
+            "pruned_bytes": 0,
             "by_platform": {"Twitch": 0, "Kick": 0},
             "ms": 0,
             "resumed_from": len(done),
@@ -2636,8 +2676,16 @@ def run_pass(
         # queue: the leg runs first inside its own declared ceiling and the walk
         # keeps the rest of the pass.
         leg_channels = saved_channels if saved_channels is not None else _settings_saved_channels()
+        # ONE archive read: these rendered rows are both the YouTube leg's plan
+        # and the YouTube keep set for the disk prune (`plan_youtube_rows` is
+        # exactly this list sliced to the leg's row cap).
+        rendered = youtube_rendered_rows(leg_channels, per_channel=PLAN_PER_PLATFORM)
+        stats["pruned_heads"], stats["pruned_bytes"] = _prune_pass_heads(
+            (row["key"] for row in rows),
+            (row["vid"] for row in rendered["rows"]),
+        )
         stats["youtube"] = warm_youtube_rows(
-            plan_youtube_rows(leg_channels, max_rows=youtube_leg_row_cap(leg_channels)),
+            rendered["rows"][: youtube_leg_row_cap(leg_channels)],
             stop=stop,
             deadline=min(deadline, time.monotonic() + YOUTUBE_LEG_BUDGET_SEC),
         )
@@ -2967,7 +3015,8 @@ def run_pass(
             "terminal=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
             "done_skipped=%d done_stale=%d "
-            "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB cursor=%d/%d "
+            "network_calls=%d resolve_calls=%d resolve_refreshed=%d wrote=%.1f MB "
+            "pruned=%d/%.1f MB cursor=%d/%d "
             "resumed=%d id=%s yt=%s",
             stats["ms"] / 1000.0, stats["plan"],
             plan["stats"]["candidates"]["Twitch"], plan["stats"]["candidates"]["Kick"],
@@ -2985,7 +3034,8 @@ def run_pass(
             stats["done_skipped"], stats["done_stale"],
             stats["network_calls"],
             stats["resolve_calls"], stats["resolve_refreshed"],
-            stats["bytes"] / 1e6, cursor, len(rows),
+            stats["bytes"] / 1e6, stats["pruned_heads"], stats["pruned_bytes"] / 1e6,
+            cursor, len(rows),
             stats["resumed_from"], stats["plan_id"],
             stats.get("youtube") or {},
         )
