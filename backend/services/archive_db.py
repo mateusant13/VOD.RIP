@@ -468,6 +468,92 @@ _WAL_TRUNCATE_THRESHOLD_BYTES = int(
 _WAL_HYGIENE_PERIOD_S = float(os.environ.get("VODRIP_WAL_HYGIENE_PERIOD_S", "60") or 60.0)
 _wal_hygiene_started = False
 
+# --- Unattended VACUUM policy ------------------------------------------------
+#
+# A full VACUUM copies the WHOLE database into a temp file beside it. On this
+# project's archive that is MEASURED 2026-11-24 as 17.23 GiB
+# (page_count 4 516 462 x 4096 B = the file size, freelist_count 0), i.e. a
+# second ~18 GiB write on the volume the owner's interactive work waits
+# behind. Two boot paths could issue it: the freelist gate below (fires when
+# free pages exceed 10 % of the file) and the one-time legacy-FTS rebuild.
+# Neither may spend that write without proving it can pay for it and that
+# there is something to reclaim, so both go through `_vacuum_decision`.
+VACUUM_MAX_GB_ENV = "VODRIP_VACUUM_MAX_GB"
+_VACUUM_TEMP_HEADROOM = 1.10  # temp copy + WAL frames on top of the file
+
+
+def _vacuum_decision(
+    *, freelist: int, file_bytes: int, free_bytes: int, max_gb: Optional[float] = None
+) -> tuple[bool, str]:
+    """May an UNATTENDED VACUUM run here? ``(allowed, reason)``.
+
+    Refusals are the useful answers: they are printed with the numbers that
+    produced them, so a future reader cannot mistake "skipped" for "clean".
+    """
+    if freelist <= 0:
+        return False, "freelist is empty — a VACUUM would rewrite the file for 0 bytes"
+    need = int(file_bytes * _VACUUM_TEMP_HEADROOM)
+    if free_bytes < need:
+        return False, (
+            f"needs {need / 1024**3:.1f} GiB free for the temp copy, volume has "
+            f"{free_bytes / 1024**3:.1f} GiB"
+        )
+    cap_gb = max_gb
+    if cap_gb is None:
+        try:
+            cap_gb = float(os.environ.get(VACUUM_MAX_GB_ENV, "2") or 2.0)
+        except ValueError:
+            cap_gb = 2.0
+    if cap_gb > 0 and file_bytes > cap_gb * 1024**3:
+        return False, (
+            f"file is {file_bytes / 1024**3:.2f} GiB, above the {cap_gb:.0f} GiB "
+            f"unattended-VACUUM cap ({VACUUM_MAX_GB_ENV}); free pages are reused "
+            "by the next writes instead"
+        )
+    return True, "freelist, headroom and size cap all allow it"
+
+
+def _try_reclaim_freed_pages(conn: sqlite3.Connection, *, why: str) -> None:
+    """VACUUM + checkpoint ONLY when `_vacuum_decision` allows it.
+
+    Called from the two boot paths that used to run VACUUM unconditionally
+    once their own gate passed. Never raises: reclaiming space is hygiene, and
+    a refusal is logged with its numbers.
+    """
+    try:
+        page_count = int(conn.execute("PRAGMA page_count").fetchone()[0] or 0)
+        freelist = int(conn.execute("PRAGMA freelist_count").fetchone()[0] or 0)
+        path = _conn_path or _db_path()
+        file_bytes = os.path.getsize(path) if os.path.exists(path) else 0
+        free_bytes = shutil.disk_usage(os.path.dirname(str(path)) or ".").free
+    except (sqlite3.Error, OSError):
+        logger.debug("archive_db: VACUUM policy could not read its inputs", exc_info=True)
+        return
+    allowed, reason = _vacuum_decision(
+        freelist=freelist, file_bytes=file_bytes, free_bytes=free_bytes
+    )
+    if not allowed:
+        logger.info(
+            "archive_db: VACUUM skipped (%s): %s [pages=%d freelist=%d file=%.2f GiB free=%.1f GiB]",
+            why, reason, page_count, freelist, file_bytes / 1024**3, free_bytes / 1024**3,
+        )
+        return
+    try:
+        conn.execute("VACUUM")
+        # In WAL mode VACUUM rewrites through the -wal, so the main file only
+        # shrinks once the new frames are checkpointed back. Drain passively
+        # first, then TRUNCATE only when nothing is pinning the WAL — TRUNCATE
+        # on a busy file is the 10 s stall.
+        busy, _log_frames, _moved = conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        if not busy:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        logger.info(
+            "archive_db: VACUUM ran (%s): reclaimed %d free pages from %.2f GiB",
+            why, freelist, file_bytes / 1024**3,
+        )
+    except sqlite3.Error:
+        logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
+
 
 def wal_hygiene_once(
     path: Optional[Path] = None, threshold: Optional[int] = None
@@ -769,21 +855,14 @@ def _init_schema() -> None:
         # Then VACUUM when the freelist outgrows 10% of the file (heavy
         # insert/delete churn). VACUUM needs exclusivity, so it fails fast on a
         # live DB and is retried next start - unlike the checkpoint above, it is
-        # never attempted while another writer holds the file.
+        # never attempted while another writer holds the file. The size/headroom
+        # decision lives in _try_reclaim_freed_pages: on a 17 GiB archive a full
+        # rewrite is refused unless it can pay for its own temp copy.
         try:
             page_count = _conn.execute("PRAGMA page_count").fetchone()[0]
             freelist = _conn.execute("PRAGMA freelist_count").fetchone()[0]
             if page_count > 0 and freelist > page_count // 10:
-                _conn.execute("VACUUM")
-                # In WAL mode VACUUM rewrites through the -wal, so the main
-                # file only shrinks once the new frames are checkpointed back.
-                # Drain passively first, then TRUNCATE only when nothing is
-                # pinning the WAL - TRUNCATE on a busy file is the 10 s stall.
-                busy, _log_frames, _moved = _conn.execute(
-                    "PRAGMA wal_checkpoint(PASSIVE)"
-                ).fetchone()
-                if not busy:
-                    _conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                _try_reclaim_freed_pages(_conn, why="freelist > 10% of pages")
         except sqlite3.Error:
             logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
     if not _schema_ready:
@@ -844,17 +923,10 @@ def _init_schema() -> None:
         _conn.commit()
         if rebuilt:
             # Legacy index rebuilds leave the old FTS shadow-table pages on
-            # the freelist; VACUUM + checkpoint so the file actually shrinks
-            # (same pattern as the fresh-open hygiene above).
-            try:
-                _conn.execute("VACUUM")
-                busy, _log_frames, _moved = _conn.execute(
-                    "PRAGMA wal_checkpoint(PASSIVE)"
-                ).fetchone()
-                if not busy:
-                    _conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error:
-                logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)
+            # the freelist. VACUUM only when the policy allows it: on this
+            # archive (17.23 GiB) a full rewrite costs a second ~18 GiB write,
+            # and the freed pages are reused by the next inserts anyway.
+            _try_reclaim_freed_pages(_conn, why="legacy FTS rebuild")
         _schema_ready = True
 
 

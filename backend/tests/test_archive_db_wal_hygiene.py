@@ -104,3 +104,45 @@ def test_a_new_connection_caps_the_wal_it_grows(tmp_path):
         assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     finally:
         con.close()
+
+
+def test_an_unattended_vacuum_must_prove_it_can_pay_for_itself():
+    """A full VACUUM writes a second copy of the WHOLE database.
+
+    MEASURED 2026-11-24 on H:/VOD.RIP-data/archive.db: 17.23 GiB,
+    `page_count 4 516 462 x 4096 B` == the file size, `freelist_count 0`,
+    `auto_vacuum NONE`, WAL 247 MB. A VACUUM there copies ~18 GiB beside the
+    original for zero reclaimable bytes. The three refusals below are the
+    contract both boot paths now go through.
+    """
+    gib = 1024**3
+
+    allowed, why = archive_db._vacuum_decision(
+        freelist=0, file_bytes=18 * gib, free_bytes=122 * gib
+    )
+    assert allowed is False and "freelist is empty" in why, why
+
+    allowed, why = archive_db._vacuum_decision(
+        freelist=500_000, file_bytes=18 * gib, free_bytes=10 * gib
+    )
+    assert allowed is False and "needs" in why and "free" in why, why
+
+    allowed, why = archive_db._vacuum_decision(
+        freelist=500_000, file_bytes=18 * gib, free_bytes=122 * gib
+    )
+    assert allowed is False and "cap" in why, why
+
+    allowed, why = archive_db._vacuum_decision(
+        freelist=2000, file_bytes=200 * 1024**2, free_bytes=20 * gib
+    )
+    assert allowed is True, why
+
+
+def test_the_env_cap_can_raise_the_ceiling_for_a_deliberate_run(monkeypatch):
+    """An operator who means it can pay the write — the cap is a policy knob."""
+    gib = 1024**3
+    monkeypatch.setenv(archive_db.VACUUM_MAX_GB_ENV, "40")
+    allowed, why = archive_db._vacuum_decision(
+        freelist=500_000, file_bytes=18 * gib, free_bytes=122 * gib
+    )
+    assert allowed is True, why
