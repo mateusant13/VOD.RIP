@@ -738,6 +738,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       source?: string;
       hits?: ArchiveSearchHit[];
       error?: string | null;
+      detail?: string;
     };
     const hitKey = (h: ArchiveSearchHit) =>
       `${h.kind ?? ''}:${h.platform ?? ''}:${h.video_id ?? ''}:${h.offset_sec ?? ''}:${h.author ?? ''}`;
@@ -796,6 +797,24 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         setEnriching([]);
         setSemanticStatus(null);
         setError(item.error);
+        setStatus('error');
+        return;
+      }
+      // A refusal that arrives on the meta line (semantic pass unavailable) is
+      // not an empty archive. Measured 2026-11-24: the panel said "nada
+      // arquivado corresponde ainda" while the same query's JOIN found 14 hits,
+      // because the 503 detail was dropped and only `hits: []` was rendered.
+      if (
+        !(item.hits ?? []).length
+        && !item.semantic?.served
+        && typeof item.detail === 'string'
+        && item.detail.trim()
+      ) {
+        setHits([]);
+        setMoments([]);
+        setEnriching([]);
+        setSemanticStatus(item.semantic ?? null);
+        setError(item.detail);
         setStatus('error');
         return;
       }

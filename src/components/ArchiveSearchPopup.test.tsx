@@ -640,6 +640,21 @@ describe('ArchiveSearchPopup', () => {
     );
   });
 
+  it('a semantic refusal shows its own detail, never "nothing archived"', async () => {
+    const detail =
+      'Semantic search is unavailable: the archive holds no embedded transcript segments yet (model x). Index: 0/10 segments (0.0 %), head id 0.';
+    const fetchMock = mockFetch([], {
+      detail,
+      semantic: { served: false, reason: 'empty_index', index: {} },
+    });
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'fantasma');
+    await waitFor(() => expect(screen.getByText(detail)).toBeTruthy());
+    expect(screen.queryByText(/nothing archived/i)).toBeNull();
+    expect(searchUrlWith(fetchMock, 'q=fantasma')).toBeTruthy();
+  });
+
+
   it('unions saved channels into the dropdown and sends comma-joined slugs', async () => {
     const fetchMock = mockFetch();
     render(
