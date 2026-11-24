@@ -134,6 +134,39 @@ def test_the_boot_route_never_doubles_the_consumer():
     assert app._worker_boot_route(spawned_pid=None, supervisor_alive=False) == "inprocess"
 
 
+def test_no_daemons_skips_the_inprocess_consumer(monkeypatch):
+    """`VODRIP_NO_DAEMONS=1` must not leave a consumer inside the API process.
+
+    MEASURED 2026-11-24 on a stack started with the flag: the detached spawn
+    honoured it and returned None, the route fell through to 'inprocess', and
+    the "daemon-free" API ran three transcribe/download threads plus two
+    ffmpeg children — 8.9 % of one core and 10.3 MB written in 45 idle
+    seconds. The flag now answers 'skipped' before any queue probe.
+    """
+    import app
+
+    assert (
+        app._worker_boot_route(
+            spawned_pid=None, supervisor_alive=False, daemons_disabled=True
+        )
+        == "skipped"
+    ), "the flag alone must decide the route, no supervisor required"
+    assert (
+        app._worker_boot_route(
+            spawned_pid=1234, supervisor_alive=True, daemons_disabled=True
+        )
+        == "skipped"
+    ), "a daemon-free stack owns no consumer even when a mutex looks alive"
+
+    import inspect
+
+    src = inspect.getsource(app._app_lifespan)
+    boot = src[src.index("def _boot_archive_worker"):]
+    assert 'VODRIP_NO_DAEMONS") == "1"' in boot.split("spawned_pid = _spawn_detached_worker")[0], (
+        "the skip must run before the queue probe/spawn, not after it"
+    )
+
+
 def test_the_watchdog_consults_the_mutex_before_taking_over():
     """The handover decision must not rest on a 45 s heartbeat alone.
 

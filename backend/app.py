@@ -280,14 +280,25 @@ def _detached_supervisor_alive() -> bool:
     return hidden_spawn.mutex_exists(hidden_spawn.WORKER_SERVER_MUTEX)
 
 
-def _worker_boot_route(*, spawned_pid: Optional[int], supervisor_alive: bool) -> str:
-    """Who consumes the archive queue on this boot: 'detached' or 'inprocess'.
+def _worker_boot_route(
+    *, spawned_pid: Optional[int], supervisor_alive: bool, daemons_disabled: bool = False
+) -> str:
+    """Who consumes the archive queue on this boot: 'detached', 'inprocess' or 'skipped'.
 
     'detached' when a supervisor exists — spawned now (``spawned_pid``) or
     already alive (``supervisor_alive``, its mutex). 'inprocess' ONLY when
     neither holds, so exactly one consumer ever owns the queue and a reload
     can never orphan the row the other one was working on.
+
+    'skipped' when ``VODRIP_NO_DAEMONS=1``: the flag says "no daemons", and a
+    consumer living inside the API is one. MEASURED 2026-11-24: the spawn
+    honours the flag and returns None, so without this case the route fell
+    through to 'inprocess' — the "daemon-free" stack still ran three
+    transcribe/download threads plus two ffmpeg children, 8.9 % of one core
+    and 10.3 MB written in 45 idle seconds.
     """
+    if daemons_disabled:
+        return "skipped"
     return "detached" if (spawned_pid is not None or supervisor_alive) else "inprocess"
 
 
@@ -1369,9 +1380,22 @@ async def _app_lifespan(_app: FastAPI):
             logger.debug("in-process pressure guard not started", exc_info=True)
 
     def _boot_archive_worker() -> None:
+        global _archive_worker_started
         if _warm_shutdown.wait(_BOOT_WARM_GRACE_SEC):
             return
-        global _archive_worker_started
+        # MEASURED 2026-11-24: with VODRIP_NO_DAEMONS=1 the detached spawn
+        # returns None, so the route fell through to 'inprocess' and the app
+        # still became a consumer — three transcribe/download threads, two
+        # ffmpeg children, 8.9 % of one core and 10.3 MB written in 45 idle
+        # seconds on a stack that was declared daemon-free. The flag names
+        # "no daemons"; a consumer living inside the API is one.
+        if _worker_boot_route(
+            spawned_pid=None,
+            supervisor_alive=False,
+            daemons_disabled=os.environ.get("VODRIP_NO_DAEMONS") == "1",
+        ) == "skipped":
+            logger.info("Archive worker boot skipped (VODRIP_NO_DAEMONS=1)")
+            return
         try:
             from services import archive_db
 
