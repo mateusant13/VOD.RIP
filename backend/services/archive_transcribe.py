@@ -8803,6 +8803,26 @@ def _claim_next_job(
     return None
 
 
+def _worker_claim_mode(
+    *, clamped: bool, chat_has_room: bool, asr_has_room: bool
+) -> tuple[bool, bool]:
+    """One worker claim decision: may it claim, and must it take network only?
+
+    The owner's transcription switch is folded into the SAME `_network_only`
+    clamp a spent ASR budget uses — no second filter over job kinds. Owner
+    order 2026-11-24: chat backfill is cheap network-only work and the only
+    source of the chat heat waves in the UI, so it keeps draining while ASR
+    work waits.
+    """
+    from services.user_activity import transcribe_paused
+
+    if transcribe_paused():
+        clamped = True
+    if clamped and not chat_has_room:
+        return False, False
+    return True, chat_has_room and (clamped or not asr_has_room)
+
+
 def _release_unrun_claim(job_id: Optional[str]) -> bool:
     """Hand back a row this process CLAIMED and then decided not to run.
 
@@ -10943,22 +10963,23 @@ def _run_worker(
                 # A clamped pass claims NETWORK work only. With no chat slot
                 # left there is nothing it may take, so it must stop here
                 # instead of falling through to a transcribe the clamp forbids.
-                if _network_only_clamped and not chat_has_room:
-                    return
+                # The owner's transcription switch joins the SAME clamp: chat
+                # keeps draining while ASR claims stop (see _worker_claim_mode).
                 asr_has_room = (
                     not _network_only_clamped
                     and len(pending) - _chat_in_flight() < budget
                 )
-                # Owner order 2026-11-23: paused = claim nothing. A job the
-                # owner enqueued by hand still runs; this stops the pump.
-                from services.user_activity import background_paused as _bg_paused
-
-                if _bg_paused():
+                may_claim, network_only = _worker_claim_mode(
+                    clamped=_network_only_clamped,
+                    chat_has_room=chat_has_room,
+                    asr_has_room=asr_has_room,
+                )
+                if not may_claim:
                     return
                 job = _claim_next_job(
                     exclude_ids=once_seen_ids if once else None,
                     allow_chat=chat_has_room,
-                    network_only=chat_has_room and not asr_has_room,
+                    network_only=network_only,
                 )
                 if job is None:
                     return

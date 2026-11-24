@@ -169,11 +169,12 @@ class AppSettings(BaseModel):
     # (cookie_extension_auto_install.ps1); OFF = manual drag-and-drop only. Absent on older backends -> ON (getattr).
     auto_install_extension: bool = True
     entity_watch_enabled: bool = True
-    # Owner switch (Settings > Danger Zone, order 2026-11-23): when True the
-    # app stops slow-and-steady background work — transcriptions, chat
-    # backfill, warm sweeps, the archive scheduler. Anything the owner clicks
-    # still runs. Persisted so a restart does not silently resume the noise.
-    background_paused: bool = False
+    # Owner switch (Settings > Danger Zone, order 2026-11-24): when True the
+    # app stops model-heavy transcription (ASR + ffmpeg media work). Chat
+    # backfill is cheap network-only work and the UI's only heat source, so it
+    # keeps running. Anything the owner clicks still runs. Persisted so a
+    # restart does not silently resume the work he paused.
+    transcribe_paused: bool = False
     # Settings > Legibilidade: text scale + contrast presets. Absent on older
     # backends -> defaults (all 1.0, normal contrast).
     a11y: A11yPrefs = Field(default_factory=A11yPrefs)
@@ -322,7 +323,7 @@ class SettingsUpdate(BaseModel):
     cookie_bridge_enabled: Optional[bool] = None
     auto_install_extension: Optional[bool] = None
     entity_watch_enabled: Optional[bool] = None
-    background_paused: Optional[bool] = None
+    transcribe_paused: Optional[bool] = None
     a11y: Optional[A11yPrefs] = None
     disk_warning_hidden: Optional[bool] = None
     archive_vod_keep_count: Optional[int] = None

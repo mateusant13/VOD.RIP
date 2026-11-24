@@ -1031,12 +1031,8 @@ def _owner_took_over(stage: str) -> bool:
     """
     global _owner_yield_streak
     try:
-        from services.user_activity import background_paused, user_is_active
+        from services.user_activity import user_is_active
 
-        # Owner switch (Settings > Danger Zone): paused means NO next unit,
-        # unbounded — unlike the activity gate below, which must open by itself.
-        if background_paused():
-            return True
         if not user_is_active():
             with _owner_yield_lock:
                 _owner_yield_streak = 0
@@ -1061,12 +1057,6 @@ def _owner_took_over(stage: str) -> bool:
 
 
 def _run_pass() -> None:
-    # Owner order 2026-11-23: while background work is paused, a pass never
-    # starts. The next tick after resume picks the work back up; nothing is lost.
-    from services.user_activity import background_paused
-
-    if background_paused():
-        return
     channels = _channels()
     if not channels:
         return
@@ -1131,9 +1121,17 @@ def _run_pass() -> None:
     if _owner_took_over("original-title sweep"):
         return
     _backfill_original_titles(channels)
+    # Owner order 2026-11-24: only TRANSCRIPTION waits for the switch. Chat
+    # backfill is cheap network-only work and the only source of the chat heat
+    # waves in the UI, so every chat/metadata/prefetch leg above keeps running
+    # while paused. The owner's activity yield STAYS: a transcribe top-up
+    # starts model work, which is exactly what must not begin under his clicks.
     if _owner_took_over("transcribe top-up"):
         return
-    _enqueue_transcriptions()
+    from services.user_activity import transcribe_paused
+
+    if not transcribe_paused():
+        _enqueue_transcriptions()
 
 
 def _loop(*, interval: Optional[float] = None, delay: float = 0.0) -> None:

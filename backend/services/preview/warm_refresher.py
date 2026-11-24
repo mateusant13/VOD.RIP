@@ -2556,16 +2556,6 @@ def run_pass(
     Returns the pass summary (also stored in `_last_pass` and logged as ONE line
     so the pace is observable instead of invisible).
     """
-    # Owner order 2026-11-23 (Settings > Danger Zone): paused = no warm pass.
-    # A click still warms its own item through the interactive path; this only
-    # stops the slow-and-steady sweep the owner did not ask for.
-    try:
-        from services.user_activity import background_paused
-
-        if background_paused():
-            return {"paused": True}
-    except Exception:  # noqa: BLE001 — a gate must never break the pass
-        logger.debug("warm_refresher: pause gate unavailable", exc_info=True)
     if not _pass_lock.acquire(blocking=False):
         return {"running": True}
     started = time.monotonic()

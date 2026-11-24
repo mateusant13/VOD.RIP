@@ -377,14 +377,15 @@ async def _app_lifespan(_app: FastAPI):
         logger.info("api priority: ABOVE_NORMAL (archive work runs BELOW_NORMAL)")
 
     # Owner switch (Settings > Danger Zone) is persistent: a restart must not
-    # silently resume slow-and-steady work the owner paused. Read once here so
-    # the scheduler/transcribe/warm gates see it from the first tick.
+    # silently resume model-heavy transcription the owner paused. Chat
+    # backfill, warm passes and prefetch are unaffected. Read once here so the
+    # ASR gates see it from the first tick.
     try:
         from services import user_activity
 
-        user_activity.set_background_paused(bool(settings_mgr.get().background_paused))
+        user_activity.set_transcribe_paused(bool(settings_mgr.get().transcribe_paused))
     except Exception:
-        logger.debug("background pause seed skipped", exc_info=True)
+        logger.debug("transcription pause seed skipped", exc_info=True)
 
     # Slow-disk warning sampler (services/disk_burden.py). Watches every volume
     # this app writes to, because the owner's data (`H:`, SSD) and the disk he

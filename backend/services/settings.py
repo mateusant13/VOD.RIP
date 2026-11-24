@@ -168,6 +168,57 @@ def _replace_with_retry(src: str, dst: Path) -> None:
             time.sleep(0.02)
 
 
+_legacy_pause_checked: set[str] = set()
+
+
+def _migrate_pause_key(path: Path) -> None:
+    """Fold the owner's legacy switch into `transcribe_paused` once, in place.
+
+    Callers hold `_settings_write_lock`: the loader takes it around this call,
+    and `save()`'s merge read already runs inside it. So the read, the rewrite
+    and every concurrent writer are serialised across processes. A half-written
+    JSON file is left untouched — the loader falls back to defaults and the
+    next successful write commits the new key.
+
+    ONCE PER PROCESS, and that is a measurement, not tidiness: this file is
+    1.3+ MB, and `_read_disk_settings()` runs on EVERY `save()`. MEASURED
+    2026-11-24 (`test_liveness_endpoints_stay_live_during_busy_settings_save`):
+    an unguarded call here read and parsed the whole file on each of 425 saves
+    in one spin and stalled the event loop for 1 068 ms (budget 250 ms).
+    """
+    global _legacy_pause_checked
+    key = str(path)
+    if key in _legacy_pause_checked:
+        return
+    _legacy_pause_checked.add(key)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(data, dict) or "background_paused" not in data:
+        return
+    if "transcribe_paused" not in data:
+        data["transcribe_paused"] = bool(data["background_paused"])
+    del data["background_paused"]
+    tmp = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(path.parent), prefix="settings_", suffix=".tmp"
+        )
+        tmp = tmp_path
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2))
+        _replace_with_retry(tmp_path, path)
+    except OSError:
+        logger.debug("settings: legacy pause-key migration failed", exc_info=True)
+    finally:
+        if tmp is not None and os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                logger.debug("settings: swallowed in a best-effort path", exc_info=True)
+
+
 class SettingsManager:
     def __init__(self):
         self._settings_dir = _get_appdata_dir()
@@ -210,6 +261,8 @@ class SettingsManager:
         settings = None
         try:
             if self._settings_file.exists():
+                with _settings_write_lock(self._settings_dir):
+                    _migrate_pause_key(self._settings_file)
                 settings = self._normalize_loaded(
                     json.loads(self._settings_file.read_text(encoding="utf-8"))
                 )
@@ -238,13 +291,15 @@ class SettingsManager:
         settings. Returns None when the file is absent or unreadable, which
         tells save() to write the caller's payload wholesale (there is no disk
         state to preserve).
-
         Plain file IO only — no sqlite, no archive_db lock, no network. That
         is what makes it safe to call this under `self._lock` (see save()).
+        `save()` must also hold `_settings_write_lock` across this call: the
+        legacy key fold below rewrites the file in place.
         """
         try:
             if not self._settings_file.exists():
                 return None
+            _migrate_pause_key(self._settings_file)
             return self._normalize_loaded(
                 json.loads(self._settings_file.read_text(encoding="utf-8"))
             )

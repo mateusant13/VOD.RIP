@@ -48,7 +48,7 @@ const SETTING_KEYS = [
   'auto_install_extension',
   'entity_watch_enabled',
   'experimental_ai_enabled',
-  'background_paused',
+  'transcribe_paused',
   'a11y',
   'disk_warning_hidden',
 ] as const;
@@ -285,12 +285,15 @@ export default function SettingsTab({
   /** Owner order 2026-11-23: the pause switch is the second half of the
    *  Danger Zone ("só esses": exit + pause). It saves IMMEDIATELY — the owner
    *  flipped it to stop the machine working on its own, so waiting for the
-   *  Save button would defeat the point — and a failed POST is reverted. */
-  const setBackgroundPaused = (next: boolean) => {
+   *  Save button would defeat the point — and a failed POST is reverted.
+   *  Scope is TRANSCRIPTION ONLY (owner 2026-11-24): chat backfill and warm
+   *  passes are cheap network work and keep running, because chat is the only
+   *  source of heat in the UI. */
+  const setTranscribePaused = (next: boolean) => {
     const prev = settings;
-    const nextSettings = { ...settings, background_paused: next };
+    const nextSettings = { ...settings, transcribe_paused: next };
     setSettings(nextSettings);
-    void apiPost('/api/settings', { background_paused: next })
+    void apiPost('/api/settings', { transcribe_paused: next })
       .then(() => setSavedSig(settingsSignature(nextSettings)))
       .catch(() => setSettings(prev));
   };
@@ -678,11 +681,11 @@ export default function SettingsTab({
         onToggle={() => toggleCard('danger')}
       >
         <Toggle
-          label={t('Pause background work')}
-          info={t('Stops transcriptions, chat history and cache warming you did not ask for. Anything you click still runs.')}
-          checked={settings.background_paused === true}
-          onChange={setBackgroundPaused}
-          ariaLabel="pause background work"
+          label={t('Pause transcription')}
+          info={t('Stops the speech models and their ffmpeg media work until you turn it back on. Chat history, previews and heat waves keep running.')}
+          checked={settings.transcribe_paused === true}
+          onChange={setTranscribePaused}
+          ariaLabel="pause transcription"
         />
         <button
           type="button"

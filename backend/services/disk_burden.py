@@ -265,14 +265,10 @@ def _background_busy() -> bool:
 
     Reads the pass locks that already exist (no new flag, nothing to keep in
     sync): the warm refresher's `_pass_lock` and the archive scheduler's
-    `_lock` alternate with their own passes. A paused switch answers False —
-    paused work is not doing anything.
+    `_lock` alternate with their own passes. Warm passes are not gated by the
+    transcription switch, so they count as busy even while transcription waits.
     """
     try:
-        from services import user_activity
-
-        if user_activity.background_paused():
-            return False
         import threading as _t
 
         from services.preview import warm_refresher

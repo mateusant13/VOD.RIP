@@ -374,16 +374,17 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
         current.disk_warning_hidden = bool(update.disk_warning_hidden)
     if update.a11y is not None:
         current.a11y = update.a11y
-    if update.background_paused is not None:
-        current.background_paused = bool(update.background_paused)
+    if update.transcribe_paused is not None:
+        current.transcribe_paused = bool(update.transcribe_paused)
         # Apply IMMEDIATELY, not at the next restart: the owner flipped a
-        # switch to stop the machine talking to itself right now.
+        # switch to stop model-heavy transcription right now. Chat backfill
+        # keeps running through the same save.
         try:
             from services import user_activity
 
-            user_activity.set_background_paused(current.background_paused)
+            user_activity.set_transcribe_paused(current.transcribe_paused)
         except Exception:
-            logger.debug("background pause apply skipped", exc_info=True)
+            logger.debug("transcription pause apply skipped", exc_info=True)
     if update.archive_vod_keep_count is not None:
         current.archive_vod_keep_count = max(1, min(50, update.archive_vod_keep_count))
     if update.whisper_model_cache is not None:

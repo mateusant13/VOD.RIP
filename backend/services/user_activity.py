@@ -98,20 +98,22 @@ def reset_for_tests() -> None:
     global _last_active
     with _lock:
         _last_active = 0.0
-    global _background_paused
-    _background_paused = False
+    global _transcribe_paused
+    _transcribe_paused = False
 
 
-# ─── Owner-controlled pause of slow-and-steady work ──────────────────────────
-# Owner order 2026-11-23, verbatim: *"bota sair do app, e pausar o 'slow and
-# steady' ou entao o run de qualquer coisa em background que nao seja fruto do
-# que o usuario interagiu diretamente. só esses."*
+# ─── Owner-controlled pause of TRANSCRIPTION work ───────────────────────────
+# Owner order 2026-11-24: the switch stops ASR models and ffmpeg media work,
+# NOT chat backfill. Verbatim: *"como assim vod sem wave? o transcricao tu ta
+# contando tambem historico de chat, que e super barato de conseguir e que nao
+# depende de modelos locais?"* Chat backfill is cheap network-only work and is
+# the ONLY source of the chat heat waves in the UI, so it keeps running along
+# with warm passes and prefetch while transcription is paused.
 #
-# The rule is narrow on purpose: this stops work the USER did not ask for —
-# transcriptions, chat backfill, warm passes, the archive scheduler. It never
-# stops a request a click caused (a preview, a download, a search), and it never
-# cancels a slow-and-steady job in flight; it only stops the next unit.
-_background_paused: bool | None = None
+# The rule is narrow on purpose: this stops the model-heavy work the USER did
+# not ask for; it never stops a request a click caused (a preview, a download,
+# a search), and it never cancels a job in flight — only the next claim/top-up.
+_transcribe_paused: bool | None = None
 # One `os.stat` per claim attempt (mtime compare) is what makes a toggle from
 # the UI reach a supervisor that never received the in-memory switch.
 _pause_file_state: tuple[float, bool] | None = None
@@ -122,7 +124,7 @@ def _persisted_pause() -> bool | None:
 
     MEASURED 2026-11-24 (owner: *"eu quero pausado, até que eu peça"*): the
     switch lived in ONE process's memory. The API saved it and called
-    `set_background_paused`, and every other process that runs background work —
+    `set_transcribe_paused`, and every other process that runs background work —
     `worker_server`, its `archive_transcribe --once` child — had its own copy at
     the default False, so the pause changed nothing there: the supervisor kept
     respawning the child (1 653.6 MB of model reads each time) and the child
@@ -144,7 +146,13 @@ def _persisted_pause() -> bool | None:
         import json
 
         with open(path, "r", encoding="utf-8") as handle:
-            value = json.load(handle).get("background_paused")
+            data = json.load(handle)
+        if "transcribe_paused" in data:
+            value = data["transcribe_paused"]
+        else:
+            # Migration reader only: services.settings rewrites this legacy key
+            # on load; a detached process can still meet the old file first.
+            value = data.get("background_paused")
         paused = bool(value)
     except Exception:  # noqa: BLE001 - a half-written file is not a switch
         return None
@@ -152,27 +160,27 @@ def _persisted_pause() -> bool | None:
     return paused
 
 
-def set_background_paused(paused: bool) -> None:
+def set_transcribe_paused(paused: bool) -> None:
     """Owner switch. Called by the settings save and at startup. Never raises."""
-    global _background_paused
+    global _transcribe_paused
     try:
-        _background_paused = bool(paused)
-        logger.info("background work %s by owner", "PAUSED" if _background_paused else "resumed")
+        _transcribe_paused = bool(paused)
+        logger.info("transcription %s by owner", "PAUSED" if _transcribe_paused else "resumed")
     except Exception:  # noqa: BLE001 - a switch must never fail a request
         logger.debug("user_activity: pause switch swallowed", exc_info=True)
 
 
-def background_paused() -> bool:
-    """True when the owner paused slow-and-steady work.
+def transcribe_paused() -> bool:
+    """True when the owner paused model-heavy transcription work.
 
-    Background chokepoints ask this BEFORE starting a unit of work and between
-    units; interactive paths must never consult it.
+    ASR/ffmpeg chokepoints ask this BEFORE starting a unit of work; chat
+    backfill, warm passes and prefetch must never consult it.
 
     A process that received the switch directly answers from memory. A process
     that did not (a detached supervisor, a `--once` child) answers from the
     persisted setting — see `_persisted_pause` for why that fallback exists.
     """
-    if _background_paused is not None:
-        return _background_paused
+    if _transcribe_paused is not None:
+        return _transcribe_paused
     persisted = _persisted_pause()
     return bool(persisted)
