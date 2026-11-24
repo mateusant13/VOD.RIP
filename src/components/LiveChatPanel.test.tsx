@@ -303,3 +303,17 @@ describe('LiveChatPanel SSE status', () => {
     expect(rowTexts().some((t) => t.includes('from twitch'))).toBe(true);
   });
 });
+
+describe('LiveChatPanel close affordance', () => {
+  it('uses a neutral close X — red is reserved for LIVE state', () => {
+    mockPanelFetch();
+    const onClose = vi.fn();
+    render(<LiveChatPanel sources={[{ platform: 'twitch', slug: 'chan' }]} onClose={onClose} />);
+    const close = document.querySelector('button[title="Close live chat"]') as HTMLButtonElement;
+    expect(close).toBeTruthy();
+    expect(close.className).toContain('text-zinc-400');
+    expect(close.className).not.toContain('text-red');
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

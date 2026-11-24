@@ -1801,3 +1801,168 @@ def download_video_sync(
 
     _verify_output_file(output_path)
     return output_path
+
+
+def join_download_sync(
+    url: str,
+    output_path: str,
+    quality: Optional[str] = None,
+    crop_start: Optional[float] = None,
+    crop_end: Optional[float] = None,
+    progress_hook: Optional[Callable] = None,
+    settings_mgr=None,
+    cancel_event: Optional[threading.Event] = None,
+    pause_event: Optional[threading.Event] = None,
+    register_abort: Optional[Callable[[Callable[[], None]], None]] = None,
+    register_temp_dir: Optional[Callable[[str], None]] = None,
+    audio_only: bool = False,
+    audio_codec: Optional[str] = None,
+    **_ignored: Any,
+) -> str:
+    """Download every segment of a context join and concatenate one file.
+
+    ``url`` is the caller-written JSON plan (the download manager passes the
+    queue row's URL through unchanged)::
+
+        {"segments": [{"url": ..., "start_sec": ..., "end_sec": ...}, ...]}
+
+    Each segment goes through the normal ``download_video_sync`` path (yt-dlp
+    sections / HLS window, mirror fallback, sidecar transcript) into its own
+    temp part; the parts are then joined with ffmpeg's concat demuxer. Stream
+    copy is the default because all parts come from the same VOD quality; a
+    single re-encode fallback covers mixed sources whose codec parameters make
+    ``-c copy`` refuse.
+    """
+    import shutil
+    import tempfile
+
+    spec_path = Path(str(url))
+    if not spec_path.is_file():
+        raise RuntimeError("join plan file is missing")
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"join plan is unreadable: {exc}") from exc
+    segs = [s for s in (spec.get("segments") or []) if isinstance(s, dict) and s.get("url")]
+    if not segs:
+        raise RuntimeError("join has no segments")
+
+    durations: list[float] = []
+    for s in segs:
+        try:
+            start = float(s.get("start_sec") or 0.0)
+            end = float(s.get("end_sec") or 0.0)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"join segment has invalid times: {s!r}") from exc
+        if end <= start:
+            raise RuntimeError(f"join segment ends before it starts: {s!r}")
+        durations.append(end - start)
+    total = max(0.1, sum(durations))
+
+    tmpdir = tempfile.mkdtemp(prefix="vodrip-join-")
+    if register_temp_dir is not None:
+        register_temp_dir(tmpdir)
+    parts: list[str] = []
+    done = 0.0
+    try:
+        for i, (seg, dur) in enumerate(zip(segs, durations)):
+            _check_pause_cancel(cancel_event, pause_event)
+            part = os.path.join(tmpdir, f"part{i:03d}.mp4")
+            base_done = done
+
+            def _part_hook(d: dict, _base: float = base_done, _dur: float = dur) -> None:
+                if progress_hook is None:
+                    return
+                try:
+                    pct = float(d.get("percent"))
+                except (TypeError, ValueError):
+                    progress_hook(d)
+                    return
+                overall = ((_base + _dur * (pct / 100.0)) / total) * 95.0
+                progress_hook({
+                    **d,
+                    "percent": max(0.0, min(95.0, overall)),
+                    "phase": d.get("phase") or "Downloading",
+                    "phase_id": d.get("phase_id"),
+                })
+
+            download_video_sync(
+                url=str(seg["url"]),
+                output_path=part,
+                quality=quality,
+                crop_start=float(seg["start_sec"]),
+                crop_end=float(seg["end_sec"]),
+                progress_hook=_part_hook if progress_hook is not None else None,
+                settings_mgr=settings_mgr,
+                cancel_event=cancel_event,
+                pause_event=pause_event,
+                register_abort=register_abort,
+                register_temp_dir=register_temp_dir,
+                audio_only=audio_only,
+                audio_codec=audio_codec,
+            )
+            parts.append(part)
+            done += dur
+        _check_pause_cancel(cancel_event, pause_event)
+
+        listfile = os.path.join(tmpdir, "concat.txt")
+        with open(listfile, "w", encoding="utf-8") as fh:
+            for part in parts:
+                # ffmpeg's concat demuxer wants forward slashes on Windows and
+                # single quotes escaped inside the quoted filename.
+                safe = part.replace("\\", "/").replace("'", "'\\''")
+                fh.write(f"file '{safe}'\n")
+
+        from services.ytdlp_ffmpeg import _run_ffmpeg
+
+        ffmpeg = _resolve_ffmpeg_exe()
+        base = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", listfile,
+        ]
+        if progress_hook is not None:
+            progress_hook({
+                "status": "postprocessing", "percent": 95,
+                "phase": "Joining", "phase_id": _phase_id("Joining"),
+            })
+        try:
+            _run_ffmpeg(
+                base + ["-c", "copy", "-movflags", "+faststart", output_path],
+                cancel_event=cancel_event,
+                pause_event=pause_event,
+                register_abort=register_abort,
+                progress_hook=progress_hook,
+                encode_duration=total,
+                progress_from=95.0,
+                progress_to=99.0,
+                phase="Joining",
+            )
+            _verify_output_file(output_path)
+        except (CancelledError, PausedError):
+            raise
+        except Exception:
+            # Mixed platform sources (Twitch + YouTube) can carry codec
+            # parameters that refuse a stream copy. One re-encode is the honest
+            # fallback; it costs time but keeps the join usable.
+            _check_pause_cancel(cancel_event, pause_event)
+            _run_ffmpeg(
+                base + [
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-c:a", "aac", "-b:a", "160k",
+                    "-movflags", "+faststart", output_path,
+                ],
+                cancel_event=cancel_event,
+                pause_event=pause_event,
+                register_abort=register_abort,
+                progress_hook=progress_hook,
+                encode_duration=total,
+                progress_from=95.0,
+                progress_to=99.0,
+                phase="Joining",
+            )
+            _verify_output_file(output_path)
+        if progress_hook is not None:
+            progress_hook({"status": "finished"})
+        return output_path
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)

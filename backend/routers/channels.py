@@ -66,7 +66,9 @@ from services.archive_db import (
     touch_channel_snapshot,
     upsert_channel_videos_bulk,
 )
-from services.channel_cache import get_cached, make_channel_cache_key, set_cached
+from services.channel_cache import (
+    get_cached, get_recent, invalidate, make_channel_cache_key, set_cached,
+)
 from services.kick_api_service import (
     KICK_VIDEOS_CEILING,
     get_channel_language_sync as kick_get_channel_language_sync,
@@ -158,6 +160,10 @@ _bg_refresh_inflight: set[str] = set()
 
 
 _EMPTY_PAYLOAD_TTL_SEC = 30.0
+
+# A recently expired channel payload is still better than an empty grid while
+# a slow platform crawls. Serve it once with `refreshing: true`, then rebuild.
+_STALE_CACHE_MAX_AGE_SEC = 600.0
 
 
 def _cache_channel_payload(key: str, payload: dict) -> dict:
@@ -271,7 +277,7 @@ async def _gather_channel_clips(
     loop = asyncio.get_running_loop()
     kick_slug = (kick_slug or "").strip().lower()
     twitch_login = (twitch_login or "").strip().lower()
-    youtube_ref = (youtube_slug or "").strip()
+    youtube_ref = youtube_service.canonical_channel_handle(youtube_slug or "")
     page = max(1, int(page))
     offset = (page - 1) * limit
     need = offset + limit
@@ -502,6 +508,10 @@ async def channel_videos(
         kick_ch = (kick_slug or default_slug).strip().lower()
         twitch_ch = (twitch_login or default_slug).strip().lower()
         youtube_ch = (youtube_slug or default_slug).strip()
+        # One canonical ref for URL, cache and index: '@cellbitlives' and
+        # '@CellbitLives' are the same channel, so both spellings must reuse
+        # the same payload instead of fetching and caching it twice.
+        youtube_ref = youtube_service.canonical_channel_handle(youtube_ch)
         channel = kick_ch or twitch_ch or youtube_ch
         wanted = parse_wanted_platforms(platforms)
         content_norm = (content or "").strip().lower()
@@ -528,12 +538,27 @@ async def channel_videos(
         min_days_norm = max(0, min(int(min_days), days_norm)) if days_norm > 0 else 0
         cache_key = make_channel_cache_key(
             "videos", content_norm, kick_ch, twitch_ch, platforms, limit_norm, page_norm, days_norm, sort,
-            ",".join(sorted(wanted)), youtube_ch, min_days_norm,
+            ",".join(sorted(wanted)), youtube_ref, min_days_norm,
         )
-        if not force_refresh:
-            cached = get_cached(cache_key)
-            if cached is not None:
-                return cached
+        # get_recent runs FIRST: get_cached purges expired entries, which would
+        # throw away the very payload a slow source must not make us wait for.
+        cached = get_recent(cache_key, _STALE_CACHE_MAX_AGE_SEC)
+        if cached is not None:
+            fresh = get_cached(cache_key)
+            if fresh is not None:
+                cached = fresh
+            else:
+                # Recently expired: paint it now, re-fetch on the next poll.
+                invalidate(cache_key)
+                cached = {**cached, "refreshing": True}
+        if cached is not None:
+            if force_refresh:
+                # Stale-while-revalidate: the list is already on screen, so a
+                # forced read must never wait for a slow platform. Invalidate
+                # and flag `refreshing` so the next poll (700 ms) re-fetches.
+                invalidate(cache_key)
+                return {**cached, "refreshing": True}
+            return cached
         # Gap 3a: user-opened channel page — top-priority the resolved slugs so
         # the archive scheduler processes this channel ahead of the backlog.
         # Runs AFTER the cache-hit return (a warm panel open is not a fetch
@@ -602,7 +627,7 @@ async def channel_videos(
                 wanted=wanted,
                 kick_slug=kick_ch,
                 twitch_login=twitch_ch,
-                youtube_slug=youtube_ch,
+                youtube_slug=youtube_ref,
                 limit=limit_norm,
                 days=days_norm,
                 min_days=min_days_norm,
@@ -627,7 +652,7 @@ async def channel_videos(
             all_videos: List[dict] = []
             sat_streams = False
             loop = asyncio.get_running_loop()
-            if "YouTube" in wanted and youtube_ch:
+            if "YouTube" in wanted and youtube_ref:
                 try:
                     from functools import partial
                     fetched = await asyncio.wait_for(
@@ -635,7 +660,7 @@ async def channel_videos(
                             USER_CHANNEL_EXECUTOR,
                             partial(
                                 youtube_list_channel_videos_sync,
-                                youtube_ch,
+                                youtube_ref,
                                 need,
                                 playlist="streams",
                                 enrich=True,
@@ -686,7 +711,7 @@ async def channel_videos(
         platform_specs = {
             "Kick": ("kick", kick_ch or channel, KICK_CHANNEL_FRESH_SEC),
             "Twitch": ("twitch", twitch_ch or channel, TWITCH_CHANNEL_FRESH_SEC),
-            "YouTube": ("youtube", youtube_ch or channel, YOUTUBE_CHANNEL_FRESH_SEC),
+            "YouTube": ("youtube", youtube_ref or channel, YOUTUBE_CHANNEL_FRESH_SEC),
         }
         _LABEL_TO_ARCHIVE = {label: spec[0] for label, spec in platform_specs.items()}
         _ARCHIVE_TO_LABEL = {p: label for label, (p, _, _) in platform_specs.items()}
@@ -816,7 +841,7 @@ async def channel_videos(
                     # meaningful, and the field is the only honest source for it.
                     "broadcast_type": v.get("broadcast_type"),
                 } for v in vids], clue, bool(twitch_more)
-            ref = youtube_ch or channel
+            ref = youtube_ref or channel
             if not ref:
                 return [], None, False
             sat_videos = False
@@ -1010,11 +1035,20 @@ async def channel_videos(
             grouped: dict[str, list] = {}
             for label in wanted:
                 archive_platform, _, _ = platform_specs[label]
-                for r in list_videos(platform=archive_platform, channel=channel):
-                    vid = str(r.get("video_id") or "")
-                    if _is_synthetic_video_id(vid) or _is_index_only_video_id(vid):
-                        continue
-                    grouped.setdefault(archive_platform, []).append(r)
+                # Rows may have been indexed under either spelling of a YouTube
+                # handle. Read both so the canonical ref never hides earlier
+                # cached items (the point of the alias in the first place).
+                keys = [channel]
+                if label == "YouTube" and youtube_ref and youtube_ref != channel:
+                    keys.append(youtube_ref)
+                seen: set[str] = set()
+                for key in keys:
+                    for r in list_videos(platform=archive_platform, channel=key):
+                        vid = str(r.get("video_id") or "")
+                        if vid in seen or _is_synthetic_video_id(vid) or _is_index_only_video_id(vid):
+                            continue
+                        seen.add(vid)
+                        grouped.setdefault(archive_platform, []).append(r)
             return grouped
 
         # --- effective channel language (WS-3) ---------------------------
@@ -1249,10 +1283,18 @@ async def channel_videos(
                         _dropped, channel, ",".join(wanted),
                     )
 
+        # Ties (and undated rows) keep the order the sources returned them in:
+        # yt-dlp's tab is newest-first, so an upload with no parsed date must
+        # not fall behind an older undated row just because of a platform name.
+        _arrival = {
+            (str(v.get("platform") or ""), str(v.get("id") or "")): i
+            for i, v in enumerate(all_videos)
+        }
+
         def _sort_key(v: dict) -> tuple:
             dt = parse_video_date(v.get("created_at"))
             ts = -dt.timestamp() if dt else 0.0
-            return (ts, v.get("platform") or "")
+            return (ts, _arrival.get((str(v.get("platform") or ""), str(v.get("id") or "")), 0))
 
         all_videos.sort(key=_sort_key)
         # Serve the requested page slice. has_more = the merged list holds
@@ -1328,6 +1370,11 @@ async def channel_videos(
         # `_cache_channel_payload`); passing it through here is what lets the
         # helper refuse to cache an empty answer that is still being filled.
         _cache_channel_payload(cache_key, payload)
+        if refreshing and not page_slice:
+            # A cold crawl takes seconds; cache its honest "empty, still
+            # filling" answer for a moment so rapid follow-up polls stay
+            # instant instead of re-walking the index and language tally.
+            set_cached(cache_key, payload, ttl=2.0)
 
         # --- background delta refresh ------------------------------------
         if bg_set:
@@ -1413,6 +1460,7 @@ async def channel_clips(
         kick_ch = (kick_slug or default_slug).strip().lower()
         twitch_ch = (twitch_login or default_slug).strip().lower()
         youtube_ch = (youtube_slug or default_slug).strip()
+        youtube_ref = youtube_service.canonical_channel_handle(youtube_ch)
         if not kick_ch and not twitch_ch and not youtube_ch:
             raise ValueError("Provide url, kick_slug, twitch_login, or youtube_slug")
         channel = kick_ch or twitch_ch or youtube_ch
@@ -1423,7 +1471,7 @@ async def channel_clips(
         min_days_norm = max(0, min(int(min_days), days_norm)) if days_norm > 0 else 0
         cache_key = make_channel_cache_key(
             "clips", kick_ch, twitch_ch, platforms, limit_norm, page_norm, days_norm, sort,
-            ",".join(sorted(wanted)), youtube_ch, min_days_norm,
+            ",".join(sorted(wanted)), youtube_ref, min_days_norm,
         )
         cached = get_cached(cache_key)
         if cached is not None:
@@ -1460,7 +1508,7 @@ async def channel_clips(
             wanted=wanted,
             kick_slug=kick_ch,
             twitch_login=twitch_ch,
-            youtube_slug=youtube_ch,
+            youtube_slug=youtube_ref,
             limit=limit_norm,
             days=days_norm,
             min_days=min_days_norm,

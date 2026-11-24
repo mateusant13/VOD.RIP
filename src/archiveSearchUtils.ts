@@ -653,3 +653,37 @@ export function pickLeastOpenedTarget(
     targets[0],
   );
 }
+
+/** One playable window of a context join (built by POST /api/archive/context-join). */
+export interface ContextJoinSegment {
+  platform: string;
+  video_id: string;
+  channel?: string | null;
+  title: string;
+  date?: string | null;
+  /** Playable platform URL (synthetic live-capture ids never reach here). */
+  url: string;
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  hits: number;
+  texts: string[];
+  text: string;
+  score: number;
+}
+
+/** Raw joined cut plan: merged search windows, capped to `max_sec`. */
+export interface ContextJoinPlan {
+  query: string;
+  mode: string;
+  mode_requested: string;
+  note?: string | null;
+  source: string;
+  hits: number;
+  window_sec: number;
+  max_sec: number;
+  segments: ContextJoinSegment[];
+  total_sec: number;
+  truncated: boolean;
+  skipped_unplayable: number;
+}

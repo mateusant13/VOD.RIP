@@ -461,14 +461,25 @@ describe('channelLinkDraftFromParsed', () => {
     expect(draft.kickEnabled && draft.twitchEnabled && draft.youtubeEnabled).toBe(true);
   });
 
-  it('detects youtube source and guesses kick/twitch', () => {
+  it('detects a youtube source without inventing kick/twitch slugs', () => {
     const draft = channelLinkDraftFromParsed(
-      parseChannelInput('https://youtube.com/@surtepi'),
-      'https://youtube.com/@surtepi',
+      parseChannelInput('https://youtube.com/@cellbitlives'),
+      'https://youtube.com/@cellbitlives',
     );
     expect(draft.detectedFrom).toBe('youtube');
-    expect(draft.kickSlug).toBeTruthy();
-    expect(draft.twitchSlug).toBeTruthy();
+    expect(draft.youtubeSlug).toBe('cellbitlives');
+    expect(draft.kickSlug).toBe('');
+    expect(draft.twitchSlug).toBe('');
+    expect(draft.kickEnabled).toBe(false);
+    expect(draft.twitchEnabled).toBe(false);
+    expect(draft.youtubeEnabled).toBe(true);
+  });
+
+  it('treats a bare @handle as a youtube handle', () => {
+    const draft = channelLinkDraftFromParsed(parseChannelInput('@cellbitlives'), '@cellbitlives');
+    expect(draft.detectedFrom).toBe('youtube');
+    expect(draft.youtubeSlug).toBe('cellbitlives');
+    expect(draft.kickSlug).toBe('');
   });
 
   it('summarizes will-add line', () => {

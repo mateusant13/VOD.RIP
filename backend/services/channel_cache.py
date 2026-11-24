@@ -54,6 +54,24 @@ class ChannelCache:
                 return None
             return data
 
+    def get_recent(self, key: str, max_age_sec: float) -> Optional[Any]:
+        """A payload stored within *max_age_sec*, regardless of its own TTL.
+
+        Stale-while-revalidate for forced channel reads: an already painted
+        list must never wait for a slow platform crawl. The age bound stops a
+        long-gone channel's payload from being served forever.
+        """
+        now = time.monotonic()
+        with self._lock:
+            entry = self._cache.get(key)
+            if not entry:
+                return None
+            ts, data, _entry_ttl = entry
+            if now - ts > max_age_sec:
+                self._cache.pop(key, None)
+                return None
+            return data
+
     def set_cached(self, key: str, data: Any, *, ttl: Optional[float] = None) -> None:
         with self._lock:
             self._cache[key] = (time.monotonic(), data, ttl)
@@ -62,6 +80,11 @@ class ChannelCache:
             if len(self._cache) > self._max_entries:
                 oldest = min(self._cache.items(), key=lambda item: item[1][0])
                 self._cache.pop(oldest[0], None)
+
+    def invalidate(self, key: str) -> None:
+        """Drop one entry so the next read re-fetches it."""
+        with self._lock:
+            self._cache.pop(key, None)
 
     def clear(self) -> None:
         """Drop every entry. The public way to reset the cache (tests used to
@@ -76,8 +99,18 @@ _cache = ChannelCache()
 get_cached = _cache.get_cached
 set_cached = _cache.set_cached
 clear = _cache.clear
+get_recent = _cache.get_recent
+invalidate = _cache.invalidate
 
 
 def make_channel_cache_key(*parts: object) -> str:
     """Build a deterministic cache key from ordered parts."""
     return "|".join(str(p) for p in parts)
+
+
+_selfcheck = ChannelCache()
+_selfcheck.set_cached("k", [1], ttl=0.01)
+assert _selfcheck.get_cached("k") == [1]
+assert _selfcheck.get_recent("k", 1.0) == [1]
+_selfcheck.invalidate("k")
+assert _selfcheck.get_recent("k", 1.0) is None

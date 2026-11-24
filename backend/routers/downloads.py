@@ -388,6 +388,97 @@ async def remove_download_history(download_id: str):
     return remove_dl_history(download_id, download_mgr)
 
 
+class JoinSegment(BaseModel):
+    url: str
+    start_sec: float
+    end_sec: float
+    title: str = ""
+
+
+class JoinDownloadRequest(BaseModel):
+    segments: list[JoinSegment]
+    title: str = ""
+    quality: str | None = None
+
+
+@router.post("/api/download/join")
+async def download_join(req: JoinDownloadRequest):
+    """Queue ONE joined file built from several VOD windows.
+
+    The context search's plan (``POST /api/archive/context-join``) is the
+    caller; this route only validates and queues. Each segment is downloaded
+    through the normal VOD path and the parts are concatenated by
+    ``join_download_sync`` — the user gets one file, not a folder of cuts.
+    """
+    if not req.segments:
+        raise HTTPException(status_code=400, detail="segments is required")
+    if len(req.segments) > 64:
+        raise HTTPException(status_code=400, detail="too many segments (max 64)")
+    total = 0.0
+    for seg in req.segments:
+        if not is_sensible_vod_url(seg.url):
+            raise HTTPException(status_code=400, detail=f"unsupported segment URL: {seg.url[:80]}")
+        if not (seg.end_sec > seg.start_sec >= 0):
+            raise HTTPException(status_code=400, detail="every segment needs end_sec > start_sec >= 0")
+        total += seg.end_sec - seg.start_sec
+    if total > 7200:
+        raise HTTPException(status_code=400, detail="joined cut is longer than 2 hours")
+
+    opts = settings_mgr.get()
+    out_dir = download_kind_dir(opts, "clip")
+    safe_makedirs(out_dir)
+    base = re.sub(r"[^\w.-]", "_", (req.title or "contexto").strip())[:80] or "contexto"
+    output = out_dir / f"{base}_join.mp4"
+    counter = 1
+    while output.exists():
+        output = out_dir / f"{base}_join_{counter}.mp4"
+        counter += 1
+
+    first = req.segments[0]
+    platform = detect_platform(first.url)
+    plan_path = output.with_suffix(".segments.json")
+    plan_path.write_text(
+        json.dumps(
+            {
+                "title": req.title or "Context join",
+                "segments": [
+                    {
+                        "url": seg.url, "start_sec": seg.start_sec,
+                        "end_sec": seg.end_sec, "title": seg.title,
+                    }
+                    for seg in req.segments
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    from services.ytdlp_download import join_download_sync
+
+    download_id = download_mgr.start_download(
+        url=str(plan_path),
+        output_file=str(output),
+        quality=req.quality or opts.quality,
+        download_type="join",
+        download_func=join_download_sync,
+        settings_mgr=settings_mgr,
+        title=req.title or "Context join",
+        platform=platform,
+        duration=total,
+    )
+    logger.info(
+        "download API 200 join id=%s segments=%d total=%.1fs output=%s",
+        download_id[:12], len(req.segments), total, output,
+    )
+    return {
+        "download_id": download_id,
+        "status": "started",
+        "segments": len(req.segments),
+        "total_sec": round(total, 2),
+        "output_file": str(output),
+    }
+
+
 @router.delete("/api/download/{download_id}")
 async def delete_download_history(download_id: str):
     """Remove a finished download from history."""

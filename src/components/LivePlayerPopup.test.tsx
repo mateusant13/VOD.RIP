@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import type { ComponentProps } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow, registerLivePlayer } from './LivePlayerPopup';
+import { LivePlayerPopup, __resetLivePlayerRegistryForTests, captionLatencySec, captionMergeLines, captionRevealedText, captionVisibleLines, captionWordCues, liveQualityCountNow, registerLivePlayer } from './LivePlayerPopup';
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
 import { livePrefetchKey } from '../livePrefetch';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
@@ -874,7 +874,7 @@ describe('LivePlayerPopup live captions', () => {
     expect(screen.queryByText('olá pessoal, bem-vindos ao canal')).toBeNull();
   });
 
-  it('toggle hides the overlay + closes the EventSource, re-enable reconnects', async () => {
+  it('toggle hides the overlay only — subscription stays warm and re-enable reconnects nothing', async () => {
     mockFetch();
     renderPopup();
     await screen.findByTitle('Hide captions');
@@ -882,35 +882,43 @@ describe('LivePlayerPopup live captions', () => {
     act(() => { pushCaptionAny({ text: 'legenda visível', start: 0, end: 3 }); });
     expect(screen.getByText('legenda visível')).toBeTruthy();
 
-    // ON by default and LIT with the kick accent; OFF dims the button.
+    // ON is opaque white like the other active toggles — never a platform
+    // tint/purple; OFF is the plain dim transport button.
     const litBtn = screen.getByTitle('Hide captions');
     expect(litBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(litBtn.className).toContain('text-[#53fc18]');
+    expect(litBtn.className).toContain('bg-white');
     expect(litBtn.className).not.toContain('opacity-40');
+    expect(litBtn.className).not.toContain('9146FF');
+    expect(litBtn.className).not.toContain('53fc18');
 
+    const declaresBefore = captionDeclares();
     fireEvent.click(litBtn);
-    // Unsubscribing drops the topic from the page's declared set; the socket
-    // itself stays (chat may still be using it) — the mux closes it only when
-    // the LAST topic goes.
-    await waitFor(() => expect(captionSubs()).toHaveLength(0));
+    // CC hides text; it does NOT unsubscribe. The captioner stays warm so
+    // re-enabling never cold-starts the model (owner contract 2026-11-24).
+    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    expect(captionDeclares()).toBe(declaresBefore);
     expect(screen.queryByText('legenda visível')).toBeNull();
     expect(screen.queryByTitle('Hide captions')).toBeNull();
     const dimBtn = screen.getByTitle('Live captions');
     expect(dimBtn.getAttribute('aria-pressed')).toBe('false');
     expect(dimBtn.className).toContain('opacity-40');
-    expect(dimBtn.className).not.toContain('text-[#53fc18]');
+    expect(dimBtn.className).not.toContain('bg-white text-black');
+    expect(dimBtn.className).not.toContain('shadow-');
 
     fireEvent.click(dimBtn);
-    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    expect(captionSubs()).toHaveLength(1);
+    expect(captionDeclares()).toBe(declaresBefore);
     const relitBtn = screen.getByTitle('Hide captions');
-    expect(relitBtn.className).toContain('text-[#53fc18]');
+    expect(relitBtn.className).toContain('bg-white');
     expect(relitBtn.className).not.toContain('opacity-40');
-    act(() => { pushCaptionAny({ text: 'legenda de novo', start: 3, end: 6 }); });
-    // Anchored to the video clock: window [3,6] needs the clock at the due
-    // point (t=3 → epoch 5.75) before it renders.
-    expect(screen.queryByText('legenda de novo')).toBeNull();
+
+    // Word reveal follows the VIDEO clock, not the arrival: window [5,8]
+    // is queued at t=0 and fully revealed at t=5.
+    act(() => { pushCaptionAny({ text: 'legenda de novo', start: 5, end: 8 }); });
     const video = document.querySelector('video') as HTMLVideoElement;
-    act(() => { video.currentTime = 3; fireEvent(video, new Event('timeupdate')); });
+    act(() => { video.currentTime = 0; fireEvent(video, new Event('timeupdate')); });
+    expect(screen.queryByText('legenda de novo')).toBeNull();
+    act(() => { video.currentTime = 5; fireEvent(video, new Event('timeupdate')); });
     expect(screen.getByText('legenda de novo')).toBeTruthy();
   });
 
@@ -931,15 +939,18 @@ describe('LivePlayerPopup live captions', () => {
     await screen.findByTitle('Hide captions');
     await waitFor(() => expect(captionSubs()).toHaveLength(1));
 
+    const declaresBefore = captionDeclares();
     act(() => { fireEvent.keyDown(window, { key: 'c', altKey: true }); });
-    // OFF: the overlay closes with the subscription, the button dims.
+    // OFF hides the overlay only — the caption worker stays warm.
     expect(screen.queryByTitle('Hide captions')).toBeNull();
-    await waitFor(() => expect(captionSubs()).toHaveLength(0));
+    expect(captionSubs()).toHaveLength(1);
+    expect(captionDeclares()).toBe(declaresBefore);
     const dimBtn = screen.getByTitle('Live captions');
     expect(dimBtn.getAttribute('aria-pressed')).toBe('false');
 
     act(() => { fireEvent.keyDown(window, { key: 'C', altKey: true }); });
-    await waitFor(() => expect(captionSubs()).toHaveLength(1));
+    expect(captionSubs()).toHaveLength(1);
+    expect(captionDeclares()).toBe(declaresBefore);
     expect(screen.getByTitle('Hide captions').getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -1209,19 +1220,24 @@ describe('LivePlayerPopup live captions', () => {
     const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
 
     // Caption window [1002, 1004] wall — the video clock (epoch 1000) has
-    // not reached its due point (end − 0.25s): the overlay must NOT appear.
+    // not reached the first word's audio time: nothing is revealed yet.
     act(() => { pushCaptionAny({ text: 'sincronizada', start: 1002, end: 1004, latency_ms: 800 }); });
     expect(screen.queryByText('sincronizada')).toBeNull();
     expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();
 
-    // Mid-window (epoch 1002 < 1003.75): still not shown — no future drift.
-    at(2);
+    // Word reveal is anchored to the AUDIO clock: at epoch 1002 the first
+    // word is due (no 0.25 s whole-block promotion), at 1004 the line holds.
+    at(1);
     expect(screen.queryByText('sincronizada')).toBeNull();
-
-    // The video clock reaches the due point (epoch 1004 ≥ 1003.75) → shown.
+    at(2);
+    expect(screen.getByText('sincronizada')).toBeTruthy();
     at(4);
     expect(screen.getByText('sincronizada')).toBeTruthy();
-    expect(document.querySelector('[data-live-captions-overlay]')).toBeTruthy();
+    // Held for 0.45 s after the window, then dropped.
+    at(4.4);
+    expect(screen.getByText('sincronizada')).toBeTruthy();
+    at(4.6);
+    expect(screen.queryByText('sincronizada')).toBeNull();
   });
 
   it('drops a caption whose window ended more than 1s before the video clock (late arrival)', async () => {
@@ -1302,21 +1318,18 @@ describe('LivePlayerPopup live captions', () => {
     await waitFor(() => expect(captionSubs()).toHaveLength(1));
     const video = document.querySelector('video') as HTMLVideoElement;
 
-    // No frag anchors: the first block calibrates the origin to its due
-    // point (origin = end − lead − broadcast position at arrival = 2.75) so
-    // it shows on arrival — the fallback never waits for a clock map.
+    // No frag anchors: the first block backdates the origin to its audio end
+    // (origin = end − backdated latency − broadcast position, here 3) so it
+    // shows on arrival — the fallback never waits for a clock map.
     act(() => { pushCaptionAny({ text: 'primeira', start: 0, end: 3 }); });
     expect(screen.getByText('primeira')).toBeTruthy();
 
-    // The second window [5, 8] is NOT due at the current clock (epoch 2.75 <
-    // 7.75) — queued and hidden even though it already arrived.
+    // The second window [5, 8] is NOT due at epoch 4 — queued and hidden even
+    // though it already arrived. Word reveal is gated by the video clock.
     act(() => { pushCaptionAny({ text: 'segunda', start: 5, end: 8 }); });
+    act(() => { video.currentTime = 1; fireEvent(video, new Event('timeupdate')); });
     expect(screen.queryByText('segunda')).toBeNull();
 
-    // Video-gated: it appears only when the clock reaches end − lead — the
-    // calibration pins this at t = 5 exactly, not on arrival.
-    act(() => { video.currentTime = 4.9; fireEvent(video, new Event('timeupdate')); });
-    expect(screen.queryByText('segunda')).toBeNull();
     act(() => { video.currentTime = 5; fireEvent(video, new Event('timeupdate')); });
     expect(screen.getByText('segunda')).toBeTruthy();
   });
@@ -1344,10 +1357,10 @@ describe('LivePlayerPopup live captions', () => {
     expect(screen.queryByText('congelada-1')).toBeNull();
     expect(screen.queryByText('congelada-2')).toBeNull();
 
-    // Playback resumes to t=8.5 (epoch 1008.5): block 1 is stale (dropped),
-    // block 2 is in-window and due → only the newest text appears, no flash
-    // of intermediate captions the video already played past.
-    at(8.5);
+    // Playback resumes to t=8.2 (epoch 1008.2): block 1 is stale (dropped),
+    // block 2 is inside its window + the 0.45 s hold → only the newest text
+    // appears, no flash of intermediate captions the video played past.
+    at(8.2);
     expect(screen.queryByText('congelada-1')).toBeNull();
     expect(screen.getByText('congelada-2')).toBeTruthy();
   });
@@ -1374,11 +1387,14 @@ describe('LivePlayerPopup live captions', () => {
     const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
     const wall = Date.parse(naive + '+00:00') / 1000; // 2024-01-01T00:00:00Z epoch
 
-    // Window [wall+2, wall+4] — due when the video clock reaches wall+3.75.
+    // Window [wall+2, wall+4] — the first word is due when the video clock
+    // reaches its audio time (wall+2), held through wall+4.45.
     act(() => { pushCaptionAny({ text: 'utc', start: wall + 2, end: wall + 4, latency_ms: 500 }); });
     expect(screen.queryByText('utc')).toBeNull();
-    at(3.7);
+    at(1);
     expect(screen.queryByText('utc')).toBeNull();
+    at(2);
+    expect(screen.getByText('utc')).toBeTruthy();
     at(4);
     expect(screen.getByText('utc')).toBeTruthy();
   });
@@ -1457,7 +1473,7 @@ describe('LivePlayerPopup live captions', () => {
     expect(screen.getByRole('button', { name: 'Live captions' })).toBeTruthy();
   });
 
-  it('cold start: first anchor lands after the pending windows passed → the newest caption stays, never blank', async () => {
+  it('cold start: stale pre-anchor blocks are dropped when the real clock lands; fresh text takes over', async () => {
     mockFetchWithLiveSrc();
     renderPopup();
     await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
@@ -1468,32 +1484,25 @@ describe('LivePlayerPopup live captions', () => {
     const video = document.querySelector('video') as HTMLVideoElement;
     const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
 
-    // The stream is already 8s in when captions arrive. The first block
-    // calibrates the fallback origin (arrival-due) and stays on screen;
-    // the later windows queue behind it.
+    // No anchors yet: the first block calibrates the fallback origin, so the
+    // text already spoken shows immediately and later windows queue behind.
     at(8);
     act(() => { pushCaptionAny({ text: 'bloco-1', start: 0, end: 2 }); });
     act(() => { pushCaptionAny({ text: 'bloco-2', start: 2, end: 4 }); });
     act(() => { pushCaptionAny({ text: 'bloco-3', start: 4, end: 6 }); });
-    expect(screen.getByText('bloco-1')).toBeTruthy();
+    expect(screen.getByText('bloco-2')).toBeTruthy();
     expect(screen.queryByText('bloco-3')).toBeNull();
 
-    // The FIRST anchor lands LATE — the mapped clock (epoch 1008) is far
-    // past every pending window (ends 2/4/6): bloco-1 goes stale AND every
-    // queued block would be dropped. The overlay must NOT blank: the newest
-    // pending block stays on screen.
+    // The FIRST real anchor lands: the mapped clock (epoch 1008) is far past
+    // the pre-anchor windows. They are stale, NOT pinned to the old floor —
+    // the overlay clears until a fresh block dated on the real clock arrives.
     act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
     at(8);
-    expect(screen.getByText('bloco-3')).toBeTruthy();
-    expect(document.querySelector('[data-live-captions-overlay]')).toBeTruthy();
-    // Idempotent across ticks — the fallback persists until fresh text lands.
-    at(8.5);
-    expect(screen.getByText('bloco-3')).toBeTruthy();
+    expect(screen.queryByText('bloco-2')).toBeNull();
+    expect(document.querySelector('[data-live-captions-overlay]')).toBeNull();
 
-    // A fresh caption whose window the video reaches replaces the fallback.
     act(() => { pushCaptionAny({ text: 'fresca', start: 1006, end: 1008, latency_ms: 300 }); });
     expect(screen.getByText('fresca')).toBeTruthy();
-    expect(screen.queryByText('bloco-3')).toBeNull();
   });
 
   it('gear menu A+ clamps at the 48px ceiling and persists the choice', async () => {
@@ -3169,5 +3178,229 @@ describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
     // LivePlayerPopup.tsx MANIFEST_PARSED: lastLiveLevelRef height 1080 is
     // matched against the fresh ladder and pinned BEFORE any low-rung frame.
     expect(hls3.currentLevel).toBe(2);
+  });
+});
+
+describe('caption reveal timing — known answers', () => {
+  it('maps backend words by the block start and reveals only spoken words', () => {
+    const cues = captionWordCues({
+      text: 'olá mundo',
+      start: 1000,
+      end: 1001,
+      // backend words are broadcast-relative; block.start == wall(t0)
+      words: [[10, 10.5, 'olá'], [10.5, 11, 'mundo']],
+    });
+    expect(cues[0].start).toBe(1000);
+    // Interpolation caps a word's lag at 0.36 s behind the previous word.
+    expect(cues[1].start).toBeCloseTo(1000.36);
+    const cue = { key: 'k', start: 1000, end: 1001, text: 'olá mundo', words: cues };
+    expect(captionRevealedText(cue, 999.9)).toBe('');
+    expect(captionRevealedText(cue, 1000.1)).toBe('olá');
+    expect(captionRevealedText(cue, 1001)).toBe('olá mundo');
+  });
+
+  it('splits text proportionally when no word anchors exist', () => {
+    const cues = captionWordCues({ text: 'um dois tres', start: 0, end: 3 });
+    expect(cues.map((c) => c.text)).toEqual(['um', 'dois', 'tres']);
+    expect(cues[0].start).toBeCloseTo(0);
+    expect(cues[1].start).toBeCloseTo(0.36);
+    expect(cues[2].start).toBeCloseTo(0.72);
+  });
+
+  it('holds a cue through end+0.45 and keeps only the newest three rows', () => {
+    const cue = (start: number, end: number, text: string) => ({
+      key: `${start}`, start, end, text,
+      words: [{ start, end, text }],
+    });
+    const lines = [cue(0, 2, 'a'), cue(3, 5, 'b'), cue(6, 8, 'c'), cue(9, 11, 'd')];
+    expect(captionVisibleLines(lines, 5.4)).toEqual(['b']);
+    expect(captionVisibleLines(lines, 5.5)).toEqual([]);
+    const overlapping = [cue(0, 12, 'a'), cue(9, 12, 'b'), cue(11, 14, 'c')];
+    expect(captionVisibleLines(overlapping, 11)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('starts a fresh rollup after an 8 s sentence gap and caps pipeline backdate at 3 s', () => {
+    const cue = (start: number) => ({ key: `${start}`, start, end: start + 2, text: `${start}`, words: [] });
+    expect(captionMergeLines([cue(0), cue(3)], [cue(6)])).toHaveLength(3);
+    expect(captionMergeLines([cue(0), cue(3)], [cue(14)])).toHaveLength(1);
+    expect(captionLatencySec({ text: 'x', start: 0, end: 2, latency_ms: 5000 })).toBe(3);
+    expect(captionLatencySec({ text: 'x', start: 0, end: 2 })).toBe(0);
+  });
+});
+
+describe('LivePlayerPopup chat → watch re-fit', () => {
+  it('gives the video a full stage and keeps the transport on one row', async () => {
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        chatOnly
+      />,
+    );
+    const popup = document.querySelector('[data-live-popup]') as HTMLElement;
+    expect(popup.style.width).toBe('380px');
+    expect(document.querySelector('[data-live-chat-only]')).toBeTruthy();
+
+    fireEvent.click(document.querySelector('[data-live-arm-play]') as HTMLElement);
+    await waitFor(() => expect(popup.style.width).toBe('740px'));
+    expect(popup.style.height).toBe('322px');
+    expect(document.querySelector('[data-live-chat-only]')).toBeNull();
+    expect(document.querySelector('[data-live-video-area] video')).toBeTruthy();
+    // Compact, never a vertical stack of transport buttons.
+    await waitFor(() => expect(document.querySelector('[data-live-transport][data-compact="1"]')).toBeTruthy());
+  });
+
+  it('re-fits the chat-only box again once the stream reports its aspect', async () => {
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        chatOnly
+      />,
+    );
+    const popup = document.querySelector('[data-live-popup]') as HTMLElement;
+    fireEvent.click(document.querySelector('[data-live-arm-play]') as HTMLElement);
+    await waitFor(() => expect(popup.style.height).toBe('322px'));
+    const video = document.querySelector('[data-live-video-area] video') as HTMLVideoElement;
+    Object.defineProperty(video, 'videoWidth', { value: 800, configurable: true });
+    Object.defineProperty(video, 'videoHeight', { value: 400, configurable: true });
+    fireEvent.loadedMetadata(video);
+    // 52px header estimate + 480px video at 2:1 — not the wrapped chat header's 322px.
+    expect(popup.style.width).toBe('740px');
+    expect(popup.style.height).toBe('292px');
+  });
+
+  it('uses a neutral close X (red stays on the LIVE badge/record dot)', async () => {
+    renderPopup();
+    const close = document.querySelector('[data-popup-close]') as HTMLElement;
+    expect(close.className).toContain('text-zinc-400');
+    expect(close.className).not.toContain('text-red');
+    expect(document.querySelector('[data-live-header] .bg-red-500')).toBeTruthy();
+  });
+});
+
+describe('LivePlayerPopup live DVR caption cache', () => {
+  it('replays already-processed text on a backward seek from /api/live/captions/blocks', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    FakeEventSource.instances = [];
+    const fn = mockFetchWithLiveSrc();
+    const originalFetch = fn.getMockImplementation()!;
+    fn.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/live/captions/blocks')) {
+        return new Response(JSON.stringify({
+          available: true,
+          translation_available: false,
+          blocks: [{ text: 'replay texto', start: 1003, end: 1004 }],
+        }), { status: 200 });
+      }
+      return originalFetch(input);
+    });
+    vi.stubGlobal('fetch', fn);
+    renderPopup();
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    await screen.findByTitle('Hide captions');
+    act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
+    const video = document.querySelector('video') as HTMLVideoElement;
+    const at = (t: number) => act(() => { video.currentTime = t; fireEvent(video, new Event('timeupdate')); });
+
+    at(2);
+    act(() => { pushCaptionAny({ text: 'ao vivo', start: 1001, end: 1002 }); });
+    expect(screen.getByText('ao vivo')).toBeTruthy();
+
+    // Forward, then a >2 s backward seek: the old cue is dropped, the cached
+    // window is fetched with a wall-epoch range and replayed on the video clock.
+    at(20);
+    at(4);
+    expect(screen.queryByText('ao vivo')).toBeNull();
+    await waitFor(() => expect(screen.getByText('replay texto')).toBeTruthy());
+    const blocksCall = fn.mock.calls.find((c) => String(c[0]).includes('/api/live/captions/blocks'));
+    expect(blocksCall).toBeTruthy();
+    const q = new URL(String(blocksCall![0]), 'http://localhost').searchParams;
+    expect(q.get('platform')).toBe('kick');
+    expect(q.get('channel')).toBe('srdoglol');
+    expect(Number(q.get('from'))).toBe(1001);
+    expect(Number(q.get('to'))).toBe(1024);
+  });
+
+  it('asks for cached blocks on a DVR replay seek even with no PDT anchor', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    FakeEventSource.instances = [];
+    const fn = mockFetchWithArchive();
+    const original = fn.getMockImplementation()!;
+    fn.mockImplementation(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/live/captions/blocks')) {
+        return new Response(JSON.stringify({
+          blocks: [{ text: 'replay sem anchor', start: 1_000, end: 1_001 }],
+        }), { status: 200 });
+      }
+      return original(input);
+    });
+    vi.stubGlobal('fetch', fn);
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+    const rail = screen.getByRole('slider', { name: 'Seek back into the broadcast (replay)' }) as HTMLInputElement;
+    await waitFor(() => expect(rail.disabled).toBe(false));
+    const video = document.querySelector('video') as HTMLVideoElement;
+    act(() => { video.currentTime = 42; fireEvent(video, new Event('timeupdate')); });
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    await waitFor(() => expect(screen.getByRole('slider', { name: 'Seek within replay' })).toBeTruthy());
+    // No fragBuffered/PDT anchor in this arm: the replay clock is unmapped.
+    act(() => { fireEvent(video, new Event('timeupdate')); });
+    const blocksCall = fn.mock.calls.find((c) => String(c[0]).includes('/api/live/captions/blocks'));
+    expect(blocksCall).toBeTruthy();
+    const q = new URL(String(blocksCall![0]), 'http://localhost').searchParams;
+    expect(q.get('platform')).toBe('kick');
+    expect(q.get('channel')).toBe('srdoglol');
+    expect(Number(q.get('to')) - Number(q.get('from'))).toBeGreaterThan(20);
+  });
+});
+
+describe('LivePlayerPopup pause authority', () => {
+  it('a user pause shows no Buffering and never snaps to the live edge', async () => {
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    act(() => { hls.trigger('fragBuffered', { frag: { start: 0, programDateTime: 1_000_000 } }); });
+    const video = document.querySelector('video') as HTMLVideoElement;
+    // jsdom never flips `paused`; model it so the Pause button really pauses.
+    let isPaused = false;
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => isPaused });
+    const playMock = HTMLMediaElement.prototype.play as Mock;
+    playMock.mockImplementation(() => { isPaused = false; return Promise.resolve(); });
+    vi.spyOn(video, 'pause').mockImplementation(() => { isPaused = true; });
+    act(() => { fireEvent(video, new Event('play')); });
+    act(() => { video.currentTime = 5; fireEvent(video, new Event('timeupdate')); });
+    const playsBeforePause = playMock.mock.calls.length;
+    fireEvent.click(screen.getByTitle('Pause'));
+    expect(isPaused).toBe(true);
+    expect(playMock.mock.calls.length).toBe(playsBeforePause); // click itself
+    act(() => { fireEvent(video, new Event('waiting')); });
+    // The buffering watchdog's paint delay (1.2 s) must elapse with no
+    // spinner while the picture is deliberately frozen.
+    await new Promise<void>((resolve) => setTimeout(resolve, 1300));
+    expect(document.querySelector('[data-player-buffering="live"]')).toBeNull();
+    expect((HTMLMediaElement.prototype.play as Mock).mock.calls.length).toBe(playsBeforePause); // watchdog
+    act(() => {
+      hls.trigger(FakeHls.Events.ERROR, {
+        fatal: true,
+        type: FakeHls.ErrorTypes.MEDIA_ERROR,
+        details: FakeHls.ErrorDetails.BUFFER_STALLED_ERROR,
+      });
+    });
+    expect(video.currentTime).toBe(5); // no live-sync jump while paused
+    expect((HTMLMediaElement.prototype.play as Mock).mock.calls.length).toBe(playsBeforePause);
   });
 });

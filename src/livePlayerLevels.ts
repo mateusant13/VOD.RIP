@@ -322,6 +322,39 @@ export function livePanelSizeFromAspect(
 }
 
 /**
+ * Chat-only → watching re-fit (owner report 2026-11-24): a chat-only popup
+ * opens portrait (its whole body is chat). Arming playback must GIVE THE VIDEO
+ * A STAGE — keep the chat-only width and the transport buttons wrap into a
+ * vertical stack at the bottom-left of a narrow column. The docked chat panel
+ * takes its own width, so the box grows by that plus a real video width, and
+ * the height comes back from the aspect lock (header + video/aspect).
+ *
+ * Pure: the popup passes the current geometry, viewport-derived clamp and the
+ * measured header/aspect, so the decision is testable without mounting a
+ * player. `watchVideoW` is the video width a started stream gets (480 in the
+ * popup); on a small viewport the clamp wins and the transport switches to
+ * compact instead of stacking.
+ */
+export function liveWatchPanelSizeFromChatOnly(
+  chatOnlySize: PanelSize,
+  viewport: { w: number; h: number },
+  aspect: number,
+  headerH: number,
+  chatW: number,
+  clamp: LivePanelAspectClamp,
+  watchVideoW = 480,
+): PanelSize {
+  const maxW = Math.max(clamp.minW, Math.min(clamp.maxW, viewport.w - 32));
+  const maxH = Math.max(clamp.minH, Math.min(clamp.maxH, viewport.h - 32));
+  // A chat-only window that has already been manually resized starts from its
+  // own width, but NEVER below a usable video stage.
+  const videoW = Math.max(watchVideoW, Math.min(maxW - chatW, chatOnlySize.w - chatW));
+  const w = Math.round(Math.min(maxW, Math.max(clamp.minW, videoW + chatW)));
+  const h = Math.round(Math.min(maxH, Math.max(clamp.minH, headerH + videoW / Math.max(0.01, aspect))));
+  return { w, h };
+}
+
+/**
  * Live chat room slug from the entry URL (twitch.tv/<login>,
  * kick.com/<slug>, youtube.com/@handle) — falls back to the platform slug
  * the archive context resolved. Used to open the per-viewer chat stream.

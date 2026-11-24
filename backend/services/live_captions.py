@@ -14,9 +14,12 @@ asyncio queue via ``call_soon_threadsafe`` — the same per-connection queue
 pattern as the live chat SSE.
 
 Lifecycle: refcounted by active SSE subscribers — the first ``acquire()``
-starts the worker thread, the last ``release()`` stops it. ASR requests use
-the loopback runtime client, keeping native model imports and memory in the
-separate worker process.
+starts the worker thread; the last ``release()`` only arms an idle grace
+(120 s) during which the worker and loaded ASR model stay warm. A resubscribe
+inside the window cancels the stop; CC hide/show never cold-starts the model.
+Emitted blocks are also kept in a bounded in-memory ring so seeking back
+replays text instead of re-transcribing. ASR requests use the loopback runtime
+client, keeping native model imports and memory in the separate worker process.
 
 Failures: transient (playlist fetch error, decode error) back off and retry,
 keeping the loop alive; a channel confirmed offline (resolver returns None
@@ -94,12 +97,92 @@ def get_error_ring(limit: int = 50) -> list[dict]:
 def _clear_error_ring_for_tests() -> None:
     with _ERROR_RING_LOCK:
         _ERROR_RING.clear()
+# --- in-memory caption replay cache ------------------------------------------
+# Seeking back inside a live broadcast replays already-processed text from
+# memory; it must never re-transcribe the same audio. One bounded ring per
+# (platform, channel), stamped with the SPOKEN time of each block (see
+# _ingest/_enqueue_translate), so a [from, to] epoch window is a filter over
+# cached blocks. Nothing is persisted — a process restart starts cold, which
+# is correct for a live broadcast.
+_REPLAY: dict[tuple[str, str], deque[tuple[float, dict]]] = {}
+_REPLAY_LOCK = threading.Lock()
+
+
+def _replay_prune(key: tuple[str, str], now: float) -> None:
+    """Drop entries older than the replay window (caller holds _REPLAY_LOCK).
+
+    Pruning uses INSERTION time (monotonic), not the block's start/end: a
+    playlist without PROGRAM-DATE-TIME yields stream-relative timestamps, and
+    comparing those to wall-clock now would evict every block immediately.
+    """
+    q = _REPLAY.get(key)
+    if q is None:
+        return
+    while q and now - q[0][0] > REPLAY_WINDOW_SEC:
+        q.popleft()
+    if not q:
+        _REPLAY.pop(key, None)
+
+
+def _replay_add(platform: str, channel: str, block: dict) -> None:
+    """Cache one emitted block. Called on every caption emit, including while
+    the worker is idle (no subscribers), so seek-back always sees the newest
+    processed text."""
+    key = (platform, channel)
+    with _REPLAY_LOCK:
+        q = _REPLAY.get(key)
+        if q is None:
+            q = deque(maxlen=REPLAY_MAX_BLOCKS)
+            _REPLAY[key] = q
+        q.append((time.monotonic(), dict(block)))
+        _replay_prune(key, time.monotonic())
+
+
+def get_caption_blocks(
+    platform: str, channel: str, from_ts: float, to_ts: float
+) -> dict:
+    """Cached caption blocks in the [from_ts, to_ts] epoch window.
+
+    Read-only: never starts a captioner, never transcribes. The ASR call count
+    is unchanged by this call — that is the whole point of the cache.
+    """
+    key = ((platform or "").lower(), (channel or "").strip().lower())
+    with _REPLAY_LOCK:
+        _replay_prune(key, time.monotonic())
+        cached = [block for _, block in (_REPLAY.get(key) or ())]
+    blocks: list[dict] = []
+    lo, hi = float(from_ts), float(to_ts)
+    for b in cached:
+        start, end = b.get("start"), b.get("end")
+        if start is None or end is None:
+            continue
+        if float(end) < lo or float(start) > hi:
+            continue
+        row = dict(b)
+        if "words" in row:
+            row["words"] = [list(w) for w in row["words"]]
+        blocks.append(row)
+    return {
+        "available": bool(blocks),
+        "translation_available": translation_available(),
+        "blocks": blocks,
+    }
+
+
+def _clear_replay_for_tests() -> None:
+    with _REPLAY_LOCK:
+        _REPLAY.clear()
 
 # --- env knobs (all optional) ------------------------------------------------
 WINDOW_SEC_ENV = "VODRIP_CAPTION_WINDOW_SEC"
 POLL_SEC_ENV = "VODRIP_CAPTION_POLL_SEC"
 MAX_BACKLOG_SEC_ENV = "VODRIP_CAPTION_MAX_BACKLOG_SEC"
 LOW_LATENCY_ENV = "VODRIP_CAPTION_LOW_LATENCY"
+# Last-unsubscribe grace: the captioner stays warm (worker thread + loaded ASR
+# model) this long after the FINAL subscriber leaves. Re-subscribing inside the
+# window cancels the stop, so toggling CC never cold-starts the model.
+CAPTION_IDLE_SEC_ENV = "VODRIP_CAPTION_IDLE_SEC"
+CAPTION_IDLE_SEC = 120.0
 # Target AV alignment when a captions session is active: keep video
 # ~0.8-1.0s behind the live edge so the transcript's parakeet trail
 # (~0.3-1s on a 2s window) lands ≤1.0s behind speech. The predictor is
@@ -151,6 +234,10 @@ _BACKOFF_MAX_SEC = 15.0
 _QUEUE_MAX = 8  # bounded subscriber queue — slow consumers drop blocks
 _TRANSLATE_QUEUE_MAX = 8  # bounded FIFO translate queue — drop-oldest on overflow
 _HTTP_TIMEOUT = 10.0
+# Replay ring: ~10 minutes of caption blocks at up to ~1 block/s. Bounded so
+# a long stream cannot grow memory without limit.
+REPLAY_WINDOW_SEC = 600.0
+REPLAY_MAX_BLOCKS = 900
 
 # One Session for every segment fetch. A fresh `requests.get` per call builds a
 # NEW connection pool and throws the old one away — `services/live_capture.py`
@@ -368,6 +455,34 @@ def _transcribe_window(audio: "Any", duration: float) -> tuple[str, Optional[str
     from services.asr_runtime import transcribe_window
 
     return transcribe_window(audio.tobytes())
+def _derive_words(text: str, base_sec: float, window_sec: float) -> list[list]:
+    """Per-word spans for one caption block.
+
+    The loopback ASR worker currently returns only `{text, lang}` — parakeet's
+    real token-duration word times stay inside the worker process. Until the
+    worker exposes them, split the window across the final caption text's
+    words proportionally to their character count and document the result as
+    an APPROXIMATION. t0/t1 are broadcast-relative seconds (0 = stream time 0);
+    the first word starts exactly at the block's spoken-time offset and the
+    last ends exactly at the window end, so the frontend's video-clock anchor
+    (block.start == wall(first word t0)) holds. ponytail: when the worker
+    exposes real word timestamps, parse them in asr_runtime and prefer them.
+    """
+    tokens = text.split()
+    if not tokens or window_sec <= 0:
+        return []
+    weights = [len(t) for t in tokens]
+    total = sum(weights)
+    if total <= 0:
+        return []
+    base = float(base_sec)
+    out: list[list] = []
+    t = base
+    for i, (tok, weight) in enumerate(zip(tokens, weights)):
+        t1 = base + window_sec if i == len(tokens) - 1 else t + window_sec * weight / total
+        out.append([round(t, 3), round(t1, 3), tok])
+        t = t1
+    return out
 
 
 def _warm_asr() -> bool:
@@ -714,6 +829,13 @@ class LiveCaptioner:
         self._flush_fail_limit = _FLUSH_FAIL_LIMIT_LOW_LATENCY if self._low_latency else _FLUSH_FAIL_LIMIT
         self._life_lock = threading.Lock()
         self._refcount = 0
+        # Last-unsubscribe grace timer. While armed, the worker stays warm and
+        # a re-acquire cancels it — no cold ASR start on a CC toggle.
+        self._idle_timer: Optional[threading.Timer] = None
+        # True between this captioner's 0->1 session begin and its actual
+        # worker stop. Guards _session_end() against double stops (idle timer
+        # expiry after an offline stop, or an explicit forced stop).
+        self._reservation_held = False
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         # ASR thread (separate from fetch/decode): processes windows from a
@@ -764,77 +886,117 @@ class LiveCaptioner:
     # --- lifecycle -------------------------------------------------------
 
     def acquire(self, lang: Optional[str] = None) -> None:
-        """Refcount++ — starts the worker thread on the first subscriber.
+        """Refcount++ — starts the worker on the first subscriber.
 
         ``lang`` (pt | en | es) overrides the caption translate-target for
         the session; None on a fresh session resets to the app-language
         default and None on an active session keeps the current target.
-        The worker's session-active toggle stays keyed on the 0->1 refcount
-        transition regardless of the lang arg."""
+        A last unsubscribe only ARMS an idle timer: re-acquiring inside that
+        window cancels it and keeps the SAME worker (and its loaded ASR model)
+        alive. A cold start happens only after the timer actually fired.
+        """
         with self._life_lock:
+            self._cancel_idle_timer()
             self._refcount += 1
-            if self._refcount == 1:
-                # First subscriber anywhere: the archive worker must yield the
-                # GPU/CPU to the real-time captioner for the session's life.
-                _session_begin()
-                th = self._thread
-                if th is not None and th.is_alive():
-                    # The last release set _stop; wait for the old thread so a
-                    # restart never runs two polling loops (bounded — the
-                    # worker checks _stop between every step).
-                    th.join(timeout=2.0)
-                # Fresh pipeline on restart: the seen-set / buffer / master of
-                # a previous run must not leak into the new one.
-                self._seen = set()
-                self._buffer = None
-                self._buffer_sec = 0.0
-                self._origin = None
-                self._stream_sec = 0.0
-                self._flush_failures = 0
-                self._master = None
-                self._master_at = 0.0
-                self._media_url = None
-                self._offline_strikes = 0
-                self._transient_strikes = 0
-                self._evidence_family = None
-                self._lang_votes = deque(maxlen=5)
-                self._session_family = None  # sticky language lock: reset on session start
-                self._asr_queue.clear()
-                self._asr_stop.clear()
-                with self._translate_lock:
-                    self._translate_queue.clear()
-                self._translate_stop.clear()
-                self._translate_window_ready.clear()
-                self._target_family = lang  # fresh session: explicit selection or app-language default
-                self._stop.clear()
-                self._thread = threading.Thread(
-                    target=self._run,
-                    daemon=True,
-                    name=f"live-captions-{self.platform}-{self.channel}",
-                )
-                self._thread.start()
-            elif lang is not None:
-                # Active session: LAST explicit ?lang= wins for all subscribers.
-                self._target_family = lang
-                _warm_translate(self._evidence_family, lang)
+            if self._refcount > 1:
+                if lang is not None:
+                    # Active session: LAST explicit ?lang= wins for all subs.
+                    self._target_family = lang
+                    _warm_translate(self._evidence_family, lang)
+                return
+            th = self._thread
+            if th is not None and th.is_alive() and not self._stop.is_set():
+                # Still warm from the idle window — resume, never restart.
+                if lang is not None:
+                    self._target_family = lang
+                    _warm_translate(self._evidence_family, lang)
+                return
+            # Cold start. First subscriber anywhere: the archive worker must
+            # yield GPU/CPU to the real-time captioner for the session's life.
+            _session_begin()
+            self._reservation_held = True
+            if th is not None and th.is_alive():
+                th.join(timeout=2.0)  # never run two polling loops
+            # Fresh pipeline: no state from a previous run may leak in.
+            self._seen = set()
+            self._buffer = None
+            self._buffer_sec = 0.0
+            self._origin = None
+            self._stream_sec = 0.0
+            self._flush_failures = 0
+            self._master = None
+            self._master_at = 0.0
+            self._media_url = None
+            self._offline_strikes = 0
+            self._transient_strikes = 0
+            self._evidence_family = None
+            self._lang_votes = deque(maxlen=5)
+            self._session_family = None  # sticky lock: reset on session start
+            self._asr_queue.clear()
+            self._asr_stop.clear()
+            with self._translate_lock:
+                self._translate_queue.clear()
+            self._translate_stop.clear()
+            self._translate_window_ready.clear()
+            self._target_family = lang  # explicit selection or app default
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                daemon=True,
+                name=f"live-captions-{self.platform}-{self.channel}",
+            )
+            self._thread.start()
+
     def release(self) -> None:
-        """Refcount-- — stops the worker thread when the last subscriber
-        leaves. Idempotent-safe: a second release on an already-released
-        captioner is a no-op (refcount never goes negative, the archive
-        session reservation is only cleared on the real 1->0 transition)."""
+        """Refcount-- — arm the idle grace on the last unsubscribe.
+
+        The worker is NOT stopped here: hiding CC client-side or closing and
+        reopening the popup inside the window must reuse the warm ASR model.
+        Idempotent-safe: a second release on an already-released captioner is
+        a no-op.
+        """
         with self._life_lock:
             if self._refcount == 0:
-                return  # already released — nothing to stop or un-reserve
+                return
             self._refcount -= 1
             if self._refcount == 0:
-                self._stop.set()
-                self._asr_stop.set()
-                self._asr_window_ready.set()  # unblock ASR thread so it sees stop
-                self._translate_stop.set()
-                self._translate_window_ready.set()  # unblock translate worker
-                _session_end()
+                self._arm_idle_timer()
 
-    # --- ASR thread --------------------------------------------------------
+    def _cancel_idle_timer(self) -> None:
+        t = self._idle_timer
+        if t is not None:
+            t.cancel()
+            self._idle_timer = None
+
+    def _arm_idle_timer(self) -> None:
+        if self._idle_timer is not None:
+            return
+        delay = max(0.01, _env_float(CAPTION_IDLE_SEC_ENV, CAPTION_IDLE_SEC))
+        t = threading.Timer(delay, self._idle_expire)
+        t.daemon = True
+        self._idle_timer = t
+        t.start()
+
+    def _idle_expire(self) -> None:
+        with self._life_lock:
+            if self._refcount != 0 or self._idle_timer is None:
+                return
+            self._idle_timer = None
+            self._stop_worker()
+
+    def _stop_worker(self) -> None:
+        """Actually tear the worker down (idle expiry or forced stop)."""
+        self._stop.set()
+        self._asr_stop.set()
+        self._asr_window_ready.set()  # unblock ASR thread so it sees stop
+        self._translate_stop.set()
+        self._translate_window_ready.set()  # unblock translate worker
+        # The GPU/CPU reservation is held for the WHOLE warm window, not just
+        # while a subscriber is attached — parakeet stays resident for a
+        # resubscribe inside that window. Idempotent on repeated stops.
+        if self._reservation_held:
+            self._reservation_held = False
+            _session_end()
 
     def _start_asr_thread(self) -> None:
         """Start the dedicated ASR thread that dequeues windows and transcribes."""
@@ -933,10 +1095,16 @@ class LiveCaptioner:
                     self.platform, self.channel, start, end,
                     "NLLB" if translated else "pass-through", text[:80],
                 )
+                # Broadcast-relative word spans (approximation — see
+                # _derive_words). start/end stay the SPOKEN window, computed
+                # at ingest from segment PDT/duration, never at ASR finish.
                 payload = {
                     "text": text,
                     "start": start,
                     "end": end,
+                    "words": _derive_words(
+                        text, start - (origin or 0.0), max(0.0, end - start)
+                    ),
                 }
                 if translated:
                     payload["translated"] = True
@@ -1029,6 +1197,7 @@ class LiveCaptioner:
         finally:
             self._stop_asr_thread()
             self._stop_translate_thread()
+            self._cancel_idle_timer()
             _unregister(self)
 
     def _run_loop(self) -> None:
@@ -1246,6 +1415,10 @@ class LiveCaptioner:
         or stealing another viewer's captions — captions are lossy-known,
         keepalive/offline still get through because the window is small.
         """
+        if event == "caption":
+            # Cache on every emit, even with zero subscribers (idle warm
+            # window) — seek-back must replay text that was already processed.
+            _replay_add(self.platform, self.channel, data)
         with self._subscriber_lock:
             targets = tuple(self._subscribers)
         if not targets:

@@ -57,6 +57,7 @@ import {
   type ArchiveSemanticStatus,
   type ArchiveSource,
   type ArchiveVideoRow,
+  type ContextJoinPlan,
 } from '../archiveSearchUtils';
 import { deriveChannelDisplayName, displayTitle } from '../channelUtils';
 import { ageParkedCount } from '../captionsPark';
@@ -64,6 +65,7 @@ import { resolveChatColor } from '../chatColors';
 import { seekToTimestamp } from '../seekToTimestamp';
 import { useI18n } from '../i18n';
 import { usePlugin } from '../lib/plugins';
+import ContextJoinPopup from './ContextJoinPopup';
 import type { SavedChannel } from '../types';
 import PlatformVodIcon from './PlatformVodIcon';
 import { ChatPlatformBadge, ChatRoleBadges } from './ChatRowBadges';
@@ -253,6 +255,10 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
    *  explicitly. Aligning the two means a pasted/hand-built request and the UI
    *  agree on what "search" means. */
   const [searchMode, setSearchMode] = useState<'exact' | 'broad' | 'semantic'>('broad');
+  /** Raw context-join plan being previewed (`null` = popup closed). */
+  const [joinPlan, setJoinPlan] = useState<ContextJoinPlan | null>(null);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   /** What the concept pass actually did on the last `mode=semantic` request.
    *  `served:true` carries the index coverage, so a 33 %-covered corpus is
    *  labelled instead of implied; a refusal never reaches this state (the
@@ -968,6 +974,46 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     }
   }, [remoteYtHandle, query, deepJobId, deepConfirmed, t]);
 
+  /** Build the CONTEXT join plan for the current query + filters. The
+   *  backend merges every hit window, caps the total, and resolves each
+   *  window to a playable VOD (synthetic live-capture ids are remapped to
+   *  their VOD sibling or dropped). Nothing downloads here: the popup
+   *  previews the raw cut and the user removes windows before asking for it. */
+  const buildContextJoin = useCallback(async () => {
+    const q = query.trim();
+    if (!q || joinBusy) return;
+    setJoinBusy(true);
+    setJoinError(null);
+    try {
+      const res = await apiPost<ContextJoinPlan>('/api/archive/context-join', {
+        query: q,
+        platform: scopeActive ? null : platformFilter.length === 1 ? platformFilter[0] : null,
+        channel: scopeActive ? null : channelFilter.trim() || null,
+        video_id: scopeVideoId,
+        source: sourceFilter.join(','),
+        mode: searchMode,
+        window_sec: 150,
+        max_sec: 3600,
+        max_segments: 40,
+      });
+      if (!mountedRef.current) return;
+      if (!res.segments.length) {
+        setJoinError(t('No playable recording for these hits'));
+        return;
+      }
+      setJoinPlan(res);
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        setJoinError(err instanceof Error ? err.message : t('Could not build the joined cut'));
+      }
+    } finally {
+      if (mountedRef.current) setJoinBusy(false);
+    }
+  }, [
+    query, joinBusy, scopeActive, platformFilter, channelFilter, scopeVideoId,
+    sourceFilter, searchMode, t,
+  ]);
+
   const cancelDeepSearch = useCallback(async () => {
     const jobId = deepJobId;
     if (!jobId) return;
@@ -1493,6 +1539,15 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                 {t(label)}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => void buildContextJoin()}
+              disabled={joinBusy || !query.trim()}
+              title={t('Join every moment of this query into one raw cut — preview first, remove what you do not want, then download')}
+              className="ml-auto px-2 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold border-2 border-white text-white transition-colors hover:bg-white hover:text-black disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {joinBusy ? t('JOINING…') : t('JOIN CONTEXT')}
+            </button>
             {langsPresent.size >= 2 && (
               <div className="flex gap-1 flex-wrap">
                 {ARCHIVE_LANGS.map((l) => (
@@ -1538,6 +1593,19 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
             </button>
           )}
         </div>
+        {joinError && (
+          <div className="flex items-center gap-2 border border-red-900 bg-red-950/40 px-2 py-1 text-[9px] font-mono text-red-300">
+            <span className="min-w-0 flex-1">{joinError}</span>
+            <button
+              type="button"
+              onClick={() => setJoinError(null)}
+              className="shrink-0 text-red-400 hover:text-white"
+              title={t('Dismiss')}
+            >
+              ✕
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ── RESULTS REGION — every scrollable list is bounded so many
@@ -2197,6 +2265,9 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         </div>
       )}
       </div>{/* /RESULTS REGION */}
+      {joinPlan && (
+        <ContextJoinPopup plan={joinPlan} onClose={() => setJoinPlan(null)} />
+      )}
       {!embedded && (
         <PanelResizeHandles onPointerDown={onResizeStart} />
       )}

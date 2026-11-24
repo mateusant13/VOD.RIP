@@ -150,6 +150,64 @@ input[type="range"].url-trim-range::-moz-range-thumb {
   border: none;
 }
 
+/* Live DVR rail: the three colour zones are painted BEHIND one transparent
+   track, and the only knob is a single playhead ball centred ON that track.
+   The native accent-coloured thumb used to sit above the zones and read as a
+   second "colour slider" over the ball (owner screenshot, 2026-11-24). */
+input[type="range"].live-rail-range {
+  position: relative;
+  z-index: 1;
+  height: 6px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+}
+input[type="range"].live-rail-range::-webkit-slider-runnable-track {
+  height: 6px;
+  background: transparent;
+  border: 0;
+}
+input[type="range"].live-rail-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fafafa;
+  border: 2px solid #18181b;
+  box-shadow: 0 0 0 1px #fafafa;
+}
+input[type="range"].live-rail-range::-moz-range-track {
+  height: 6px;
+  background: transparent;
+  border: 0;
+}
+input[type="range"].live-rail-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fafafa;
+  border: 2px solid #18181b;
+}
+
+/* Narrow stage (chat → watch re-fit, or a small viewport): keep EVERY
+   transport control on one row. Wrapping turned the bottom-left row into a
+   vertical stack; compact padding keeps the same buttons reachable. */
+[data-live-transport][data-compact="1"] .live-transport-actions {
+  flex-wrap: nowrap;
+  gap: 0.125rem;
+}
+[data-live-transport][data-compact="1"] .live-transport-actions button {
+  padding-left: 0.125rem;
+  padding-right: 0.125rem;
+}
+[data-live-transport][data-compact="1"] .live-transport-actions > button,
+[data-live-transport][data-compact="1"] .live-transport-actions > div {
+  flex-shrink: 0;
+}
+
 /* Rip button — Syne tracking-widest stretches "!"; mono + flex center keeps it aligned */
 .rip-btn-bang {
   font-family: var(--font-mono);

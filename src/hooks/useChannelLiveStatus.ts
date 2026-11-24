@@ -24,6 +24,16 @@ export type UseChannelLiveStatusResult = {
   kickChannelLiveStatus: (channelId: string) => void;
 };
 
+function liveStartedAt(entry: { started_at?: string }): number {
+  const ts = entry.started_at ? Date.parse(entry.started_at) : NaN;
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/** Newest broadcast first; undated entries keep the platform's own order. */
+function newestLiveFirst<T extends { started_at?: string }>(entries: T[]): T[] {
+  return entries.sort((a, b) => liveStartedAt(b) - liveStartedAt(a));
+}
+
 export function useChannelLiveStatus({
   selectedChannelId,
   savedChannelsLength,
@@ -43,7 +53,7 @@ export function useChannelLiveStatus({
     if (!selectedChannelId) return null;
     const liveStatus = channelLiveStatuses[selectedChannelId];
     if (!liveStatus) return null;
-    const live = liveStatus.live.filter((e) => e.is_live === true);
+    const live = newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true));
     return live[0] ?? null;
   }, [channelLiveStatuses, selectedChannelId]);
 
@@ -52,7 +62,7 @@ export function useChannelLiveStatus({
     if (!selectedChannelId) return [];
     const liveStatus = channelLiveStatuses[selectedChannelId];
     if (!liveStatus) return [];
-    return liveStatus.live.filter((e) => e.is_live === true && e.url);
+    return newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true && e.url));
   }, [channelLiveStatuses, selectedChannelId]);
 
   // Shared success path for live-status fetches (poll tick + add-channel

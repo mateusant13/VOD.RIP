@@ -8446,7 +8446,7 @@ def resolve_moment_targets(moments: list[dict]) -> list[dict]:
             params.append(vid)
     try:
         rows = query(
-            "SELECT video_id, canonical_key, started_at, kind, channel FROM videos "
+            "SELECT video_id, platform, canonical_key, started_at, kind, channel FROM videos "
             "WHERE video_id IN (" + ",".join(placeholders) + ")",
             params,
         )
@@ -8462,7 +8462,8 @@ def resolve_moment_targets(moments: list[dict]) -> list[dict]:
     if canon:
         try:
             for row in query(
-                "SELECT video_id, canonical_key, started_at, kind, channel FROM videos "
+                "SELECT video_id, platform, canonical_key, started_at, kind, channel, vod_unavailable_at "
+                "FROM videos "
                 "WHERE canonical_key IN (" + ",".join("?" * len(canon)) + ") "
                 "AND kind IN ('vod', 'clip', 'video')",
                 list(canon),
@@ -8482,7 +8483,41 @@ def resolve_moment_targets(moments: list[dict]) -> list[dict]:
         sibs = canon.get(str(mine.get("canonical_key") or ""), [])
         if not sibs:
             continue
-        best = sibs[0]
+        # ONE canonical_key can hold SEVERAL broadcasts: cellbit went live twice
+        # on 2026-11-23 (20:36-22:33 and 22:31-05:50) under the same title, so
+        # both VOD ids share the key. `sibs[0]` was whichever row SQLite read
+        # first, and a moment from the 22:31 capture landed on the 20:36 VOD
+        # (measured 2026-11-24: `fantasma` windows came back on 2938687639 with
+        # every offset shifted ~7 000 s). The capture row knows when it started:
+        # the sibling that started closest to it is the same broadcast.
+        t_mine_pre = _parse_iso(mine.get("started_at"))
+
+        def _sib_rank(row: dict) -> tuple[int, float, int]:
+            # A row the resolver already refused (subscriber-only / removed)
+            # is not a jump target: measured 2026-11-24 on the last Cellbit
+            # live, the closest sibling was the subscriber-only Twitch VOD
+            # (`vod_unavailable_at` stamped) while the public YouTube copy of
+            # the same broadcast sat on the next rung. Prefer a row with no
+            # fresh verdict; the 24 h TTL keeps a recovered VOD eligible.
+            gone = 0
+            stamp = row.get("vod_unavailable_at")
+            if stamp:
+                try:
+                    from services.vod_availability import FRESH_S
+
+                    t_gone = _parse_iso(stamp)
+                    gone = 1 if t_gone is not None and (time.time() - t_gone) < FRESH_S else 0
+                except Exception:
+                    gone = 0
+            t_sib = _parse_iso(row.get("started_at"))
+            delta = (
+                abs(t_mine_pre - t_sib)
+                if t_mine_pre is not None and t_sib is not None
+                else float("inf")
+            )
+            return (gone, delta, 0 if str(row.get("kind") or "") in ("vod", "video", "clip") else 1)
+
+        best = min(sibs, key=_sib_rank)
         # Same broadcast, different recording start: shift the offset by the
         # delta so the seek lands on the same exchange.
         shift = 0.0

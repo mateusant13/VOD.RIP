@@ -260,6 +260,41 @@ async def test_semantic_router_param_passes_through(_patch_embedder):
     assert resp["hits"] == []
 
 
+async def test_stream_refusal_reaches_sink_as_detail(monkeypatch):
+    """A 503 semantic refusal must arrive on the NDJSON meta line as its own
+    `detail`, not as `TypeError: 'JSONResponse' object is not a mapping`.
+
+    Measured 2026-11-24 in the owner's panel: the search error row read that
+    sentence instead of "Semantic search is unavailable: the archive holds no
+    embedded transcript segments yet", because `_finish` spread the response
+    object into the meta dict.
+    """
+    import asyncio
+    import json as _json
+
+    from routers.archive import _StreamSink, archive_search
+
+    monkeypatch.setattr(
+        archive_db, "semantic_status",
+        lambda: {"available": False, "reason": "empty_index", "index": {}},
+    )
+
+    queue: asyncio.Queue = asyncio.Queue()
+    resp = await archive_search(
+        q="fantasma", semantic=True, _stream_sink=_StreamSink(queue),
+    )
+    assert resp is None
+    lines = []
+    while not queue.empty():
+        lines.append(_json.loads(queue.get_nowait()))
+    metas = [ln for ln in lines if ln.get("kind") == "meta"]
+    assert metas, f"the refusal never reached the stream: {lines}"
+    detail = str(metas[-1].get("detail") or "")
+    assert detail.startswith("Semantic search is unavailable:"), detail
+    # The machine block survives too, so a caller can still read `reason`.
+    assert (metas[-1].get("semantic") or {}).get("reason") == "empty_index"
+
+
 def test_semantic_query_spelling_corrected_before_embedding(_patch_embedder, monkeypatch):
     import services.archive_embed
 

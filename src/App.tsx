@@ -5979,13 +5979,17 @@ export default function App() {
     // a dedicated fetch that retries once after the POST lands.
     kickChannelLiveStatus(id);
     clearChannelRefreshFlight(id);
-    await refreshChannel(id, entry, 'vods', { force: true });
+    const followUps: Promise<unknown>[] = [];
     if (isClipLikeFilter(channelContentFilter) && (kick || twitch || youtube)) {
-      await refreshChannel(id, entry, 'clips');
+      followUps.push(refreshChannel(id, entry, 'clips'));
     }
     if (channelContentFilter === 'streams' && youtube) {
-      await refreshChannel(id, entry, 'streams');
+      followUps.push(refreshChannel(id, entry, 'streams'));
     }
+    // VODs, clips and streams are independent reads. Awaiting them one after
+    // another held the add flow behind three crawls; each one merges its own
+    // rows as it lands, so none of them needs to wait for the others.
+    await Promise.all([refreshChannel(id, entry, 'vods', { force: true }), ...followUps]);
   }, [savedChannels.length, refreshChannel, channelContentFilter, kickChannelLiveStatus]);
 
   const channelLinkDuplicate = useMemo(() => {

@@ -408,52 +408,11 @@ export function useChannelRefresh({
         const limit = incremental ? CHANNEL_INCREMENTAL_LIMIT : CHANNEL_FETCH_LIMIT;
         let anyRefreshing = false;
         const vodTasks: Promise<void>[] = [];
-        const fetchVods = async (platform: 'Kick' | 'Twitch' | 'YouTube', slug: string) => {
-          if (!slug?.trim()) return;
-          const params = new URLSearchParams({
-            url: slug,
-            limit: String(limit),
-            page: String(pageNum),
-            days: '0',
-            platforms: platform,
-            content: 'vods',
-            kick_slug: ch.kickSlug,
-            twitch_login: ch.twitchSlug,
-            youtube_slug: ch.youtubeSlug,
-            force: opts?.force ? '1' : '',
-          });
-          try {
-            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`, apiSignal);
-            attempted[platform] = true;
-            incoming.push(...(data.videos ?? []).map(mapApiChannelItem));
-            delete errs[platform];
-            pageHasMore[platform] = Boolean(data.has_more);
-            if (data.refreshing) anyRefreshing = true;
-            const pe = data.per_platform_errors?.[platform];
-            if (pe && !isHiddenChannelPlatformError(pe)) errs[platform] = pe;
-          } catch (err: unknown) {
-            if (isAbortError(err)) throw err;
-            attempted[platform] = true;
-            errs[platform] = err instanceof Error ? err.message : `Failed to fetch ${platform} VODs`;
-          }
-        };
-        if (wantKick) vodTasks.push(fetchVods('Kick', ch.kickSlug));
-        if (wantTwitch) vodTasks.push(fetchVods('Twitch', ch.twitchSlug));
-        if (wantYoutube) vodTasks.push(fetchVods('YouTube', ch.youtubeSlug));
-        if (!wantKick) delete errs.Kick;
-        if (!wantTwitch) delete errs.Twitch;
-        if (!wantYoutube) delete errs.YouTube;
-        await Promise.all(vodTasks);
-        const latest = savedChannelsRef.current.find((c) => c.id === channelId) ?? ch;
-        const prunePlatforms: string[] = [];
-        if (!incremental && !pageFetch) {
-          for (const p of ['Kick', 'Twitch', 'YouTube'] as const) {
-            if (attempted[p] && !errs[p] && incoming.some((v) => v.platform === p)) prunePlatforms.push(p);
-          }
-        }
-        const vodVideos = mergeVodLists(latest.vodVideos ?? [], incoming,
-          prunePlatforms.length ? { prunePlatforms } : undefined);
-        const anyMore = Object.values(pageHasMore).some(Boolean);
+        // Kept outside each task: every platform paints its own rows as soon
+        // as its answer lands, but the accumulator is shared so a later (slow)
+        // platform never drops what a fast one already put on screen.
+        const baseVideos = savedChannelsRef.current.find((c) => c.id === channelId)?.vodVideos ?? [];
+        let paintedVodVideos: ChannelVideo[] | null = null;
         const scheduleRefreshingFollowup = () => {
           const followKey = `${channelId}:${mode}`;
           if (!anyRefreshing) {
@@ -479,6 +438,71 @@ export function useChannelRefresh({
             refreshChannel(channelId, ch, mode, { incremental: true, silent: true }).catch(() => {});
           }, waitMs);
         };
+        const commitPaintedRows = () => {
+          if (pageFetch) {
+            const current = savedChannelsRef.current.find((c) => c.id === channelId) ?? ch;
+            if (stalePageResponse(pageNum, current.vodPages)) return;
+          }
+          const prunePlatforms: string[] = [];
+          if (!incremental && !pageFetch) {
+            for (const p of ['Kick', 'Twitch', 'YouTube'] as const) {
+              if (attempted[p] && !errs[p] && incoming.some((v) => v.platform === p)) prunePlatforms.push(p);
+            }
+          }
+          paintedVodVideos = mergeVodLists(
+            paintedVodVideos ?? baseVideos,
+            incoming,
+            prunePlatforms.length ? { prunePlatforms } : undefined,
+          );
+          updateChannel(channelId, { vodVideos: paintedVodVideos, updatedAt: new Date().toISOString() });
+        };
+        const fetchVods = async (platform: 'Kick' | 'Twitch' | 'YouTube', slug: string) => {
+          if (!slug?.trim()) return;
+          const params = new URLSearchParams({
+            url: slug,
+            limit: String(limit),
+            page: String(pageNum),
+            days: '0',
+            platforms: platform,
+            content: 'vods',
+            kick_slug: ch.kickSlug,
+            twitch_login: ch.twitchSlug,
+            youtube_slug: ch.youtubeSlug,
+            force: opts?.force ? '1' : '',
+          });
+          try {
+            const data = await apiGet<ChannelVodsResponse>(`/api/channel/videos?${params}${cacheBust}`, apiSignal);
+            attempted[platform] = true;
+            incoming.push(...(data.videos ?? []).map(mapApiChannelItem));
+            delete errs[platform];
+            pageHasMore[platform] = Boolean(data.has_more);
+            if (data.refreshing) anyRefreshing = true;
+            const pe = data.per_platform_errors?.[platform];
+            if (pe && !isHiddenChannelPlatformError(pe)) errs[platform] = pe;
+            // Paint THIS platform's rows now. The remaining tasks still hold
+            // the flight key and `loading`, so the card is neither marked done
+            // nor deduped away while the slow source is outstanding.
+            commitPaintedRows();
+          } catch (err: unknown) {
+            if (isAbortError(err)) throw err;
+            attempted[platform] = true;
+            errs[platform] = err instanceof Error ? err.message : `Failed to fetch ${platform} VODs`;
+          }
+        };
+        if (wantKick) vodTasks.push(fetchVods('Kick', ch.kickSlug));
+        if (wantTwitch) vodTasks.push(fetchVods('Twitch', ch.twitchSlug));
+        if (wantYoutube) vodTasks.push(fetchVods('YouTube', ch.youtubeSlug));
+        await Promise.all(vodTasks);
+        const latest = savedChannelsRef.current.find((c) => c.id === channelId) ?? ch;
+        const prunePlatforms: string[] = [];
+        if (!incremental && !pageFetch) {
+          for (const p of ['Kick', 'Twitch', 'YouTube'] as const) {
+            if (attempted[p] && !errs[p] && incoming.some((v) => v.platform === p)) prunePlatforms.push(p);
+          }
+        }
+        const vodVideos = paintedVodVideos ?? mergeVodLists(latest.vodVideos ?? [], incoming,
+          prunePlatforms.length ? { prunePlatforms } : undefined);
+        const anyMore = Object.values(pageHasMore).some(Boolean);
         if (incremental) {
           updateChannel(channelId, {
             vodVideos,

@@ -19,6 +19,7 @@ from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from services import archive_db, archive_twitch, queue_policy
 from services.archive_scheduler import TRANSCRIBE_PRIORITY_HIGH, _chat_job_guard
@@ -998,9 +999,20 @@ async def archive_search(
         if sink is not None else None
     )
 
-    def _finish(payload: dict):
+    def _finish(payload):
         if sink is None:
             return payload
+        # A refusal is a JSONResponse, not a dict. Spreading it into the NDJSON
+        # meta line raised `TypeError: 'JSONResponse' object is not a mapping`,
+        # so the panel showed that sentence instead of the 503's own detail
+        # (measured 2026-11-24: semantic search with no embedded segments).
+        if isinstance(payload, JSONResponse):
+            try:
+                body = json.loads(bytes(payload.body).decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                body = {"detail": "semantic search is unavailable"}
+            sink.meta(body if isinstance(body, dict) else {"detail": str(body)})
+            return None
         sink.meta(payload)
         return None
     # Semantic (embedding) search is expensive per candidate — its cap stays
@@ -3556,6 +3568,249 @@ def archive_search_deep_pause(job_id: str):
             job["paused"].set()
             return {"ok": True}
     _deep_orphan_conflict(job_id, "pause")
+
+
+# --- Context join: a raw cut assembled from a search's own moments ----------
+#
+# Owner order 2026-11-24: when the CONTEXT search finds moments, the app must
+# be able to join them into one rough cut, preview it, drop parts, and only
+# then download. This endpoint is the PLAN (pure DB work, no media): it turns
+# the current search into merged, playable windows on the real VOD row. The
+# preview popup plays those windows in order and the download route concatenates
+# them.
+_CONTEXT_JOIN_DEFAULT_WINDOW_SEC = 150.0
+_CONTEXT_JOIN_MAX_WINDOW_SEC = 600.0
+_CONTEXT_JOIN_DEFAULT_MAX_SEC = 3600.0
+_CONTEXT_JOIN_MAX_SEC = 7200.0
+_CONTEXT_JOIN_MAX_SEGMENTS = 60
+_CONTEXT_JOIN_MERGE_GAP_SEC = 20.0
+
+
+class ContextJoinRequest(BaseModel):
+    query: str
+    platform: Optional[str] = None
+    channel: Optional[str] = None
+    video_id: Optional[str] = None
+    source: str = "both"
+    mode: str = "broad"
+    window_sec: float = _CONTEXT_JOIN_DEFAULT_WINDOW_SEC
+    max_sec: float = _CONTEXT_JOIN_DEFAULT_MAX_SEC
+    max_segments: int = 40
+    limit: int = 200
+
+
+def _context_join_url(platform: Optional[str], video_id: str, channel: Optional[str]) -> str:
+    """Playable VOD URL for a resolved row, mirroring the UI's builder.
+
+    Synthetic live-capture ids have no platform page; they are dropped by the
+    caller (playable=False) before this is reached."""
+    p = (platform or "").strip().lower()
+    vid = (video_id or "").strip()
+    if not vid or re.match(r"^[a-z]+-live-[a-z0-9_]+-\d+$", vid):
+        return ""
+    if p == "twitch":
+        return f"https://www.twitch.tv/videos/{re.sub(r'^v', '', vid)}"
+    if p == "youtube":
+        return f"https://www.youtube.com/watch?v={vid}"
+    slug = (channel or "").strip()
+    return f"https://kick.com/{slug}/videos/{vid}" if slug else f"https://kick.com/videos/{vid}"
+
+
+def build_context_join_segments(
+    hits: list[dict],
+    *,
+    window_sec: float,
+    max_sec: float,
+    max_segments: int,
+    merge_gap_sec: float = _CONTEXT_JOIN_MERGE_GAP_SEC,
+) -> dict:
+    """Merge search hits into playable time windows for a rough context cut.
+
+    Pure function: no I/O beyond `resolve_moment_targets` (SQL by video id).
+    ``window_sec`` is the full width of ONE window (half before, half after the
+    hit). Windows on the same resolved VOD that are closer than
+    ``merge_gap_sec`` coalesce, so a burst of chat around one exchange is one
+    segment and not forty. The total is capped at ``max_sec``; the last window
+    is trimmed instead of dropped when only part of it fits.
+    """
+    pad = max(1.0, float(window_sec)) / 2.0
+    windows: list[dict] = []
+    for h in hits:
+        try:
+            t = float(h.get("offset_sec"))
+        except (TypeError, ValueError):
+            continue
+        vid = str(h.get("video_id") or "")
+        if not vid or t < 0:
+            continue
+        windows.append({
+            "platform": str(h.get("platform") or ""),
+            "video_id": vid,
+            "channel": h.get("channel") or None,
+            "start_sec": max(0.0, t - pad),
+            "end_sec": t + pad,
+            "hit": dict(h),
+            "hits": 1,
+            "score": float(h.get("score") or 0.0),
+            "text": str(h.get("text") or ""),
+            "title": str(h.get("title") or ""),
+            "date": h.get("date"),
+        })
+    if not windows:
+        return {"segments": [], "skipped_unplayable": 0, "truncated": False}
+
+    resolved = archive_db.resolve_moment_targets(windows)
+    skipped = 0
+    by_video: dict[tuple[str, str], list[dict]] = {}
+    for w in resolved:
+        if not w.get("playable"):
+            skipped += 1
+            continue
+        url = _context_join_url(w.get("platform"), str(w.get("video_id") or ""),
+                                w.get("channel"))
+        if not url:
+            skipped += 1
+            continue
+        w["url"] = url
+        by_video.setdefault((str(w["platform"]), str(w["video_id"])), []).append(w)
+
+    def _head(row: dict) -> dict:
+        return {
+            "platform": row["platform"], "video_id": row["video_id"],
+            "channel": row.get("channel"), "title": row.get("title") or "",
+            "date": row.get("date"), "url": row["url"],
+            "start_sec": float(row["start_sec"]), "end_sec": float(row["end_sec"]),
+            "hits": 1, "texts": [row["text"]] if row.get("text") else [],
+            "score": float(row.get("score") or 0.0),
+        }
+
+    merged: list[dict] = []
+    for rows in by_video.values():
+        rows.sort(key=lambda r: float(r["start_sec"]))
+        cur: Optional[dict] = None
+        for r in rows:
+            if cur is None:
+                cur = _head(r)
+            elif float(r["start_sec"]) <= cur["end_sec"] + merge_gap_sec:
+                cur["end_sec"] = max(cur["end_sec"], float(r["end_sec"]))
+                cur["hits"] += 1
+                if r.get("text"):
+                    cur["texts"].append(str(r["text"]))
+                cur["score"] = max(cur["score"], float(r.get("score") or 0.0))
+            else:
+                merged.append(cur)
+                cur = _head(r)
+        if cur is not None:
+            merged.append(cur)
+
+    # Chronological within each video, videos in first-seen order (stable).
+    merged.sort(key=lambda s: (str(s.get("date") or ""), str(s["video_id"]),
+                               float(s["start_sec"])))
+
+    budget = max(1.0, float(max_sec))
+    kept: list[dict] = []
+    used = 0.0
+    truncated = False
+    for seg in merged:
+        if len(kept) >= max(1, int(max_segments)):
+            truncated = True
+            break
+        dur = max(0.1, float(seg["end_sec"]) - float(seg["start_sec"]))
+        remaining = budget - used
+        if remaining <= 0.5:
+            truncated = True
+            break
+        if dur > remaining:
+            seg["end_sec"] = float(seg["start_sec"]) + remaining
+            dur = remaining
+            truncated = True
+        seg["duration_sec"] = round(dur, 2)
+        seg["texts"] = list(dict.fromkeys(seg["texts"]))[:4]
+        seg["text"] = max(seg["texts"], key=len) if seg["texts"] else ""
+        kept.append(seg)
+        used += dur
+        if truncated:
+            break
+
+    return {
+        "segments": kept,
+        "skipped_unplayable": skipped,
+        "truncated": truncated,
+        "total_sec": round(used, 2),
+    }
+
+
+@router.post("/api/archive/context-join")
+async def archive_context_join(req: ContextJoinRequest):
+    """Plan a raw context cut from the current search (no media fetched)."""
+    q = (req.query or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="query is required")
+    mode = (req.mode or "broad").strip().lower()
+    if mode not in ("exact", "broad", "semantic"):
+        raise HTTPException(status_code=400, detail="mode must be exact, broad or semantic")
+    source = (req.source or "both").strip().lower()
+    sources = [s for s in source.split(",") if s]
+    if not sources or any(s not in ("both", "chat", "transcript", "video") for s in sources):
+        raise HTTPException(status_code=400, detail="source must be one of both, chat, transcript, video")
+    if "both" in sources:
+        source = "both"
+    if req.video_id and not req.platform:
+        raise HTTPException(status_code=400, detail="platform is required with video_id")
+    window = min(_CONTEXT_JOIN_MAX_WINDOW_SEC, max(20.0, float(req.window_sec)))
+    max_sec = min(_CONTEXT_JOIN_MAX_SEC, max(30.0, float(req.max_sec)))
+    max_segments = min(_CONTEXT_JOIN_MAX_SEGMENTS, max(1, int(req.max_segments)))
+    limit = min(400, max(20, int(req.limit)))
+    if req.platform:
+        for p in req.platform.split(","):
+            if p.strip():
+                _require_platform(p)
+
+    def _search(search_mode: str) -> tuple[list[dict], dict]:
+        box: dict[str, Any] = {}
+        rows = archive_db.search(
+            q,
+            platform=req.platform or None,
+            channel=req.channel or None,
+            video_id=req.video_id or None,
+            source=source,
+            limit=limit,
+            semantic=(search_mode == "semantic"),
+            mode=search_mode,
+            _semantic_out=box,
+        )
+        return rows, box
+
+    mode_used = mode
+    note = None
+    hits, sem = await asyncio.wait_for(
+        asyncio.to_thread(_search, mode), timeout=_SEARCH_TIMEOUT_S
+    )
+    if mode == "semantic" and sem.get("served") is False:
+        # A semantic request that degraded to lexical is answered as lexical,
+        # explicitly: the cut is still useful and the UI can say so.
+        note = str(sem.get("reason") or "semantic_unavailable")
+        mode_used = "broad"
+        hits, _ = await asyncio.wait_for(
+            asyncio.to_thread(_search, "broad"), timeout=_SEARCH_TIMEOUT_S
+        )
+    plan = build_context_join_segments(
+        hits,
+        window_sec=window,
+        max_sec=max_sec,
+        max_segments=max_segments,
+    )
+    return {
+        "query": q,
+        "mode": mode_used,
+        "mode_requested": mode,
+        "note": note,
+        "source": source,
+        "hits": len(hits),
+        "window_sec": window,
+        "max_sec": max_sec,
+        **plan,
+    }
 
 
 @router.post("/api/archive/search/deep/{job_id}/resume")

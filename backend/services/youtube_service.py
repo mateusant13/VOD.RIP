@@ -122,6 +122,40 @@ def channel_playlist_url(channel_ref: str, kind: PlaylistKind = "videos") -> str
         base = f"https://www.youtube.com/@{ref}"
     return f"{base}{suffix}"
 
+# Handles the app knows by a different spelling than the one YouTube answers
+# to. MEASURED 2026-11-23: the archive lives on @CellbitLives while owner
+# input is `cellbitlives`; both URLs resolve, but treating them as different
+# channels fetches the same tab twice and splits its cached rows across two
+# index keys. One canonical ref drives URL, cache and index lookups.
+_CANONICAL_HANDLES = {"cellbitlives": "CellbitLives"}
+
+
+def canonical_channel_handle(channel_ref: str) -> str:
+    """Canonical spelling of a handle used for fetch, cache and index keys.
+
+    Unknown refs pass through unchanged — this is a small, explicit alias
+    table, not a guess that could rename somebody else's channel.
+    """
+    ref = (channel_ref or "").strip()
+    if not ref:
+        return ""
+    if "://" in ref or ref.startswith("/"):
+        from urllib.parse import urlsplit
+
+        path = urlsplit(ref if "://" in ref else f"https://youtube.com{ref}").path
+        parts = [p for p in path.split("/") if p]
+        # `@handle/videos` — the tab suffix is not the channel. Pick the
+        # handle segment first, then the last non-tab path segment.
+        ref = next(
+            (p for p in parts if p.startswith("@")),
+            next((p for p in reversed(parts) if p.lower() not in {
+                "videos", "shorts", "streams", "featured", "playlists", "search",
+            }), ref),
+        )
+    canonical = _CANONICAL_HANDLES.get(ref.lstrip("@").lower())
+    return canonical or ref
+
+
 
 # --- learned per-channel yt-dlp conditions ----------------------------------
 #
@@ -1134,6 +1168,11 @@ assert channel_search_url("@gaveta", "x").startswith("https://www.youtube.com/@g
 assert channel_playlist_url("cellbit", "videos").endswith("/videos")
 assert channel_playlist_url("@cellbit", "shorts").endswith("/shorts")
 assert channel_playlist_url("UCxyz1234567890abcdefghijk", "streams").endswith("/streams")
+assert canonical_channel_handle("cellbitlives") == "CellbitLives"
+assert canonical_channel_handle("@cellbitlives") == "CellbitLives"
+assert canonical_channel_handle("https://www.youtube.com/@cellbitlives/videos") == "CellbitLives"
+assert canonical_channel_handle("gaveta") == "gaveta"
+
 assert _created_at_from_entry({"upload_date": "20240511"}) is not None
 assert _created_at_from_entry({"timestamp": 1_700_000_000}) is not None
 assert _duration_string_from_sec(125) == "2:05"

@@ -216,6 +216,34 @@ def _install_pipeline(monkeypatch, pipeline: _FakePipeline, **kw):
 async def _wait_event(queue, timeout=5.0):
     return await asyncio.wait_for(queue.get(), timeout)
 
+@pytest.fixture(autouse=True)
+def _fast_caption_idle(monkeypatch):
+    """Production grace is 120 s; unit tests must not wait that long. The
+    teardown force-stops every worker so no idle timer can fire into the NEXT
+    test and steal its archive-session reservation."""
+    from services import live_captions as lc
+
+    monkeypatch.setattr(lc, "CAPTION_IDLE_SEC", 0.05)
+    lc._clear_replay_for_tests()
+    yield
+    for c in list(lc._CAPTIONERS.values()):
+        _force_stop(c)
+    lc._CAPTIONERS.clear()
+    with lc._session_lock:
+        lc._session_count = 0
+    from services import archive_transcribe as at
+
+    at.set_caption_session_active(False)
+    at.keep_parakeet_resident(False)
+    lc._clear_replay_for_tests()
+
+
+def _force_stop(captioner) -> None:
+    captioner._cancel_idle_timer()
+    captioner._stop_worker()
+    th = captioner._thread
+    if th is not None:
+        th.join(timeout=3.0)
 
 @pytest.mark.anyio
 async def test_captioner_loop_blocks_in_order_and_seen_set_skips_redownloads(monkeypatch):
@@ -329,9 +357,12 @@ async def test_captioner_surfaces_repeated_asr_failures_as_offline(monkeypatch):
 
 @pytest.mark.anyio
 async def test_captioner_refcount_starts_and_stops_worker(monkeypatch):
-    """First acquire starts the worker; releasing back to zero stops it. A
-    second acquire restarts a FRESH worker (registry entry reused)."""
-    pipeline = _FakePipeline([PLAYLIST_1, PLAYLIST_2], ["window-1"])
+    """First acquire starts the worker; the last release arms the idle grace
+    and a later acquire starts a FRESH worker only once that grace expires.
+    Inside the grace the warm worker is reused (separate test)."""
+    # The first (unsubscribed) warm cycle may already flush one window during
+    # the idle grace; the resubscribed cycle needs its own text.
+    pipeline = _FakePipeline([PLAYLIST_1, PLAYLIST_2], ["window-1", "window-2"])
     live_captions = _install_pipeline(monkeypatch, pipeline)
 
     loop = asyncio.get_running_loop()
@@ -402,7 +433,9 @@ async def test_release_stops_worker_mid_ingest_without_transcribing(monkeypatch)
         assert fetch_entered.wait(timeout=5.0)
         assert pipeline.segment_fetches == ["https://edge/seg1.ts"]
         captioner.release()  # stream switched / popup closed
-        released.set()
+        captioner._cancel_idle_timer()
+        captioner._stop_worker()  # forced teardown, not the 120 s timer
+        released.set()  # unblock the in-flight fetch
         th = captioner._thread
         assert th is not None
         th.join(timeout=3.0)
@@ -414,10 +447,7 @@ async def test_release_stops_worker_mid_ingest_without_transcribing(monkeypatch)
         assert queue.empty()
     finally:
         released.set()
-        captioner.release()
-        th = captioner._thread
-        if th is not None:
-            th.join(timeout=3.0)
+        _force_stop(captioner)
     assert (captioner.platform, captioner.channel) not in live_captions._CAPTIONERS
 
 
@@ -444,8 +474,10 @@ async def test_caption_session_reservation_toggles_with_refcount(monkeypatch):
         c2.acquire()
         assert at.caption_session_active() is True
         c1.release()
-        assert at.caption_session_active() is True  # c2 still live
+        assert at.caption_session_active() is True  # c2 still live: no idle stop
         c2.release()
+        _force_stop(c2)
+        _force_stop(c1)
         assert at.caption_session_active() is False
         # idempotent release must not clear a live session
         c1.acquire()
@@ -454,13 +486,14 @@ async def test_caption_session_reservation_toggles_with_refcount(monkeypatch):
         c1.release()  # double release — c2 keeps the session live
         assert at.caption_session_active() is True
         c2.release()
+        _force_stop(c1)
+        _force_stop(c2)
         assert at.caption_session_active() is False
     finally:
         c1.release()
         c2.release()
-        for c in (c1, c2):
-            if c._thread is not None:
-                c._thread.join(timeout=3.0)
+        _force_stop(c1)
+        _force_stop(c2)
     assert (c1.platform, c1.channel) not in live_captions._CAPTIONERS
     assert (c2.platform, c2.channel) not in live_captions._CAPTIONERS
 
@@ -1174,3 +1207,144 @@ def test_scheduler_pass1_sql_predicate_skips_exhausted(monkeypatch, tmp_path):
     finally:
         _adb._conn = None
         _adb._schema_ready = False
+# --- replay cache / warm-idle / word timing ----------------------------------
+
+def test_derive_words_known_geometry():
+    """Known-answer: proportional split of a 2s window must place the first
+    word at the window start and the last at its end, monotonic and contiguous."""
+    from services.live_captions import _derive_words
+
+    assert _derive_words("hello world", 0.0, 2.0) == [
+        [0.0, 1.0, "hello"], [1.0, 2.0, "world"],
+    ]
+    assert _derive_words("a bb", 10.0, 3.0) == [
+        [10.0, 11.0, "a"], [11.0, 13.0, "bb"],
+    ]
+    words = _derive_words("one two three", 5.0, 2.0)
+    assert words[0][0] == 5.0 and words[-1][1] == 7.0
+    assert all(words[i][1] == words[i + 1][0] for i in range(len(words) - 1))
+    assert _derive_words("", 0.0, 2.0) == []
+
+
+@pytest.mark.anyio
+async def test_replay_endpoint_serves_block_twice_without_asr(monkeypatch):
+    """A block processed once is replayed from cache on repeated endpoint calls
+    and the ASR call count does not increase — seeking back never re-transcribes."""
+    from httpx import ASGITransport, AsyncClient
+    from app import app as fastapi_app
+
+    pipeline = _FakePipeline([PLAYLIST_1, PLAYLIST_2, PLAYLIST_3], ["hello world"])
+    lc = _install_pipeline(monkeypatch, pipeline)
+    asr_calls = {"n": 0}
+
+    def counting_transcribe(audio, duration):
+        asr_calls["n"] += 1
+        return ("hello world", None)
+
+    monkeypatch.setattr(lc, "_transcribe_window", counting_transcribe)
+    loop = asyncio.get_running_loop()
+    captioner = lc.LiveCaptioner(
+        "twitch", "cache-ch", loop, window_sec=1.5, poll_sec=0.02,
+    )
+    captioner.acquire()
+    queue = captioner.subscribe()
+    try:
+        ev, block = await _wait_event(queue)
+        assert ev == "caption"
+        assert block["text"] == "hello world"
+        assert asr_calls["n"] == 1
+        # start/end describe SPOKEN audio (segment time), not ASR completion:
+        # seg1 + seg2 are 1s each, so the first 2s window is [0, 2) even
+        # though transcription finished later.
+        assert block["start"] == 0.0 and block["end"] == pytest.approx(2.0)
+        assert block["words"] == [[0.0, 1.0, "hello"], [1.0, 2.0, "world"]]
+
+        params = {
+            "platform": "twitch", "channel": "cache-ch",
+            "from": block["start"] - 1, "to": block["end"] + 1,
+        }
+        async with AsyncClient(
+            transport=ASGITransport(app=fastapi_app), base_url="http://test"
+        ) as client:
+            first = await client.get("/api/live/captions/blocks", params=params)
+            second = await client.get("/api/live/captions/blocks", params=params)
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json(), "replay must be stable"
+        body = first.json()
+        assert set(body) == {"available", "translation_available", "blocks"}
+        assert body["available"] is True
+        assert isinstance(body["translation_available"], bool)
+        assert len(body["blocks"]) == 1
+        assert body["blocks"][0]["text"] == block["text"]
+        assert body["blocks"][0]["words"] == block["words"]
+        # The endpoint is read-only over the ring: no new ASR pass, no worker.
+        assert asr_calls["n"] == 1, "replay endpoint must not re-transcribe"
+    finally:
+        captioner.unsubscribe(queue)
+        captioner.release()
+        _force_stop(captioner)
+
+
+@pytest.mark.anyio
+async def test_unsubscribe_resubscribe_within_idle_keeps_asr_warm(monkeypatch):
+    """Last unsubscribe only arms a 120 s-style grace; resubscribing inside it
+    reuses the SAME worker/ASR thread and never re-enters _session_begin (the
+    cold-start path). Letting the grace expire does stop the worker."""
+    pipeline = _FakePipeline([PLAYLIST_1, PLAYLIST_2, PLAYLIST_3], ["one", "two"])
+    lc = _install_pipeline(monkeypatch, pipeline)
+    monkeypatch.setattr(lc, "CAPTION_IDLE_SEC", 0.6)
+    real_begin = lc._session_begin
+    state = {"begins": 0, "asr": 0}
+
+    def counting_begin():
+        state["begins"] += 1
+        real_begin()
+
+    def counting_transcribe(audio, duration):
+        state["asr"] += 1
+        return (f"word-{state['asr']}", None)
+
+    monkeypatch.setattr(lc, "_session_begin", counting_begin)
+    monkeypatch.setattr(lc, "_transcribe_window", counting_transcribe)
+
+    loop = asyncio.get_running_loop()
+    captioner = lc.LiveCaptioner(
+        "twitch", "warm-ch", loop, window_sec=1.5, poll_sec=0.02,
+    )
+    captioner.acquire()
+    first_q = captioner.subscribe()
+    try:
+        ev, _ = await _wait_event(first_q)
+        assert ev == "caption"
+        worker = captioner._thread
+        asr_thread = captioner._asr_thread
+        assert asr_thread is not None and asr_thread.is_alive()
+        assert state["begins"] == 1
+        asr_before = state["asr"]
+
+        # Last subscriber leaves: worker stays alive, only the timer is armed.
+        captioner.unsubscribe(first_q)
+        captioner.release()
+        assert captioner._refcount == 0
+        assert worker.is_alive()
+        await asyncio.sleep(0.05)  # still inside the grace window
+
+        captioner.acquire()
+        second_q = captioner.subscribe()
+        assert captioner._thread is worker, "resubscribe must reuse the worker"
+        assert captioner._asr_thread is asr_thread, "ASR worker must not restart"
+        assert state["begins"] == 1, "no cold start on resubscribe"
+        assert not captioner._stop.is_set()
+        await asyncio.sleep(0.05)
+        assert worker.is_alive() and asr_thread.is_alive()
+        assert state["asr"] == asr_before  # nothing re-transcribed by the toggle
+
+        captioner.unsubscribe(second_q)
+        captioner.release()
+        assert worker.is_alive()  # grace armed again, not stopped yet
+        await asyncio.sleep(0.8)  # grace expires with nobody attached
+        assert not worker.is_alive(), "last unsubscribe stops after the idle window"
+        assert (captioner.platform, captioner.channel) not in lc._CAPTIONERS
+    finally:
+        captioner._cancel_idle_timer()
+        _force_stop(captioner)

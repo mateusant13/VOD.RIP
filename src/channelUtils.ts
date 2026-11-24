@@ -802,16 +802,38 @@ export function detectChannelLinkSource(raw: string): ChannelLinkPlatform | null
   if (lower.includes('kick.com')) return 'kick';
   if (lower.includes('twitch.tv')) return 'twitch';
   if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube';
+  // A bare @handle is a YouTube handle, not a Kick/Twitch login. Treating it
+  // as a generic name cross-fills phantom platforms and makes the channel
+  // grid wait for three crawls before painting any row.
+  if (lower.startsWith('@')) return 'youtube';
   return null;
 }
 
-/** Prefill all three platform rows; cross-fill guesses when only one URL was pasted. */
+/** Prefill the platform named by a pasted URL/handle; bare names still cross-fill. */
 export function channelLinkDraftFromParsed(
   parsed: ReturnType<typeof parseChannelInput>,
   raw = '',
 ): ChannelLinkDraft {
   const detectedFrom = detectChannelLinkSource(raw);
   const guess = parsed.displayName || parsed.kickSlug || parsed.twitchSlug || parsed.youtubeSlug;
+  if (detectedFrom) {
+    // A pasted URL/handle names ONE real account. Guessing the other two
+    // from the same string creates channels with bogus Kick/Twitch slugs;
+    // the grid then waits for all three crawls before painting any row.
+    const slug = parsed[`${detectedFrom}Slug` as const]
+      || (detectedFrom === 'youtube'
+        ? youtubeSlugFromChannelUrl(raw) || raw.trim().replace(/^@+/, '')
+        : '');
+    return {
+      kickSlug: detectedFrom === 'kick' ? slug : '',
+      twitchSlug: detectedFrom === 'twitch' ? slug : '',
+      youtubeSlug: detectedFrom === 'youtube' ? slug : '',
+      kickEnabled: detectedFrom === 'kick',
+      twitchEnabled: detectedFrom === 'twitch',
+      youtubeEnabled: detectedFrom === 'youtube',
+      detectedFrom,
+    };
+  }
   return {
     kickSlug: parsed.kickSlug || guess,
     twitchSlug: parsed.twitchSlug || guess,

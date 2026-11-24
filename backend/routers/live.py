@@ -139,6 +139,27 @@ async def live_captions_available(
         "translation_available": translation_ok,
         "low_latency": low_latency,
     }
+@router.get("/live/captions/blocks")
+async def live_caption_blocks(
+    platform: str = Query(..., description="twitch | kick | youtube"),
+    channel: str = Query(..., description="channel slug / login"),
+    from_: float = Query(..., alias="from", description="window start, UTC epoch seconds"),
+    to: float = Query(..., description="window end, UTC epoch seconds"),
+) -> dict:
+    """Replay cached caption blocks when the viewer seeks back inside the
+    CURRENT broadcast. Read-only over the in-memory ring buffer — it never
+    starts a captioner and never transcribes, so an ASR call count taken
+    before and after this endpoint is identical.
+    """
+    plat = (platform or "").lower()
+    chan = (channel or "").strip().lower()
+    if plat not in PLATFORMS or not chan:
+        raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and channel is required")
+    if to < from_:
+        raise HTTPException(status_code=400, detail="to must be >= from")
+    from services.live_captions import get_caption_blocks
+
+    return await asyncio.to_thread(get_caption_blocks, plat, chan, from_, to)
 
 
 # ---------------------------------------------------------------------------

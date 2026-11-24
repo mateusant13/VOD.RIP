@@ -37,7 +37,7 @@ import {
   zoomTrimViewAround,
   zoomWindowFromView,
 } from '../trimUtils';
-import { platformButtonShadow, platformPreviewCtrlBtn, type PlatformStyleKey } from '../platformStyles';
+import { platformPreviewCtrlBtn, type PlatformStyleKey } from '../platformStyles';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from '../twitchAdBlock';
 import {
   filterLiveLevels,
@@ -56,6 +56,7 @@ import {
   LIVE_DELAY_HUD_MS,
   LIVE_DELAY_MAX_LATENCY_SEC,
   livePanelSizeFromAspect,
+  liveWatchPanelSizeFromChatOnly,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
@@ -181,12 +182,130 @@ const POPUP_HEADER_EST = 52;
 
 /** One live-caption block: the wall-clock window in epoch seconds (PDT-
  *  anchored from the media playlist) + the backend's pipeline latency (wall
- *  ms since the window's audio completed; absent without a PDT anchor). */
+ *  ms since the window's audio completed; absent without a PDT anchor).
+ *  `words` (broadcast-relative seconds) is an optional cue refinement from
+ *  the server's in-memory ring; a cached/replayed block may omit it. */
 interface CaptionBlock {
   text: string;
   start: number;
   end: number;
   latencyMs?: number;
+  /** Backend may use the snake_case wire name. */
+  latency_ms?: number;
+  words?: [number, number, string][];
+}
+
+/** A revealed cue: wall-epoch window + word-level anchors for the overlay. */
+export interface CaptionWordCue { start: number; end: number; text: string }
+export interface CaptionCue {
+  key: string;
+  start: number;
+  end: number;
+  text: string;
+  words: CaptionWordCue[];
+}
+
+/**
+ * Nemotron-style reveal (owner brief 2026-11-24): the ASR text is backdated
+ * to when the audio was spoken — `late_s = clamp(now − tap_time, 0..3s)` —
+ * and the reveal clock is the VIDEO clock, never the arrival time. Backend
+ * windows already date the AUDIO, so the latency only shifts the no-PDT
+ * fallback calibration; it is capped at 3 s so a slow pipeline cannot
+ * paint text the viewer has not heard yet.
+ */
+export const CAPTION_BACKDATE_MAX_SEC = 3;
+/** A shown cue is held briefly past its window before it disappears. */
+export const CAPTION_EXIT_SEC = 0.45;
+/** Interpolated word spacing (Sotto/Nemotron): min gap, max drift, 8 s
+ *  sentence boundary, newest three rows (two + one rollup). */
+export const CAPTION_WORD_GAP_SEC = 0.24;
+export const CAPTION_WORD_MAX_LAG_SEC = 0.36;
+export const CAPTION_SENTENCE_GAP_SEC = 8;
+export const CAPTION_MAX_LINES = 3;
+
+export function captionLatencySec(block: CaptionBlock): number {
+  const raw = block.latencyMs ?? block.latency_ms;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(CAPTION_BACKDATE_MAX_SEC, Math.max(0, raw / 1000)) : 0;
+}
+
+/**
+ * Word anchors for one block. The backend's `words` are broadcast-relative
+ * seconds with `block.start == wall(first word t0)`, so the mapping is a pure
+ * shift by the first word's t0. Without words (older/cached blocks) the text
+ * is split proportionally across the window — same shape, no invented model
+ * token timings. Word starts are kept monotonic with the 0.24 s gap and the
+ * 0.36 s max lag of the interpolation used when no word times exist.
+ */
+export function captionWordCues(block: CaptionBlock): CaptionWordCue[] {
+  const span = Math.max(0, block.end - block.start);
+  const raw = Array.isArray(block.words)
+    ? block.words.filter((w) => Array.isArray(w) && w.length >= 3
+      && Number.isFinite(w[0]) && Number.isFinite(w[1]) && typeof w[2] === 'string')
+    : [];
+  const first = raw.length > 0 ? raw[0][0] : 0;
+  const items = raw.length > 0
+    ? raw.map((w) => ({ start: block.start + (w[0] - first), end: block.start + (w[1] - first), text: w[2] }))
+    : block.text.trim().split(/\s+/).filter(Boolean).map((word, i, all) => ({
+      start: block.start + span * i / all.length,
+      end: block.start + span * (i + 1) / all.length,
+      text: word,
+    }));
+  const out: CaptionWordCue[] = [];
+  let prev = Number.NaN;
+  const cap = block.end + CAPTION_EXIT_SEC;
+  for (const it of items) {
+    let start = it.start;
+    if (Number.isFinite(prev)) {
+      start = Math.max(start, prev + CAPTION_WORD_GAP_SEC);
+      start = Math.min(start, prev + CAPTION_WORD_MAX_LAG_SEC);
+    }
+    start = Math.min(start, cap);
+    const end = Math.min(Math.max(it.end, start + 0.01), cap);
+    out.push({ start, end, text: it.text });
+    prev = start;
+  }
+  return out;
+}
+
+export function captionCueOf(block: CaptionBlock): CaptionCue {
+  return {
+    key: `${block.start}:${block.end}`,
+    start: block.start,
+    end: block.end,
+    text: block.text,
+    words: captionWordCues(block),
+  };
+}
+
+/** Reveal only the words whose audio time the video clock has reached. */
+export function captionRevealedText(cue: CaptionCue, epoch: number): string {
+  if (cue.words.length === 0) return cue.text;
+  const shown = cue.words.filter((w) => w.start <= epoch);
+  if (shown.length === cue.words.length) return cue.text;
+  return shown.map((w) => w.text).join(' ');
+}
+
+/** Hold a cue through `end + EXIT_S`; never show a future cue. */
+export function captionVisibleLines(lines: CaptionCue[], epoch: number): string[] {
+  const visible = lines.filter((l) => l.start <= epoch && l.end + CAPTION_EXIT_SEC >= epoch);
+  const newest = visible.length - 1;
+  return visible.slice(-CAPTION_MAX_LINES).map((l, i) => (
+    i + Math.max(0, visible.length - CAPTION_MAX_LINES) === newest
+      ? captionRevealedText(l, epoch)
+      : l.text
+  ));
+}
+
+/** Append due cues, dropping the old rollup at a sentence gap. */
+export function captionMergeLines(prev: CaptionCue[], due: CaptionCue[]): CaptionCue[] {
+  let lines = prev;
+  for (const cue of due) {
+    const last = lines[lines.length - 1];
+    if (last && cue.start - last.end > CAPTION_SENTENCE_GAP_SEC) lines = [];
+    if (lines.some((l) => l.key === cue.key)) continue;
+    lines = [...lines, cue].slice(-CAPTION_MAX_LINES);
+  }
+  return lines;
 }
 /** Re-snapshot the archive playlist while parked in REPLAY (grows while live). */
 const REPLAY_RESNAPSHOT_MS = 30_000;
@@ -327,7 +446,6 @@ export function liveRailRatio(scale: LiveRailScale, sec: number): number {
 // failed. Measured 2026-11-01: the session recreate is back in 404-824 ms, so a
 // paint inside 1.2 s lands on a stream that has already recovered.
 const ERROR_PAINT_DELAY_MS = 1200;
-const CAPTION_LEAD_SEC = 0.25;
 /** A block whose window ended more than this long before the video clock is
  *  stale (the player live-synced/seeked past it) — dropped, never shown. */
 const CAPTION_STALE_SKIP_SEC = 1.0;
@@ -523,9 +641,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
    *  outside: App clears `chatOnly` when the tile thumbnail is clicked, so the
    *  same popup becomes the playing preview with chat docked. */
   const [armed, setArmed] = useState(!chatOnly);
-  useEffect(() => {
-    if (!chatOnly) setArmed(true);
-  }, [chatOnly]);
+  const armedRef = useRef(armed);
+  // A CHAT-first open is portrait. The first arm re-fits the box for a real
+  // video stage (see armPlayback below); App can also arm by clearing chatOnly.
+  const chatOnlyRef = useRef(chatOnly);
+  /** Portrait box the chat→watch re-fit started from. Kept until the video
+   *  reports its real dimensions: a chat-only header wraps, so the first
+   *  header/aspect estimate is too tall for the final stage. */
+  const chatOnlyStartRef = useRef<PanelSize | null>(null);
   const sessionRef = useRef<PreviewSessionResponse | null>(null);
   // Fallback chain: the popup opens on entries[0]; on session failure it
   // advances through the rest, one attempt each (see nextLiveEntry). The
@@ -637,6 +760,48 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     w: Math.min(window.innerWidth - RESIZE_MARGIN, chatOnly ? CHAT_ONLY_WIDTH : POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0)),
     h: Math.min(window.innerHeight - RESIZE_MARGIN, chatOnly ? CHAT_ONLY_HEIGHT : POPUP_HEIGHT),
   });
+
+  /**
+   * CHAT → WATCH. The chat-only open is a portrait box with chat as its whole
+   * body. Arming must re-fit the window for a real video stage and keep the
+   * transport row horizontal (compact buttons at narrow widths), otherwise
+   * the video becomes a narrow column and the buttons stack bottom-left —
+   * the owner's 2026-11-24 report. App takes the same path when it clears
+   * `chatOnly` because the tile thumbnail was clicked.
+   */
+  const armPlayback = useCallback(() => {
+    if (armedRef.current) return;
+    armedRef.current = true;
+    setArmed(true);
+    if (!chatOnlyRef.current) return;
+    chatOnlyRef.current = false;
+    chatOnlyStartRef.current = sizeRef.current;
+    const chatW = chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0;
+    const clamp: LivePanelAspectClamp = {
+      minW: LIVE_PANEL_MIN_W,
+      minH: LIVE_PANEL_MIN_H,
+      maxW: LIVE_PANEL_MAX_W,
+      maxH: LIVE_PANEL_MAX_H,
+    };
+    const next = liveWatchPanelSizeFromChatOnly(
+      sizeRef.current,
+      { w: window.innerWidth, h: window.innerHeight },
+      videoAspectRef.current,
+      headerRef.current?.offsetHeight || POPUP_HEADER_EST,
+      chatW,
+      clamp,
+      POPUP_WIDTH,
+    );
+    sizeRef.current = next;
+    setSize(next);
+    // Widening toward the right edge must not push the window off screen.
+    const p = posRef.current;
+    const x = Math.max(8, Math.min(p.x, window.innerWidth - next.w - 8));
+    posRef.current = { ...p, x };
+    setPosition({ ...p, x });
+  }, []);
+  useEffect(() => { armedRef.current = armed; }, [armed]);
+  useEffect(() => { if (!chatOnly) armPlayback(); }, [chatOnly, armPlayback]);
   // Chat-only open creates NO session, so it must not paint the loading
   // spinner: measured 2026-11-23 on a clean page, clicking a tile's CHAT left
   // "Carregando transmissão ao vivo…" over a source-less <video> forever and
@@ -905,10 +1070,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // rendition, ~2s windows, parakeet ASR — and streams caption blocks over
   // SSE. The popup probes /available once per playing entry (the parakeet
   // gate 503s otherwise) and only then shows the CC toggle; the overlay
-  // shows the latest block whose window the VIDEO clock reached (blocks are
-  // anchored to the wall clock via the frag PDT map — see CAPTION_LEAD_SEC /
-  // captionClockSync below). Captions are ON by default when available (the
-  // user's intent: the transcript IS the feature), toggle hides them.
+  // shows words whose AUDIO time the VIDEO clock reached (frag PDT map —
+  // see captionClockSync below). Captions are ON by default when available;
+  // the CC toggle hides only the overlay, keeping the worker warm.
+  // the transcript is the feature; the CC toggle only hides the overlay.
   const captionSource = useMemo(() => {
     const plat = (activeEntry.platform || '').toLowerCase();
     if (plat !== 'twitch' && plat !== 'kick' && plat !== 'youtube') return null;
@@ -999,11 +1164,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // parallel; the SSE opens before the probe resolves (~50-200ms fetch).
   const [sseReady, setSseReady] = useState(false);
   useEffect(() => { setSseReady(true); }, []);
-  const [caption, setCaption] = useState<CaptionBlock | null>(null);
+  /** Active cues (newest three), revealed from the VIDEO clock — not from
+   *  SSE arrival. Kept while CC is hidden so the subscription/model stays
+   *  warm; the toggle only hides the overlay. */
+  const [captionLines, setCaptionLines] = useState<CaptionCue[]>([]);
   // Caption clock anchor state — refs (mutated by hls events + SSE, read by
   const pdtAnchorsRef = useRef<{ pos: number; pdt: number; dur?: number }[]>([]);
   const captionOriginRef = useRef<number | null>(null);
   const pendingCaptionsRef = useRef<CaptionBlock[]>([]);
+  /** Client-side cache of already-processed blocks, keyed by media second
+   *  (derived from captionEpochOf at arrival). A backward seek replays these
+   *  from memory and asks the backend for the rest of the wall window — it
+   *  never re-transcribes text the captioner already produced. */
+  const captionCacheRef = useRef<{ block: CaptionBlock; mediaSec: number }[]>([]);
+  const captionNeedCacheRef = useRef<{ mediaSec: number } | null>(null);
+  const lastCaptionVideoSecRef = useRef(0);
+  const lastAudioEndRef = useRef(0);
   // Stall guard: first fatal BUFFER_STALLED_ERROR nudges to liveSyncPosition;
   // only a second fatal within the window or a stall persisting >2s advances
   // to the next fallback entry (prevents hopping channel on transient jitter).
@@ -1020,13 +1196,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const captionOverlayDragRef = useRef<{ offsetX: number; offsetY: number }>({ offsetX: 0, offsetY: 0 });
   const [captionOverlayOffset, setCaptionOverlayOffset] = useState({ x: 0, y: 0 });
   const captionOverlayDragStartRef = useRef<{ pointerX: number; pointerY: number; offsetX: number; offsetY: number } | null>(null);
-  // Cold-start fallback: the newest block dropped by the stale-head shift
-  // when EVERY queued block is stale (first anchor landed after the pending
-  // windows passed) — re-shown while nothing fresh is due so the overlay
-  // never goes blank (see captionClockSync).
-  const staleFallbackRef = useRef<CaptionBlock | null>(null);
   const captionEdgeRef = useRef(0);
   const archiveDurationRef = useRef(0);
+  /** Epoch at broadcast second 0, captured when leaving LIVE for REPLAY.
+   *  A DVR/recording replay may carry no PDT anchor at all — this is the
+   *  only wall clock that lets a backward seek ask the backend for cached
+   *  caption blocks instead of waiting for a new (live-only) transcription. */
+  const replayEpochOriginRef = useRef(Number.NaN);
 
   /** Map the video's timeline position to the wall-clock epoch the backend's
    *  caption times live on. Primary: the nearest frag (pos → pdt) anchor
@@ -1077,46 +1253,136 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
    *  seek / resume after a stall). Runs on every timeupdate + caption
    *  arrival — stalls freeze the clock, so the overlay pauses automatically
    *  and the queued blocks catch up when playback resumes. */
+  /** Fetch already-transcribed blocks for a wall window after a backward
+   *  seek. Pure HTTP + the page's caption source; the backend answers from
+   *  its in-memory ring, so text already processed is NEVER re-transcribed.
+   *  Each block is cached by media second (the inverse of captionEpochOf). */
+  const fetchCaptionCache = useCallback(async (from: number, to: number, epochAtMedia?: number) => {
+    if (!captionSource) return;
+    const q = new URLSearchParams({
+      platform: captionSource.platform,
+      channel: captionSource.channel,
+      from: String(Math.floor(from)),
+      to: String(Math.ceil(to)),
+    });
+    try {
+      const res = await fetch(`/api/live/captions/blocks?${q.toString()}`);
+      if (!res.ok) return;
+      const body = await res.json() as { blocks?: CaptionBlock[] };
+      const blocks = Array.isArray(body?.blocks) ? body.blocks : [];
+      const video = videoRef.current;
+      const atMedia = video?.currentTime ?? 0;
+      const atEpoch = epochAtMedia ?? (video ? captionEpochOf(atMedia) : Number.NaN);
+      for (const b of blocks) {
+        if (!b || typeof b.text !== 'string' || !Number.isFinite(b.start) || !Number.isFinite(b.end)) continue;
+        if (captionCacheRef.current.some((e) => (
+          e.block.start === b.start && e.block.end === b.end && e.block.text === b.text
+        ))) continue;
+        const mediaSec = Number.isFinite(atEpoch) ? atMedia + (b.start - atEpoch) : Number.NaN;
+        captionCacheRef.current.push({ block: b, mediaSec });
+        pendingCaptionsRef.current.push(b);
+      }
+      pendingCaptionsRef.current.sort((a, b) => a.start - b.start);
+      if (captionCacheRef.current.length > 600) {
+        captionCacheRef.current.splice(0, captionCacheRef.current.length - 600);
+      }
+    } catch {
+      // A cache miss is not a failure: live SSE keeps feeding new text.
+    }
+  }, [captionSource, captionEpochOf]);
+  const captionSyncRef = useRef<() => void>(() => {});
+
+  /**
+   * Reveal words whose AUDIO time the video clock has reached; hold the line
+   * 0.45 s past its window; drop stale blocks a live-sync seek ran past.
+   * Stalls freeze the clock, so the overlay freezes with the picture and the
+   * queued blocks catch up when playback resumes.
+   */
   const captionClockSync = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
     const epoch = captionEpochOf(video.currentTime);
     const pending = pendingCaptionsRef.current;
     if (!Number.isFinite(epoch)) {
-      // No clock map yet (pre-first-fragment / pre-first-caption) — show the
+      // No clock map yet (pre-first-fragment / pre-first-caption): show the
       // newest arrival rather than nothing (graceful degradation).
-      if (pending.length > 0) setCaption(pending[pending.length - 1]);
+      // A DVR replay often has NO PDT anchor at all: still serve the seek's
+      // cached window, dating it from the broadcast origin captured at the
+      // live→replay switch. Waiting for an anchor that never comes would
+      // re-transcribe nothing and leave the replay without captions.
+      const need = captionNeedCacheRef.current;
+      if (need && modeRef.current === 'replay'
+        && Number.isFinite(replayEpochOriginRef.current)) {
+        captionNeedCacheRef.current = null;
+        const wallStart = replayEpochOriginRef.current + need.mediaSec;
+        void fetchCaptionCache(wallStart - 3, wallStart + 20, wallStart)
+          .then(() => captionSyncRef.current());
+        const atMedia = video.currentTime;
+        const replayed = captionCacheRef.current
+          .filter((e) => Number.isFinite(e.mediaSec)
+            && e.mediaSec >= atMedia - 3 && e.mediaSec <= atMedia + 20)
+          .map((e) => e.block);
+        for (const b of replayed) {
+          if (!pending.some((p) => p.start === b.start && p.end === b.end && p.text === b.text)) {
+            pending.push(b);
+          }
+        }
+        pending.sort((a, b) => a.start - b.start);
+      }
+      if (pending.length > 0) {
+        const cues = pending.splice(0).map(captionCueOf);
+        setCaptionLines((prev) => captionMergeLines(prev, cues));
+      }
       return;
     }
+    // A backward seek / replay entry waiting for a clock map asks for its
+    // cached window as soon as the map exists (never pin to the old origin).
+    if (captionNeedCacheRef.current) {
+      const target = captionNeedCacheRef.current.mediaSec;
+      captionNeedCacheRef.current = null;
+      void fetchCaptionCache(epoch - 3, epoch + 20).then(() => captionSyncRef.current());
+      // Cached blocks already held for this media window are fed first.
+      const replayed = captionCacheRef.current
+        .filter((e) => Number.isFinite(e.mediaSec)
+          && e.mediaSec >= target - 3 && e.mediaSec <= target + 20)
+        .map((e) => e.block);
+      for (const b of replayed) {
+        if (!pending.some((p) => p.start === b.start && p.end === b.end && p.text === b.text)) {
+          pending.push(b);
+        }
+      }
+      pending.sort((a, b) => a.start - b.start);
+      void target;
+    }
     // Stale head: blocks the video already played past (stall recovery/seek).
-    // Cold start: the FIRST anchor can land after the pending windows already
-    // passed (the stream was live before the map existed) — dropping every
-    // queued block would leave the overlay blank until the next caption.
-    // Remember the last dropped block; when ALL pending is stale it becomes
-    // the fallback (re-shown below while nothing fresh is due).
-    let lastStale: CaptionBlock | null = null;
-    while (pending.length > 0 && pending[0].end < epoch - CAPTION_STALE_SKIP_SEC) {
-      lastStale = pending.shift()!;
+    while (pending.length > 0 && pending[0].end < epoch - CAPTION_STALE_SKIP_SEC) pending.shift();
+    const due: CaptionCue[] = [];
+    while (pending.length > 0 && pending[0].start <= epoch) due.push(captionCueOf(pending.shift()!));
+    if (due.length > 0) {
+      setCaptionLines((prev) => captionMergeLines(prev, due));
+    } else {
+      setCaptionLines((prev) => prev.filter((l) => l.start <= epoch && l.end + CAPTION_EXIT_SEC >= epoch));
     }
-    if (lastStale && pending.length === 0) staleFallbackRef.current = lastStale;
-    let promoted = false;
-    while (pending.length > 0 && pending[0].end - CAPTION_LEAD_SEC <= epoch) {
-      staleFallbackRef.current = null; // fresh block lands — clear the fallback
-      setCaption(pending.shift()!); // newest due block wins (React batches)
-      promoted = true;
-    }
-    if (!promoted) {
-      // Nothing due — hide a shown caption the clock ran past without a
-      // fresh block queued behind it, UNLESS the cold-start fallback holds
-      // the newest stale block (never go blank while queued text exists).
-      setCaption((cur) => (
-        cur && cur.end >= epoch - CAPTION_STALE_SKIP_SEC ? cur : staleFallbackRef.current
-      ));
-    }
-  }, [captionEpochOf]);
+  }, [captionEpochOf, fetchCaptionCache]);
+  captionSyncRef.current = captionClockSync;
+
+  /** A backward seek starts a FRESH caption timeline: no old floor, no old
+   *  queue, and (without PDT anchors) a new fallback origin from the next
+   *  arrival. The media window is replayed from the client cache + backend. */
+  const captionResetForSeek = useCallback((mediaSec: number) => {
+    pendingCaptionsRef.current = [];
+    setCaptionLines([]);
+    lastAudioEndRef.current = 0;
+    if (pdtAnchorsRef.current.length === 0) captionOriginRef.current = null;
+    captionNeedCacheRef.current = { mediaSec };
+    captionClockSync();
+  }, [captionClockSync]);
 
   useEffect(() => {
-    setCaption(null); // a new stream starts with a clean overlay
+    setCaptionLines([]); // a new stream starts with a clean overlay
+    captionCacheRef.current = []; // …and a clean client-side replay cache
+    captionNeedCacheRef.current = null;
+    lastAudioEndRef.current = 0;
     setCaptionsAvailable(false); // …and a clean availability (per-stream)
     setCaptionTranslationAvailable(false); // …and a clean translate gate (per-stream)
     setCaptionsHeard(false); // …and a clean heard-state (per-stream)
@@ -1169,13 +1435,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   }, [captionSource]);
 
   useEffect(() => {
-    // Open SSE as soon as the caption source exists and captions are enabled.
+    // Keep the caption subscription WARM while this popup is open: CC only
+    // hides the overlay. Unsubscribing here used to stop the worker/model,
+    // so re-enabling paid a cold start (owner contract 2026-11-24).
     // Don't wait for the /available probe — captions arrive immediately via
-    // SSE while the probe is still resolving (fixes "captions not activating
-    // on open"). Probe in parallel to hide CC if models are truly missing.
-    // sseReady delays creation by one render cycle to avoid StrictMode
-    // double-mount creating two EventSource instances.
-    if (!captionSource || !captionsEnabled || !sseReady) return;
+    // SSE while the probe is still resolving. sseReady delays creation by one
+    // render cycle to avoid StrictMode double-mount creating two sources.
+    if (!captionSource || !sseReady) return;
     // jsdom has no EventSource — the chat panel degrades the same way; the
     // tests stub it and drive the handlers directly.
     if (typeof EventSource === 'undefined') return;
@@ -1200,13 +1466,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           const data = frame.block as unknown as CaptionBlock;
           const video = videoRef.current;
           // First block on a no-anchor LIVE timeline calibrates the fallback
-          // origin — the video sits at the block's due point when it arrives
-          // (the transcript trails the video by design). Runs BEFORE epochOf:
-          // epoch is NaN until the origin exists, and the calibration itself
-          // is what makes the mapping finite. Replay is excluded: the video
-          // sits at a dragged/stale position, so arrival-due would anchor the
-          // whole replay timeline wrong (replay snapshots carry PDT and get
-          // real anchors instead).
+          // origin. Backdate it by the pipeline latency capped at 3 s: the
+          // reveal clock follows the AUDIO the viewer heard, not the instant
+          // ASR returned the text. Replay is excluded — a dragged snapshot
+          // carries its own PDT / timeline map.
           if (video && modeRef.current === 'live'
             && pdtAnchorsRef.current.length === 0 && captionOriginRef.current === null) {
             const b = liveBroadcastPositionSec(
@@ -1214,16 +1477,25 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               captionEdgeRef.current,
               video.currentTime,
             );
-            if (Number.isFinite(b)) captionOriginRef.current = data.end - CAPTION_LEAD_SEC - b;
+            if (Number.isFinite(b)) captionOriginRef.current = data.end - captionLatencySec(data) - b;
           }
+          // Out-of-order fragment from a finished window: the backend's own
+          // stale guard (fragmentEnd < lastAudioEnd − 2s) mirrored client-side.
+          if (data.end < lastAudioEndRef.current - 2) return;
+          lastAudioEndRef.current = Math.max(lastAudioEndRef.current, data.end);
           const epoch = video ? captionEpochOf(video.currentTime) : Number.NaN;
           if (Number.isFinite(epoch)) {
             // The player already live-synced past the window — skip the stale
             // block (never render text the video has finished).
             if (data.end < epoch - CAPTION_STALE_SKIP_SEC) return;
           }
-          // Hold the block until the video clock reaches its window
-          // (captionClockSync promotes it; stalls pause the overlay).
+          // Cache by media second for replays, then hold until the video clock
+          // reaches the word windows (captionClockSync reveals them).
+          const mediaSec = video && Number.isFinite(epoch)
+            ? video.currentTime + (data.start - epoch)
+            : Number.NaN;
+          captionCacheRef.current.push({ block: data, mediaSec });
+          if (captionCacheRef.current.length > 600) captionCacheRef.current.shift();
           pendingCaptionsRef.current.push(data);
           captionClockSync();
           return;
@@ -1281,15 +1553,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // NOTE: attempt is NOT reset here — the bounded budget spans
       // reconnects (a cleanup-per-tick reset would make retries unbounded).
       // It resets on a healthy caption or a stream change (probe effect).
-      // A new stream / toggle must not inherit the previous timeline's queue.
-      if (!captionsEnabled) setCaption(null);
+      // A stream change or a reconnect must not inherit the previous queue;
+      // a CC toggle no longer reaches this effect (the subscription stays up).
       pendingCaptionsRef.current = [];
-      staleFallbackRef.current = null;
+      lastAudioEndRef.current = 0;
       // Reset drag offset — a new stream's overlay starts at default position.
       captionOverlayDragRef.current = { offsetX: 0, offsetY: 0 };
       setCaptionOverlayOffset({ x: 0, y: 0 });
     };
-  }, [captionSource, captionsEnabled, sseReady, captionEpochOf, captionClockSync, captionLang, captionSseTick]);
+  }, [captionSource, sseReady, captionEpochOf, captionClockSync, captionLang, captionSseTick]);
 
   // Handle level selection (original hls.levels indices)
   const handleQualitySelect = useCallback((index: number) => {
@@ -1483,7 +1755,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const correctLiveDelay = useCallback(() => {
     const hls = hlsRef.current;
     const video = videoRef.current;
-    if (!hls || !video || modeRef.current !== 'live' || video.paused) return;
+    if (!hls || !video || modeRef.current !== 'live' || video.paused || userPausedRef.current) return;
     // A rail drag/replay switch in flight owns the clock — never race it.
     if (pendingReplaySeekRef.current != null) return;
     const d = readLiveDelay();
@@ -2155,6 +2427,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (modeRef.current === 'live' && data?.fatal === true
         && data?.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
         const now = Date.now();
+        // A user pause is not a stall: never seek to the live edge and never
+        // hop entry while the picture is deliberately frozen. A stall while
+        // PLAYING still takes the recovery path below.
+        if (videoRef.current?.paused && userPausedRef.current) return;
         const g = stallGuardRef.current;
         const withinWindow = now - g.at < 2000;
         if (withinWindow && g.count >= 1) {
@@ -2554,6 +2830,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         if (isCancelled || !videoRef.current) return;
         const ahead = forwardBufferSec(video);
         if (liveStartReady({ forwardSec: ahead, msSinceStart: performance.now() - playFrom })) {
+          if (userPausedRef.current) return;
           video.play().catch(() => {});
           return;
         }
@@ -2576,6 +2853,17 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const video = videoRef.current;
     if (!video) return;
     const bufferingHandle = attachPreviewBufferingListeners(video, (stalling) => {
+      // PAUSE IS AUTHORITATIVE (owner report 2026-11-24): a user pause is not
+      // a stall. `waiting` still fires on a paused element during a live-sync
+      // nudge; the old code painted "Buffering…" over a deliberately frozen
+      // picture and the live-sync watchdog then jumped back to the edge.
+      if (userPausedRef.current && video.paused) {
+        // Never call handle.clearStall() here: it invokes THIS callback with
+        // stalling=false → infinite recursion. A late timer lands here too
+        // and never paints a spinner while the picture is frozen.
+        setBuffering(false);
+        return;
+      }
       if (stalling && !hasPlayedOnceRef.current) return;
       if (stalling && livePlaybackHealthy()) {
         // The edge's own cadence fired `waiting`, but a frame is still
@@ -2633,8 +2921,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           setVodStartAnchorWall((prev) => (prev != null && Math.abs(prev - startWall) < 2 ? prev : startWall));
         }
       }
-      // Caption clock anchor — promotes queued blocks whose window the video
-      // reached (and hides stale ones after live-sync seeks).
+      // Caption clock — reveal words from the VIDEO clock. A jump >2 s BACK
+      // starts a fresh timeline (no old origin/floor) and replays cached text
+      // from the media window instead of re-transcribing it.
+      const prevSec = lastCaptionVideoSecRef.current;
+      const nowSec = video.currentTime;
+      lastCaptionVideoSecRef.current = nowSec;
+      if (prevSec > 0 && prevSec - nowSec > 2) captionResetForSeek(nowSec);
       captionClockSync();
     };
     const onDuration = () => {
@@ -2764,7 +3057,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       video.removeEventListener('canplay', onPlayingMarkPlayed);
       video.removeEventListener('loadeddata', onLoadedData);
     };
-  }, [captionClockSync, clearFirstFrameWatchdog, clearRetry, failFirstFrameWatchdog, liveSessionStartEpoch, markVodLength, livePlaybackHealthy]);
+  }, [captionClockSync, captionResetForSeek, clearFirstFrameWatchdog, clearRetry, failFirstFrameWatchdog, liveSessionStartEpoch, markVodLength, livePlaybackHealthy]);
 
   useEffect(() => {
     clearFirstFrameWatchdog();
@@ -2874,7 +3167,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       noteUserUnpause();
       claimAudioFocus(silenceRef.current);
     }
-    if (!video.muted && video.paused) video.play().catch(() => {});
+    if (!video.muted && video.paused && !userPausedRef.current) video.play().catch(() => {});
   }, []);
 
   const onVolumeChange = useCallback((next: number) => {
@@ -2888,7 +3181,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       noteUserUnpause();
       claimAudioFocus(silenceRef.current);
     }
-    if (next > 0 && video.paused) video.play().catch(() => {});
+    if (next > 0 && video.paused && !userPausedRef.current) video.play().catch(() => {});
   }, []);
 
   const snapToLiveEdge = useCallback(() => {
@@ -2954,6 +3247,18 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // the state effect would not have flushed by the time it runs.
     modeRef.current = 'replay';
     setMode('replay');
+    // Keep the live clock for the caption cache: a DVR snapshot has no PDT
+    // anchor, so without this the seek cannot ask the backend for the text
+    // already transcribed before the jump.
+    const liveOrigin = liveSessionStartEpoch();
+    replayEpochOriginRef.current = Number.isFinite(liveOrigin)
+      ? liveOrigin : Date.now() / 1000 - archiveDurationRef.current;
+    // LIVE frag PDT anchors date a different timeline than the 0-based VOD
+    // snapshot. Drop them; the replay's own anchors (or a fresh fallback)
+    // re-map the clock, and the seek window is served from the caption cache.
+    pdtAnchorsRef.current = [];
+    captionOriginRef.current = null;
+    captionNeedCacheRef.current = { mediaSec: sec };
     setLoading(true);
     setError(null);
     void createHlsPlayer(
@@ -3010,7 +3315,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         hls.on(HlsCtor.Events.MANIFEST_PARSED, onParsed);
       }
     }, REPLAY_RESNAPSHOT_MS);
-  }, [createHlsPlayer, replaySnapshotUrl, dvrReplayUrl]);
+  }, [createHlsPlayer, replaySnapshotUrl, dvrReplayUrl, liveSessionStartEpoch]);
 
   const switchToLive = useCallback(() => {
     if (pendingReplaySeekRef.current != null) {
@@ -3023,6 +3328,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (!sid || !video || !sess) return;
     modeRef.current = 'live';
     setMode('live');
+    // Returning from REPLAY is a new caption timeline: the replay's 0-based
+    // anchors must not date the live edge.
+    pdtAnchorsRef.current = [];
+    captionOriginRef.current = null;
+    replayEpochOriginRef.current = Number.NaN;
+    pendingCaptionsRef.current = [];
+    setCaptionLines([]);
     setLoading(true);
     setError(null);
     const src = directApiUrl(sess.master_url || sess.playback_url);
@@ -3156,7 +3468,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const startSize = { ...sizeRef.current };
     const startPos = { ...posRef.current };
     const viewport = { w: window.innerWidth, h: window.innerHeight };
-    const headerH = headerRef.current?.offsetHeight ?? POPUP_HEADER_EST;
+    const headerH = headerRef.current?.offsetHeight || POPUP_HEADER_EST;
     const chatW = chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0;
     const maxW = Math.min(viewport.w - RESIZE_MARGIN, LIVE_PANEL_MAX_W);
     const maxH = Math.min(viewport.h - RESIZE_MARGIN, LIVE_PANEL_MAX_H);
@@ -3276,14 +3588,23 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // docked, glass when the popup is fullscreen).
   const ctrlPlatform = (activeEntry.platform ?? 'kick') as PlatformStyleKey;
   const transportBtn = platformPreviewCtrlBtn(ctrlPlatform, isFullscreen, false);
-  // Captions toggle lit/unlit — ON lights up with the platform accent
-  // (same color as the transport shadow), OFF dims the plain transport
-  // button so the state reads at a glance. Captions only exist for
-  // twitch/kick, so the accent map never needs the youtube fallback.
-  const ccAccent = ctrlPlatform === 'kick'
-    ? { border: 'border-[#53fc18]', bg: 'bg-[#53fc18]/15', text: 'text-[#53fc18]', hover: 'hover:bg-[#53fc18]/30' }
-    : { border: 'border-[#9146FF]', bg: 'bg-[#9146FF]/15', text: 'text-[#9146FF]', hover: 'hover:bg-[#9146FF]/30' };
-  const ccBtnLit = `border-2 ${ccAccent.border} ${ccAccent.bg} ${ccAccent.text} p-1.5 ${platformButtonShadow(ctrlPlatform)} ${ccAccent.hover}`;
+  // A chat→watch re-fit (or a small viewport) leaves a narrow video stage.
+  // Compact the transport instead of letting the buttons stack vertically.
+  const compactTransport = size.w - (chatOpen ? LIVE_CHAT_PANEL_W : 0) < 640;
+  // CC is a STATE toggle, not a Twitch-brand control: ON is the same opaque
+  // white inverted chrome as SEARCH/CHAT when active (never a transparent or
+  // purple tint), OFF is a dim NEUTRAL outline — no platform colour even in
+  // its offset shadow (owner report 2026-11-24). Purple stays only on the
+  // Twitch logo/brand controls.
+  const ccBtnLit = 'border-2 border-white bg-white text-black p-1.5 hover:bg-zinc-200 hover:text-black';
+  const ccBtnDim = 'border-2 border-white bg-black text-white p-1.5 hover:bg-white hover:text-black disabled:opacity-40 opacity-40';
+  /** Render-time reveal: the video clock is the only caption clock (live and
+   *  replay). It freezes on pause and follows a seek; timeupdate re-renders
+   *  the rail, so this value stays in step with the picture. */
+  const shownCaptionLines = captionVisibleLines(
+    captionLines,
+    captionEpochOf(videoRef.current?.currentTime ?? 0),
+  );
 
   const archiveAvailable = archiveReady;  // Live rail: pinned at the VOD edge; dragging back opens REPLAY.
   // THE rail's scale (see src/liveRailScale.ts). One origin — the broadcast's
@@ -3669,14 +3990,16 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
       {/* ONE close control, same place as every other preview window (owner
           order 2026-11-24: "o botao de fechar padronizado, sempre naquele
-          lugar") — top-right corner, red, independent of the auto-hiding
-          header so it is always reachable. */}
+          lugar") — top-right corner, NEUTRAL like the other controls (no red
+          X anywhere), independent of the auto-hiding header so it stays
+          reachable. The red LIVE badge/record dot are stream state, not
+          chrome, and keep their colour. */}
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); handleClose(); }}
         onPointerDown={(e) => e.stopPropagation()}
         data-popup-close=""
-        className="absolute top-1.5 right-1.5 z-30 text-red-500 hover:text-red-300 p-1 leading-none"
+        className="absolute top-1.5 right-1.5 z-30 text-zinc-400 hover:text-white p-1 leading-none"
         title={t('Close')}
         aria-label={t('Close')}
       >
@@ -3781,7 +4104,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             <button
               type="button"
               data-live-arm-play
-              onClick={() => setArmed(true)}
+              onClick={armPlayback}
               className="live-popup-play flex max-w-full min-w-0 items-center gap-1 overflow-hidden border-2 border-zinc-700 bg-zinc-800/60 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold text-zinc-300 hover:border-white hover:text-white"
               title={t('Play stream')}
             >
@@ -3858,7 +4181,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             // this the popup jumps AND toggles play at the same time.
             if (dragPointerRef.current?.moved) return;
             if (!armed) {
-              setArmed(true);
+              armPlayback();
               return;
             }
             if (!loading && !error) togglePlay();
@@ -3885,8 +4208,36 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               // Lock the resize math to the STREAM's aspect (not the panel's
               // box) — the reason the old free-form resize letterboxed.
               const v = videoRef.current;
-              if (v && v.videoWidth > 0 && v.videoHeight > 0) {
-                videoAspectRef.current = v.videoWidth / v.videoHeight;
+              if (!v || v.videoWidth <= 0 || v.videoHeight <= 0) return;
+              const aspect = v.videoWidth / v.videoHeight;
+              videoAspectRef.current = aspect;
+              // Chat-first re-fit used the wrapped chat-only header as its
+              // height estimate. Once the stream reports its dimensions, redo
+              // the same pure sizing decision with the REAL header and aspect.
+              const origin = chatOnlyStartRef.current;
+              if (!origin) return;
+              chatOnlyStartRef.current = null;
+              const next = liveWatchPanelSizeFromChatOnly(
+                origin,
+                { w: window.innerWidth, h: window.innerHeight },
+                aspect,
+                headerRef.current?.offsetHeight || POPUP_HEADER_EST,
+                chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0,
+                {
+                  minW: LIVE_PANEL_MIN_W,
+                  minH: LIVE_PANEL_MIN_H,
+                  maxW: LIVE_PANEL_MAX_W,
+                  maxH: LIVE_PANEL_MAX_H,
+                },
+                POPUP_WIDTH,
+              );
+              sizeRef.current = next;
+              setSize(next);
+              const p = posRef.current;
+              const x = Math.max(8, Math.min(p.x, window.innerWidth - next.w - 8));
+              if (x !== p.x) {
+                posRef.current = { ...p, x };
+                setPosition({ ...p, x });
               }
             }}
             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
@@ -3986,6 +4337,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         {!error && ((!sessionPendingRef.current && (mode === 'live' || mode === 'replay')) || !loading) && (
           <div
             data-live-transport
+            data-compact={compactTransport ? '1' : undefined}
             className={`px-2 py-1.5 bg-gradient-to-t from-black/85 to-black/0 transition-all duration-300 ${
               controlsHidden ? 'opacity-0 translate-y-2 pointer-events-none' : 'opacity-100 translate-y-0'
             }`}
@@ -4012,7 +4364,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                     clamps to its left edge instead of jumping. */}
                 {railScale.durationSec > 0 && (
                   <div
-                    className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 overflow-hidden"
+                    className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-0 h-1.5 overflow-hidden"
                     data-rail-origin={railScale.origin}
                     data-rail-zones={railScale.segments.length}
                   >
@@ -4041,7 +4393,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                   value={Math.min(railView.end, Math.max(railView.start, railValue))}
                   disabled={railDisabled}
                   onChange={(e) => handleRailChange(parseFloat(e.target.value))}
-                  className={`h-1 w-full ${mode === 'replay' ? 'accent-blue-400' : 'accent-red-500'} ${railDisabled ? 'opacity-60' : ''}`}
+                  className={`live-rail-range w-full ${railDisabled ? 'opacity-60' : ''}`}
                   aria-label={mode === 'replay' ? t('Seek within replay') : t('Seek back into the broadcast (replay)')}
                   title={
                     (mode === 'replay'
@@ -4064,7 +4416,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 {fmtDuration(displayTotal)}
               </span>
             </div>
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            <div className="live-transport-actions mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
               <button
                 type="button"
                 onClick={togglePlay}
@@ -4117,7 +4469,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                     aria-pressed={captionsEnabled}
                     aria-label={captionsEnabled ? t('Hide captions') : t('Live captions')}
                     title={captionsEnabled ? t('Hide captions') : t('Live captions')}
-                    className={captionsEnabled ? ccBtnLit : `${transportBtn} opacity-40`}
+                    className={captionsEnabled ? ccBtnLit : ccBtnDim}
                   >
                     <Captions size={15} />
                     {/* Working-or-not dot — the owner asked to SEE whether live
@@ -4162,7 +4514,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                             key={o.value}
                             type="button"
                             onClick={() => { setCaptionLang(o.value); setCaptionLangMenuOpen(false); }}
-                            className={`px-2 py-1 text-left text-[10px] font-bold ${captionLang === o.value ? ccAccent.text : 'text-zinc-300 hover:bg-zinc-800'}`}
+                            className={`px-2 py-1 text-left text-[10px] font-bold ${captionLang === o.value ? 'bg-white text-black' : 'text-zinc-300 hover:bg-zinc-800'}`}
                           >
                             {o.label}
                           </button>
@@ -4170,7 +4522,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                         <button
                           type="button"
                           onClick={() => { setCaptionLang(null); setCaptionLangMenuOpen(false); }}
-                          className={`px-2 py-1 text-left text-[10px] font-bold ${captionLang === null ? ccAccent.text : 'text-zinc-300 hover:bg-zinc-800'}`}
+                          className={`px-2 py-1 text-left text-[10px] font-bold ${captionLang === null ? 'bg-white text-black' : 'text-zinc-300 hover:bg-zinc-800'}`}
                         >
                           Auto
                         </button>
@@ -4245,7 +4597,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 </div>
               )}
 
-              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+              <div className="live-transport-actions ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                 <button
                   type="button"
                   data-testid="live-snap-button"
@@ -4298,7 +4650,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         {/* Live captions overlay — draggable inside the video area. The
             entire overlay is pointer-events-auto for drag; the text
             stopPropagation prevents stealing video click-to-pause. */}
-        {liveSubtitlesOn && captionsHeard && captionsEnabled && caption && !error && (
+        {liveSubtitlesOn && captionsHeard && captionsEnabled && shownCaptionLines.length > 0 && !error && (
           <div
             data-live-captions-overlay
             className="pointer-events-auto absolute inset-x-0 bottom-16 z-[5] flex justify-center px-4 select-none"
@@ -4334,13 +4686,16 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               window.addEventListener('pointerup', onUp);
             }}
           >
-            <p
-              className={`${captionFontSize >= 34 ? 'line-clamp-4' : captionFontSize >= 24 ? 'line-clamp-3' : 'line-clamp-2'} max-w-[95%] rounded bg-black/60 px-3 py-1.5 text-center font-semibold leading-snug text-zinc-100 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] backdrop-blur-[2px] cursor-grab active:cursor-grabbing`}
-              style={{ fontSize: captionFontSize }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              {caption.text}
-            </p>
+            {shownCaptionLines.map((line, i) => (
+              <p
+                key={i}
+                className={`${captionFontSize >= 34 ? 'line-clamp-4' : captionFontSize >= 24 ? 'line-clamp-3' : 'line-clamp-2'} max-w-[95%] rounded bg-black/60 px-3 py-1.5 text-center font-semibold leading-snug text-zinc-100 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] backdrop-blur-[2px] cursor-grab active:cursor-grabbing`}
+                style={{ fontSize: captionFontSize }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {line}
+              </p>
+            ))}
           </div>
         )}
       </div>

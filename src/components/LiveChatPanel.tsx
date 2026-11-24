@@ -323,7 +323,7 @@ export default function LiveChatPanel({ sources, onClose, fill = false }: LiveCh
           type="button"
           onClick={onClose}
           title={t('Close live chat')}
-          className="text-zinc-500 hover:text-white p-0.5 shrink-0"
+          className="text-zinc-400 hover:text-white p-0.5 shrink-0"
         >
           <X size={12} />
         </button>

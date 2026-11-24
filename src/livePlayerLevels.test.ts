@@ -22,6 +22,7 @@ import {
   liveDelayLabel,
   LIVE_DELAY_HUD_WINDOW,
   livePanelSizeFromAspect,
+  liveWatchPanelSizeFromChatOnly,
   liveStartReady,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
@@ -286,6 +287,27 @@ describe('livePanelSizeFromAspect', () => {
     expect(next.w).toBe(CLAMP.minW);
     // Height re-derived from the min width keeps the aspect.
     expect(Math.abs((next.h - 44) - CLAMP.minW / aspect)).toBeLessThan(1.01);
+  });
+});
+
+describe('liveWatchPanelSizeFromChatOnly', () => {
+  const CLAMP = { minW: 320, minH: 200, maxW: 1280, maxH: 800 };
+
+  it('chat-only 380 → watch 740 (a real 480px video stage with chat docked)', () => {
+    const next = liveWatchPanelSizeFromChatOnly(
+      { w: 380, h: 640 }, { w: 1920, h: 1080 }, 16 / 9, 52, 260, CLAMP,
+    );
+    expect(next).toEqual({ w: 740, h: 322 });
+    expect(next.w - 260).toBe(480);
+    expect(Math.abs((next.h - 52) - (next.w - 260) / (16 / 9))).toBeLessThan(1);
+  });
+
+  it('never exceeds the viewport clamp', () => {
+    const next = liveWatchPanelSizeFromChatOnly(
+      { w: 380, h: 640 }, { w: 500, h: 400 }, 16 / 9, 52, 260, CLAMP,
+    );
+    expect(next.w).toBeLessThanOrEqual(468);
+    expect(next.h).toBeLessThanOrEqual(368);
   });
 });
 
