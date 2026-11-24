@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Captions, Disc, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquare, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { archiveVideoIdFromUrl } from '../archiveScope';
+import { livePrefetchKey, livePrefetchUsable, type LivePrefetchMap } from '../livePrefetch';
 import { buildVodUrl } from '../channelUtils';
 import { useI18n } from '../i18n';
 import type { PanelSize, PreviewSessionResponse, SavedChannel } from '../types';
@@ -117,8 +118,20 @@ interface LivePlayerPopupProps {
   zIndex?: number;
   /** App raises this popup's ladder rank on pointer-down (drag to front). */
   onBringToFront?: () => void;
-  /** Pre-warmed live session from channel hover — consumed on mount to skip the POST. */
-  liveSessionPrefetchRef?: MutableRefObject<{ url: string; session: PreviewSessionResponse } | null>;
+  /** Pre-warmed live sessions, keyed by master URL — consumed on mount so the
+   *  click joins work already on the wire instead of issuing a second create.
+   *
+   *  Measured 2026-11-23 on the owner's dev app: the strip warms three tiles at
+   *  boot, and a click landing a second later started a FOURTH create. Four
+   *  concurrent creates cost the server 2.16 s in total (measured, pure HTTP)
+   *  but the browser paid 5.7-6.4 s per request — the creates were serialized
+   *  on sockets, and the click was the slowest of them. It is the same work, so
+   *  the click must consume it, not repeat it.
+   *
+   *  A promise value means the create is still on the wire; a session means it
+   *  already resolved. Entries older than LIVE_PREFETCH_TTL_MS are dropped —
+   *  their signed master has expired and would never paint. */
+  liveSessionPrefetchRef?: MutableRefObject<LivePrefetchMap>;
   /** Stable id of this popup window (App's livePopupIdRef counter). Namespaces
    *  the frame-cell key so a live popup and an explore popup never collide. */
   popupId?: string | number;
@@ -583,8 +596,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const videoAspectRef = useRef<number>(PREVIEW_VIDEO_ASPECT_DEFAULT);
   // Live chat docks right of the video — open by default so the feature is
   // visible; the popup opens wide enough that the video keeps 480px.
-  const [chatOpen, setChatOpen] = useState(initialChatOpen ?? INITIAL_CHAT_OPEN);
-  const chatOpenRef = useRef(initialChatOpen ?? INITIAL_CHAT_OPEN);
+  const [chatOpen, setChatOpen] = useState(chatOnly ? true : (initialChatOpen ?? INITIAL_CHAT_OPEN));
+  const chatOpenRef = useRef(chatOnly ? true : (initialChatOpen ?? INITIAL_CHAT_OPEN));
   useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
   /** Twitch clip mini-preview — opened at the live playhead (120s window,
    *  user trims there and creates the clip). Mirrors the preview clip popup
@@ -614,7 +627,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     w: Math.min(window.innerWidth - RESIZE_MARGIN, POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0)),
     h: POPUP_HEIGHT,
   });
-  const [loading, setLoading] = useState(true);
+  // Chat-only open creates NO session, so it must not paint the loading
+  // spinner: measured 2026-11-23 on a clean page, clicking a tile's CHAT left
+  // "Carregando transmissão ao vivo…" over a source-less <video> forever and
+  // the owner read that as "the broadcast opened".
+  const [loading, setLoading] = useState(!chatOnly);
   // Loading can outlive the session POST while the first media frame arrives;
   // only an unresolved session request blocks auto-hide.
   const sessionPendingRef = useRef(true);
@@ -2335,24 +2352,44 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       const archiveHint = vodUrl ?? channelSlug ?? undefined;
       if (archiveHint) body.vod_url = archiveHint;
 
-      // Consume a pre-warmed session (from channel hover) if the URL matches.
-      // skip the entire retry loop — the session is ready.
-      const prefetched =
-        liveSessionPrefetchRef?.current?.url === activeEntry.url
-          ? liveSessionPrefetchRef.current.session
-          : null;
-      if (prefetched) {
-        if (liveSessionPrefetchRef) liveSessionPrefetchRef.current = null;
-        if (cancelled) return;
-        try {
-          await handleLiveSessionSuccess(prefetched, cancelled);
-        } catch (err) {
+      // Consume a pre-warmed session (strip warm or channel hover) for this
+      // URL and skip the entire retry loop — the create is already resolved or
+      // on the wire, so the click pays only its remaining time.
+      const prefetchKey = livePrefetchKey(activeEntry.url);
+      const slot = liveSessionPrefetchRef?.current.get(prefetchKey);
+      if (slot !== undefined) {
+        liveSessionPrefetchRef!.current.delete(prefetchKey);
+        if (!livePrefetchUsable(slot)) {
+          // Older than the TTL: the signed master inside it has expired, and
+          // hls.js would attach it and never paint (measured 2026-11-23:
+          // readyState 0 + NETWORK_LOADING for 15 s with no error). Release the
+          // server slot and create fresh — the click's own create is the
+          // expensive-but-working path.
+          const stale = slot.value;
+          if (!(stale instanceof Promise)) {
+            apiDelete(`/api/preview/session/${stale.session_id}`).catch(() => {});
+          }
+        } else {
+          let prefetched: PreviewSessionResponse | null = null;
+          try {
+            prefetched = slot.value instanceof Promise ? await slot.value : slot.value;
+          } catch {
+            prefetched = null;
+          }
           if (cancelled) return;
-          setError(err instanceof Error ? err.message : t('Failed to start live stream'));
-          setLoading(false);
-          markPreviewError();
+          if (prefetched) {
+            try {
+              await handleLiveSessionSuccess(prefetched, cancelled);
+            } catch (err) {
+              if (cancelled) return;
+              setError(err instanceof Error ? err.message : t('Failed to start live stream'));
+              setLoading(false);
+              markPreviewError();
+            }
+            return;
+          }
+          // The warm failed or was cancelled: fall through to the normal create.
         }
-        return;
       }
 
       // Normal flow: POST /api/preview/live with per-attempt stall guard
@@ -2517,10 +2554,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
     return () => {
       cancelled = true;
-      // Clear prefetch for this URL if it wasn't consumed
-      if (liveSessionPrefetchRef?.current?.url === activeEntry.url) {
-        liveSessionPrefetchRef.current = null;
-      }
+      // Drop this URL's warm entry when the effect did not consume it, so a
+      // later open rebuilds instead of awaiting a dead promise.
+      liveSessionPrefetchRef?.current.delete(livePrefetchKey(activeEntry.url));
       destroyHls();
     };
   }, [activeEntry.url, activeEntry.headers, activeEntry.platform, vodUrl, abortRef, createHlsPlayer, destroyHls, retryTick, markPreviewError, clearRetry, tryAdvanceEntry, liveSessionPrefetchRef, markVodLength, armed]);
@@ -3710,6 +3746,20 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               <ExternalLink size={13} />
             </button>
           )}
+          {/* Chat-only popup carries its own way into playback: without it the
+              stage is chat and there is no "click the black box" left. */}
+          {!armed && (
+            <button
+              type="button"
+              data-live-arm-play
+              onClick={() => setArmed(true)}
+              className="live-popup-play flex max-w-full min-w-0 items-center gap-1 overflow-hidden border-2 border-zinc-700 bg-zinc-800/60 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold text-zinc-300 hover:border-white hover:text-white"
+              title={t('Play stream')}
+            >
+              <Play size={10} className="shrink-0" />
+              <span className="truncate">{t('Play stream')}</span>
+            </button>
+          )}
           {/* Search affordance is fullscreen-hostile (the docked panel covers
               the video) — remove it while fullscreen, like ChannelExplorePopup
               hides its header. State survives: the panel reopens on exit. */}
@@ -3793,16 +3843,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           }}
         >
           {!armed && (
-            <button
-              type="button"
-              data-live-arm-play
-              onClick={() => setArmed(true)}
-              className="absolute inset-0 z-[1] flex flex-col items-center justify-center gap-2 bg-black/70 text-white text-[10px] font-black uppercase tracking-widest hover:bg-black/60"
-            >
-              <Play size={30} />
-              {t('Play stream')}
-            </button>
+            // CHAT opens ONLY the chat (owner, 2026-11-23): the stage becomes
+            // the live chat instead of a paused black rectangle with a
+            // "PLAY STREAM" mask. Playback is one click away in the transport.
+            <div data-live-chat-only className="absolute inset-0 z-[2] flex min-h-0 overflow-hidden bg-black">
+              <LiveChatPanel sources={chatSources} onClose={handleClose} fill />
+            </div>
           )}
+          {armed && (
           <video
             ref={videoRef}
             autoPlay={armed}
@@ -3821,9 +3869,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             }}
             style={{ width: '100%', height: '100%', objectFit: 'contain' }}
           />
+          )}
         </div>
 
-        {loading && (
+        {loading && armed && (
           <div className="absolute inset-0 z-[1] flex items-center justify-center bg-black/60 pointer-events-none">
             <Loader2 size={40} className="animate-spin text-zinc-300" />
             <span className="ml-3 text-zinc-300 text-xs font-mono">
@@ -4276,7 +4325,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       {/* Docked live chat — always mounted when chat sources exist (preloads
           EventSource + /api/chat/history on live open); visually hidden
           when chatOpen is false so the EventSource starts immediately. */}
-      {liveChatOn && !isFullscreen && chatSources.length > 0 && (
+      {armed && liveChatOn && !isFullscreen && chatSources.length > 0 && (
         <div
           className={chatOpen ? 'flex min-h-0 overflow-hidden shrink-0' : 'hidden w-0 overflow-hidden'}
           style={chatOpen ? { width: LIVE_CHAT_PANEL_W, minHeight: 0, overflow: 'hidden' } : { position: 'absolute', height: 0, width: 0, overflow: 'hidden' }}

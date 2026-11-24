@@ -130,9 +130,14 @@ interface LiveChatPanelProps {
   sources: LiveChatSource[];
   /** Close (collapse) the docked panel. */
   onClose: () => void;
+  /** Occupy the whole host instead of the 260 px dock. A tile's CHAT button
+   *  opens this popup as a chat window (owner order 2026-11-23: "abrir SÓ o
+   *  chat ao vivo"), and a fixed-width column inside a wide stage left the rest
+   *  of the popup a dead black rectangle — measured 2026-11-23 on the built UI. */
+  fill?: boolean;
 }
 
-export default function LiveChatPanel({ sources, onClose }: LiveChatPanelProps) {
+export default function LiveChatPanel({ sources, onClose, fill = false }: LiveChatPanelProps) {
   const { t } = useI18n();
   const [rows, setRows] = useState<(LiveChatRow & { platform: string })[]>([]);
   const [status, setStatus] = useState<ChatStatus>('connecting');
@@ -304,8 +309,10 @@ export default function LiveChatPanel({ sources, onClose }: LiveChatPanelProps) 
   return (
     <div
       data-live-chat-panel
-      className="flex flex-col bg-zinc-950 border-l-2 border-zinc-800 shrink-0 h-full min-h-0 overflow-hidden"
-      style={{ width: LIVE_CHAT_PANEL_W }}
+      className={`flex flex-col bg-zinc-950 shrink-0 h-full min-h-0 overflow-hidden ${
+        fill ? 'w-full' : 'border-l-2 border-zinc-800'
+      }`}
+      style={fill ? undefined : { width: LIVE_CHAT_PANEL_W }}
     >
       <div className="flex items-center justify-between gap-1 px-2 py-1 bg-zinc-900 border-b border-zinc-800 shrink-0">
         <span className="flex items-center gap-1 text-[8px] font-mono uppercase tracking-widest text-zinc-400">

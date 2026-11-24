@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { LivePlayerPopup, __resetLivePlayerRegistryForTests, liveQualityCountNow, registerLivePlayer } from './LivePlayerPopup';
 import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutUtils';
+import { livePrefetchKey } from '../livePrefetch';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
 import { LIVE_DELAY_CEILING_SEC, LIVE_DELAY_MAX_LATENCY_SEC } from '../livePlayerLevels';
 import type { PreviewSessionResponse } from '../types';
@@ -2644,7 +2645,9 @@ describe('LivePlayerPopup live session prefetch', () => {
       playback_url: 'https://edge/live/master.m3u8',
       archive_duration: 0,
     };
-    const liveSessionPrefetchRef = { current: { url: ENTRY.url, session: prefetchedSession } };
+    const liveSessionPrefetchRef = {
+      current: new Map([[livePrefetchKey(ENTRY.url), { value: prefetchedSession, at: Date.now() }]]),
+    };
 
     render(
       <LivePlayerPopup
@@ -2660,8 +2663,8 @@ describe('LivePlayerPopup live session prefetch', () => {
 
     // Wait for the component to mount and use the prefetched session
     await waitFor(() => {
-      // The prefetched session should be consumed (ref cleared)
-      expect(liveSessionPrefetchRef.current).toBeNull();
+      // The prefetched session should be consumed (map entry gone)
+      expect(liveSessionPrefetchRef.current.size).toBe(0);
     });
 
     // POST /api/preview/live should never have been called
@@ -2695,7 +2698,9 @@ describe('LivePlayerPopup live session prefetch', () => {
 
       // Prefetch for a DIFFERENT URL — should NOT be consumed
       const liveSessionPrefetchRef = {
-        current: { url: 'https://kick.com/other-channel', session: { session_id: 'other-s1' } as PreviewSessionResponse },
+        current: new Map([
+          [livePrefetchKey('https://kick.com/other-channel'), { value: { session_id: 'other-s1' } as PreviewSessionResponse, at: Date.now() }],
+        ]),
       };
 
       render(
@@ -2719,6 +2724,114 @@ describe('LivePlayerPopup live session prefetch', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('joins an in-flight warm create instead of issuing a second POST', async () => {
+    // The strip warms tiles on render; a click one second later used to start a
+    // FOURTH create for the same URL and wait behind it (measured 2026-11-23:
+    // 5.7-6.4 s per browser POST against 2.16 s for the same four creates over
+    // plain HTTP). The map holds the promise, so the popup awaits it.
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/archive/videos')) {
+        return new Response(JSON.stringify({ videos: [] }), { status: 200 });
+      }
+      if (url.includes('/api/live/captions/available')) {
+        return new Response(JSON.stringify({ available: true, pending: false, reason: null, translation_available: true, low_latency: false }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fn);
+
+    const warmedSession = {
+      session_id: 'warmed-s1',
+      kind: 'hls' as const,
+      master_url: 'https://edge/live/master.m3u8',
+      playback_url: 'https://edge/live/master.m3u8',
+      archive_duration: 0,
+    };
+    const liveSessionPrefetchRef = {
+      current: new Map([[livePrefetchKey(ENTRY.url), { value: Promise.resolve(warmedSession), at: Date.now() }]]),
+    };
+
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        liveSessionPrefetchRef={liveSessionPrefetchRef}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(liveSessionPrefetchRef.current.size).toBe(0);
+    });
+
+    const liveCalls = fn.mock.calls.filter(([input]: [RequestInfo | URL]) => String(input).includes('/api/preview/live'));
+    expect(liveCalls).toHaveLength(0);
+  });
+
+  it('drops a prefetch past its TTL, releases it, and creates fresh', async () => {
+    // Measured 2026-11-23 on the built UI: a click that consumed a warm created
+    // minutes earlier attached the expired master and stayed at readyState 0 /
+    // NETWORK_LOADING with no error — the owner's "carregando para sempre".
+    const fn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/live')) {
+        return new Response(
+          JSON.stringify({
+            session_id: 'fresh-s1',
+            kind: 'hls',
+            master_url: 'https://edge/live/master.m3u8',
+            playback_url: 'https://edge/live/master.m3u8',
+            archive_duration: 0,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/archive/videos')) {
+        return new Response(JSON.stringify({ videos: [] }), { status: 200 });
+      }
+      if (url.includes('/api/live/captions/available')) {
+        return new Response(JSON.stringify({ available: false, pending: false, reason: null, translation_available: false, low_latency: false }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fn);
+
+    const staleSession = {
+      session_id: 'stale-s1',
+      kind: 'hls' as const,
+      master_url: 'https://edge/live/master.m3u8',
+      playback_url: 'https://edge/live/master.m3u8',
+      archive_duration: 0,
+    };
+    const liveSessionPrefetchRef = {
+      current: new Map([[livePrefetchKey(ENTRY.url), { value: staleSession, at: Date.now() - 5 * 60_000 }]]),
+    };
+
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        liveSessionPrefetchRef={liveSessionPrefetchRef}
+      />,
+    );
+
+    await waitFor(() => {
+      const liveCalls = fn.mock.calls.filter(([input]: [RequestInfo | URL]) => String(input).includes('/api/preview/live'));
+      expect(liveCalls).toHaveLength(1);
+    });
+    expect(liveSessionPrefetchRef.current.size).toBe(0);
+    const releases = fn.mock.calls.filter(([input]: [RequestInfo | URL]) => String(input).includes('/api/preview/session/stale-s1'));
+    expect(releases.length).toBeGreaterThanOrEqual(1);
   });
 });
 

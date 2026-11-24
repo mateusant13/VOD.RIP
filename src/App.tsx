@@ -124,6 +124,7 @@ import { createFullscreenGate, type FullscreenGate } from './utils/fullscreenGat
 import { actionBtnHover, platformCardShadow, platformVodPanelBtn, platformWatchPreviewBtn, type PlatformStyleKey } from './platformStyles';
 import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
+import { livePrefetchKey, livePrefetchUsable, type LivePrefetchEntry, type LivePrefetchMap } from './livePrefetch';
 import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
@@ -205,6 +206,12 @@ const PREVIEW_OPEN_INFO_DEADLINE_MS = 1500;
 
 /** Concurrent live players allowed at once (user requirement). */
 const MAX_LIVE_POPUPS = 5;
+/** Warm live sessions kept for clicks: the chain's three plus a hover warm, with
+ *  headroom. A cap BELOW what the chain creates evicts what the chain just
+ *  made, and the next chain key re-creates it — measured 2026-11-23 as 18-24
+ *  creates for 14 tiles. An evicted entry is released server-side, so the cap
+ *  is also the orphan-session bound. */
+const LIVE_PREFETCH_CAP = 6;
 /** Ladder IDs for the two floating archive-search popups — they share the
  *  popupZCounterRef rank ladder with players, so a clicked search popup
  *  climbs above every player and the two instances stack against each
@@ -581,10 +588,12 @@ export default function App() {
   const liveStripWarmInFlightRef = useRef<Set<string>>(new Set());
   // Which tile set the strip warm chain owns; see the effect below.
   const liveStripWarmChainRef = useRef<{ key: string; cancelled: boolean } | null>(null);
-  const liveSessionPrefetchRef = useRef<{
-    url: string;
-    session: PreviewSessionResponse;
-  } | null>(null);
+  /** Live session pre-warm — created by the strip's render chain and by
+   *  channel hover, consumed by LivePlayerPopup on open. Keyed by master URL so
+   *  a click JOINs the create already on the wire instead of issuing a second
+   *  one (see the prop's note: four concurrent creates cost the browser
+   *  5.7-6.4 s each, measured 2026-11-23). Values may be in-flight promises. */
+  const liveSessionPrefetchRef = useRef<LivePrefetchMap>(new Map());
   /** URL currently being warmed by prefetchLiveSession — an in-flight guard so
    *  a hover storm on one channel issues one POST, not N. */
   const livePrefetchInFlightRef = useRef<string | null>(null);
@@ -6243,25 +6252,79 @@ export default function App() {
    * dedupes on platform+master URL, so the popup's own POST lands on the same
    * session — already resolved, already pre-warmed — and returns in ~10 ms.
    */
-  const warmLiveTile = useCallback(async (entry: ChannelLiveStatus['live'][number]) => {
+  /** Register a warm create under its master URL so the click joins it.
+   *
+   *  The map is what turns "the strip warmed this tile" into "the click paid
+   *  0 ms of create" instead of a second POST. It is bounded: an evicted entry
+   *  is released server-side, because an unconsumed create holds a session
+   *  slot until its TTL. */
+  const rememberLivePrefetch = useCallback(
+    (url: string, value: PreviewSessionResponse | Promise<PreviewSessionResponse | null>) => {
+      const map = liveSessionPrefetchRef.current;
+      const key = livePrefetchKey(url);
+      map.delete(key);
+      map.set(key, { value, at: Date.now() });
+      while (map.size > LIVE_PREFETCH_CAP) {
+        const oldest = map.entries().next().value as [string, LivePrefetchEntry];
+        map.delete(oldest[0]);
+        const release = (session: PreviewSessionResponse | null | undefined) => {
+          if (session?.session_id) {
+            void apiDelete(`/api/preview/session/${session.session_id}`).catch(() => {});
+          }
+        };
+        if (oldest[1].value instanceof Promise) void (oldest[1].value as Promise<PreviewSessionResponse | null>).then(release).catch(() => {});
+        else release(oldest[1].value);
+      }
+    },
+    [],
+  );
+
+  const warmLiveTile = useCallback(async (entry: ChannelLiveStatus['live'][number], channel?: SavedChannel | null) => {
     if (!entry?.url) return;
     if (livePopupsRef.current.some((p) => p.entry.url === entry.url)) return;
     if (liveStripWarmInFlightRef.current.has(entry.url)) return;
+    // Already warm AND still young: a resolved session sitting in the map is
+    // exactly what the click wants, and re-creating it was measured on
+    // 2026-11-23 as the same Usher URL posted twice from ONE page load. An
+    // entry past its TTL is not warm — its upstream may have gone stale (measured:
+    // readyState 0 for 16 s with no error on a click that consumed one) — so it
+    // is dropped and re-created instead of being left for that click.
+    const existing = liveSessionPrefetchRef.current.get(livePrefetchKey(entry.url));
+    if (existing && !(existing.value instanceof Promise)) {
+      if (livePrefetchUsable(existing)) return;
+      liveSessionPrefetchRef.current.delete(livePrefetchKey(entry.url));
+      void apiDelete(`/api/preview/session/${existing.value.session_id}`).catch(() => {});
+    }
     liveStripWarmInFlightRef.current.add(entry.url);
     try {
-      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string; preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }> } = { url: entry.url, is_live: true };
+      const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string; preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }>; vod_url?: string } = { url: entry.url, is_live: true };
       if (entry.platform) body.platform = entry.platform;
       if (entry.preview_url) body.preview_url = entry.preview_url;
       if (entry.preview_height) body.preview_height = entry.preview_height;
       if (entry.audio_url) body.audio_url = entry.audio_url;
       if (entry.preview_ladder && entry.preview_ladder.length > 1) body.preview_ladder = entry.preview_ladder;
-      await apiPost<PreviewSessionResponse>('/api/preview/live', body, { signal: backgroundSignal() });
-    } catch {
-      // Best effort: a failed warm must not affect the tile or the strip.
+      // SAME body the popup builds, including the DVR archive hint: the click
+      // consumes THIS session, so a warm without `vod_url` would open a player
+      // whose replay rail has no archive to seek (the backend keys its session
+      // on platform+url+vod_url, so anything less is a different session).
+      const archive = liveArchiveContext(channel ?? null, entry.platform);
+      const archiveHint = archive.vodUrl ?? archive.channelSlug;
+      if (archiveHint) body.vod_url = archiveHint;
+      // NOT abortable by the click's priority window: this create IS what the
+      // click consumes. The window aborts background traffic to free sockets;
+      // aborting the very create the click joins would make it pay again.
+      const promise = apiPost<PreviewSessionResponse>('/api/preview/live', body).catch(
+        () => null,
+      );
+      rememberLivePrefetch(entry.url, promise);
+      const res = await promise;
+      if (!res?.session_id && liveSessionPrefetchRef.current.get(livePrefetchKey(entry.url))?.value === promise) {
+        liveSessionPrefetchRef.current.delete(livePrefetchKey(entry.url));
+      }
     } finally {
       liveStripWarmInFlightRef.current.delete(entry.url);
     }
-  }, []);
+  }, [rememberLivePrefetch]);
 
   /** Pre-warm a live session on channel hover — the popup consumes it on mount. */
   const prefetchLiveSession = useCallback(async (entry: ChannelLiveStatus['live'][number]) => {
@@ -6271,16 +6334,6 @@ export default function App() {
     if (livePopupsRef.current.some((p) => p.entry.url === entry.url)) return;
     // In-flight guard: a hover storm on one channel issues one POST, not N.
     if (livePrefetchInFlightRef.current === entry.url) return;
-    // Replace the previous pre-warm. An un-consumed prefetch (one the popup did
-    // NOT take) would otherwise linger on the backend as an orphan session, so
-    // release it server-side now instead of waiting for its TTL. If a popup owns
-    // that URL, only drop the ref — the popup holds the session in sessionRef.
-    const prev = liveSessionPrefetchRef.current;
-    if (prev && prev.url !== entry.url
-      && !livePopupsRef.current.some((p) => p.entry.url === prev.url)) {
-      void apiDelete(`/api/preview/session/${prev.session.session_id}`).catch(() => {});
-    }
-    liveSessionPrefetchRef.current = null;
     livePrefetchInFlightRef.current = entry.url;
     try {
       const body: { url: string; is_live: boolean; platform?: string; preview_url?: string; preview_height?: number; audio_url?: string; preview_ladder?: Array<{ height: number; url: string; width?: number; tbr?: number; muxed?: boolean }> } = { url: entry.url, is_live: true };
@@ -6289,16 +6342,18 @@ export default function App() {
       if (entry.preview_height) body.preview_height = entry.preview_height;
       if (entry.audio_url) body.audio_url = entry.audio_url;
       if (entry.preview_ladder && entry.preview_ladder.length > 1) body.preview_ladder = entry.preview_ladder;
-      const res = await apiPost<PreviewSessionResponse>('/api/preview/live', body);
-      if (res?.session_id) {
-        liveSessionPrefetchRef.current = { url: entry.url, session: res };
+      const promise = apiPost<PreviewSessionResponse>('/api/preview/live', body).catch(
+        () => null,
+      );
+      rememberLivePrefetch(entry.url, promise);
+      const res = await promise;
+      if (!res?.session_id && liveSessionPrefetchRef.current.get(livePrefetchKey(entry.url))?.value === promise) {
+        liveSessionPrefetchRef.current.delete(livePrefetchKey(entry.url));
       }
-    } catch {
-      // Best effort — don't break the UI
     } finally {
       if (livePrefetchInFlightRef.current === entry.url) livePrefetchInFlightRef.current = null;
     }
-  }, []);
+  }, [rememberLivePrefetch]);
 
   const openLivePreview = useCallback(async (entry: ChannelLiveStatus['live'][number], entries: ChannelLiveStatus['live'], channelName?: string, channel?: SavedChannel | null, opts?: { chatOnly?: boolean }): Promise<void> => {
     if (!entry?.url) return;
@@ -6742,28 +6797,42 @@ export default function App() {
     const entries =
       tab !== 'url' || !livePreviewPluginOn
         ? []
-        : liveNowChannels
-            .flatMap((c) => c.entries as unknown as ChannelLiveStatus['live'])
-            .filter((e) => e?.url);
+        : liveNowChannels.flatMap((c) => {
+            const saved = savedChannels.find((s) => String(s.id) === c.channelId) ?? null;
+            return (c.entries as unknown as ChannelLiveStatus['live'])
+              .filter((e) => e?.url)
+              .map((e) => ({ entry: e, channel: saved }));
+          });
     if (!entries.length) return;
-    // THE STRIP'S OWN LIMIT WAS 6 IN ISOLATION. This wave is not alone: the eager
-    // row warm takes 3 and the YouTube VOD warm takes 8, so the three bounded
-    // paths summed to 17 sessions against a soft LRU limit of 12 — and past the
-    // hard cap of 20 the LRU evicts regardless of read protection, taking the
-    // tile the user is about to click (`runs/TC-20261027-preview-3s.md` §83.1).
-    // One shared budget, live-first, keeps the sum below the soft limit.
-    // The key IS the index: this list is a snapshot of this one render, so an
-    // index identifies a warm target unambiguously and `selectWarmTargets` still
-    // dedupes by URL through the key the caller chose.
+    // ONE shared budget bounds the sum of every warmer; within it, the strip
+    // spends on the tiles a person actually clicks first. THREE, not ten:
+    // measured 2026-11-23 on the built UI, a 10-tile wave re-created signed
+    // Usher URLs (token rotation changes the URL, so the chain restarts) and
+    // cost 24 creates for 14 tiles, while the first-click budget buys nothing
+    // past the third tile. The click now CONSUMES the warm it lands on, so the
+    // warm's only job is to be there for the first click.
+    const budget = Math.min(3, WARM_SESSION_BUDGET);
+    // Only the HEAD of click order is ever warmed. Letting the selector walk
+    // past warm tiles made the chain chase the whole strip: each round warmed
+    // tiles 4-6, eviction (cap 6) made tiles 1-3 cold again, and the chain
+    // restarted — measured 2026-11-23 on the built UI as 16 creates in 90 s
+    // idle and 10 creates during one click. The head window is fixed; once its
+    // tiles are warm (or in flight) the chain is done until the page reloads.
+    const head = entries.slice(0, budget);
     const budgeted = selectWarmTargets(
-      entries.map((_e, i): WarmCandidate => ({ key: String(i), live: true })),
-      () => false,
-      WARM_SESSION_BUDGET,
+      head.map((e): WarmCandidate => ({ key: livePrefetchKey(e.entry.url), live: true })),
+      // Presence means warm OR in flight — either way another create would
+      // duplicate it. Same canonical key as `rememberLivePrefetch`.
+      (key) => liveSessionPrefetchRef.current.has(key),
+      budget,
     );
     const allowed = new Set(budgeted);
-    const warmEntries = entries.filter((_e, i) => allowed.has(String(i)));
+    const warmEntries = head.filter((e) => allowed.has(livePrefetchKey(e.entry.url)));
     if (!warmEntries.length) return;
-    const key = warmEntries.map((e) => e.url).join('|');
+    // The chain key is the CANONICAL identity list: a poll that rotates the
+    // signed token must not restart the chain (measured 2026-11-23: 50 creates
+    // in 90 s idle when it did).
+    const key = warmEntries.map((e) => livePrefetchKey(e.entry.url)).join('|');
     if (liveStripWarmChainRef.current?.key === key) return; // same tiles: keep the chain
     if (liveStripWarmChainRef.current) liveStripWarmChainRef.current.cancelled = true;
     const token = { key, cancelled: false };
@@ -6791,16 +6860,16 @@ export default function App() {
       });
       if (token.cancelled) return;
       const first = warmEntries.slice(0, 3);
-      await Promise.all(first.map((entry) => warmLiveTile(entry)));
+      await Promise.all(first.map((e) => warmLiveTile(e.entry, e.channel)));
       const rest = warmEntries.slice(3);
-      for (const entry of rest) {
+      for (const e of rest) {
         if (token.cancelled) return;
         await sleep(300);
         if (token.cancelled) return;
-        await warmLiveTile(entry);
+        await warmLiveTile(e.entry, e.channel);
       }
     })();
-  }, [liveNowChannels, tab, warmLiveTile, livePreviewPluginOn]);
+  }, [liveNowChannels, tab, warmLiveTile, livePreviewPluginOn, savedChannels]);
 
   // The chain outlives individual renders, so its stop signal is the unmount.
   useEffect(
@@ -6887,9 +6956,17 @@ export default function App() {
     [urlPanelAside, channelsPluginOn],
   );
 
+  // The URL tab comes BACK when the preview/VOD panel it was hidden behind
+  // closes (owner, 2026-11-23: "a tab url some e nao volta"): the tab item
+  // reappears AND the URL section is selected again, not just clickable.
+  const urlTabRestoreRef = useRef(false);
   useEffect(() => {
     if (urlPanelAside && tab === 'url') {
+      urlTabRestoreRef.current = true;
       setTab('channels');
+    } else if (!urlPanelAside && urlTabRestoreRef.current) {
+      urlTabRestoreRef.current = false;
+      setTab('url');
     }
   }, [urlPanelAside, tab]);
 
@@ -7738,8 +7815,11 @@ export default function App() {
         {livePreviewPluginOn && tab === 'url' && liveNowChannels.length > 0 && (
           <LiveNowStrip
             channels={liveNowChannels}
-            onHover={(_channel, entry) => {
-              void warmLiveTile(entry as unknown as ChannelLiveStatus['live'][number]);
+            onHover={(channel, entry) => {
+              void warmLiveTile(
+                entry as unknown as ChannelLiveStatus['live'][number],
+                savedChannels.find((c) => c.id === channel.channelId) ?? null,
+              );
             }}
             onOpenChat={(channel, entry) => {
               // Chat only: no playback, no session (owner order 2026-11-23).

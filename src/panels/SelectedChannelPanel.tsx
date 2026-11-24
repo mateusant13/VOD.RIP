@@ -53,6 +53,8 @@ export interface LiveEntry {
   url: string;
   headers: Record<string, string>;
   type: string;
+  /** Live frame the backend emits per platform (2026-11-23). */
+  thumbnail?: string;
   thumbnail_url?: string;
   viewers?: number;
   started_at?: string;

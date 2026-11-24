@@ -95,6 +95,9 @@ def kick_live_info(slug: str, *, origin: str = "auto") -> Optional[dict]:
         "title": ch.live_title or slug,
         "viewers": ch.viewers or 0,
         "platform": "Kick",
+        # The channel payload's own live frame — the strip renders it instead
+        # of the platform label (owner order 2026-11-23).
+        "thumbnail": ch.thumbnail or "",
     }
     # KICK HAD THE SAME GAP AS TWITCH, AND ITS MASTER IS NOT SINGLE-VARIANT.
     # Measured 2026-11-15 against sorrisolol: the playback_url body carries FOUR
@@ -454,7 +457,19 @@ def _twitch_live_info_ytdlp_fallback(login: str) -> Optional[dict]:
         "viewers": raw.get("viewer_count") or 0,
         "platform": "Twitch",
         "started_at": raw.get("start_time"),
+        "thumbnail": _twitch_thumbnail(login),
     }
+
+
+def _twitch_thumbnail(login: str) -> str:
+    """The live frame Twitch's CDN serves for any login — no extra request.
+
+    The strip rendered platform text instead of a picture because the live
+    payload never carried an image field at all (measured 2026-11-23: 20 live
+    tiles, zero <img>). Twitch answers this URL directly, and the frontend
+    appends its own `vodrip_t` cache-buster every 30 s (owner order).
+    """
+    return f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg"
 
 
 def twitch_live_info(login: str) -> Optional[dict]:
@@ -493,6 +508,7 @@ def twitch_live_info(login: str) -> Optional[dict]:
                 "started_at": status.get("started_at"),
                 "player_type": probed.get("player_type"),
                 "ad_free": bool(probed.get("ad_free")),
+                "thumbnail": _twitch_thumbnail(login),
             }
             # THE TWITCH TILE WAS THE ONLY ONE WITHOUT A PREVIEW LADDER, AND THE
             # CLICK PAID FOR IT. Measured on the owner's own Chrome 2026-11-15
@@ -1000,6 +1016,9 @@ def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
         # Real videoId — the archive watchdog stores it as video_id so archive
         # rows link to the actual video instead of a synthetic id.
         "videoId": vid,
+        # Deterministic live frame for the strip tile (owner order 2026-11-23):
+        # i.ytimg serves the current thumbnail for a live id, no extra request.
+        "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
     }
     _attach_preview_renditions(payload, low, audio_fmt)
     ladder = _live_preview_ladder(formats, low)

@@ -387,3 +387,39 @@ def test_watchdog_poll_reuses_fresh_cache(monkeypatch):
         }]
     finally:
         live_router._LIVE_STATUS_CACHE.clear()
+
+
+def test_live_entries_carry_each_platforms_thumbnail(monkeypatch):
+    """The strip paints a frame per tile. Owner order 2026-11-23 ("a cada 30
+    segundos"): every live entry must expose the real per-platform image URL.
+
+    Measured 2026-11-23 before the fix: 20 live tiles, ZERO <img> — the payload
+    never carried an image field at all, so the strip fell back to the platform
+    label. This pins the field on every platform, sourced from what each
+    fetcher already knows (Kick stream thumbnail, Twitch login template,
+    YouTube videoId)."""
+    def fake_kick(slug):
+        return {"url": "https://cdn/k.m3u8", "headers": {}, "title": "k", "viewers": 1,
+                "platform": "Kick", "thumbnail": "https://stream.kick.com/k.jpg"}
+
+    def fake_twitch(login):
+        return {"url": "https://cdn/t.m3u8", "headers": {}, "title": "t", "viewers": 2,
+                "platform": "Twitch",
+                "thumbnail": "https://static-cdn.jtvnw.net/previews-ttv/live_user_t-640x360.jpg"}
+
+    def fake_youtube(handle):
+        return {"url": "https://cdn/y.m3u8", "headers": {}, "title": "y", "viewers": 3,
+                "platform": "YouTube", "videoId": "abc12345678",
+                "thumbnail": "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"}
+
+    monkeypatch.setattr(live_router, "kick_live_info", fake_kick)
+    monkeypatch.setattr(live_router, "twitch_live_info", fake_twitch)
+    monkeypatch.setattr(live_router, "youtube_live_info", fake_youtube)
+
+    payload = live_router._fetch_channel_live_payload(
+        {"id": "ch_thumbs", "kickSlug": "k", "twitchSlug": "t", "youtubeSlug": "y"}
+    )
+    by_platform = {e["platform"]: e for e in payload["live"]}
+    assert by_platform["Kick"]["thumbnail"] == "https://stream.kick.com/k.jpg"
+    assert by_platform["Twitch"]["thumbnail"].endswith("live_user_t-640x360.jpg")
+    assert by_platform["YouTube"]["thumbnail"] == "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"

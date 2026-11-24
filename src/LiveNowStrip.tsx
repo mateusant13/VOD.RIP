@@ -46,6 +46,12 @@ export interface LiveNowEntry {
   is_live: boolean;
   title: string;
   url: string;
+  /** Live frame the backend now emits per platform (measured 2026-11-23: the
+   *  payload carried NO image field, so every tile painted its platform name).
+   *  Kick: `livestream.thumbnail`; Twitch: `previews-ttv/live_user_<login>`;
+   *  YouTube: `i.ytimg.com/vi/<videoId>`. */
+  thumbnail?: string;
+  /** Older field name still present in cached payloads — read as a fallback. */
   thumbnail_url?: string;
   /** The API calls it `viewers` (backend/routers/live.py:536/547/564) — the strip
    *  read `viewer_count` and therefore never painted a count at all until
@@ -113,21 +119,29 @@ function viewerLabel(count: number | undefined): string | null {
  *  the entry carries no thumbnail at all. */
 function LiveThumb({ entry }: { entry: LiveNowEntry }) {
   const [tick, setTick] = useState(0);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const id = window.setInterval(() => setTick((t) => t + 1), THUMB_REFRESH_MS);
     return () => window.clearInterval(id);
   }, []);
-  const src = entry.thumbnail_url
-    ? `${entry.thumbnail_url}${entry.thumbnail_url.includes('?') ? '&' : '?'}vodrip_t=${tick}`
+  const url = entry.thumbnail || entry.thumbnail_url || '';
+  const src = url
+    ? `${url}${url.includes('?') ? '&' : '?'}vodrip_t=${tick}`
     : null;
   return (
     <span className="block relative w-full aspect-video bg-black overflow-hidden">
-      {src ? (
+      {src && !failed ? (
         <img
           src={src}
           alt=""
           loading="lazy"
           draggable={false}
+          // Kick's thumbnail CDN answers 403 to hotlinked requests (measured
+          // 2026-11-23 from this box, with and without Referer/Origin). A tile
+          // must not show a broken-image icon for that: fall back to the label,
+          // and let the 30 s tick try again in case the gate lifts.
+          onError={() => setFailed(true)}
+          onLoad={() => setFailed(false)}
           className="w-full h-full object-cover"
         />
       ) : (

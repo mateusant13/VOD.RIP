@@ -765,6 +765,9 @@ def _fetch_channel_live_payload(
             "url": kick_info.get("url", ""),
             "headers": kick_info.get("headers", {}),
             "type": "hls",
+            # Live frame for the strip tile (owner order 2026-11-23). Empty
+            # means "no picture known" — the tile then shows the platform label.
+            "thumbnail": kick_info.get("thumbnail", "") or "",
             **_live_preview_fields(kick_info),
         })
     tw_info = infos.get("twitch")
@@ -777,6 +780,9 @@ def _fetch_channel_live_payload(
             "url": tw_info.get("url", ""),
             "headers": tw_info.get("headers", {}),
             "type": "hls",
+            # Deterministic Twitch live frame; the frontend refreshes it every
+            # 30 s (owner order 2026-11-23).
+            "thumbnail": tw_info.get("thumbnail", "") or "",
             # vaft rotation extras — frontend ignores unknown keys.
             "player_type": tw_info.get("player_type", "embed"),
             "ad_free": bool(tw_info.get("ad_free")),
@@ -795,6 +801,8 @@ def _fetch_channel_live_payload(
             "url": yt_info.get("url", ""),
             "headers": yt_info.get("headers", {}),
             "type": "hls",
+            # i.ytimg live frame for the resolved videoId.
+            "thumbnail": yt_info.get("thumbnail", "") or "",
             # Real videoId — archive watchdog anchors chat-capture video
             # rows to it. Frontend ignores unknown keys.
             "videoId": yt_info.get("videoId"),

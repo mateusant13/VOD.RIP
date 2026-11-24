@@ -39,9 +39,12 @@ class KickChannel:
     live_title: Optional[str] = None
     viewers: Optional[int] = None
     playback_url: Optional[str] = None
-    # Channel language from the channel payload ('pt', 'en', ... — the
-    # broadcaster-declared language, WS-3 platform clue). None when absent.
+    # Broadcaster-declared language, WS-3 platform clue. None when absent.
     language: Optional[str] = None
+    # Live frame the Kick payload already carries (`livestream.thumbnail`).
+    # The strip had NO image source at all until the field reached this model
+    # (measured 2026-11-23: 20 live tiles, zero <img>). Optional left empty.
+    thumbnail: Optional[str] = None
 
 
 def format_duration(seconds: Optional[float]) -> Optional[str]:

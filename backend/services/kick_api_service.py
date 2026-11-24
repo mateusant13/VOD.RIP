@@ -628,6 +628,7 @@ def get_channel_api(url: str, *, origin: str = "auto") -> KickChannel:
         # Kick's channel payload carries the broadcaster language in the
         # user block (top-level fallback kept for older payload shapes).
         language=user.get("language") or data.get("language") or None,
+        thumbnail=_thumb_url(ls.get("thumbnail")) if ls else None,
     )
 
 

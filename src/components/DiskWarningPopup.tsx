@@ -79,7 +79,15 @@ export default function DiskWarningPopup({
   const close = () => {
     if (dontShow) {
       onHide();
-      void apiPost('/api/settings', { disk_warning_hidden: true }).catch(() => {});
+      // Immediate (the caller asserts the request on click) AND rejection-proof:
+      // a test that scraps `fetch` makes the call throw synchronously, and the
+      // full suite reported exactly one unhandled rejection from here
+      // (measured 2026-11-23) — a red the suite cannot tell from a defect.
+      try {
+        void apiPost('/api/settings', { disk_warning_hidden: true }).catch(() => {});
+      } catch {
+        // Best effort: the popup still closes.
+      }
     }
     setDismissed(true);
   };
