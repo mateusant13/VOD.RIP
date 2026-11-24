@@ -3632,7 +3632,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     <div
       ref={popupRef}
       tabIndex={-1}
-      className="group border-2 border-zinc-700 bg-zinc-950"
+      className={`group border-2 border-zinc-700 bg-zinc-950 ${frameSnapRect ? 'overflow-hidden' : ''}`}
       data-live-popup
       // Carrying this attribute IS the snap contract: FrameOverlay arms from
       // it on pointerdown, so live players snap exactly like explore popups.
@@ -4228,11 +4228,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                   type="button"
                   onClick={handleFastClip}
                   title={t('Open the Twitch clip mini-preview at the playhead')}
-                  className={`${transportBtn} flex items-center gap-1.5`}
+                  className={`${transportBtn} flex items-center gap-1.5 min-w-0`}
                 >
                   <TwitchLogoIcon size={15} className="shrink-0" />
                   {/* Logo already says Twitch — label stays bare "clip" (user request). */}
-                  <span className="text-[9px] font-bold uppercase tracking-wider whitespace-nowrap leading-none">clip</span>
+                  <span className="text-[9px] font-bold uppercase tracking-wider leading-none truncate">clip</span>
                 </button>
               )}
 
@@ -4349,8 +4349,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           when chatOpen is false so the EventSource starts immediately. */}
       {armed && liveChatOn && !isFullscreen && chatSources.length > 0 && (
         <div
-          className={chatOpen ? 'flex min-h-0 overflow-hidden shrink-0' : 'hidden w-0 overflow-hidden'}
-          style={chatOpen ? { width: LIVE_CHAT_PANEL_W, minHeight: 0, overflow: 'hidden' } : { position: 'absolute', height: 0, width: 0, overflow: 'hidden' }}
+          className={chatOpen ? 'flex min-h-0 overflow-hidden shrink max-w-full' : 'hidden w-0 overflow-hidden'}
+          style={chatOpen ? { width: LIVE_CHAT_PANEL_W, maxWidth: '100%', minHeight: 0, overflow: 'hidden' } : { position: 'absolute', height: 0, width: 0, overflow: 'hidden' }}
           aria-hidden={!chatOpen}
         >
           <LiveChatPanel

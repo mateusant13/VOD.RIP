@@ -424,6 +424,8 @@ function ChannelExplorePopupInner({
   const playerRowRef = useRef<HTMLDivElement>(null);
   const fullscreenRef = useRef(false);
   fullscreenRef.current = fullscreen;
+  const frameSnapRectRef = useRef(false);
+  frameSnapRectRef.current = Boolean(frameSnapRect);
   /** Pinned row height (px); 0 = pre-measure (row auto-sized for one frame). */
   const playerColHRef = useRef(0);
   const volumeRef = useRef(PREVIEW_DEFAULT_VOLUME);
@@ -543,6 +545,14 @@ function ChannelExplorePopupInner({
       row.style.height = '';
       return;
     }
+    // A SNAPPED window is bounded by its cell: the row must take the height the
+    // chrome leaves, not its content height. Pinning the content height here is
+    // what pushed the transport row past the cell border (measured 2026-11-24:
+    // column 356 px inside a 259 px row, control row painted outside the case).
+    if (frameSnapRect) {
+      row.style.height = '';
+      return;
+    }
     const h = col.offsetHeight;
     if (h > 0) {
       playerColHRef.current = h;
@@ -559,6 +569,8 @@ function ChannelExplorePopupInner({
     if (!col) return;
     const ro = new ResizeObserver(() => {
       if (fullscreenRef.current) return;
+      // A snapped window fits its cell instead of its content (see the guard above).
+      if (frameSnapRectRef.current) return;
       const row = playerRowRef.current;
       const h = col.offsetHeight;
       if (row && h > 0 && h !== playerColHRef.current) {
@@ -2332,7 +2344,14 @@ function ChannelExplorePopupInner({
           videoPointer.moved = true;
         }
       } : undefined}
-      className={`explore-frame-popup group outline-none focus:ring-2 focus:ring-white/25 flex flex-col overflow-visible bg-zinc-950 ${
+      className={`explore-frame-popup group outline-none focus:ring-2 focus:ring-white/25 flex flex-col bg-zinc-950 ${
+        // A SNAPPED window is bounded by its frame cell: resize handles and
+        // volume/quality popovers must not paint into the neighbouring cell
+        // (owner, 2026-11-24: stray buttons beside a snapped preview). The
+        // free-floating window keeps `overflow-visible` because those popovers
+        // anchor outside the border on purpose.
+        frameSnapRect ? 'overflow-hidden' : 'overflow-visible'
+      } ${
         fullscreen
           ? 'explore-fs-host min-h-0 p-0 gap-0 border-0 shadow-none'
           : `p-3 gap-2 border-2 border-white ${platformCardShadow(platform)}`
@@ -2387,7 +2406,7 @@ function ChannelExplorePopupInner({
       >
         {!fullscreen && (
           <div
-            className="flex items-start justify-between gap-2 shrink-0 flex-wrap min-w-0"
+            className="flex items-start justify-between gap-2 shrink-0 min-w-0"
             // ONE drag mechanism for the whole window: the free pointer drag
             // the body already uses. This header used to run its own HTML5
             // drag (draggable + onDragStart), and that is why grabbing the
@@ -2433,7 +2452,7 @@ function ChannelExplorePopupInner({
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink">
+            <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink pr-6">
               {vod.videoId && (
                 <button
                   type="button"
@@ -2612,11 +2631,11 @@ function ChannelExplorePopupInner({
           // Height is pinned by the height-explosion guard via direct style
           // write (see useLayoutEffect above) so the chat column self-stretches
           // to exactly the player column height.
-          className={fullscreen ? 'relative flex flex-col gap-0 min-w-0 flex-1 min-h-0 w-full' : 'flex flex-row gap-2 min-w-0 min-h-0 items-start'}
+          className={fullscreen ? 'relative flex flex-col gap-0 min-w-0 flex-1 min-h-0 w-full' : `flex flex-row gap-2 min-w-0 min-h-0 ${frameSnapRect ? 'flex-1 items-stretch' : 'items-start'}`}
         >
           <div
             ref={playerColRef}
-            className={`relative flex flex-col ${fullscreen ? 'h-full min-h-0 gap-0 w-full' : 'gap-2 min-w-0 flex-1'}`}
+            className={`relative flex flex-col ${fullscreen ? 'h-full min-h-0 gap-0 w-full' : `gap-2 min-w-0 flex-1 ${frameSnapRect ? 'h-full min-h-0' : ''}`}`}
           >
         <div
           ref={videoWrapRef}
@@ -2789,8 +2808,8 @@ function ChannelExplorePopupInner({
             <p className="text-[8px] font-mono text-zinc-600 uppercase tracking-wider text-center shrink-0">
               Fullscreen to explore
             </p>
-            <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap">
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <button type="button" onClick={togglePlay} disabled={!ready} className={ctrlBtn(false)}>
                   {playing ? <Pause size={18} /> : <Play size={18} />}
                 </button>
@@ -2813,7 +2832,7 @@ function ChannelExplorePopupInner({
                   <Download size={14} />
                 </button>
               </div>
-              <div className="flex items-center gap-1.5 ml-auto">
+              <div className="flex items-center gap-1.5 ml-auto min-w-0">
                 {qualityUi(false)}
                 <button
                   type="button"
@@ -2865,8 +2884,8 @@ function ChannelExplorePopupInner({
               onMouseMove={bumpFsControls}
             >
               {timelineUi}
-              <div className="flex items-center gap-2 justify-between">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 justify-between min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <button type="button" onClick={togglePlay} disabled={!ready} className={fsCtrlBtn}>
                     {playing ? <Pause size={18} /> : <Play size={18} />}
                   </button>
@@ -2889,7 +2908,7 @@ function ChannelExplorePopupInner({
                     <Download size={14} />
                   </button>
                 </div>
-                <div className="flex items-center gap-1.5 ml-auto">
+                <div className="flex items-center gap-1.5 ml-auto min-w-0">
                   {qualityUi(true)}
                   <button
                     type="button"

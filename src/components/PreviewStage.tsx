@@ -177,8 +177,8 @@ export function PreviewTransportBar(opts: PreviewTransportBarProps) {
   const { fullscreen, videoReady } = opts;
   const ctrlBtn = (fsOverlay: boolean) => platformPreviewCtrlBtn(opts.platform, fsOverlay, true);
   return (
-    <div className="flex items-center gap-2 justify-between">
-      <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-2 justify-between min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0">
         <button type="button" onClick={opts.onTogglePlay}
           disabled={!videoReady}
           className={ctrlBtn(fullscreen)}>
@@ -194,13 +194,13 @@ export function PreviewTransportBar(opts: PreviewTransportBarProps) {
           popoverFs={fullscreen}
         />
       </div>
-      <div className="flex items-center gap-1.5 ml-auto relative z-20 overflow-visible">
+      <div className="flex items-center gap-1.5 ml-auto relative z-20 min-w-0 overflow-visible">
         {opts.onOpenTwitchClip && (
           <button
             type="button"
             onClick={opts.onOpenTwitchClip}
             disabled={opts.twitchClipDisabled}
-            className={`${ctrlBtn(fullscreen)} flex items-center gap-1.5`}
+            className={`${ctrlBtn(fullscreen)} flex items-center gap-1.5 min-w-0`}
             title={
               opts.twitchClipDisabled
                 ? t('Extract VOD info first to enable Twitch clip')
@@ -209,7 +209,7 @@ export function PreviewTransportBar(opts: PreviewTransportBarProps) {
           >
             <TwitchLogoIcon size={15} className="shrink-0" />
             {/* Logo already says Twitch — label stays bare "clip" (user request). */}
-            <span className="text-[9px] font-bold uppercase tracking-wider whitespace-nowrap leading-none">clip</span>
+            <span className="text-[9px] font-bold uppercase tracking-wider leading-none truncate">clip</span>
           </button>
         )}
         {opts.onSeekLiveEdge && (

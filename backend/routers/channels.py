@@ -950,7 +950,13 @@ async def channel_videos(
                 _kick_ingest_chat_backfills(items, channel)
             if clue:
                 persist_platform_clue(archive_platform, channel, clue)
-            if items and snap_key:
+            # A successful crawl that returned ZERO rows is still answered:
+            # stamp it, or `fresh` never flips and the UI polls forever at
+            # the 8 s ramp ceiling (and an empty platform is re-crawled on
+            # every open). MEASURED 2026-11-24: `itskxtlyn` still answered
+            # refreshing=True minutes after its empty YouTube crawl, and
+            # `2ndjerma` stayed refreshing=True with 0 rows for 15+ s.
+            if snap_key:
                 touch_channel_snapshot(archive_platform, snap_key)
 
         async def _fetch_platforms(
@@ -1353,11 +1359,16 @@ async def channel_videos(
                                 bg_items.extend(it)
                                 bg_clues.update(cl)
                             for label in bg_set:
+                                label_items = [v for v in bg_items if v.get("platform") == label]
+                                if not label_items and label in bg_errors:
+                                    # A FAILED crawl must stay stale: the UI
+                                    # keeps its follow-up until it succeeds.
+                                    continue
                                 await asyncio.get_running_loop().run_in_executor(
                                     _INDEX_WRITE_POOL,
                                     _persist_platform,
                                     label,
-                                    [v for v in bg_items if v.get("platform") == label],
+                                    label_items,
                                     bg_clues.get(label),
                                 )
                             asyncio.create_task(_warm_youtube_previews(

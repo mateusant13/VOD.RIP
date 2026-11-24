@@ -160,37 +160,53 @@ export default function VodHeatmap({
       setMsgLoading(false);
       return;
     }
-    const at = hoverBucket * data.bucket_sec;
-    // Loading starts with the question, not with the debounce.
+    const bucketSec = data.bucket_sec;
+    const at = hoverBucket * bucketSec;
+    // A hot bucket is never empty on the strength of the 30 s question: one
+    // message in a 60 s bucket can fall outside it (owner, 2026-11-24). The
+    // wider question runs before the empty state can become visible.
+    const hasHeat = data.buckets.some(
+      (b) => Math.floor(b.t / bucketSec) === hoverBucket && b.n > 0,
+    ) || (data.curve[hoverBucket] ?? 0) > 0;
+    // Loading starts with the question, not with the debounce, and stays on
+    // through the retry so `msgFor` only marks a bucket whose last answer was
+    // empty.
     setMsgLoading(true);
     const ac = new AbortController();
-    let timer: number | null = window.setTimeout(() => {
-      timer = null;
-      const qs = new URLSearchParams({
-        at: String(at),
-        window: String(data.bucket_sec * 3),
-        limit: '8',
-      });
-      apiGet<{ messages: HeatmapMessage[] }>(
-        `/api/preview/heatmap/${platform}/${encodeURIComponent(videoId)}/chat?${qs}`,
-        { signal: ac.signal },
-      )
-        .then((r) => {
-          if (ac.signal.aborted) return;
-          setMessages(r.messages ?? []);
-          setMsgFor(hoverBucket);
-        })
-        .catch(() => {
-          if (ac.signal.aborted) return;
-          setMessages([]);
-          setMsgFor(hoverBucket);
-        })
-        .finally(() => {
-          if (!ac.signal.aborted) setMsgLoading(false);
+    const timer = window.setTimeout(() => {
+      const ask = (windowSec: number) => {
+        const qs = new URLSearchParams({
+          at: String(at),
+          window: String(windowSec),
+          limit: '8',
         });
+        return apiGet<{ messages: HeatmapMessage[] }>(
+          `/api/preview/heatmap/${platform}/${encodeURIComponent(videoId)}/chat?${qs}`,
+          { signal: ac.signal },
+        );
+      };
+      void (async () => {
+        try {
+          let found = (await ask(bucketSec * 3)).messages ?? [];
+          if (!found.length && hasHeat && !ac.signal.aborted) {
+            found = (await ask(bucketSec * 12)).messages ?? [];
+          }
+          if (!ac.signal.aborted) {
+            setMessages(found);
+            setMsgFor(hoverBucket);
+            setMsgLoading(false);
+          }
+        } catch {
+          if (!ac.signal.aborted) {
+            setMessages([]);
+            setMsgFor(hoverBucket);
+            setMsgLoading(false);
+          }
+        }
+      })();
     }, 120);
     return () => {
-      if (timer != null) window.clearTimeout(timer);
+      window.clearTimeout(timer);
       ac.abort();
     };
   }, [hoverBucket, platform, videoId, data?.bucket_sec, data?.total_rows]);
@@ -198,7 +214,10 @@ export default function VodHeatmap({
   const peak = useMemo(() => {
     const curve = data?.curve;
     if (!curve || !curve.length) return 1;
-    return Math.max(1, ...curve);
+    // MEASURED 2026-11-24 on :7905 (X40Q4Ip-WNo): the REAL curve peaks at 0.81,
+    // so a divisor clamped to 1 made the tallest wave 19.44 px in a 24 px strip.
+    // The share is against the curve's ACTUAL peak, whatever its scale.
+    return Math.max(...curve);
   }, [data]);
 
   // The strip's OWN width, not `window.innerWidth`. MEASURED 2026-11-24 on the
