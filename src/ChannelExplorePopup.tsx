@@ -4,7 +4,7 @@ import {
 } from 'react';
 import Hls from 'hls.js';
 import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from './twitchAdBlock';
-import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loader2, RefreshCw, Search, AlertCircle, MessageSquare, Sparkles, ChevronDown, Activity } from 'lucide-react';
+import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loader2, RefreshCw, Search, AlertCircle, MessageSquare, Sparkles, ChevronDown, ExternalLink, SquareArrowOutUpRight } from 'lucide-react';
 import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
 import { directApiUrl } from './lib/directApi';
 import { archiveVideoIdFromUrl } from './archiveScope';
@@ -16,6 +16,7 @@ import TwitchLogoIcon from './components/TwitchLogoIcon';
 import ArchiveSearchPopup from './components/ArchiveSearchPopup';
 import PreviewChatPanel, { readPreviewChatPanelWidth } from './components/PreviewChatPanel';
 import VodHeatmap from './components/VodHeatmap';
+import { openPreviewPopout } from './previewPopout';
 import PreviewMiniEditor from './components/PreviewMiniEditor';
 import type { ChatMarkers } from './components/ChatRangeMarkers';
 import PreviewQualityMenu from './PreviewQualityMenu';
@@ -292,10 +293,11 @@ function ChannelExplorePopupInner({
   /** Chat column open state — host-controlled (button next to Search), so
    *  the panel renders no collapsed side strip. */
   const [chatOpen, setChatOpen] = useState(false);
-  // The whole-broadcast chat heatmap. It lives HERE because this popup is where
-  // a channel's VOD rows are actually previewed; the main App toolbar only ever
-  // sees a URL pasted by hand.
-  const [heatmapOpen, setHeatmapOpen] = useState(false);
+  /** Pointer over the seek slider, in strip pixels + seconds. The heatmap strip
+   *  is drawn ON that slider and its message popup follows the cursor (owner
+   *  order 2026-11-24); the slider keeps its own drag because the strip never
+   *  listens to the mouse. */
+  const [heatmapHover, setHeatmapHover] = useState<{ x: number; sec: number } | null>(null);
   /** Is the CHAT COLUMN allowed to mount yet?
    *
    *  Measured 2026-11-10 (headless, built bundle, `click→open` from the app's
@@ -2076,20 +2078,49 @@ function ChannelExplorePopupInner({
 
   const timelineUi = (
     <>
-    <div className="flex items-center gap-1.5 w-full shrink-0 flex-wrap">
+    {/* One line, never wrapped: the heatmap strip made this row taller, and
+        `flex-wrap` pushed the two time labels onto separate lines in a narrow
+        popup (measured 2026-11-24, 200 px window: "00:00:47" above
+        "00:30:13"). */}
+    <div className="flex items-center gap-1.5 w-full shrink-0">
       <span className={`text-[9px] font-mono w-10 shrink-0 ${fullscreen ? 'text-zinc-300/90' : 'text-zinc-400'}`}>
         {formatHmsFull(currentTime)}
       </span>
-      <input
-        type="range"
-        min={0}
-        max={effectiveDurationSec}
-        step={0.25}
-        value={Math.min(currentTime, effectiveDurationSec)}
-        disabled={!ready}
-        onChange={(e) => seekVideoDebounced(parseFloat(e.target.value))}
-        className="flex-1 accent-white disabled:opacity-40 h-1 min-w-0"
-      />
+      {/* The heatmap lives ON this slider (owner order 2026-11-24: "should be
+          there", in the actual seek). The slider keeps the pointer — the strip
+          is `pointer-events-none` — and the message popup follows the cursor. */}
+      <div
+        data-seek-heat
+        className="relative flex-1 min-w-0 flex flex-col justify-center"
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0 || effectiveDurationSec <= 0) return;
+          const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+          setHeatmapHover({ x, sec: (x / rect.width) * effectiveDurationSec });
+        }}
+        onMouseLeave={() => setHeatmapHover(null)}
+      >
+        <div className="relative w-full h-3">
+          <VodHeatmap
+            platform={platform}
+            videoId={vod.videoId ?? archiveVideoIdFromUrl(vod.url) ?? null}
+            durationSec={effectiveDurationSec}
+            hover={heatmapHover}
+            height={12}
+            onSeek={seekVideo}
+          />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={effectiveDurationSec}
+          step={0.25}
+          value={Math.min(currentTime, effectiveDurationSec)}
+          disabled={!ready}
+          onChange={(e) => seekVideoDebounced(parseFloat(e.target.value))}
+          className="w-full accent-white disabled:opacity-40 h-1 min-w-0"
+        />
+      </div>
       <span className={`text-[9px] font-mono w-10 shrink-0 text-right ${fullscreen ? 'text-zinc-400/80' : 'text-zinc-500'}`}>
         {formatHmsFull(effectiveDurationSec)}
       </span>
@@ -2318,6 +2349,22 @@ function ChannelExplorePopupInner({
       }}
       onMouseMove={fullscreen ? bumpFsControls : undefined}
       >
+      {/* ONE close control for the window AND fullscreen (owner order
+          2026-11-24: "precisamos do botao de fechar padronizado, sempre
+          naquele lugar") — top-right corner, same red X, never inside the
+          toolbar row where it used to sit next to CHAT. */}
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onClose(); }}
+        onPointerDown={(e) => e.stopPropagation()}
+        draggable={false}
+        data-popup-close=""
+        className="absolute top-1.5 right-1.5 z-30 text-red-500 hover:text-red-300 p-1 leading-none"
+        title={t('Close player')}
+        aria-label={t('Close player')}
+      >
+        <X size={18} />
+      </button>
       <div
         className={`flex flex-col ${fullscreen ? 'relative h-full min-h-0 w-full gap-0' : 'gap-2 relative cursor-grab active:cursor-grabbing select-none'}`}
         style={fullscreen ? undefined : { transition: 'none' }}
@@ -2391,22 +2438,6 @@ function ChannelExplorePopupInner({
               {vod.videoId && (
               <button
                 type="button"
-                onClick={() => setHeatmapOpen((o) => !o)}
-                aria-pressed={heatmapOpen}
-                title={t('Chat heatmap of the whole broadcast')}
-                className={`flex items-center gap-1 border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
-                  heatmapOpen
-                    ? 'bg-white text-black border-white'
-                    : 'border-zinc-700 text-zinc-400 hover:text-white hover:border-white'
-                }`}
-              >
-                <Activity size={10} className="shrink-0" />
-                {t('Heatmap')}
-              </button>
-              )}
-              {liveChatOn && (
-              <button
-                type="button"
                 onClick={() => setChatOpen((o) => !o)}
                 aria-pressed={chatOpen}
                 title={chatOpen ? t('Close preview chat panel') : t('Open preview chat panel')}
@@ -2420,14 +2451,43 @@ function ChannelExplorePopupInner({
                 {chatOpen ? t('Close chat') : t('Chat')}
               </button>
               )}
+              {/* Owner order 2026-11-24: "quero um botao de abrir na plataforma,
+                  a live/preview que to vendo". The URL is exactly the row's own
+                  address, so this is a plain external open — no resolve. */}
               <button
                 type="button"
-                onClick={() => onClose()}
-                draggable={false}
-                className="text-zinc-500 hover:text-white p-0.5 shrink-0"
-                title={t('Close player')}
+                onClick={() => {
+                  const target = (vod.url || '').trim();
+                  if (target) window.open(target, '_blank', 'noopener,noreferrer');
+                }}
+                disabled={!vod.url}
+                title={t('Open on the platform')}
+                aria-label={t('Open on the platform')}
+                className="flex items-center gap-1 border border-zinc-700 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold text-zinc-400 hover:text-white hover:border-white transition-colors disabled:opacity-40"
               >
-                <X size={14} />
+                <ExternalLink size={10} className="shrink-0" />
+                {t('Platform')}
+              </button>
+              {/* Owner sketch 2026-11-24: the pop-out square sits right after
+                  CHAT, in the same button row. Document PiP keeps THIS <video>
+                  playing in a floating window; the video is moved, not cloned,
+                  so the HLS buffer survives. */}
+              <button
+                type="button"
+                data-preview-popout=""
+                onClick={() => {
+                  const video = videoRef.current;
+                  if (!video) return;
+                  void openPreviewPopout(video, vod.title).then((ok) => {
+                    if (!ok) showClipNotice('error', t('This browser cannot open a pop-up player'));
+                  });
+                }}
+                disabled={!ready}
+                title={t('Pop out the player')}
+                aria-label={t('Pop out the player')}
+                className="p-0.5 shrink-0 border border-zinc-700 text-zinc-400 hover:text-white hover:border-white transition-colors disabled:opacity-40"
+              >
+                <SquareArrowOutUpRight size={12} />
               </button>
             </div>
           </div>
@@ -2697,16 +2757,6 @@ function ChannelExplorePopupInner({
               )}
             </div>
           )}
-          {fullscreen && (
-            <button
-              type="button"
-              onClick={(e) => { e.stopPropagation(); onClose(); }}
-              className="absolute top-3 right-3 z-20 text-zinc-400 hover:text-white p-2 pointer-events-auto"
-              title={t('Close player')}
-            >
-              <X size={20} />
-            </button>
-          )}
         </div>
         {!fullscreen && archiveSearchOpen && vod.videoId && (
           <ArchiveSearchPopup
@@ -2764,17 +2814,6 @@ function ChannelExplorePopupInner({
             {clipNotice && clipNoticeUi}
           </>
         )}
-            {!fullscreen && heatmapOpen && vod.videoId && (
-              <div className="shrink-0 border-2 border-zinc-700 bg-zinc-900/60 p-2">
-                <VodHeatmap
-                  platform={platform}
-                  videoId={vod.videoId}
-                  durationSec={vodSpanSec > 0 ? vodSpanSec : null}
-                  videoRef={videoRef}
-                  onSeek={seekVideo}
-                />
-              </div>
-            )}
           </div>
           {!fullscreen && liveChatOn && (chatArmed || chatOpen) && (
             <PreviewChatPanel

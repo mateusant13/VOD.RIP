@@ -16,7 +16,7 @@
  * the "Canais pausados" mistake again (a permanent banner describing a normal
  * state).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /** Platforms in the order the owner reads them (Twitch, then Kick, then
  *  YouTube), so the "where it is live" line never shuffles. */
@@ -113,41 +113,117 @@ function viewerLabel(count: number | undefined): string | null {
   return String(count);
 }
 
-/** Recent live frame for a tile, re-fetched every 30 s (owner: "a cada 30
- *  segundos"). The platform thumbnail URL is stable per stream, so the refresh
- *  is a cache-busting tick rather than a new resolve; no request is made when
- *  the entry carries no thumbnail at all. */
-function LiveThumb({ entry }: { entry: LiveNowEntry }) {
+/** Recent live frame for a tile, refreshed every 30 s (owner: "a cada 30
+ *  segundos").
+ *
+ *  The platform thumbnail URL CANNOT refresh on that beat — measured
+ *  2026-11-24: two fetches 32 s apart with different cache-busters returned
+ *  byte-identical bodies, and both CDNs answer `max-age=300` with one
+ *  `expires` — the query is not in their cache key. So the tile asks the
+ *  backend for a frame from OUR OWN live rung (`preview_url`), whose newest
+ *  segment is the last ~2 s of the broadcast, and only falls back to the
+ *  platform image (then to the label) when that fails.
+ *
+ *  Requests are staggered by tile index: 14 decodes arrive at once otherwise,
+ *  and each one costs ~1.6 s of upstream + one ffmpeg on the backend. */
+function LiveThumb({ entry, index = 0 }: { entry: LiveNowEntry; index?: number }) {
   const [tick, setTick] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [frameOk, setFrameOk] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [armed, setArmed] = useState(index === 0);
+  /** Only a tile the owner can SEE pays for a decode. Measured 2026-11-24 with
+   *  all nine armed: each decode is ~1.6 s of upstream plus one ffmpeg, four
+   *  run at a time, and the strip's own refresh (plus the cache-only
+   *  `/api/channels/live-status`, 36 ms idle) showed 11 s under that load. */
+  const [visible, setVisible] = useState(index < 4);
+  const rootRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), THUMB_REFRESH_MS);
+    const el = rootRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (rows) => {
+        if (rows.some((r) => r.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: '200px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  /** One retry per 30 s beat. Measured 2026-11-24: a rung whose signed token
+   *  rotated between the status poll and the decode answers 404, and the next
+   *  beat carries a fresh token — so a single delayed retry heals it without
+   *  turning a dead tile into a request loop. */
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    // Wider stagger than the first pass: 9 decodes inside 1.5 s queued three
+    // waves on a 4-worker pool and the box answered nothing else meanwhile.
+    const id = window.setTimeout(() => setArmed(true), Math.min(index * 400, 2_400));
+    return () => window.clearTimeout(id);
+  }, [index]);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setTick((t) => t + 1);
+      setFrameOk(false);
+      setThumbFailed(false);
+      setRetry(0);
+    }, THUMB_REFRESH_MS);
     return () => window.clearInterval(id);
   }, []);
-  const url = entry.thumbnail || entry.thumbnail_url || '';
-  const src = url
-    ? `${url}${url.includes('?') ? '&' : '?'}vodrip_t=${tick}`
+  // One bucket per 30 s beat; `tick` re-renders the tile so this advances with
+  // the wall clock and the <img> src changes even if the entry object does not.
+  const bucket = Math.floor(Date.now() / THUMB_REFRESH_MS);
+  const liveFrameSrc =
+    armed && visible && entry.preview_url
+      ? `/api/live/frame?src=${encodeURIComponent(entry.preview_url)}&b=${bucket}&r=${retry}`
+      : null;
+  const platformUrl = entry.thumbnail || entry.thumbnail_url || '';
+  const platformSrc = platformUrl
+    ? `${platformUrl}${platformUrl.includes('?') ? '&' : '?'}vodrip_t=${tick}`
     : null;
   return (
-    <span className="block relative w-full aspect-video bg-black overflow-hidden">
-      {src && !failed ? (
+    <span ref={rootRef} className="block relative w-full aspect-video bg-black overflow-hidden">
+      {/* Layer 1 — the platform image paints immediately, so a tile is never an
+          empty black box while a frame decodes (measured 2026-11-24: the new
+          segment decode costs ~2 s per tile on the first beat). Kick's CDN
+          answers 403 to hotlinked requests, hence the label fallback. */}
+      {platformSrc && !thumbFailed ? (
         <img
-          src={src}
+          src={platformSrc}
           alt=""
           loading="lazy"
           draggable={false}
-          // Kick's thumbnail CDN answers 403 to hotlinked requests (measured
-          // 2026-11-23 from this box, with and without Referer/Origin). A tile
-          // must not show a broken-image icon for that: fall back to the label,
-          // and let the 30 s tick try again in case the gate lifts.
-          onError={() => setFailed(true)}
-          onLoad={() => setFailed(false)}
-          className="w-full h-full object-cover"
+          onError={() => setThumbFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover"
         />
       ) : (
         <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono uppercase text-zinc-600">
           {entry.platform}
         </span>
+      )}
+      {/* Layer 2 — the LIVE frame, the last ~2 s of the broadcast, refreshed on
+          the 30 s bucket. The platform URLs cannot do that: measured
+          2026-11-24, byte-identical bodies 32 s apart with different
+          cache-busters and `max-age=300` on both CDNs. Fades in only when the
+          bytes actually decoded; a failed frame leaves layer 1 on screen. */}
+      {liveFrameSrc && (
+        <img
+          src={liveFrameSrc}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          onLoad={() => setFrameOk(true)}
+          onError={() => {
+            setFrameOk(false);
+            if (retry < 1) window.setTimeout(() => setRetry((r) => r + 1), 2_500);
+          }}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+            frameOk ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
       )}
     </span>
   );
@@ -173,7 +249,7 @@ export default function LiveNowStrip({ channels, onOpen, onHover, onOpenChat }: 
         </span>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5 pb-0.5">
-        {channels.map((channel) => {
+        {channels.map((channel, idx) => {
           const entry = channel.entries[0];
           const where = placement(channel.entries);
           const total = where.reduce((n, p) => n + p.viewers, 0);
@@ -191,7 +267,7 @@ export default function LiveNowStrip({ channels, onOpen, onHover, onOpenChat }: 
                 title={entry.title || channel.channelName}
                 className="block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white"
               >
-                <LiveThumb entry={entry} />
+                <LiveThumb entry={entry} index={idx} />
                 <span className="flex items-center gap-1.5 px-1.5 py-1 text-[10px] font-mono uppercase text-white min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" aria-hidden="true" />
                   <span className="font-black truncate">{channel.channelName}</span>

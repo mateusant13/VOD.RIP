@@ -78,7 +78,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
 }) {
   const { t } = useI18n();
   const previewTime = usePreviewTime();
-  const [heatmapHoverSec, setHeatmapHoverSec] = useState<number | null>(null);
+  const [heatmapHover, setHeatmapHover] = useState<{ x: number; sec: number } | null>(null);
 
   let startPct = 0;
   let endPct = 0;
@@ -124,9 +124,9 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
               const rect = rail.getBoundingClientRect();
               if (rect.width <= 0) return;
               const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              setHeatmapHoverSec(fracToSec(frac, trimView));
+              setHeatmapHover({ x: e.clientX - rect.left, sec: fracToSec(frac, trimView) });
             }}
-            onMouseLeave={() => setHeatmapHoverSec(null)}
+            onMouseLeave={() => setHeatmapHover(null)}
             onClick={(e) => {
               if (e.target !== e.currentTarget) return;
               const rail = needleEndpoints.rail.current;
@@ -143,11 +143,10 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
             {heatmap?.videoId && (
               <div className="absolute inset-0 z-0 pointer-events-none">
                 <VodHeatmap
-                  variant="inline"
                   platform={heatmap.platform}
                   videoId={heatmap.videoId}
                   durationSec={heatmap.durationSec ?? vodDurationSec}
-                  hoverSec={heatmapHoverSec}
+                  hover={heatmapHover}
                   height={14}
                   onSeek={onSeek ? (sec) => onSeek(sec) : undefined}
                 />

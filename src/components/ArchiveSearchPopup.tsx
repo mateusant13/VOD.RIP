@@ -1776,10 +1776,17 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                       CTX
                     </span>
                   )}
+                  {/* The badge is the platform the MATCHED MESSAGE came from;
+                      the logos after it are the OTHER platforms of the same
+                      video. Drawing the matched platform twice (badge + list)
+                      is what produced three identical icons on a two-platform
+                      hit — measured 2026-11-24. */}
                   <ChatPlatformBadge platform={hit.platform} />
-                  {hitPlatforms(hit).map((p) => (
-                    <PlatformVodIcon key={p} platform={PLATFORM_ICON_NAME[p] ?? p} className="w-3.5 h-3.5" />
-                  ))}
+                  {hitPlatforms(hit)
+                    .filter((p) => (PLATFORM_ICON_NAME[p] ?? p).toLowerCase() !== (hit.platform || '').toLowerCase())
+                    .map((p) => (
+                      <PlatformVodIcon key={p} platform={PLATFORM_ICON_NAME[p] ?? p} className="w-3.5 h-3.5" />
+                    ))}
                   {hit.video_kind && hit.video_kind !== 'vod' && (
                     <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-600 border border-zinc-800 px-1 py-px shrink-0">
                       {kindLabel(hit.video_kind)}

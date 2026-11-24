@@ -1,15 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import VodHeatmap, { type HeatmapPayload } from './VodHeatmap';
+import * as apiClient from '../hooks/useApiClient';
 
 /**
- * An empty heatmap must not claim the broadcast has no chat.
- *
- * MEASURED 2026-11-23 (owner's own VOD twitch/2935500902): the map rendered
- * "No chat recorded for this broadcast yet" while /api/preview/panel answered
- * `backfill: "running"` in the same second — 30 minutes of chat was queued
- * behind a starved chat lane. The route now carries the backfill status, so
- * the two sentences below must differ.
+ * ONE surface (owner order 2026-11-24): the chat heat is drawn on the player's
+ * own slider and the messages under the cursor ride in a popup that follows
+ * the pointer. There is no separate window and no HEATMAP button any more, so
+ * an empty payload renders nothing at all instead of advertising itself.
  */
 const empty = (extra: Partial<HeatmapPayload> = {}): HeatmapPayload => ({
   platform: 'twitch',
@@ -24,72 +22,55 @@ const empty = (extra: Partial<HeatmapPayload> = {}): HeatmapPayload => ({
   ...extra,
 });
 
-function stubFetch(payload: HeatmapPayload) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => ({ ok: true, json: async () => payload }) as unknown as Response),
-  );
-}
-
-describe('VodHeatmap empty-state honesty', () => {
-  beforeEach(() => {
-    vi.useRealTimers();
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('says chat is being fetched when a backfill is running', async () => {
-    stubFetch(empty({ backfill: 'running', backfill_progress: 0 }));
-    render(<VodHeatmap platform="twitch" videoId="v1" durationSec={1813} videoRef={undefined} onSeek={() => {}} />);
-    expect(await screen.findByText(/Fetching this broadcast's chat/)).toBeTruthy();
-    expect(screen.queryByText(/No chat recorded for this broadcast yet/)).toBeNull();
-  });
-
-  it('says the platform has no chat only when a backfill proved it', async () => {
-    stubFetch(empty({ backfill: 'done' }));
-    render(<VodHeatmap platform="twitch" videoId="v1" durationSec={1813} videoRef={undefined} onSeek={() => {}} />);
-    expect(await screen.findByText(/no chat on the platform/)).toBeTruthy();
-  });
+const busy = (extra: Partial<HeatmapPayload> = {}): HeatmapPayload => ({
+  ...empty({ total_rows: 900, baseline_per_min: 12, backfill: 'done' }),
+  ...extra,
+  curve: [5, 40, 90],
+  buckets: [
+    { t: 0, n: 5, u: 4 },
+    { t: 10, n: 40, u: 30 },
+    { t: 20, n: 90, u: 70 },
+  ],
+  sources: [
+    { platform: 'twitch', video_id: 'v1' },
+    { platform: 'kick', video_id: 'k1' },
+  ],
+  by_platform: { twitch: 600, kick: 300 },
 });
 
-/**
- * Inline strip (owner order 2026-11-23): the same broadcast's chat drawn along
- * the player's slider, peak-normalised, with the hover showing WHAT was being
- * said near that second. Both are the reasons the strip exists, so both are
- * asserted here against a real payload shape.
- */
-describe('VodHeatmap inline strip', () => {
+function stubGet(payload: HeatmapPayload, chat?: () => unknown) {
+  return vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+    if (String(url).includes('/chat?')) {
+      return chat ? chat() : { messages: [] };
+    }
+    return payload;
+  }) as never);
+}
+
+describe('VodHeatmap on the slider', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  const busy = (): HeatmapPayload => ({
-    ...empty({ total_rows: 900, baseline_per_min: 12, backfill: 'done' }),
-    curve: [5, 40, 90],
-    buckets: [
-      { t: 0, n: 5, u: 4 },
-      { t: 10, n: 40, u: 30 },
-      { t: 20, n: 90, u: 70 },
-    ],
-    sources: [
-      { platform: 'twitch', video_id: 'v1' },
-      { platform: 'kick', video_id: 'k1' },
-    ],
-    by_platform: { twitch: 600, kick: 300 },
+  it('paints no bars for a broadcast with no chat rows', async () => {
+    stubGet(empty());
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={1813} onSeek={() => {}} />,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    // The container is the WIDTH PROBE and stays mounted; the map inside it
+    // must stay empty, so a slider is never decorated with an empty frame.
+    const strip = container.querySelector('[data-vod-heatmap="inline"]');
+    expect(strip?.children.length ?? 0).toBe(0);
   });
 
-  it('draws bars scaled to the peak and asks for the messages under the cursor', async () => {
-    const mod = await import('../hooks/useApiClient');
-    const apiGet = vi.spyOn(mod, 'apiGet').mockImplementation((async (url: string) => {
-      if (String(url).includes('/chat?')) {
-        return { messages: [{ username: 'ze', text: 'que jogada', platform: 'kick', at_sec: 25 }] };
-      }
-      return busy();
-    }) as never);
+  it('draws bars scaled to the peak and puts the hovered messages in a logo row', async () => {
+    stubGet(busy(), () => ({
+      messages: [{ username: 'ze', text: 'que jogada', platform: 'kick', at_sec: 25 }],
+    }));
     const { container, rerender } = render(
-      <VodHeatmap variant="inline" platform="twitch" videoId="v1" durationSec={60} hoverSec={null} height={14} />,
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={60} hover={null} height={14} />,
     );
     const strip = await waitFor(() => {
       const el = container.querySelector('[data-vod-heatmap="inline"]');
@@ -104,9 +85,48 @@ describe('VodHeatmap inline strip', () => {
     expect(Math.min(...heights)).toBeLessThan(Math.max(...heights));
 
     rerender(
-      <VodHeatmap variant="inline" platform="twitch" videoId="v1" durationSec={60} hoverSec={25} height={14} />,
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={60} hover={{ x: 120, sec: 25 }} height={14} />,
     );
     expect(await screen.findByText(/que jogada/)).toBeTruthy();
-    expect(apiGet.mock.calls.some(([url]) => String(url).includes('/chat?') && String(url).includes('at=30'))).toBe(true);
+    // OWNER ORDER 2026-11-24: the row must carry the platform LOGO — the old
+    // one printed the word "Twitch". The icon names itself for assistive tech.
+    const popup = container.querySelector('[data-heatmap-popup]') as HTMLElement;
+    expect(popup.querySelector('svg[aria-label="Kick"]')).toBeTruthy();
+    expect(popup.textContent || '').not.toMatch(/twitch|kick|youtube/i);
+    expect(
+      (apiClient.apiGet as unknown as { mock: { calls: [string][] } }).mock.calls.some(
+        ([url]) => String(url).includes('/chat?') && String(url).includes('at=30'),
+      ),
+    ).toBe(true);
+  });
+
+  it('never asks for more bars than the strip has pixels', async () => {
+    // MEASURED 2026-11-24 on the explore popup: the host row was 114 px while
+    // the viewport was 1 349, so a viewport-based downsample produced 182 bars
+    // in 114 px, every one measured 0 px wide and the waves never painted.
+    stubGet(busy({ curve: Array.from({ length: 1820 }, (_, i) => i % 97) }));
+    let observed: (() => void) | null = null;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { observed = cb; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={1813} height={14} />,
+    );
+    const strip = await waitFor(() => {
+      const el = container.querySelector('[data-vod-heatmap="inline"]');
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    // The probe reports a 120 px host; each bar owns at least one pixel.
+    strip.getBoundingClientRect = () => ({ width: 120, height: 14 }) as DOMRect;
+    (observed as unknown as () => void)();
+    await waitFor(() => {
+      const bars = strip.firstElementChild ? [...strip.firstElementChild.children] : [];
+      expect(bars.length).toBeGreaterThan(0);
+      expect(bars.length).toBeLessThanOrEqual(120);
+    });
   });
 });

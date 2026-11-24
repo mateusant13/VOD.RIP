@@ -8,6 +8,7 @@
  * three shapes rather than teaching each row renderer about them.
  */
 import { memo } from 'react';
+import PlatformVodIcon from './PlatformVodIcon';
 
 const PLATFORM_STYLE: Record<string, { label: string; cls: string }> = {
   kick: { label: 'Kick', cls: 'border-[#53fc18]/50 bg-[#53fc18]/10 text-[#9fff7a]' },
@@ -29,9 +30,14 @@ export const ChatPlatformBadge = memo(function ChatPlatformBadge({
   return (
     <span
       data-platform-badge={key}
-      className={`inline-flex shrink-0 items-center border px-1 py-px align-middle font-mono text-[8px] font-bold uppercase leading-none tracking-wide ${info.cls}`}
+      title={info.label}
+      className={`inline-flex shrink-0 items-center border px-1 py-px align-middle leading-none ${info.cls}`}
     >
-      {info.label}
+      {/* LOGO, not the word (owner order 2026-11-24: "when i hovered, it was
+          written 'twitch' instead of twitch logo, for the chatters"). The
+          platform name survives as `title`/aria-label, which is what a
+          screen reader and a tooltip need; the row itself stays compact. */}
+      <PlatformVodIcon platform={key} className="w-2.5 h-2.5" />
     </span>
   );
 });

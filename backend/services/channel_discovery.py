@@ -241,6 +241,13 @@ def request_discovery(channel_id: str) -> None:
         return
     threading.Thread(
         target=autodiscover_channel,
+        # `channel_id` was missing: every spawn died with
+        # `TypeError: autodiscover_channel() missing 1 required positional
+        # argument: 'channel_id'` — measured 2026-11-24 in the server log, one
+        # traceback per channel per live-status cycle, and discovery therefore
+        # never ran. `args` (not a kwarg named `channel_id`) because the
+        # parameter is positional in the signature above.
+        args=(str(channel_id),),
         kwargs={"claimed": True},
         name=f"autodiscover-{channel_id}",
         daemon=True,

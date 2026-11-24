@@ -992,8 +992,8 @@ export function loadPanelLayout(): PersistedPanelLayout {
     const raw = localStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedPanelLayout>;
-    const urlAside = sanitizeStoredPanelSize(parsed.urlAside, URL_ASIDE_PANEL_DEFAULT);
-    const main = sanitizeStoredPanelSize(parsed.main, MAIN_PANEL_DEFAULT);
+    const urlAside = sanitizeStoredPanelSize(parsed.urlAside, URL_ASIDE_PANEL_DEFAULT, 'urlAside');
+    const main = sanitizeStoredPanelSize(parsed.main, MAIN_PANEL_DEFAULT, 'main');
     const previewPanelWidth = clampLayoutNumber(
       parsed.previewPanelWidth,
       PREVIEW_PANEL_MIN_W,
@@ -1047,14 +1047,24 @@ export function clampStoredPanelSize(value: unknown, fallback: PanelSize): Panel
  * a UI-driven "max panel size" upgrade could replace PANEL_MAX_H_HARD
  * with a scaled max without changing the public contract.
  */
-export function sanitizeStoredPanelSize(value: unknown, fallback: PanelSize): PanelSize {
+export function sanitizeStoredPanelSize(
+  value: unknown,
+  fallback: PanelSize,
+  key: 'urlAside' | 'main' = 'main',
+): PanelSize {
   if (!value || typeof value !== 'object') return { ...fallback };
   const o = value as { w?: unknown; h?: unknown };
   const maxW = panelMaxW();
-  return {
-    w: clampLayoutNumber(o.w, PANEL_MIN.w, maxW, fallback.w),
-    h: clampLayoutNumber(o.h, PANEL_MIN.h, PANEL_MAX_H_HARD, fallback.h),
-  };
+  const w = clampLayoutNumber(o.w, PANEL_MIN.w, maxW, fallback.w);
+  const h = clampLayoutNumber(o.h, PANEL_MIN.h, PANEL_MAX_H_HARD, fallback.h);
+  // A height parked exactly on the floor is a SQUEEZE artifact, not a choice:
+  // one session in a short window clamps every card to the floor and persists
+  // it, and the next boot renders a slab whose `flex-1` content is 0 px tall
+  // (measured 2026-11-24: main 448 → stored 180 → the URL tab body vanished).
+  // Heal it to the aspect-consistent height, exactly like min-parked widths.
+  // PANEL_MIN.h is the trigger on purpose: the aside's own 480 floor is a
+  // legitimate resting height, so it must not be "healed" upward.
+  return { w, h: h <= PANEL_MIN.h ? aspectHeightForWidth(key, w) : h };
 }
 
 export const PREVIEW_KEY_SKIP_SEC = 5;

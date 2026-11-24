@@ -382,6 +382,43 @@ def _live_resolve_prime(plat: str, ident: str, info: Optional[dict]) -> None:
         _live_resolve_trim_locked()
 
 
+# The frame decode is BLOCKING for ~2 s and up to 12 s (playlist + segment +
+# ffmpeg). As a plain `def` route it ran on anyio's shared 40-thread pool, and
+# a strip of 9 tiles asked for 9 of them every 30 s: measured 2026-11-24, the
+# pool starved and `/api/channels/live-status` (a cache-only read that must
+# answer in milliseconds) took 60-90 s from the shell and the strip never
+# painted. A small dedicated pool keeps the decode cost off every other route.
+_FRAME_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-frame")
+
+
+@router.get("/live/frame")
+async def live_frame(
+    src: str = Query(..., description="The entry's resolved media playlist (preview_url)."),
+    b: Optional[int] = Query(None, description="30 s bucket; omitted means 'now'."),
+) -> Response:
+    """One JPEG of the live broadcast, refreshed per 30 s bucket.
+
+    The platform thumbnail URLs cannot do this: measured 2026-11-24, two
+    fetches 32 s apart with different cache-busters returned byte-identical
+    bodies and both CDNs advertise `max-age=300` — the query is not in their
+    cache key. Our own rung's newest segment is the real "now", so the strip
+    asks this instead and falls back to the platform image when it fails.
+    """
+    from services import live_frame as frame_svc
+
+    if not frame_svc.allowed_src(src):
+        raise HTTPException(status_code=400, detail="unsupported frame source")
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(_FRAME_POOL, frame_svc.frame_jpeg, src, b)
+    if not data:
+        raise HTTPException(status_code=404, detail="no frame decoded")
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": f"public, max-age={frame_svc.BUCKET_SEC}"},
+    )
+
+
 @router.get("/live/{platform}")
 def check_live_status(
     response: Response,

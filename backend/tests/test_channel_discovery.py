@@ -86,3 +86,26 @@ def test_offline_everywhere_persists_nothing(isolated_settings, monkeypatch):
     persisted = json.loads(settings_path.read_text(encoding="utf-8"))
     row = next(c for c in persisted["saved_channels"] if c["id"] == "c3")
     assert row["youtubeSlug"] == ""
+
+
+def test_request_discovery_passes_the_channel_id(monkeypatch):
+    """Measured 2026-11-24: the spawn omitted `channel_id`, so every thread died
+    with `TypeError: autodiscover_channel() missing 1 required positional
+    argument` and discovery never ran. The queue must hand the id over."""
+    import threading
+
+    from services import channel_discovery as cd
+
+    seen: list[tuple[str, bool]] = []
+    done = threading.Event()
+
+    def fake(channel_id: str, *, claimed: bool = False):
+        seen.append((channel_id, claimed))
+        done.set()
+        return None
+
+    monkeypatch.setattr(cd, "autodiscover_channel", fake)
+    monkeypatch.setattr(cd, "_cooldown_ok", lambda _cid: True)
+    cd.request_discovery("ch_abc")
+    assert done.wait(5), "the discovery thread never ran"
+    assert seen == [("ch_abc", True)]

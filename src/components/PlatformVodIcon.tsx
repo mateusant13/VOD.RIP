@@ -8,14 +8,19 @@ const KICK_PATH =
   'M1.333 0h8v5.333H12V2.667h2.667V0h8v8H20v2.667h-2.667v2.666H20V16h2.667v8h-8v-2.667H12v-2.666H9.333V24h-8Z';
 
 export default function PlatformVodIcon({ platform, className = 'w-3.5 h-3.5' }: { platform: string; className?: string }) {
-  if (platform === 'YouTube') {
+  // Case-insensitive: the API speaks `twitch`/`kick`/`youtube` (live status,
+  // heatmap rows), while the channel dialog speaks `Twitch`. A ladder of
+  // exact comparisons painted Kick for every lowercase answer — measured
+  // 2026-11-24, the chatter rows said "Twitch" and every icon fell through.
+  const key = platform.trim().toLowerCase();
+  if (key === 'youtube') {
     return (
       <svg viewBox="0 0 24 24" className={`shrink-0 fill-[#EB2828] ${className}`} aria-label="YouTube">
         <path d={YT_PATH} />
       </svg>
     );
   }
-  if (platform === 'Twitch') {
+  if (key === 'twitch') {
     return (
       <svg viewBox="0 0 24 24" className={`shrink-0 fill-[#9146FF] ${className}`} aria-label="Twitch">
         <path d={TWITCH_GLYPH_PATH} />

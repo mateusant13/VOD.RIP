@@ -145,7 +145,7 @@ export default function ChannelLinkCard({
           return (
             <div
               key={row.platform}
-              className={`flex items-center gap-2 min-w-0 transition-opacity ${enabled ? '' : 'opacity-50'}`}
+              className="flex items-center gap-2 min-w-0"
             >
               <label className="flex items-center gap-1.5 shrink-0 cursor-pointer">
                 <input
@@ -158,18 +158,22 @@ export default function ChannelLinkCard({
                 <PlatformVodIcon platform={row.platform} className="w-3.5 h-3.5" />
                 <span className="text-[9px] font-mono uppercase text-zinc-400 w-12">{row.platform}</span>
               </label>
+              {/* NEVER disabled: measured 2026-11-24 on the built UI — an
+                  existing channel opened in "Editar canal" shows its unlinked
+                  rows as greyed, disabled inputs, so adding a platform looked
+                  impossible (owner: "the edit button on the channels should
+                  let me add readd the channel and other plataforms"). Typing
+                  here ticks the row on (onChange); the checkbox still clears it. */}
               <input
                 ref={index === 0 ? firstInputRef : undefined}
                 type="text"
                 value={slug}
-                disabled={!enabled}
                 placeholder={t(row.placeholder)}
                 onChange={(e) => patchRow(row, { [row.slugKey]: e.target.value, [row.enabledKey]: true })}
                 onFocus={() => {
                   if (!enabled) patchRow(row, { [row.enabledKey]: true });
                 }}
                 onBlur={(e) => {
-                  if (!enabled) return;
                   const normalized = normalizeChannelLinkSlug(row.key, e.target.value);
                   if (normalized !== slug) patchRow(row, { [row.slugKey]: normalized });
                 }}
@@ -179,7 +183,9 @@ export default function ChannelLinkCard({
                     onConfirm();
                   }
                 }}
-                className={`flex-1 min-w-0 bg-zinc-950 border border-zinc-800 text-white font-mono px-2 py-1 text-[10px] disabled:text-zinc-600 disabled:cursor-not-allowed focus:outline-none ${row.focusBorder}`}
+                className={`flex-1 min-w-0 bg-zinc-950 border border-zinc-800 font-mono px-2 py-1 text-[10px] focus:outline-none ${row.focusBorder} ${
+                  enabled ? 'text-white' : 'text-zinc-500 placeholder:text-zinc-600'
+                }`}
               />
               {isDetected && enabled ? (
                 <span className="text-[8px] font-mono text-zinc-600 shrink-0 hidden sm:inline">{t('from URL')}</span>

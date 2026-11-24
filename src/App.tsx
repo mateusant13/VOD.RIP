@@ -24,7 +24,6 @@ import {
   AlertCircle, RefreshCw, Plus,
   ExternalLink,
   MessageSquare,
-  Activity,
 } from 'lucide-react';
 import { twitchClipDownloadRequest, clipSlugFromUrl, type TwitchClipRecord } from './twitchClip';
 import { EMPTY_CHAT_MARKERS, type ChatMarkers } from './components/ChatRangeMarkers';
@@ -145,7 +144,6 @@ import { clampTrimEndpoints, trimButtonDeltaForEndpoint, adjustTrimEndpointByDel
 import { setPreviewTime, resetPreviewTime, getPreviewTime } from './hooks/usePreviewTime';
 import PreviewTimelineBar from './components/PreviewTimelineBar';
 import PreviewStage, { PreviewTransportBar } from './components/PreviewStage';
-import VodHeatmap from './components/VodHeatmap';
 import { panelMaxW, layoutMaxPanelHeight, layoutMaxPanelWidthAtSiblingMins, clampPanelSizeForLayout, clampAllLayoutPanels, clampPreviewPanelWidth, previewContainerHeight, previewPlayerColumnWidth, resizeLayoutGivingWidthTo, layoutRowEdgeInsets, layoutRowHasMultiplePanels as layoutHasMultiplePanels, applyPanelSize, startPanelResizeDrag, applyPanelWidth, startPanelWidthResize, defaultPanelLayout, loadPanelLayout, persistPanelLayout, clampLayoutNumber, sanitizeStoredPanelSize, effectiveLayoutFromPreferred, userOwnedWidthsFrom, healSqueezedPanelLayout, repairInconsistentPanelLayout, rowPanelHeightFromPreview, ownedPanelHeightSeed, type EffectivePanelLayout, PREVIEW_KEY_SKIP_SEC, PREVIEW_FS_CONTROLS_HIDE_MS, PREVIEW_DEFAULT_VOLUME, PREVIEW_PANEL_MIN_W, PREVIEW_PANEL_CHROME_H_EST, PREVIEW_VIDEO_ASPECT_DEFAULT, PANEL_MIN, EXPLORE_POPUP_Z, SEARCH_POPUP_Z, MAX_EXPLORE_POPUPS } from './layoutUtils';
 import ChannelListIndexBadge from './components/ChannelListIndexBadge';
 import ChannelParkedOutcomes from './components/ChannelParkedOutcomes';
@@ -489,7 +487,6 @@ export default function App() {
   // The whole-broadcast chat heatmap sits under the player when open: it is
   // the fastest way from an 11 h VOD to its 20 interesting minutes, and it is
   // opt-in so the URL card keeps its space for people who don't want it.
-  const [previewHeatmapOpen, setPreviewHeatmapOpen] = useState(false);
   /** Load start of the current preview session — any user unpause at/after
    *  this timestamp suppresses the load-complete auto-pause. */
   const previewLoadSinceRef = useRef(0);
@@ -947,8 +944,8 @@ export default function App() {
 
   const restorePanelLayout = useCallback((pl: PersistedPanelLayout) => {
     const fallback = defaultPanelLayout();
-    const clampedUrl = sanitizeStoredPanelSize(pl.urlAside, fallback.urlAside);
-    const clampedMain = sanitizeStoredPanelSize(pl.main, fallback.main);
+    const clampedUrl = sanitizeStoredPanelSize(pl.urlAside, fallback.urlAside, 'urlAside');
+    const clampedMain = sanitizeStoredPanelSize(pl.main, fallback.main, 'main');
     const clampedPreviewW = clampLayoutNumber(
       pl.previewPanelWidth,
       PREVIEW_PANEL_MIN_W,
@@ -4526,6 +4523,12 @@ export default function App() {
    * produces effective widths; this function only paints the DOM.
    */
   const applyLayoutPanelClamps = useCallback(() => {
+    // A viewport smaller than the panel minimums is a PRE-LAYOUT reading, not a
+    // size: clamping against it floors every panel at PANEL_MIN and that value
+    // is persisted, so the app came back a 180 px slab and the URL tab's
+    // `flex-1` content collapsed to 0 (measured 2026-11-24: stored main
+    // height 448 → DOM + localStorage 180 on the next boot).
+    if (window.innerHeight < 240 || window.innerWidth < 240) return;
     const layout = layoutBoundsInput();
     const clamped = clampAllLayoutPanels(layout);
     if (layout.previewOpen) {
@@ -5021,6 +5024,14 @@ export default function App() {
 
   const handleGetInfo = useCallback((override?: string) => {
     previewStartedRef.current = false;
+    // The press that opens a preview frees the origin FIRST. Measured
+    // 2026-11-24 on the built UI: the card's own background warms held sockets
+    // for 7.1-7.3 s (`/api/preview/warm` x2) while the interactive
+    // `/api/preview/session` waited 7.2 s and the first frame arrived at
+    // 10.8 s — the owner's "o do youtube ta dando load pra sempre". Alone, the
+    // same YouTube create answers in 0.17 s and paints in 1.9 s. The channel
+    // wave listens to this event; so does every `backgroundSignal()` caller.
+    try { window.dispatchEvent(new Event(PREVIEW_INTENT_EVENT)); } catch { /* no window */ }
     // §86: Enter is the FIRST moment the app knows this URL, and the preview
     // seeds only when its button is pressed - 1 500 ms later at the earliest,
     // usually much later on a cold paste whose extract takes 3.3-5.6 s. The
@@ -7543,21 +7554,6 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setPreviewHeatmapOpen((o) => !o)}
-                aria-pressed={previewHeatmapOpen}
-                disabled={!previewArchiveVideoId}
-                title={t('Chat heatmap of the whole broadcast')}
-                className={`flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                  previewHeatmapOpen
-                    ? 'bg-white text-black border-white'
-                    : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
-                }`}
-              >
-                <Activity size={10} className="shrink-0" />
-                {t('Heatmap')}
-              </button>
-              <button
-                type="button"
                 onClick={() => setPreviewChatOpen((o) => !o)}
                 aria-pressed={previewChatOpen}
                 title={previewChatOpen ? t('Close preview chat panel') : t('Open preview chat panel')}
@@ -7636,17 +7632,6 @@ export default function App() {
               onMarkersChange: handleChatMarkersChange,
             }}
           />
-          {previewHeatmapOpen && !previewFullscreen && previewArchiveVideoId && (
-            <div className="mt-2 border-2 border-zinc-700 bg-zinc-900/60 p-2">
-              <VodHeatmap
-                platform={activePlatform}
-                videoId={previewArchiveVideoId}
-                durationSec={videoInfo?.duration ?? null}
-                videoRef={previewVideoRef}
-                onSeek={handlePreviewChatSeek}
-              />
-            </div>
-          )}
           {!previewFullscreen && (
             <PanelResizeHandles onPointerDown={onPreviewPanelResize} />
           )}
@@ -7806,13 +7791,21 @@ export default function App() {
         {/* ════════════════════════════ URL TAB ════════════════════════════ */}
         {showUrlInMainCard && (
           <>
-            {urlTabPanel}
+            <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
+              {urlTabPanel}
+            </div>
             {urlAsideActionBar}
           </>
         )}
 
         {/* ═══════════════ LIVE NOW — the start view, before Channels ═══════════════ */}
         {livePreviewPluginOn && tab === 'url' && liveNowChannels.length > 0 && (
+          // The strip owns a BOUNDED band under the URL form: unbounded, its
+          // grid consumed the whole card and the paste box shrank out of view
+          // (owner, 2026-11-24: "elas tao por cima da div/textbox de inserir a
+          // url"). max-h + its own scrollbar keeps every tile reachable without
+          // ever covering the URL panel.
+          <div className="shrink-0 max-h-[38%] min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pt-2">
           <LiveNowStrip
             channels={liveNowChannels}
             onHover={(channel, entry) => {
@@ -7847,6 +7840,7 @@ export default function App() {
               );
             }}
           />
+          </div>
         )}
 
         {/* ════════════════════════════ CHANNELS TAB ════════════════════════════ */}

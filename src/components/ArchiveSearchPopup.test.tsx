@@ -1566,11 +1566,10 @@ describe('ArchiveSearchPopup', () => {
     await typeQuery(query, 'zebra');
     await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
     const row = await screen.findByRole('button', { name: /zebra stripes/i });
-    expect(row).toHaveTextContent('2 days ago');
-    expect(row.querySelector('[title]')).toHaveAttribute(
-      'title',
-      new Date(hitDate).toLocaleString(),
-    );
+    // Target the DATE label, not "the first element with a title" — the
+    // platform badge carries its own tooltip and comes first in the row.
+    const dateLabel = within(row).getByText('2 days ago');
+    expect(dateLabel).toHaveAttribute('title', new Date(hitDate).toLocaleString());
   });
 
   it('renders no date label when the hit carries no date', async () => {

@@ -165,6 +165,12 @@ interface LevelInfo {
 
 const POPUP_WIDTH = 480;
 const POPUP_HEIGHT = 320;
+/** Chat-only window (a tile's CHAT button): the chat is the whole stage, so the
+ *  window opens PORTRAIT and taller than wide — owner order 2026-11-24: "o botao
+ *  de abrir o chat ao vivo ... deveria abrir o chat mais vertical que
+ *  horizontal". A 480x320 box gave a chat column 320 px tall; this gives 640. */
+const CHAT_ONLY_WIDTH = 380;
+const CHAT_ONLY_HEIGHT = 640;
 const RESIZE_MARGIN = 32; // keep at least 16px of the popup on screen while resizing
 /** Live preview chat stays CLOSED by default — the header toggle opens it
  *  (the popup then grows to fit the docked panel). */
@@ -589,7 +595,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // Stamped here so the NEXT first frame after a recreate reports the swap's
   // real cost (delete + re-POST + re-attach + decode) instead of a guess.
   const recreateStartRef = useRef<number>(0);
-  const sizeRef = useRef<PanelSize>({ w: POPUP_WIDTH, h: POPUP_HEIGHT });
+  const sizeRef = useRef<PanelSize>({
+    w: chatOnly ? Math.min(window.innerWidth - RESIZE_MARGIN, CHAT_ONLY_WIDTH) : POPUP_WIDTH,
+    h: chatOnly ? Math.min(window.innerHeight - RESIZE_MARGIN, CHAT_ONLY_HEIGHT) : POPUP_HEIGHT,
+  });
   // Header height + video aspect, captured at drag start / media load so the
   // aspect-lock math uses real geometry (no re-layout mid-drag).
   const headerRef = useRef<HTMLDivElement>(null);
@@ -614,7 +623,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const [clipNotice, setClipNotice] = useState<string | null>(null);
   const clipNoticeTimerRef = useRef<number | null>(null);
   const [position, setPosition] = useState(() => {
-    const w = Math.min(window.innerWidth - RESIZE_MARGIN, POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0));
+    const baseW = chatOnly ? Math.min(window.innerWidth - RESIZE_MARGIN, CHAT_ONLY_WIDTH) : POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0);
+    const w = Math.min(window.innerWidth - RESIZE_MARGIN, baseW);
     return {
       x: Math.max(8, window.innerWidth - w - 24 - cascadeIndex * 28),
       y: 80 + cascadeIndex * 28,
@@ -624,8 +634,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const [size, setSize] = useState<PanelSize>({
     // Chat open by default → the popup is wider; clamp so a small viewport
     // never spawns an off-screen popup (resize re-clamps the same way).
-    w: Math.min(window.innerWidth - RESIZE_MARGIN, POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0)),
-    h: POPUP_HEIGHT,
+    w: Math.min(window.innerWidth - RESIZE_MARGIN, chatOnly ? CHAT_ONLY_WIDTH : POPUP_WIDTH + (INITIAL_CHAT_OPEN ? LIVE_CHAT_PANEL_W : 0)),
+    h: Math.min(window.innerHeight - RESIZE_MARGIN, chatOnly ? CHAT_ONLY_HEIGHT : POPUP_HEIGHT),
   });
   // Chat-only open creates NO session, so it must not paint the loading
   // spinner: measured 2026-11-23 on a clean page, clicking a tile's CHAT left
@@ -3184,7 +3194,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const beginDrag = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     if (isFullscreen) return;
     const t = e.target as HTMLElement;
-    if (t.closest('button, input, select, textarea, a, [role="slider"], .live-popup-close, .live-popup-link, .live-popup-search')) return;
+    if (t.closest('button, input, select, textarea, a, [role="slider"], .live-popup-link, .live-popup-search')) return;
     const el = popupRef.current;
     if (!el) return;
     // A snapped window is released by the same gesture that moves it.
@@ -3657,6 +3667,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     >
       <PanelResizeHandles onPointerDown={handleResize} />
 
+      {/* ONE close control, same place as every other preview window (owner
+          order 2026-11-24: "o botao de fechar padronizado, sempre naquele
+          lugar") — top-right corner, red, independent of the auto-hiding
+          header so it is always reachable. */}
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); handleClose(); }}
+        onPointerDown={(e) => e.stopPropagation()}
+        data-popup-close=""
+        className="absolute top-1.5 right-1.5 z-30 text-red-500 hover:text-red-300 p-1 leading-none"
+        title={t('Close')}
+        aria-label={t('Close')}
+      >
+        <X size={18} />
+      </button>
+
       {/* Header bar — drag handle, same chrome as the mini preview player
           (eyebrow label + title + LIVE badge, labeled SEARCH ARCHIVE button,
           close X). */}
@@ -3716,7 +3742,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+        {/* `pr-6` reserves the corner for the standardized close button — it is
+            absolute at `top-1 right-1`, and without the reservation it sat on
+            top of the last control (record/link/chat) in a narrow window. */}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 pr-6">
           {/* RECORD: the only affordance that reaches POST /api/download/live.
               Before this button the endpoint had ZERO callers while README
               line 22 promised "Record live streams" — the feature was shipped
@@ -3798,13 +3827,6 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               <span className="truncate">{chatOpen ? t('Close live chat') : t('Live chat')}</span>
             </button>
           )}
-          <button
-            className="live-popup-close text-zinc-500 hover:text-white p-1 shrink-0"
-            onClick={handleClose}
-            title={t('Close')}
-          >
-            <X size={16} />
-          </button>
         </div>
       </div>
 

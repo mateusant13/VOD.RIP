@@ -17,6 +17,7 @@ import {
   aspectHeightForWidth,
   ownedPanelHeightSeed,
   rowPanelHeightFromPreview,
+  sanitizeStoredPanelSize,
   PANEL_LAYOUT_STORAGE_KEY,
   PREVIEW_PANEL_MIN_W,
   LIVE_PANEL_MIN_W,
@@ -712,5 +713,17 @@ describe('previewPlayerColumnWidth — chat attached to the player row', () => {
       previewContainerHeight(0, colClosed, 16 / 9, 120),
     );
     expect(previewContainerHeight(0, colClosed, 16 / 9, 120)).toBe(320);
+  });
+});
+
+describe('sanitizeStoredPanelSize heals a floor-parked height', () => {
+  it('raises a 180 px main card to the default shape and leaves a deliberate height alone', () => {
+    // One session in a short window clamped every card to PANEL_MIN.h and
+    // persisted it; the next boot rendered a slab whose flex-1 content was
+    // 0 px tall (measured 2026-11-24: URL tab body vanished at main.h 180).
+    const healed = sanitizeStoredPanelSize({ w: 722, h: 180 }, MAIN_PANEL_DEFAULT, 'main');
+    expect(healed.h).toBeGreaterThan(PANEL_MIN.h);
+    expect(healed.h).toBeLessThanOrEqual(MAIN_PANEL_DEFAULT.h);
+    expect(sanitizeStoredPanelSize({ w: 722, h: 360 }, MAIN_PANEL_DEFAULT, 'main').h).toBe(360);
   });
 });
