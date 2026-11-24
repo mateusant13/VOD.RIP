@@ -170,3 +170,75 @@ def test_a_missing_or_unreadable_heartbeat_stays_conservative(monkeypatch):
 
     monkeypatch.setattr(archive_db, "query", boom)
     assert bs._heartbeat_writer_is_alive("background") is True
+
+
+def test_the_ceiling_sees_the_child_that_writes(tmp_path):
+    """The gate must measure the TREE, not the daemon's own counters.
+
+    Stutter dm-3cc029bfa21bcc9640f7 (2026-11-24) named this tree at 16.3 MB/s
+    while every one of the daemon's own tick lines read `io 0.0 MB/s`: the cost
+    was in `worker_server` -> `archive_transcribe --once` -> `ffmpeg`, two
+    levels below `psutil.Process()`. A real child writes 8 MB here and STAYS
+    ALIVE for the sample — a child that exits between two ticks takes its
+    counters with it, which is why the daemon samples the live tree and this
+    arm has to hold the writer open, exactly like the ffmpeg that caused the DM
+    (alive 3.6 min, three ticks). The tree delta must show the bytes and the
+    self delta must not, which is the blindness the old scope had.
+    """
+    import subprocess
+    import sys
+
+    import background_server as bs
+
+    before_tree = bs._tree_io_snapshot()
+    before_self = bs._io_snapshot()
+    assert before_tree is not None and before_self is not None
+
+    blob = tmp_path / "tree-child.bin"
+    script = (
+        "import sys, time\n"
+        f"fh = open(r'{blob}', 'wb')\n"
+        "fh.write(b'\\0' * (8 << 20))\n"
+        "fh.flush()\n"
+        "import os; os.fsync(fh.fileno())\n"
+        "fh.close()\n"
+        "print('written', flush=True)\n"
+        "time.sleep(20)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline().strip() == b"written"
+        assert blob.stat().st_size == 8 << 20
+
+        after_tree = bs._tree_io_snapshot()
+        after_self = bs._io_snapshot()
+    finally:
+        child.kill()
+        child.wait(timeout=30)
+
+    assert after_tree is not None and after_self is not None
+    tree_mb = (after_tree[0] + after_tree[1] - (before_tree[0] + before_tree[1])) / 1e6
+    self_mb = (after_self[0] + after_self[1] - (before_self[0] + before_self[1])) / 1e6
+    assert tree_mb >= 4.0, f"the tree must see the child's 8 MB, saw {tree_mb:.1f} MB"
+    assert self_mb < 2.0, f"this process wrote nothing itself, saw {self_mb:.1f} MB"
+    assert after_tree[4] >= before_tree[4] + 1, (
+        f"the tree must count the child process: {before_tree[4]} -> {after_tree[4]}"
+    )
+
+
+def test_the_tick_line_names_the_tree_size(monkeypatch, caplog):
+    """The next DM must be checkable against the log without a guess."""
+    import logging
+
+    import background_server as bs
+    from services import hidden_spawn
+
+    monkeypatch.setattr(bs, "_io_rate_mbps", lambda: 16.3, raising=False)
+    monkeypatch.setattr(bs, "_io_ops_rate", lambda: 5541.1, raising=False)
+    monkeypatch.setattr(bs, "_tree_io_snapshot", lambda: (1.0, 2.0, 3.0, 4.0, 10), raising=False)
+    monkeypatch.setattr(hidden_spawn, "spawn_counts", lambda: {})
+    monkeypatch.setattr(hidden_spawn, "reset_spawn_counts", lambda: None)
+    caplog.set_level(logging.INFO)
+    bs._log_tick_cost()
+    line = next(r.message for r in caplog.records if "tick:" in r.message)
+    assert "16.3 MB/s" in line and "10 proc(s)" in line, line

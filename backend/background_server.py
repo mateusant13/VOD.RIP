@@ -248,7 +248,7 @@ def _start_services() -> int:
     rate = _io_rate_mbps()
     if rate is not None and rate > WRITE_CEILING_MBPS:
         _log.info(
-            "takeover paced: this process is at %.1f MB/s (ceiling %.1f MB/s) — "
+            "takeover paced: this tree is at %.1f MB/s (ceiling %.1f MB/s) — "
             "no service pass begins this tick",
             rate, WRITE_CEILING_MBPS,
         )
@@ -321,8 +321,49 @@ def _io_ops_snapshot() -> tuple[float, float] | None:
         return None
 
 
+def _tree_io_snapshot() -> tuple[float, float, float, float, int] | None:
+    """(read_bytes, write_bytes, read_ops, write_ops, procs) for this tree.
+
+    The TREE, not the daemon: this process plus every descendant. MEASURED
+    2026-11-24 (stutter dm-3cc029bfa21bcc9640f7): the watcher named this tree at
+    io 16.3 MB/s (5541 ops/s, 32/82 ticks at or above 20 MB/s) while this
+    daemon's own tick log printed `io 0.0 MB/s` for every one of those minutes —
+    because the counters read `psutil.Process()` alone. The cost sat two levels
+    down, in `worker_server` -> `archive_transcribe --once` -> `ffmpeg
+    -readrate 12`: ffmpeg held 874 MB read + 876 MB written over 6 min, and the
+    child's 1 653.6 MB first-inference load (see
+    `archive_transcribe.CHILD_FIRST_INFERENCE_READ_MB`) is the burst the gate
+    exists to sequence. An instrument that cannot see the member that produced
+    the pressure cannot pace it.
+
+    One psutil read per 60 s tick covers the whole tree. A child that exits
+    takes its counters with it, so the total can go DOWN between samples; the
+    rate functions floor that at 0 instead of reporting a negative burst.
+    """
+    try:
+        import psutil  # noqa: PLC0415 - optional dependency at runtime
+
+        me = psutil.Process()
+        tree = [me] + me.children(recursive=True)
+        read_b = write_b = read_ops = write_ops = 0.0
+        counted = 0
+        for proc in tree:
+            try:
+                io = proc.io_counters()
+            except Exception:  # noqa: BLE001 - a vanished child is not an error
+                continue
+            read_b += float(io.read_bytes)
+            write_b += float(io.write_bytes)
+            read_ops += float(io.read_count)
+            write_ops += float(io.write_count)
+            counted += 1
+        return read_b, write_b, read_ops, write_ops, counted
+    except Exception:  # noqa: BLE001 - a counter must never break the daemon
+        return None
+
+
 def _io_rate_mbps() -> float | None:
-    """This process's combined read+write rate since the previous call, in MB/s.
+    """The TREE's combined read+write rate since the previous call, in MB/s.
 
     The number the takeover cap is enforced against and the number the per-tick
     line prints. None on the first call (no baseline) or when psutil is absent
@@ -331,7 +372,7 @@ def _io_rate_mbps() -> float | None:
     """
     global _last_io_sample
     now = time.monotonic()
-    snap = _io_snapshot()
+    snap = _tree_io_snapshot()
     if snap is None:
         return None
     total = snap[0] + snap[1]
@@ -339,31 +380,36 @@ def _io_rate_mbps() -> float | None:
     _last_io_sample = (now, total)
     if prev is None or now <= prev[0]:
         return None
-    return (total - prev[1]) / 1e6 / (now - prev[0])
+    return max(0.0, total - prev[1]) / 1e6 / (now - prev[0])
 
 
 def _io_ops_rate() -> float | None:
-    """This process's combined read+write OPERATIONS per second since last call."""
+    """The TREE's combined read+write OPERATIONS per second since last call."""
     global _last_ops_sample
     now = time.monotonic()
-    snap = _io_ops_snapshot()
+    snap = _tree_io_snapshot()
     if snap is None:
         return None
-    total = snap[0] + snap[1]
+    total = snap[2] + snap[3]
     prev = _last_ops_sample
     _last_ops_sample = (now, total)
     if prev is None or now <= prev[0]:
         return None
-    return (total - prev[1]) / (now - prev[0])
+    return max(0.0, total - prev[1]) / (now - prev[0])
 
 
 def _log_tick_cost() -> None:
-    """One line per tick: this process's io rate and what it spawned.
+    """One line per tick: this TREE's io rate and what it spawned.
 
     Both halves exist because a stutter DM quotes numbers that are NOT scoped to
     this tree (`creation` is box-wide) while the tree's own cost has to be
     readable somewhere. The spawn counter is `hidden_spawn.spawn_counts()`, reset
     every tick so the line is a window, not a lifetime total.
+
+    The rate is tree-scoped and the line says how many processes it summed: the
+    2026-11-24 DM (16.3 MB/s, 5 541 ops/s) named this tree while every tick of
+    the same hours printed `0.0 MB/s`, because the daemon measured itself alone
+    and the cost was in `worker_server` -> `archive_transcribe` -> `ffmpeg`.
     """
     try:
         from services import hidden_spawn
@@ -374,9 +420,12 @@ def _log_tick_cost() -> None:
         counts = {}
     rate = _io_rate_mbps()
     ops = _io_ops_rate()
+    snap = _tree_io_snapshot()
+    procs = "proc(s) CANNOT-MEASURE" if snap is None else f"{snap[4]} proc(s)"
     _log.info(
-        "tick: io %s %s, spawns %s",
+        "tick: io %s over %s %s, spawns %s",
         "CANNOT-MEASURE" if rate is None else f"{rate:.1f} MB/s (ceiling {WRITE_CEILING_MBPS:.1f})",
+        procs,
         "ops CANNOT-MEASURE" if ops is None else f"at {ops:.1f} ops/s",
         counts or "none",
     )
