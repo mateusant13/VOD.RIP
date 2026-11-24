@@ -96,6 +96,12 @@ def _metadata(*_args, **_kwargs) -> dict:
 @pytest.fixture
 def mirror_world(monkeypatch):
     _seed_archive()
+    archive_db.execute(
+        "DELETE FROM semantic_meta WHERE key LIKE ?", ("mirror_plan:%",)
+    )
+    archive_db.execute(
+        "DELETE FROM semantic_meta WHERE key LIKE ?", ("mirror_proof:%",)
+    )
     cp._MIRROR_CACHE.clear()
     cp._MIRROR_META_CACHE.clear()
 
@@ -121,6 +127,12 @@ def mirror_world(monkeypatch):
     archive_db.execute(
         "DELETE FROM videos WHERE video_id IN (?,?,?)",
         (CAPTURE, TWITCH, YOUTUBE),
+    )
+    archive_db.execute(
+        "DELETE FROM semantic_meta WHERE key LIKE ?", ("mirror_plan:%",)
+    )
+    archive_db.execute(
+        "DELETE FROM semantic_meta WHERE key LIKE ?", ("mirror_proof:%",)
     )
 
 

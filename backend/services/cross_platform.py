@@ -36,8 +36,8 @@ SIMULCAST_DURATION_TOLERANCE_SEC = 90.0
 # mirror does not exist. A cached miss expires quickly; a rate-gate/404 miss is
 # never cached at all (see find_mirror).
 MIRROR_MISS_TTL_SEC = 120.0
-CANDIDATE_SOURCE_TIMEOUT_SEC = 3.0
-PLANNER_BUDGET_SEC = 5.0
+CANDIDATE_SOURCE_TIMEOUT_SEC = 4.0
+PLANNER_BUDGET_SEC = 4.5
 BROADCAST_START_TOLERANCE_SEC = 900.0
 # Below this mean Hamming distance (out of 32 bits), chromaprint considers two
 # windows the same audio. Re-encoding typically lands far below chance (16).
@@ -522,6 +522,69 @@ def _remember_mirror_proof(video_id: str, info: dict) -> None:
 
 
 
+def _all_mirror_proofs() -> dict[str, dict]:
+    """All persisted mirror proofs in ONE read, not one query per archive row."""
+    try:
+        from services import archive_db
+
+        out: dict[str, dict] = {}
+        for row in archive_db.query(
+            "SELECT key, value FROM semantic_meta WHERE key LIKE ?",
+            ("mirror_proof:%",),
+        ):
+            key = str(row["key"] or "")
+            video_id = key.split(":", 1)[1] if ":" in key else ""
+            try:
+                proof = json.loads(row["value"])
+                start = float(proof["release_timestamp"])
+                duration = float(proof["duration"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if start > 0 and duration > 0:
+                out[video_id] = {
+                    "id": video_id, "release_timestamp": start,
+                    "duration": duration,
+                }
+        return out
+    except Exception:
+        logger.debug("bulk mirror proof read failed", exc_info=True)
+        return {}
+
+def warm_walled_plans() -> None:
+    """Fill `mirror_plan:` for walled sources in a background pass at boot.
+
+    The first owner click must not depend on a fresh YouTube extraction: the
+    archive row plus an already persisted `mirror_proof:` is enough, and the
+    resulting plan is cached for MIRROR_MISS_TTL_SEC.
+    """
+    def _run() -> None:
+        try:
+            from services import archive_db
+
+            rows = archive_db.query(
+                "SELECT platform, video_id FROM videos "
+                "WHERE vod_unavailable_at IS NOT NULL "
+                "ORDER BY rowid DESC LIMIT 20"
+            ) or []
+        except Exception:
+            logger.debug("walled-plan warm read failed", exc_info=True)
+            return
+        for row in rows:
+            try:
+                plan = mirror_plan_for_source(
+                    platform=str(row["platform"] or ""),
+                    video_id=str(row["video_id"] or ""),
+                    network=False,
+                )
+                logger.info(
+                    "walled-plan warm platform=%s video=%s resolved=%s",
+                    row["platform"], row["video_id"], bool(plan),
+                )
+            except Exception:
+                logger.debug("walled-plan warm failed", exc_info=True)
+
+    threading.Thread(target=_run, daemon=True, name="mirror-plan-warm").start()
+
 def _plan_proof_key(video_id: str) -> str:
     return f"mirror_plan:{video_id}"
 
@@ -817,6 +880,13 @@ def _candidate(
         "preview_ladder": list(preview_ladder or []),
     }
 
+def _guarded_source(name: str, fn: Callable[[], list[dict]]) -> list[dict]:
+    try:
+        return fn()
+    except Exception as exc:
+        logger.warning("candidate source %s failed: %s", name, exc)
+        return []
+
 
 def mirror_plan_for_source(
     *,
@@ -827,6 +897,7 @@ def mirror_plan_for_source(
     channel: Any = None,
     source_url: str = "",
     walled: bool = False,
+    network: bool = True,
 ) -> Optional[dict]:
     """Pick the SAME broadcast on any platform, or its in-progress live DVR.
 
@@ -875,7 +946,14 @@ def mirror_plan_for_source(
 
     def _archive_source() -> list[dict]:
         out: list[dict] = []
-        for row in _archive_broadcast_rows(src_channel):
+        metadata_lookups = 0
+        t0 = time.monotonic()
+        proofs = _all_mirror_proofs()
+        proof_ms = (time.monotonic() - t0) * 1000.0
+        t_rows = time.monotonic()
+        rows = _archive_broadcast_rows(src_channel)
+        row_ms = (time.monotonic() - t_rows) * 1000.0
+        for row in rows:
             row_platform = str(row.get("platform") or "").lower()
             if row_platform not in ("twitch", "kick", "youtube"):
                 continue
@@ -894,8 +972,15 @@ def mirror_plan_for_source(
             if row_platform == platform and kind == "live":
                 continue
             if row_platform == "youtube":
-                url = f"https://www.youtube.com/watch?v={row_id}"
-                info = mirror_metadata(url)
+                info = proofs.get(row_id)
+                if not info:
+                    if proofs or metadata_lookups >= 1:
+                        continue
+                    metadata_lookups += 1
+                    url = f"https://www.youtube.com/watch?v={row_id}"
+                    info = mirror_metadata(url)
+                if not info:
+                    continue
                 start = _mirror_start_epoch(info)
                 try:
                     public_duration = float((info or {}).get("duration") or 0.0)
@@ -920,6 +1005,12 @@ def mirror_plan_for_source(
                 duration=public_duration, evidence=evidence,
                 url=None, title=row.get("title"), channel=row.get("channel"),
             ))
+        logger.info(
+            "candidate source archive local proof_ms=%.1f rows_ms=%.1f "
+            "total_ms=%.1f rows=%d offers=%d",
+            proof_ms, row_ms, (time.monotonic() - t0) * 1000.0,
+            len(rows), len(out),
+        )
         return out
 
     def _listing_source(listing_platform: str) -> list[dict]:
@@ -988,17 +1079,22 @@ def mirror_plan_for_source(
         ))
         return out
 
-    # Every source starts at once. A source that misses its own deadline is
-    # dropped and NEVER awaited again: a gated listing must not become the
-    # owner's join latency. Threads are daemons so a wedged network call
-    # cannot hold interpreter shutdown (or this request) hostage.
+    # The archive source is a LOCAL SQLite read: it is authoritative and runs
+    # inline, never raced against a network deadline. Only then do the gated
+    # platform sources start, concurrently and bounded.
+    try:
+        offers["archive"] = _archive_source()
+    except Exception as exc:
+        logger.warning("candidate source archive failed: %s", exc)
+        offers["archive"] = []
     sources: list[tuple[str, Callable[[], list[dict]]]] = [
-        ("archive", _archive_source),
         *[(f"listing:{p}", lambda p=p: _listing_source(p))
           for p in ("kick", "twitch", "youtube")],
         *[(f"live:{p}", lambda p=p: _live_source(p))
           for p in ("kick", "twitch", "youtube")],
     ]
+    if not network:
+        sources = []
     threads: list[tuple[str, threading.Thread]] = []
     for name, fn in sources:
         thread = threading.Thread(
@@ -1021,7 +1117,7 @@ def mirror_plan_for_source(
             )
 
     has_vod = False
-    for name, _fn in sources:
+    for name in ("archive", *[item[0] for item in sources]):
         for cand in offers.get(name) or []:
             if cand["kind"] == "live" and has_vod:
                 continue  # a finished VOD always outranks a live DVR

@@ -1222,6 +1222,15 @@ async def _app_lifespan(_app: FastAPI):
     # daemon thread; first clicks in the first ~15s may pay the resolve
     # cost (3-5s) instead of hitting the warm cache. Strictly better
     # than blocking the server for 16s on every boot.
+    # Fill mirror plans for walled VODs from archive rows + persisted proofs.
+    # Background only: boot readiness never waits on a network extraction.
+    try:
+        from services.cross_platform import warm_walled_plans
+
+        warm_walled_plans()
+    except Exception:
+        logger.debug("walled mirror plan warm skipped", exc_info=True)
+
     _lifespan_ready.set()
 
     # Archive chat watchdog — captures live chat into the local archive
