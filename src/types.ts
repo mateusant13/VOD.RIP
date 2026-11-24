@@ -138,10 +138,11 @@ export interface AppSettings {
   auto_install_extension?: boolean;
   /** Pause/resume the saved-channel and manual-term transcript watcher. */
   entity_watch_enabled?: boolean;
-  /** Owner switch (Settings > Danger Zone): stop slow-and-steady background
-   *  work — transcriptions, chat backfill, warm sweeps, archive scheduler.
-   *  Anything the owner clicks still runs. Persisted across restarts. */
-  background_paused?: boolean;
+  /** Owner switch (Settings > Danger Zone): transcription only — ASR models
+   *  and the ffmpeg media work behind them wait until the owner asks. Chat
+   *  history, warm sweeps and previews keep running (they are cheap network
+   *  work, and chat is the only heat source the UI has). Persisted. */
+  transcribe_paused?: boolean;
   /** Slow-disk warning (services/disk_burden.py): "don't show again". */
   disk_warning_hidden?: boolean;
   /** Settings > Legibilidade: text scale per surface + contrast preset. */
