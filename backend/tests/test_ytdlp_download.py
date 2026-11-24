@@ -71,6 +71,8 @@ def download_world(monkeypatch):
         "id": YOUTUBE, "duration": MIRROR_DURATION,
         "timestamp": 1795500147, "release_timestamp": 1795473275,
     })
+    monkeypatch.setattr(cp, "_platform_vod_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(cp, "_platform_live_status", lambda *_a, **_k: None)
     yield
     cp._MIRROR_CACHE.clear()
     cp._MIRROR_META_CACHE.clear()
