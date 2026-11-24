@@ -77,12 +77,25 @@ describe('VodHeatmap on the slider', () => {
       expect(el).toBeTruthy();
       return el as HTMLElement;
     });
-    const bars = [...strip.querySelectorAll('div > div')] as HTMLElement[];
+    // Only the painted bars: `div > div` also catches the flex wrapper, whose
+    // inline height is empty (it matched as 0 and made the quiet-bar floor
+    // unassertable).
+    const bars = ([...strip.querySelectorAll('div > div')] as HTMLElement[])
+      .filter((el) => el.style.height !== '');
     expect(bars.length).toBeGreaterThan(0);
-    // Peak-normalised: the tallest bar fills the strip, the 5-count one does not.
+    // Peak-normalised AND full-height (owner, 2026-11-24: *"as waves tem que
+    // ser bem faceis de ver/spottar ou serem grandes... como e por total ou
+    // porcentagem, mesmo que a QUANTIDADE de chat seja baixa"*): the busiest
+    // bucket paints the WHOLE strip, a quiet one still keeps an eighth of it,
+    // and the hot bucket wears the warning colour so it spots at a glance.
     const heights = bars.map((b) => parseFloat(b.style.height || '0'));
-    expect(Math.max(...heights)).toBeGreaterThanOrEqual(12);
-    expect(Math.min(...heights)).toBeLessThan(Math.max(...heights));
+    const stripH = 14;
+    expect(Math.max(...heights)).toBeCloseTo(stripH, 5);
+    // 5 of 90 messages → 5.5 % share, floored at 12 % = 1.68 px (was 1 px flat).
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(stripH * 0.12 - 0.01);
+    expect(Math.min(...heights)).toBeGreaterThan(1);
+    const peakBar = bars[heights.indexOf(Math.max(...heights))];
+    expect(peakBar.style.background).toContain('warning');
 
     rerender(
       <VodHeatmap platform="twitch" videoId="v1" durationSec={60} hover={{ x: 120, sec: 25 }} height={14} />,

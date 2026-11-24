@@ -1,4 +1,4 @@
-import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react';
+import type { FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { useMemo } from 'react';
 import { Clock, Database, Eye, Info, Link2, Loader2, Play, X } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -87,6 +87,16 @@ export interface UrlTabPanelProps {
   onTrimStartChange: (sec: number) => void;
   onTrimEndChange: (sec: number) => void;
   onTrimPointer: (kind: TrimPointerKind, which: TrimEndpoint, detail: TrimPointerDetail) => void;
+  /**
+   * Rendered INSIDE this card, below the form, filling whatever height is left.
+   *
+   * Owner, 2026-11-24 (screenshot with a red box over the empty band): *"deveria
+   * ficar nessa caixa as lives, nao ali embaixo"*. The live strip used to be a
+   * sibling band under the card, so the card's own empty space stayed dead and
+   * the lives lived outside it. A flex-1 slot keeps them below the paste box —
+   * never over it — and owns its own scrollbar.
+   */
+  footer?: ReactNode;
 }
 
 export default function UrlTabPanel(props: UrlTabPanelProps) {
@@ -100,7 +110,7 @@ export default function UrlTabPanel(props: UrlTabPanelProps) {
     onUrlChange, onClearUrl, onExtract, onOpenPreview, onThumbError, onQualityChange,
     onDownloadAsAudioChange, onPendingAddChannelChange, onConfirmChannelLink,
     onCancelChannelLink, onAdjustClipDuration, onTrimStartChange, onTrimEndChange,
-    onTrimPointer,
+    onTrimPointer, footer,
   } = props;
 
   const urlInputClass = urlFetched
@@ -344,6 +354,14 @@ export default function UrlTabPanel(props: UrlTabPanelProps) {
           </div>
         </div>
       )}
+      {footer ? (
+        <div
+          data-url-footer=""
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pt-1"
+        >
+          {footer}
+        </div>
+      ) : null}
     </div>
   );
 }

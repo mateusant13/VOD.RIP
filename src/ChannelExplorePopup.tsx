@@ -287,6 +287,26 @@ function ChannelExplorePopupInner({
   const [pos, setPos] = useState<PanelPos | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [fsControlsVisible, setFsControlsVisible] = useState(true);
+  // True while the pointer is ON the transport bar (its heatmap strip
+  // included). Owner, 2026-11-24: the hover reveal "ainda deve acontecer, mas
+  // nao acontecer isso caso eu esteja com hover nas waves/heatmap" — the bar
+  // hid 200 ms after the pointer reached it, `pointer-events-none` then dropped
+  // the pointer onto the video, and the next mousemove revealed it again:
+  // show/hide/show at mouse speed.
+  const fsHoverRef = useRef(false);
+  /** Arm the auto-hide, but never while the pointer rests on the bar itself. */
+  const armFsHide = useCallback(() => {
+    if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+    if (!fullscreen) return;
+    const tick = () => {
+      if (fsHoverRef.current) {
+        fsHideTimerRef.current = window.setTimeout(tick, PREVIEW_FS_CONTROLS_HIDE_MS);
+        return;
+      }
+      setFsControlsVisible(false);
+    };
+    fsHideTimerRef.current = window.setTimeout(tick, PREVIEW_FS_CONTROLS_HIDE_MS);
+  }, [fullscreen]);
   const [error, setError] = useState<string | null>(null);
   /** Docked archive-search panel (SEARCH THIS VIDEO) inside this popup. */
   const [archiveSearchOpen, setArchiveSearchOpen] = useState(false);
@@ -1497,13 +1517,8 @@ function ChannelExplorePopupInner({
 
   const bumpFsControls = useCallback(() => {
     setFsControlsVisible(true);
-    if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
-    if (fullscreen) {
-      fsHideTimerRef.current = window.setTimeout(() => {
-        setFsControlsVisible(false);
-      }, PREVIEW_FS_CONTROLS_HIDE_MS);
-    }
-  }, [fullscreen]);
+    armFsHide();
+  }, [armFsHide]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -2366,7 +2381,7 @@ function ChannelExplorePopupInner({
         <X size={18} />
       </button>
       <div
-        className={`flex flex-col ${fullscreen ? 'relative h-full min-h-0 w-full gap-0' : 'gap-2 relative cursor-grab active:cursor-grabbing select-none'}`}
+        className={`flex flex-col ${fullscreen ? 'relative h-full min-h-0 w-full gap-0' : `gap-2 relative cursor-grab active:cursor-grabbing select-none ${frameSnapRect ? 'min-h-0 overflow-y-auto' : ''}`}`}
         style={fullscreen ? undefined : { transition: 'none' }}
         onPointerDown={fullscreen ? undefined : onPopupDrag}
       >
@@ -2418,7 +2433,7 @@ function ChannelExplorePopupInner({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink">
               {vod.videoId && (
                 <button
                   type="button"
@@ -2845,6 +2860,8 @@ function ChannelExplorePopupInner({
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
+              onPointerEnter={() => { fsHoverRef.current = true; setFsControlsVisible(true); }}
+              onPointerLeave={() => { fsHoverRef.current = false; armFsHide(); }}
               onMouseMove={bumpFsControls}
             >
               {timelineUi}
@@ -2887,11 +2904,6 @@ function ChannelExplorePopupInner({
               </div>
               {clipNotice && clipNoticeUi}
             </div>
-            <div
-              className="absolute bottom-0 right-0 z-30 w-10 h-10 cursor-pointer"
-              title={t('Exit fullscreen')}
-              onClick={() => void toggleFullscreen()}
-            />
           </>
         )}
       </div>

@@ -2185,6 +2185,19 @@ def main() -> int:
             if not _queue_has_open_rows():
                 _log(logf, "queue empty — no open rows; not booting a child")
                 return 0
+            # Owner order 2026-11-24, verbatim: *"se é do VODRIP, eu quero
+            # pausado, até que eu peça pra voce usar ou eu mesmo despause pelo
+            # vodrip"*. The switch used to live in the API process's memory
+            # only, so this supervisor kept booting children that re-read
+            # 1 653.6 MB of models before their own pump noticed the pause.
+            # `background_paused()` now falls back to the persisted setting, so
+            # the question is answerable HERE, before the boot is paid.
+            from services.user_activity import background_paused
+
+            if background_paused():
+                _log(logf, "background work is PAUSED by the owner — no child spawned")
+                _sleep(max(60.0, idle_wait))
+                continue
             done_before = _finished_job_count()
             io_before = _tree_io_bytes()
             started_at = time.monotonic()

@@ -51,6 +51,20 @@ export default function FrameToggle({
    *  frame control disappeared under any live/explore player docked over it. */
   zIndex?: number;
 }) {
+  // Owner, 2026-11-24: *"o botao de frame embaixo na direita nao deve aparecer
+  // em fullscreen"*. This widget outranks every popup by design, so a
+  // fullscreened player still had it painted over the video. Any element in
+  // the real Fullscreen API is the signal — every fullscreen player here uses
+  // requestFullscreen, including the main preview.
+  const [inFullscreen, setInFullscreen] = useState(
+    () => typeof document !== 'undefined' && document.fullscreenElement != null,
+  );
+  useEffect(() => {
+    const sync = () => setInFullscreen(document.fullscreenElement != null);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  if (inFullscreen) return null;
   return (
     <label
       data-frame-toggle

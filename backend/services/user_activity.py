@@ -111,7 +111,45 @@ def reset_for_tests() -> None:
 # transcriptions, chat backfill, warm passes, the archive scheduler. It never
 # stops a request a click caused (a preview, a download, a search), and it never
 # cancels a slow-and-steady job in flight; it only stops the next unit.
-_background_paused = False
+_background_paused: bool | None = None
+# One `os.stat` per claim attempt (mtime compare) is what makes a toggle from
+# the UI reach a supervisor that never received the in-memory switch.
+_pause_file_state: tuple[float, bool] | None = None
+
+
+def _persisted_pause() -> bool | None:
+    """The owner's switch as written to settings.json, or None when unreadable.
+
+    MEASURED 2026-11-24 (owner: *"eu quero pausado, até que eu peça"*): the
+    switch lived in ONE process's memory. The API saved it and called
+    `set_background_paused`, and every other process that runs background work —
+    `worker_server`, its `archive_transcribe --once` child — had its own copy at
+    the default False, so the pause changed nothing there: the supervisor kept
+    respawning the child (1 653.6 MB of model reads each time) and the child
+    kept claiming rows. Reading the file the API writes is what makes one
+    switch mean one machine.
+    """
+    global _pause_file_state
+    try:
+        from services.settings import _get_appdata_dir
+
+        path = _get_appdata_dir() / "settings.json"
+        mtime = path.stat().st_mtime
+    except Exception:  # noqa: BLE001 - a switch must never break background work
+        return None
+    cached = _pause_file_state
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        import json
+
+        with open(path, "r", encoding="utf-8") as handle:
+            value = json.load(handle).get("background_paused")
+        paused = bool(value)
+    except Exception:  # noqa: BLE001 - a half-written file is not a switch
+        return None
+    _pause_file_state = (mtime, paused)
+    return paused
 
 
 def set_background_paused(paused: bool) -> None:
@@ -129,5 +167,12 @@ def background_paused() -> bool:
 
     Background chokepoints ask this BEFORE starting a unit of work and between
     units; interactive paths must never consult it.
+
+    A process that received the switch directly answers from memory. A process
+    that did not (a detached supervisor, a `--once` child) answers from the
+    persisted setting — see `_persisted_pause` for why that fallback exists.
     """
-    return _background_paused
+    if _background_paused is not None:
+        return _background_paused
+    persisted = _persisted_pause()
+    return bool(persisted)

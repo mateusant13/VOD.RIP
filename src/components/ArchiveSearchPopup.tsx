@@ -1315,8 +1315,12 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
         )}
       </div>
 
-      {/* ── FILTERS — every filter applies live to the same debounced search ── */}
-      <div className="flex flex-col gap-1.5 shrink-0 border border-zinc-800 bg-zinc-900/40 p-1.5">
+      {/* ── FILTERS — every filter applies live to the same debounced search ──
+          `max-h-full overflow-y-auto`: the popup is user-resized and the shell is
+          `overflow-hidden`, so a short popup used to CUT the last filter row at
+          the border (owner, 2026-11-24: "a fileira de botoes de baixo fica
+          cortada pela borda"). The card now scrolls inside itself instead. */}
+      <div className="flex flex-col gap-1.5 shrink min-h-0 overflow-y-auto custom-scrollbar border border-zinc-800 bg-zinc-900/40 p-1.5">
         {!scope && (
           <div className="flex items-center gap-1.5 min-w-0">
             <label htmlFor="archive-filter-channel" className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 shrink-0">
@@ -1383,7 +1387,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 shrink-0">{t('Day')}</span>
           <input
             type="date"

@@ -147,16 +147,25 @@ export default function VodHeatmap({
   const [msgLoading, setMsgLoading] = useState(false);
   const hoverSec = hover?.sec ?? null;
   const hoverBucket = hoverSec != null && data ? Math.round(hoverSec / data.bucket_sec) : null;
+  // WHICH BUCKET THE LOADED ROWS BELONG TO. Owner, 2026-11-24: *"nao é pra
+  // aparecer 'no messages here' se tiver mensagem. se tem mensagem, é pra dar
+  // display na hora"*. `messages` is replaced per bucket, so the empty state
+  // must only speak for the bucket it actually answered — otherwise every
+  // pointer move painted "no messages right here" during the 220 ms debounce.
+  const [msgFor, setMsgFor] = useState<number | null>(null);
   useEffect(() => {
     if (hoverBucket == null || !platform || !videoId || !data?.total_rows) {
       setMessages([]);
+      setMsgFor(null);
+      setMsgLoading(false);
       return;
     }
     const at = hoverBucket * data.bucket_sec;
+    // Loading starts with the question, not with the debounce.
+    setMsgLoading(true);
     const ac = new AbortController();
     let timer: number | null = window.setTimeout(() => {
       timer = null;
-      setMsgLoading(true);
       const qs = new URLSearchParams({
         at: String(at),
         window: String(data.bucket_sec * 3),
@@ -167,19 +176,22 @@ export default function VodHeatmap({
         { signal: ac.signal },
       )
         .then((r) => {
-          if (!ac.signal.aborted) setMessages(r.messages ?? []);
+          if (ac.signal.aborted) return;
+          setMessages(r.messages ?? []);
+          setMsgFor(hoverBucket);
         })
         .catch(() => {
-          if (!ac.signal.aborted) setMessages([]);
+          if (ac.signal.aborted) return;
+          setMessages([]);
+          setMsgFor(hoverBucket);
         })
         .finally(() => {
           if (!ac.signal.aborted) setMsgLoading(false);
         });
-    }, 220);
+    }, 120);
     return () => {
       if (timer != null) window.clearTimeout(timer);
       ac.abort();
-      setMsgLoading(false);
     };
   }, [hoverBucket, platform, videoId, data?.bucket_sec, data?.total_rows]);
 
@@ -195,10 +207,15 @@ export default function VodHeatmap({
   // them measured 0 px wide, and the waves never painted (`h:1.5px, w:0`).
   const hostRef = useRef<HTMLDivElement>(null);
   const [hostW, setHostW] = useState(0);
+  const [hostH, setHostH] = useState(0);
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
-    const read = () => setHostW(el.getBoundingClientRect().width);
+    const read = () => {
+      const box = el.getBoundingClientRect();
+      setHostW(box.width);
+      setHostH(box.height);
+    };
     read();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(read);
@@ -257,9 +274,18 @@ export default function VodHeatmap({
       // painted nothing.
       <div className="absolute inset-0 flex items-end overflow-hidden">
         {shown.map((b, i) => {
-          // HEIGHT IS A SHARE OF THE PEAK (0..1) with a hairline floor.
-          const h = Math.max(1, (b.v / peak) * (height - 2));
-          const hot = b.v >= peak * 0.55;
+          // HEIGHT IS THE BUCKET'S SHARE OF THE BUSIEST ONE, drawn across the
+          // strip's OWN measured height. Owner, 2026-11-24: *"as waves tem que
+          // ser bem faceis de ver/spottar ou serem grandes. como e por total ou
+          // porcentagem, mesmo que a QUANTIDADE de chat seja baixa, nao importa
+          // pro tamanho da wave"* — the old scale was a fixed 14 px with a 1 px
+          // floor, so a quiet stream drew a flat 1 px line nobody could see.
+          // Now the peak fills the bar and the floor keeps a tenth visible: a
+          // 40-message VOD and a 400k one draw the same readable shape.
+          const strip = hostH > 0 ? hostH : height;
+          const share = peak > 0 ? Math.min(1, b.v / peak) : 0;
+          const h = Math.max(strip * 0.12, share * strip);
+          const hot = share >= 0.55;
           return (
             <div
               key={i}
@@ -268,8 +294,8 @@ export default function VodHeatmap({
                 flex: '1 1 0',
                 minWidth: 0,
                 background: hot
-                  ? 'color-mix(in srgb, var(--warning, #e8a33d) 80%, transparent)'
-                  : 'color-mix(in srgb, var(--accent, #4a9eff) 60%, transparent)',
+                  ? 'color-mix(in srgb, var(--warning, #e8a33d) 90%, transparent)'
+                  : 'color-mix(in srgb, var(--accent, #4a9eff) 75%, transparent)',
               }}
             />
           );
@@ -295,7 +321,7 @@ export default function VodHeatmap({
               many messages (owner: "when theres many msgs, the msgs bugs/renders
               bad"). */}
           {msgLoading && <div className="text-zinc-500 py-0.5">{t('loading messages…')}</div>}
-          {!msgLoading && messages.length === 0 && (
+          {!msgLoading && msgFor === hoverBucket && messages.length === 0 && (
             <div className="text-zinc-500 py-0.5">{t('no messages right here')}</div>
           )}
           {messages.slice(0, 8).map((m, i) => (

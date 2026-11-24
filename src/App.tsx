@@ -7085,6 +7085,48 @@ export default function App() {
   }, [markUrlTrimEndpoint, handleUrlTrimSlider, finishUrlTrimDrag]);
 
   // Rendered twice: the URL tab in the main card and the URL aside panel.
+  // Owner, 2026-11-24 (red box drawn over the empty band under the URL form):
+  // *"deveria ficar nessa caixa as lives, nao ali embaixo"*. The strip is now a
+  // footer of the SAME card: below the paste box and the extract button, in the
+  // space that used to be empty, with its own scrollbar so it can never cover
+  // the input (the earlier defect: "elas tao por cima da div/textbox").
+  const urlLiveStrip = livePreviewPluginOn && liveNowChannels.length > 0 ? (
+    <LiveNowStrip
+      channels={liveNowChannels}
+      onHover={(channel, entry) => {
+        void warmLiveTile(
+          entry as unknown as ChannelLiveStatus['live'][number],
+          savedChannels.find((c) => c.id === channel.channelId) ?? null,
+        );
+      }}
+      onOpenChat={(channel, entry) => {
+        // Chat only: no playback, no session (owner order 2026-11-23).
+        const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
+        void openLivePreview(
+          entry as unknown as ChannelLiveStatus['live'][number],
+          channel.entries as unknown as ChannelLiveStatus['live'],
+          channel.channelName,
+          saved,
+          { chatOnly: true },
+        );
+      }}
+      onOpen={(channel, entry) => {
+        const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
+        // `entry` IS a ChannelLiveStatus['live'][number] at runtime - it comes
+        // straight out of that response and is only narrowed by the strip's
+        // presentational type (which declares the fields it paints). The popup
+        // needs the full record (headers/type) to build its session request
+        // without a second resolve, so the width is restored here.
+        void openLivePreview(
+          entry as unknown as ChannelLiveStatus['live'][number],
+          channel.entries as unknown as ChannelLiveStatus['live'],
+          channel.channelName,
+          saved,
+        );
+      }}
+    />
+  ) : null;
+
   const urlTabPanel = (
     <UrlTabPanel
       url={url}
@@ -7115,6 +7157,7 @@ export default function App() {
       onExtract={handleGetInfo}
       onOpenPreview={() => void openPreview()}
       onThumbError={() => setVideoInfoThumbFailed(true)}
+      footer={urlLiveStrip}
       onQualityChange={handleUrlQualityChange}
       onDownloadAsAudioChange={setDownloadAsAudio}
       onPendingAddChannelChange={setPendingAddChannel}
@@ -7796,51 +7839,6 @@ export default function App() {
             </div>
             {urlAsideActionBar}
           </>
-        )}
-
-        {/* ═══════════════ LIVE NOW — the start view, before Channels ═══════════════ */}
-        {livePreviewPluginOn && tab === 'url' && liveNowChannels.length > 0 && (
-          // The strip owns a BOUNDED band under the URL form: unbounded, its
-          // grid consumed the whole card and the paste box shrank out of view
-          // (owner, 2026-11-24: "elas tao por cima da div/textbox de inserir a
-          // url"). max-h + its own scrollbar keeps every tile reachable without
-          // ever covering the URL panel.
-          <div className="shrink-0 max-h-[38%] min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pt-2">
-          <LiveNowStrip
-            channels={liveNowChannels}
-            onHover={(channel, entry) => {
-              void warmLiveTile(
-                entry as unknown as ChannelLiveStatus['live'][number],
-                savedChannels.find((c) => c.id === channel.channelId) ?? null,
-              );
-            }}
-            onOpenChat={(channel, entry) => {
-              // Chat only: no playback, no session (owner order 2026-11-23).
-              const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
-              void openLivePreview(
-                entry as unknown as ChannelLiveStatus['live'][number],
-                channel.entries as unknown as ChannelLiveStatus['live'],
-                channel.channelName,
-                saved,
-                { chatOnly: true },
-              );
-            }}
-            onOpen={(channel, entry) => {
-              const saved = savedChannels.find((c) => c.id === channel.channelId) ?? null;
-              // `entry` IS a ChannelLiveStatus['live'][number] at runtime - it comes
-              // straight out of that response and is only narrowed by the strip's
-              // presentational type (which declares the fields it paints). The popup
-              // needs the full record (headers/type) to build its session request
-              // without a second resolve, so the width is restored here.
-              void openLivePreview(
-                entry as unknown as ChannelLiveStatus['live'][number],
-                channel.entries as unknown as ChannelLiveStatus['live'],
-                channel.channelName,
-                saved,
-              );
-            }}
-          />
-          </div>
         )}
 
         {/* ════════════════════════════ CHANNELS TAB ════════════════════════════ */}

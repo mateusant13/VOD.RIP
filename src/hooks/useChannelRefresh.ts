@@ -107,6 +107,9 @@ export function useChannelRefresh({
   // a stale index instantly and refreshes in the background; this timer
   // pulls the merged +1 back once the delta lands.
   const channelFollowupRef = useRef<Set<string>>(new Set());
+  // How many silent follow-ups a (channel, mode) has already spent — the wait
+  // ramps from 700 ms to 8 s instead of a flat 6 s (see the caller).
+  const channelFollowupAttemptRef = useRef<Map<string, number>>(new Map());
 
   const clearChannelRefreshFlight = useCallback((channelId: string, mode?: ChannelContentFilter) => {
     // Flight keys are built from the BACKEND content (refreshChannel), so a
@@ -452,14 +455,29 @@ export function useChannelRefresh({
           prunePlatforms.length ? { prunePlatforms } : undefined);
         const anyMore = Object.values(pageHasMore).some(Boolean);
         const scheduleRefreshingFollowup = () => {
-          if (!anyRefreshing) return;
           const followKey = `${channelId}:${mode}`;
+          if (!anyRefreshing) {
+            // The warm landed: the next cold channel starts at 700 ms again.
+            channelFollowupAttemptRef.current.delete(followKey);
+            return;
+          }
           if (channelFollowupRef.current.has(followKey)) return;
           channelFollowupRef.current.add(followKey);
+          // Owner, 2026-11-24: *"quando eu adiciono um canal novo, demora
+          // muito pra checar se o canal ta em live ou os videos"*. The backend
+          // answers a cold channel in 2-14 ms with `refreshing: true` and an
+          // empty index, and this used to wait a FLAT 6 s before asking again —
+          // so a Kick/Twitch warm (under 1 s) still showed an empty card for
+          // 6 s, and a cold YouTube needed three or four hops. The first hop is
+          // now 700 ms and each miss backs off, capped at 8 s: the card fills as
+          // soon as the warm lands, and a slow platform stops costing polls.
+          const attempt = channelFollowupAttemptRef.current.get(followKey) ?? 0;
+          channelFollowupAttemptRef.current.set(followKey, attempt + 1);
+          const waitMs = attempt === 0 ? 700 : Math.min(8000, 700 * 2 ** attempt);
           window.setTimeout(() => {
             channelFollowupRef.current.delete(followKey);
             refreshChannel(channelId, ch, mode, { incremental: true, silent: true }).catch(() => {});
-          }, 6000);
+          }, waitMs);
         };
         if (incremental) {
           updateChannel(channelId, {

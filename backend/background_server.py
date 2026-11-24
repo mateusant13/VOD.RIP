@@ -164,7 +164,13 @@ def _maybe_spawn_worker() -> None:
     against an in-process or other detached worker, so a losing spawn is
     a harmless immediate exit 0."""
     from services import archive_db, hidden_spawn
+    from services.user_activity import background_paused
 
+    # Owner order 2026-11-24: paused background work means no worker boot
+    # either — the supervisor's first act is a 1 653.6 MB model load.
+    if background_paused():
+        _log.debug("background work is PAUSED by the owner — not booting a worker")
+        return
     if not archive_db.has_pending_jobs():
         return
     if archive_db.worker_live(age_s=120):
