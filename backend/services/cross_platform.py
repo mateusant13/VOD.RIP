@@ -24,6 +24,8 @@ import logging
 import re
 import subprocess
 import time
+import threading
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,9 @@ SIMULCAST_DURATION_TOLERANCE_SEC = 90.0
 # mirror does not exist. A cached miss expires quickly; a rate-gate/404 miss is
 # never cached at all (see find_mirror).
 MIRROR_MISS_TTL_SEC = 120.0
+CANDIDATE_SOURCE_TIMEOUT_SEC = 3.0
+PLANNER_BUDGET_SEC = 5.0
+BROADCAST_START_TOLERANCE_SEC = 900.0
 # Below this mean Hamming distance (out of 32 bits), chromaprint considers two
 # windows the same audio. Re-encoding typically lands far below chance (16).
 FINGERPRINT_MATCH_MAX = 6.0
@@ -516,6 +521,39 @@ def _remember_mirror_proof(video_id: str, info: dict) -> None:
         logger.debug("storing mirror proof failed %s", video_id, exc_info=True)
 
 
+
+def _plan_proof_key(video_id: str) -> str:
+    return f"mirror_plan:{video_id}"
+
+
+def _stored_plan(video_id: str) -> Optional[dict]:
+    """A previously proved winner for this source broadcast, not a guess."""
+    try:
+        from services import archive_db
+
+        raw = archive_db._meta_get(_plan_proof_key(video_id))
+        if not raw:
+            return None
+        proof = json.loads(raw)
+        if time.time() - float(proof.get("proved_at") or 0.0) > MIRROR_MISS_TTL_SEC:
+            return None
+        plan = proof.get("plan")
+        return dict(plan) if isinstance(plan, dict) and plan.get("url") else None
+    except Exception:
+        logger.debug("stored mirror plan failed %s", video_id, exc_info=True)
+        return None
+
+
+def _remember_plan(video_id: str, plan: dict) -> None:
+    try:
+        from services import archive_db
+
+        archive_db._meta_set(_plan_proof_key(video_id), json.dumps({
+            "plan": plan, "proved_at": time.time(),
+        }))
+    except Exception:
+        logger.debug("storing mirror plan failed %s", video_id, exc_info=True)
+
 def mirror_metadata(url: str) -> Optional[dict]:
     """yt-dlp metadata for a mirror URL, extracted at most once per video id.
 
@@ -629,31 +667,155 @@ def _source_facts(
         return None
 
 
-def _archive_mirror_rows(platform: str, channel: Optional[str]) -> list[dict]:
-    """YouTube rows on the same handle — a cheap index read, no network."""
+_CANDIDATE_CACHE: dict[tuple, Optional[dict]] = {}
+
+
+def _epoch_of(value: Any) -> Optional[float]:
+    """An epoch from either an ISO timestamp or a numeric yt-dlp field."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) if float(value) > 0 else None
+    return _iso_epoch(value)
+
+
+def _archive_broadcast_rows(channel: Optional[str]) -> list[dict]:
+    """Archive rows on the same handle, ANY platform — a cheap index read."""
     if not channel:
         return []
     from services.youtube_service import canonical_channel_handle
 
-    handles = {h.lower().lstrip("@") for h in _channel_handles(platform, channel)}
+    handles = {h.lower().lstrip("@") for h in _channel_handles("twitch", channel)}
     handles.add(str(canonical_channel_handle(channel)).lower().lstrip("@"))
-    if not handles:
-        return []
+    handles.add(str(channel).lower().lstrip("@"))
     try:
         from services import archive_db
 
         rows = archive_db.query(
-            "SELECT video_id, channel, started_at, duration_sec, title, kind FROM videos "
-            "WHERE platform = 'youtube' AND lower(channel) IN ("
-            + ",".join("?" * len(handles)) + ") "
-            "AND duration_sec > 0 AND kind IN ('stream', 'vod', 'video') "
-            "ORDER BY started_at DESC LIMIT 50",
+            "SELECT platform, video_id, channel, started_at, ended_at, duration_sec, "
+            "title, kind, vod_unavailable_at FROM videos "
+            "WHERE lower(channel) IN (" + ",".join("?" * len(handles)) + ") "
+            "AND duration_sec > 0 AND kind IN ('stream', 'vod', 'video', 'live') "
+            "ORDER BY started_at DESC LIMIT 200",
             sorted(handles),
         )
         return [dict(r) for r in rows]
     except Exception:
         logger.debug("archive mirror candidates failed for %s", channel, exc_info=True)
         return []
+
+
+def _page_url(platform: str, channel: str) -> str:
+    if platform == "twitch":
+        return f"https://www.twitch.tv/{channel}"
+    if platform == "kick":
+        return f"https://kick.com/{channel}"
+    return f"https://www.youtube.com/@{channel}/live"
+
+
+def _platform_vod_rows(platform: str, channel: str, limit: int = 12) -> list[dict]:
+    """Public channel listing for one platform. A refusal raises, never vetoes."""
+    platform = platform.lower()
+    if platform == "youtube":
+        from services import youtube_service
+
+        return youtube_service.list_channel_videos_sync(
+            f"https://www.youtube.com/@{channel}", limit=limit, enrich=False,
+        )
+    if platform == "kick":
+        from services import kick_api_service
+
+        return kick_api_service.list_channel_videos_sync(
+            f"https://kick.com/{channel}", limit=limit,
+        )
+    if platform == "twitch":
+        from services import twitch_gql_service
+
+        return twitch_gql_service.list_channel_videos_sync(channel, limit=limit)
+    return []
+
+
+def _platform_live_status(platform: str, channel: str) -> Optional[dict]:
+    """One platform's live arm: broadcast start + playable HLS master.
+
+    A platform that cannot report a START (Kick's channel payload has no
+    started_at, and YouTube's live payload has no publish time) yields a dict
+    with `live=True` and no `started_at`: the caller logs CANNOT-MEASURE rather
+    than inventing a DVR offset. Tests patch THIS seam, not the network libs.
+    """
+    from services import live_capture
+
+    platform = platform.lower()
+    out: dict = {"live": False, "started_at": None, "platform": platform}
+    if platform == "twitch":
+        from services import twitch_gql_service
+
+        status = twitch_gql_service.get_channel_stream_status_sync(channel) or {}
+        out.update(status)
+        out["live"] = bool(status.get("live"))
+        out["url"] = _page_url(platform, channel)
+        if out["live"]:
+            info = live_capture.twitch_live_info(channel) or {}
+            if not info.get("reason_code"):
+                out["master_url"] = info.get("url") or ""
+                out["headers"] = info.get("headers") or {}
+    elif platform == "kick":
+        from services import kick_api_service
+
+        try:
+            info = kick_api_service.get_channel_info_sync(
+                f"https://kick.com/{channel}",
+            ) or {}
+        except Exception as exc:
+            logger.info("kick live status unavailable: %s", exc)
+            return out
+        out["live"] = bool(info.get("is_live"))
+        out["started_at"] = info.get("started_at") or info.get("live_started_at")
+        out["url"] = _page_url(platform, channel)
+        if out["live"]:
+            live = live_capture.kick_live_info(channel) or {}
+            if not live.get("reason_code"):
+                out["master_url"] = live.get("url") or ""
+                out["headers"] = live.get("headers") or {}
+    elif platform == "youtube":
+        info = live_capture.youtube_live_info(channel) or {}
+        out["live"] = bool(info.get("url") and not info.get("reason_code"))
+        out["started_at"] = info.get("started_at") or info.get("release_timestamp")
+        out["url"] = _page_url(platform, channel)
+        if out["live"]:
+            out["master_url"] = info.get("url") or ""
+            out["headers"] = info.get("headers") or {}
+            out["preview_url"] = info.get("preview_url") or ""
+            out["preview_height"] = int(info.get("preview_height") or 0)
+            out["preview_ladder"] = info.get("preview_ladder") or []
+    if not out["live"]:
+        return out
+    out["playable_without_login"] = bool(str(out.get("master_url") or ""))
+    return out
+
+
+def _candidate(
+    *,
+    platform: str, kind: str, video_id: str, start: float,
+    duration: float, evidence: str, url: str = "", title: Any = None,
+    channel: Any = None, master_url: str = "", headers: Optional[dict] = None,
+    preview_url: str = "", preview_height: int = 0,
+    preview_ladder: Optional[list] = None,
+) -> dict:
+    platform = platform.strip().lower()
+    if not url:
+        url = _page_url(platform, str(channel or "")) if kind == "live" else (
+            f"https://www.youtube.com/watch?v={video_id}" if platform == "youtube"
+            else f"https://www.twitch.tv/videos/{video_id}" if platform == "twitch"
+            else f"https://kick.com/{channel}/videos/{video_id}"
+        )
+    return {
+        "platform": platform, "kind": kind, "video_id": str(video_id or ""),
+        "broadcast_start": float(start), "duration_sec": float(duration or 0.0),
+        "url": url, "master_url": master_url, "headers": dict(headers or {}),
+        "title": title, "channel": channel, "evidence": evidence,
+        "playable_without_login": True,
+        "preview_url": preview_url, "preview_height": preview_height,
+        "preview_ladder": list(preview_ladder or []),
+    }
 
 
 def mirror_plan_for_source(
@@ -666,11 +828,22 @@ def mirror_plan_for_source(
     source_url: str = "",
     walled: bool = False,
 ) -> Optional[dict]:
-    """Prove a same-broadcast mirror AND the time shift to its timeline.
+    """Pick the SAME broadcast on any platform, or its in-progress live DVR.
 
-    Returns None unless BOTH the identity signal and the offset proof exist:
-    never invent a shift. `walled` is the CALLER's verdict (a fresh gone stamp
-    on preview, an archived wall verdict on the join), never a second DB read.
+    Identity is the broadcast's own wall-clock start: a candidate must START
+    within BROADCAST_START_TOLERANCE_SEC of the source. VOD candidates must
+    also agree with their own public metadata on duration (90 s); an in-flight
+    live candidate has no duration to compare — its start proves it, and the
+    requested source second maps to a DVR offset of `crop + dvr_start_sec`
+    (equal to `offset_sec`, because a live starts at the broadcast start).
+
+    Ranking, in order: playable without login, VOD before live, smallest
+    broadcast-start delta, then smallest |offset|. A walled/locked candidate
+    never enters the ranking. YouTube is ONE source of candidates, never the
+    answer by default: archive rows and public listings are read on Kick and
+    Twitch too, and each platform's live status supplies the live arm.
+
+    `walled` is the CALLER's verdict, not a second DB read.
     """
     platform = (platform or "").strip().lower()
     if platform not in ("twitch", "kick") or not video_id:
@@ -684,110 +857,228 @@ def mirror_plan_for_source(
     source_start = _iso_epoch(facts.get("started_at"))
     if source_start is None:
         return None
-    # The wall verdict belongs to the caller: the archive row is read here
-    # only for its timing. Re-checking the stamp would refuse a wall learned
-    # in THIS resolve, before the resolve thread writes it.
     try:
         source_duration = float(facts.get("duration_sec") or 0.0)
     except (TypeError, ValueError):
         source_duration = 0.0
     src_channel = str(facts.get("channel") or "") or None
+    if not src_channel:
+        return None
 
-    candidates: dict[str, dict] = {}
-    if source_duration > 0:
-        found = find_mirror(
-            platform=platform, channel=src_channel,
-            duration_sec=source_duration, video_id=str(video_id),
-        )
-        if found and found.get("video_id"):
-            candidates[str(found["video_id"])] = {
-                **found,
-                "evidence": "channel listing: duration within 90 s of source",
-            }
-    # The archive row is a candidate on its own: same handle, started within
-    # the window. The ONE metadata call already needed for the offset proves
-    # the row still describes a real video. A refused/throttled channel listing
-    # MUST NOT veto it (measured on :7898: a 404 listing made every join say
-    # "no proved mirror" while the in-process resolver found the same mirror).
-    ranked_rows = []
-    for row in _archive_mirror_rows(platform, src_channel):
-        row_start = _iso_epoch(row.get("started_at"))
-        if row_start is None or abs(row_start - source_start) > MIRROR_START_WINDOW_SEC:
-            continue
-        ranked_rows.append((abs(row_start - source_start), row))
-    for _rank, row in sorted(ranked_rows, key=lambda item: item[0])[:8]:
-        row_id = str(row.get("video_id") or "")
-        if not row_id or row_id in candidates:
-            continue
-        url = f"https://www.youtube.com/watch?v={row_id}"
-        info = mirror_metadata(url)
-        mirror_start = _mirror_start_epoch(info)
-        if mirror_start is None:
-            continue
-        if abs(source_start - mirror_start) > MIRROR_MAX_OFFSET_SEC:
-            continue
+    cached_plan = _stored_plan(str(video_id))
+    if cached_plan:
+        cached_plan["mirrored_from"] = source_url or cached_plan.get("mirrored_from") or ""
+        return cached_plan
+
+    candidates: dict[tuple, dict] = {}
+    offers: dict[str, list[dict]] = {}
+
+    def _archive_source() -> list[dict]:
+        out: list[dict] = []
+        for row in _archive_broadcast_rows(src_channel):
+            row_platform = str(row.get("platform") or "").lower()
+            if row_platform not in ("twitch", "kick", "youtube"):
+                continue
+            if row_platform == platform and str(row.get("video_id")) == str(video_id):
+                continue
+            if row.get("vod_unavailable_at"):
+                continue
+            row_id = str(row.get("video_id") or "")
+            if not row_id:
+                continue
+            row_duration = float(row.get("duration_sec") or 0.0)
+            kind = "live" if (
+                row.get("ended_at") is None
+                and str(row.get("kind") or "").lower() == "live"
+            ) else "vod"
+            if row_platform == platform and kind == "live":
+                continue
+            if row_platform == "youtube":
+                url = f"https://www.youtube.com/watch?v={row_id}"
+                info = mirror_metadata(url)
+                start = _mirror_start_epoch(info)
+                try:
+                    public_duration = float((info or {}).get("duration") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if start is None or public_duration <= 0:
+                    continue
+                if abs(public_duration - row_duration) > SIMULCAST_DURATION_TOLERANCE_SEC:
+                    continue
+                evidence = "start-epoch match from YouTube release time; metadata duration confirms the archive row"
+            else:
+                start = _iso_epoch(row.get("started_at"))
+                public_duration = row_duration
+                evidence = "start-epoch match from archive row; same-handle cross-platform broadcast"
+            if start is None or abs(start - source_start) > BROADCAST_START_TOLERANCE_SEC:
+                continue
+            if kind == "vod" and row_platform != "youtube" and not duration_is_simulcast(
+                    source_duration, public_duration):
+                continue
+            out.append(_candidate(
+                platform=row_platform, kind=kind, video_id=row_id, start=start,
+                duration=public_duration, evidence=evidence,
+                url=None, title=row.get("title"), channel=row.get("channel"),
+            ))
+        return out
+
+    def _listing_source(listing_platform: str) -> list[dict]:
+        out: list[dict] = []
         try:
-            mirror_duration = float(
-                (info or {}).get("duration") or row.get("duration_sec") or 0.0
+            rows = _platform_vod_rows(listing_platform, src_channel)
+        except Exception as exc:
+            logger.warning(
+                "broadcast listing refused platform=%s channel=%s: %s",
+                listing_platform, src_channel, exc,
             )
-            archived_duration = float(row.get("duration_sec") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        # Confirm the ARCHIVE ROW's length, not the source's: the known
-        # simulcast is 26 005 s against Twitch's 26 160 s (155 s apart), so
-        # comparing to the source would reject the proved mirror.
-        if (archived_duration <= 0 or mirror_duration <= 0
-                or abs(mirror_duration - archived_duration) > SIMULCAST_DURATION_TOLERANCE_SEC):
-            continue
-        candidates[row_id] = {
-            "url": url,
-            "video_id": row_id,
-            "title": row.get("title"),
-            "channel": row.get("channel"),
-            "duration_sec": mirror_duration,
-            "evidence": (
-                "archive row (same handle, started within 12 h) confirmed by "
-                "mirror metadata duration"
-            ),
-        }
+            return out
+        for item in rows or []:
+            row_id = str(item.get("id") or item.get("video_id") or "")
+            if not row_id or (listing_platform == platform and row_id == str(video_id)):
+                continue
+            if item.get("vod_unavailable_at") or item.get("locked"):
+                continue
+            start = _epoch_of(
+                item.get("release_timestamp") or item.get("created_at")
+                or item.get("started_at")
+            )
+            duration = float(item.get("duration") or 0.0)
+            if start is None or duration <= 0:
+                continue
+            if abs(start - source_start) > BROADCAST_START_TOLERANCE_SEC:
+                continue
+            if not duration_is_simulcast(source_duration, duration):
+                continue
+            out.append(_candidate(
+                platform=listing_platform, kind="vod", video_id=row_id,
+                start=start, duration=duration,
+                evidence="start-epoch match from channel listing; public duration within 90 s",
+                url=item.get("url") or "", title=item.get("title"),
+                channel=src_channel,
+            ))
+        return out
 
-    best: Optional[tuple[float, dict]] = None
-    for cand in candidates.values():
-        info = mirror_metadata(str(cand.get("url") or ""))
-        mirror_start = _mirror_start_epoch(info)
-        if mirror_start is None:
+    def _live_source(live_platform: str) -> list[dict]:
+        out: list[dict] = []
+        status = _platform_live_status(live_platform, src_channel) or {}
+        if not status.get("live"):
+            return out
+        start = _epoch_of(status.get("started_at"))
+        if start is None:
+            logger.info(
+                "CANNOT-MEASURE live start platform=%s channel=%s — no DVR offset",
+                live_platform, src_channel,
+            )
+            return out
+        if abs(start - source_start) > BROADCAST_START_TOLERANCE_SEC:
+            return out
+        if status.get("playable_without_login") is False:
+            return out
+        out.append(_candidate(
+            platform=live_platform, kind="live",
+            video_id=str(status.get("videoId") or status.get("id") or src_channel),
+            start=start, duration=float(status.get("duration_sec") or 0.0),
+            evidence="start-epoch match with an in-progress live stream; DVR offset from its start",
+            url=status.get("url") or "", title=status.get("title"),
+            channel=src_channel, master_url=status.get("master_url") or "",
+            headers=status.get("headers"),
+            preview_url=status.get("preview_url") or "",
+            preview_height=int(status.get("preview_height") or 0),
+            preview_ladder=status.get("preview_ladder"),
+        ))
+        return out
+
+    # Every source starts at once. A source that misses its own deadline is
+    # dropped and NEVER awaited again: a gated listing must not become the
+    # owner's join latency. Threads are daemons so a wedged network call
+    # cannot hold interpreter shutdown (or this request) hostage.
+    sources: list[tuple[str, Callable[[], list[dict]]]] = [
+        ("archive", _archive_source),
+        *[(f"listing:{p}", lambda p=p: _listing_source(p))
+          for p in ("kick", "twitch", "youtube")],
+        *[(f"live:{p}", lambda p=p: _live_source(p))
+          for p in ("kick", "twitch", "youtube")],
+    ]
+    threads: list[tuple[str, threading.Thread]] = []
+    for name, fn in sources:
+        thread = threading.Thread(
+            target=lambda n=name, f=fn: offers.__setitem__(n, _guarded_source(n, f)),
+            daemon=True, name=f"mirror-source-{name}",
+        )
+        thread.start()
+        threads.append((name, thread))
+    deadline = time.monotonic() + PLANNER_BUDGET_SEC
+    for name, thread in threads:
+        remaining = min(CANDIDATE_SOURCE_TIMEOUT_SEC, deadline - time.monotonic())
+        if remaining <= 0:
+            logger.warning("candidate source %s skipped: planner budget exhausted", name)
             continue
-        offset = source_start - mirror_start
+        thread.join(timeout=remaining)
+        if thread.is_alive():
+            logger.warning(
+                "candidate source %s missed %.1fs deadline; dropped",
+                name, CANDIDATE_SOURCE_TIMEOUT_SEC,
+            )
+
+    has_vod = False
+    for name, _fn in sources:
+        for cand in offers.get(name) or []:
+            if cand["kind"] == "live" and has_vod:
+                continue  # a finished VOD always outranks a live DVR
+            if cand["kind"] == "vod":
+                has_vod = True
+            key = (cand["platform"], cand["video_id"], cand["kind"])
+            if key not in candidates:
+                candidates[key] = cand
+    best: Optional[tuple[tuple, dict]] = None
+    for cand in candidates.values():
+        delta = cand["broadcast_start"] - source_start
+        offset = -delta
         if abs(offset) > MIRROR_MAX_OFFSET_SEC:
             continue
-        try:
-            duration = float((info or {}).get("duration") or cand.get("duration_sec") or 0.0)
-        except (TypeError, ValueError):
-            duration = 0.0
-        if duration <= 0:
-            continue
-        rank = abs(offset)
+        rank = (
+            0 if cand.get("playable_without_login") else 1,
+            0 if cand["kind"] == "vod" else 1,
+            abs(delta), abs(offset),
+        )
+        cand["offset_sec"] = round(offset, 3)
+        cand["delta_sec"] = round(delta, 3)
         if best is None or rank < best[0]:
-            best = (rank, {
-                "url": str(cand.get("url") or ""),
-                "video_id": str(cand.get("video_id") or ""),
-                "platform": "youtube",
-                "channel": cand.get("channel"),
-                "title": cand.get("title"),
-                "duration_sec": duration,
-                "offset_sec": round(offset, 3),
-                "source_start_sec": round(source_start, 3),
-                "mirror_start_sec": round(mirror_start, 3),
-                "mirrored_from": source_url or f"{platform}/{video_id}",
-                "evidence": str(cand.get("evidence") or ""),
-            })
+            best = (rank, cand)
     if best is None:
-        # Naming the reason matters: "no mirror" is what the owner saw as a
-        # subscriber-only error, so the log has to say which proof was missing.
         logger.info(
             "no proved mirror platform=%s video=%s channel=%s candidates=%d "
             "source_start=%s",
             platform, video_id, src_channel, len(candidates), source_start,
         )
         return None
-    return best[1]
+    cand = best[1]
+    offset = float(cand["offset_sec"])
+    evidence = (
+        f"ranked by playability, vod-before-live, start delta {abs(cand['delta_sec']):.1f}s "
+        f"and |offset| {abs(offset):.1f}s: {cand['evidence']}"
+    )
+    plan = {
+        "url": cand["master_url"] or cand["url"],
+        "video_url": cand["url"],
+        "platform": cand["platform"],
+        "kind": cand["kind"],
+        "video_id": cand["video_id"],
+        "channel": cand.get("channel"),
+        "title": cand.get("title"),
+        "duration_sec": float(cand.get("duration_sec") or 0.0),
+        "offset_sec": round(offset, 3),
+        "start_sec": round(cand["broadcast_start"], 3),
+        "source_start_sec": round(source_start, 3),
+        "mirror_start_sec": round(cand["broadcast_start"], 3),
+        "broadcast_start_delta_sec": float(cand["delta_sec"]),
+        "dvr_start_sec": round(offset, 3) if cand["kind"] == "live" else 0.0,
+        "headers": cand.get("headers") or {},
+        "preview_url": cand.get("preview_url") or "",
+        "preview_height": int(cand.get("preview_height") or 0),
+        "preview_ladder": cand.get("preview_ladder") or [],
+        "mirrored_from": source_url or f"{platform}/{video_id}",
+        "evidence": evidence,
+    }
+    _remember_plan(str(video_id), plan)
+    return plan

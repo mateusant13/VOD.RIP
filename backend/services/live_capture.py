@@ -1296,12 +1296,16 @@ def download_live_stream(
     progress_hook: Optional[callable] = None,
     register_abort: Optional[callable] = None,
     register_temp_dir: Optional[callable] = None,
+    dvr_start_sec: float = 0.0,
+    duration_sec: Optional[float] = None,
     **kwargs,
 ) -> str:
     """Record an HLS live stream to *output_path* until *cancel_event* is set.
 
-    Runs ffmpeg with ``-c copy -f mp4`` and parses stderr for time= progress.
-    When cancel_event fires, sends SIGTERM to ffmpeg and returns *output_path*.
+    `dvr_start_sec` seeks into the retained DVR window (0 = live edge), and a
+    positive `duration_sec` stops the capture after that many seconds. Both are
+    used when the source VOD is walled and the same broadcast is available as a
+    currently-running stream on another platform.
     """
     # pylint: disable=unused-argument
     del pause_event, register_abort, register_temp_dir, kwargs
@@ -1312,6 +1316,9 @@ def download_live_stream(
     # Start at the live edge of HLS playlists rather than the oldest segment.
     cmd.append("-live_start_index")
     cmd.append("-1")
+    if dvr_start_sec > 0:
+        # Input-side seek into the retained DVR window of the live playlist.
+        cmd.extend(["-ss", f"{float(dvr_start_sec):.3f}"])
 
     # Pass custom headers via a single -headers string.
     header_lines = "".join(f"{k}: {v}\r\n" for k, v in sorted((headers or {}).items()))
@@ -1344,11 +1351,14 @@ def download_live_stream(
     reader = threading.Thread(target=_reader, daemon=True)
     reader.start()
 
+    started = time.monotonic()
     try:
         while True:
             if cancel_event.wait(timeout=1.0):
                 break
             if proc.poll() is not None:
+                break
+            if duration_sec and time.monotonic() - started >= float(duration_sec):
                 break
     finally:
         # AN MP4 WITH NO TRAILER IS NOT A FILE, IT IS A PREFIX.

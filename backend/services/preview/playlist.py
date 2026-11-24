@@ -591,6 +591,28 @@ def _trim_live_dvr_playlist(
     if len(segs) <= LIVE_DVR_WINDOW_SEGMENTS:
         return text
     first_kept = len(segs) - LIVE_DVR_WINDOW_SEGMENTS
+    dvr_start = float(getattr(session, "dvr_start_sec", 0.0) or 0.0)
+    if dvr_start > 0:
+        # A same-broadcast live mirror asks for a moment INSIDE the DVR, not
+        # the live edge. Segment durations are cumulative from the playlist
+        # start, so bracket that second and centre a bounded window on it.
+        elapsed = 0.0
+        for index, entry in enumerate(segs):
+            inf = next(
+                (line for line in entry if line.strip().startswith("#EXTINF:")), ""
+            )
+            match = re.match(r"#EXTINF:([\d.]+)", inf.strip())
+            dur = float(match.group(1)) if match else 0.0
+            if elapsed + dur >= dvr_start:
+                first_kept = max(
+                    0,
+                    min(
+                        len(segs) - LIVE_DVR_WINDOW_SEGMENTS,
+                        index - LIVE_DVR_WINDOW_SEGMENTS // 2,
+                    ),
+                )
+                break
+            elapsed += dur
     out = list(header)
     out.append(f"#EXT-X-MEDIA-SEQUENCE:{seq0 + first_kept}")
     for entry in segs[first_kept:]:

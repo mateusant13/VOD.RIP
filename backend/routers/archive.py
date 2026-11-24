@@ -3703,6 +3703,9 @@ def _retarget_resolved_to_mirrors(windows: list[dict]) -> list[dict]:
             evidence.append({
                 "from": plan.get("mirrored_from") or f"{key[0]}/{key[1]}",
                 "to": plan["url"],
+                "platform": plan.get("platform") or "",
+                "kind": plan.get("kind") or "vod",
+                "dvr_start_sec": float(plan.get("dvr_start_sec") or 0.0),
                 "offset_sec": plan["offset_sec"],
                 "evidence": plan.get("evidence") or "",
             })
@@ -3720,7 +3723,8 @@ def _retarget_resolved_to_mirrors(windows: list[dict]) -> list[dict]:
         start = float(w.get("start_sec") or 0.0) + offset
         end = float(w.get("end_sec") or 0.0) + offset
         duration = float(plan.get("duration_sec") or 0.0)
-        if start < 0.0 or end > duration or end <= start:
+        is_live = str(plan.get("kind") or "") == "live"
+        if start < 0.0 or end <= start or (not is_live and duration > 0 and end > duration):
             # The mirror cannot serve this window: never clamp a window into
             # a different moment just to keep the segment count.
             w["playable"] = False
@@ -3732,6 +3736,8 @@ def _retarget_resolved_to_mirrors(windows: list[dict]) -> list[dict]:
             "title": plan.get("title") or w.get("title"),
             "start_sec": start,
             "end_sec": end,
+            "kind": plan.get("kind") or "vod",
+            "dvr_start_sec": float(plan.get("dvr_start_sec") or 0.0),
         })
         hit = dict(w.get("hit") or {})
         hit.update({

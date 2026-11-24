@@ -1579,6 +1579,7 @@ class PreviewManager:
         audio_url: str = "",
         preview_height: int = 0,
         preview_ladder: Optional[List[dict]] = None,
+        dvr_start_sec: float = 0.0,
     ) -> "PreviewSession":
         self._cleanup_stale_sessions()
         from services.preview.hls import proxy_playlist
@@ -1623,6 +1624,18 @@ class PreviewManager:
                 "live dedupe adopted archive hint id=%s hint=%s",
                 target.session_id[:8],
                 vod_url[:80],
+            )
+
+        def _adopt_dvr_start(target: "PreviewSession") -> None:
+            """A deduped live session keeps the mirror's DVR seek point."""
+            if dvr_start_sec <= 0:
+                return
+            target.dvr_start_sec = dvr_start_sec
+            target.crop_start = dvr_start_sec
+            target.crop_end = dvr_start_sec + 4 * 3600.0
+            logger.info(
+                "live dedupe adopted DVR start id=%s start=%.1fs",
+                target.session_id[:8], dvr_start_sec,
             )
 
         def _ensure_preview_master(target: "PreviewSession") -> None:
@@ -1703,6 +1716,7 @@ class PreviewManager:
                             _stable_key,
                         )
                         _adopt_archive_hint(existing)
+                        _adopt_dvr_start(existing)
                         _ensure_preview_master(existing)
                         return existing
             logger.info(
@@ -1736,6 +1750,7 @@ class PreviewManager:
                             name=f"live-edge-{existing.session_id[:8]}",
                         ).start()
                     _adopt_archive_hint(existing)
+                    _adopt_dvr_start(existing)
                     _ensure_preview_master(existing)
                     return existing
         session_id = secrets.token_hex(8)
@@ -1751,8 +1766,8 @@ class PreviewManager:
             allowed_hosts=_hosts_for_url(url),
             cache_dir=cache_dir,
             kind="hls",
-            crop_start=0.0,
-            crop_end=4 * 3600.0,
+            crop_start=max(0.0, float(dvr_start_sec or 0.0)),
+            crop_end=max(0.0, float(dvr_start_sec or 0.0)) + 4 * 3600.0,
             vod_duration=4 * 3600.0,
             is_live=True,
             playlist_ttl_sec=LIVE_MEDIA_PLAYLIST_TTL_SEC,
@@ -1761,6 +1776,7 @@ class PreviewManager:
             # response so the live popup can clamp its quality menu).
             anonymous=(platform or "").lower() == "youtube" and _youtube_preview_is_anonymous(),
         )
+        session.dvr_start_sec = max(0.0, float(dvr_start_sec or 0.0))
         _ensure_preview_master(session)
         with self._lock:
             self._sessions[session_id] = session

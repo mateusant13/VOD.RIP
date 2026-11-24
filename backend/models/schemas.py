@@ -524,6 +524,9 @@ class LivePreviewRequest(BaseModel):
     title: str = ""
     # Channel's current (in-progress) VOD URL — REPLAY/DVR archive source.
     vod_url: str = ""
+    # Seek into the live DVR for a same-broadcast mirror (source VOD seconds
+    # are shifted by the proven broadcast-start offset before reaching here).
+    dvr_start_sec: float = 0.0
     # Small rendition the preview should open with, plus the audio stream that
     # goes beside it. YouTube live signs one m3u8 per quality; `url` is the
     # best (archive source) and these are the preview's ceiling. Both empty =

@@ -1328,12 +1328,16 @@ class MirrorDownloadResult(str):
     """Output path plus the mirror evidence and the crop ACTUALLY downloaded."""
 
     def __new__(cls, path, *, mirrored_from="", mirror_offset_sec=0.0,
-                crop_start=None, crop_end=None):
+                crop_start=None, crop_end=None, mirror_platform="",
+                mirror_kind="vod", mirror_dvr_start_sec=0.0):
         obj = super().__new__(cls, str(path))
         obj.mirrored_from = str(mirrored_from or "")
         obj.mirror_offset_sec = float(mirror_offset_sec or 0.0)
         obj.crop_start = crop_start
         obj.crop_end = crop_end
+        obj.mirror_platform = str(mirror_platform or "")
+        obj.mirror_kind = str(mirror_kind or "vod")
+        obj.mirror_dvr_start_sec = float(mirror_dvr_start_sec or 0.0)
         return obj
 
     def as_dict(self):
@@ -1342,6 +1346,9 @@ class MirrorDownloadResult(str):
             "mirror_offset_sec": self.mirror_offset_sec,
             "crop_start": self.crop_start,
             "crop_end": self.crop_end,
+            "platform": self.mirror_platform,
+            "kind": self.mirror_kind,
+            "dvr_start_sec": self.mirror_dvr_start_sec,
         }
 
 
@@ -1351,12 +1358,38 @@ def _mirror_result(result, plan: dict, crop_start, crop_end) -> MirrorDownloadRe
         "mirror_offset_sec": float(plan.get("offset_sec") or 0.0),
         "crop_start": crop_start,
         "crop_end": crop_end,
+        "mirror_platform": str(plan.get("platform") or ""),
+        "mirror_kind": str(plan.get("kind") or "vod"),
+        "mirror_dvr_start_sec": float(plan.get("dvr_start_sec") or 0.0),
     }
     if isinstance(result, MirrorDownloadResult):
         for key, value in payload.items():
             setattr(result, key, value)
         return result
     return MirrorDownloadResult(result, **payload)
+
+
+def _mirror_live_download(
+    plan: dict, output_path: str, start: Optional[float], end: Optional[float],
+    *,
+    progress_hook=None,
+    cancel_event=None,
+) -> str:
+    """Capture the corresponding moment from a live mirror's DVR window."""
+    from services.live_capture import download_live_stream
+
+    seek = max(0.0, float(start or 0.0))
+    duration = None
+    if start is not None and end is not None and float(end) > float(start):
+        duration = float(end) - float(start)
+    return download_live_stream(
+        str(plan.get("url") or ""), output_path,
+        headers=dict(plan.get("headers") or {}),
+        cancel_event=cancel_event or threading.Event(),
+        progress_hook=progress_hook,
+        dvr_start_sec=seek,
+        duration_sec=duration,
+    )
 
 
 def _clear_mirror_sidecar(output_path: str) -> None:
@@ -1807,16 +1840,22 @@ def download_video_sync(
             )
             _tok = _mirror_depth.set(_mirror_depth.get() + 1)
             try:
-                result = download_video_sync(
-                    url=plan["url"], output_path=output_path, quality=quality,
-                    crop_start=mirror_start, crop_end=mirror_end,
-                    progress_hook=progress_hook, settings_mgr=settings_mgr,
-                    cancel_event=cancel_event, pause_event=pause_event,
-                    register_abort=register_abort,
-                    register_temp_dir=register_temp_dir,
-                    register_pp_state=register_pp_state,
-                    audio_only=audio_only, audio_codec=audio_codec,
-                )
+                if str(plan.get("kind") or "") == "live":
+                    result = _mirror_live_download(
+                        plan, output_path, mirror_start, mirror_end,
+                        progress_hook=progress_hook, cancel_event=cancel_event,
+                    )
+                else:
+                    result = download_video_sync(
+                        url=plan["url"], output_path=output_path, quality=quality,
+                        crop_start=mirror_start, crop_end=mirror_end,
+                        progress_hook=progress_hook, settings_mgr=settings_mgr,
+                        cancel_event=cancel_event, pause_event=pause_event,
+                        register_abort=register_abort,
+                        register_temp_dir=register_temp_dir,
+                        register_pp_state=register_pp_state,
+                        audio_only=audio_only, audio_codec=audio_codec,
+                    )
             except Exception as mirror_exc:
                 raise RuntimeError(
                     _wrapped_mirror_error(exc, plan, mirror_exc)
@@ -1892,22 +1931,28 @@ def download_video_sync(
             # ping-pong between platforms.
             _tok = _mirror_depth.set(_mirror_depth.get() + 1)
             try:
-                result = download_video_sync(
-                    url=plan["url"],
-                    output_path=output_path,
-                    quality=quality,
-                    crop_start=mirror_start,
-                    crop_end=mirror_end,
-                    progress_hook=progress_hook,
-                    settings_mgr=settings_mgr,
-                    cancel_event=cancel_event,
-                    pause_event=pause_event,
-                    register_abort=register_abort,
-                    register_temp_dir=register_temp_dir,
-                    register_pp_state=register_pp_state,
-                    audio_only=audio_only,
-                    audio_codec=audio_codec,
-                )
+                if str(plan.get("kind") or "") == "live":
+                    result = _mirror_live_download(
+                        plan, output_path, mirror_start, mirror_end,
+                        progress_hook=progress_hook, cancel_event=cancel_event,
+                    )
+                else:
+                    result = download_video_sync(
+                        url=plan["url"],
+                        output_path=output_path,
+                        quality=quality,
+                        crop_start=mirror_start,
+                        crop_end=mirror_end,
+                        progress_hook=progress_hook,
+                        settings_mgr=settings_mgr,
+                        cancel_event=cancel_event,
+                        pause_event=pause_event,
+                        register_abort=register_abort,
+                        register_temp_dir=register_temp_dir,
+                        register_pp_state=register_pp_state,
+                        audio_only=audio_only,
+                        audio_codec=audio_codec,
+                    )
             except Exception as mirror_exc:
                 raise RuntimeError(
                     _wrapped_mirror_error(exc, plan, mirror_exc)

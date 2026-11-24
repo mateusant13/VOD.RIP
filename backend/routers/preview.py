@@ -95,6 +95,9 @@ class MirroredPreviewSessionResponse(PreviewSessionResponse):
 
     mirrored_from: str = ""
     mirror_offset_sec: float = 0.0
+    mirror_platform: str = ""
+    mirror_kind: str = "vod"
+    mirror_dvr_start_sec: float = 0.0
     mirror_note: str = ""
 
 # Hard wall-clock cap for every preview session-create POST: FAIL FAST OR
@@ -407,6 +410,9 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPrevi
         resolve_error=_resolve_error_and_evict_stale_live_badge(session),
         mirrored_from=str(getattr(session, "mirrored_from", "") or ""),
         mirror_offset_sec=float(getattr(session, "mirror_offset_sec", 0.0) or 0.0),
+        mirror_platform=str(getattr(session, "mirror_platform", "") or ""),
+        mirror_kind=str(getattr(session, "mirror_kind", "vod") or "vod"),
+        mirror_dvr_start_sec=float(getattr(session, "dvr_start_sec", 0.0) or 0.0),
         mirror_note=str(getattr(session, "mirror_note", "") or ""),
     )
 
@@ -1908,7 +1914,46 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             return
         session.mirrored_from = str(_mirror.get("mirrored_from") or "")
         session.mirror_offset_sec = float(_mirror.get("offset_sec") or 0.0)
+        session.mirror_platform = str(_mirror.get("platform") or "")
+        session.mirror_kind = str(_mirror.get("kind") or "vod")
         session.mirror_note = _mirror_note()
+
+    async def _mirror_live_response(local_start: float):
+        """A live mirror is a DVR seek, NOT a VOD session on the same URL."""
+        from models.schemas import LivePreviewRequest
+
+        master = str(_mirror.get("url") or "")
+        shift = float(_mirror.get("dvr_start_sec") or _mirror.get("offset_sec") or 0.0)
+        dvr_start = max(0.0, local_start + shift)
+        logger.info(
+            "preview session live mirror platform=%s master=%s dvr_start=%.1fs",
+            _mirror.get("platform"), master[:100], dvr_start,
+        )
+        response = await preview_live(LivePreviewRequest(
+            url=master,
+            platform=str(_mirror.get("platform") or "Unknown").capitalize(),
+            headers=dict(_mirror.get("headers") or {}),
+            title=str(_mirror.get("title") or ""),
+            vod_url=str(_mirror.get("video_url") or ""),
+            preview_url=str(_mirror.get("preview_url") or ""),
+            preview_height=int(_mirror.get("preview_height") or 0),
+            preview_ladder=list(_mirror.get("preview_ladder") or []),
+            dvr_start_sec=dvr_start,
+        ))
+        body = response.model_dump()
+        body.update({
+            "mirrored_from": str(_mirror.get("mirrored_from") or ""),
+            "mirror_offset_sec": float(_mirror.get("offset_sec") or 0.0),
+            "mirror_platform": str(_mirror.get("platform") or ""),
+            "mirror_kind": "live",
+            "mirror_dvr_start_sec": float(_mirror.get("dvr_start_sec") or 0.0),
+            "mirror_note": _mirror_note(),
+        })
+        inner = get_session(str(body.get("session_id") or ""))
+        if inner is not None:
+            _mark_mirror(inner)
+        return MirroredPreviewSessionResponse(**body)
+
     try:
         from services.kick_models import canonical_kick_clip_url, extract_clip_id
         if "kick.com" in preview_url.lower() and extract_clip_id(preview_url):
@@ -1939,6 +1984,8 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             source_url=preview_url, walled=True,
         )
         if _mirror:
+            if str(_mirror.get("kind") or "") == "live":
+                return await _mirror_live_response(crop_start)
             _shift = float(_mirror["offset_sec"])
             logger.info(
                 "preview session mirrored url=%s -> %s offset=%.1fs",
@@ -2218,6 +2265,8 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                     source_url=preview_url, walled=False,
                 )
             if _mirror:
+                if str(_mirror.get("kind") or "") == "live":
+                    return await _mirror_live_response(crop_start)
                 _shift = float(_mirror["offset_sec"])
                 logger.info(
                     "preview session wall retried on mirror url=%s -> %s offset=%.1fs",
@@ -2235,6 +2284,9 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                 response = await preview_create_session(retry)
                 response.mirrored_from = str(_mirror.get("mirrored_from") or "")
                 response.mirror_offset_sec = _shift
+                response.mirror_platform = str(_mirror.get("platform") or "")
+                response.mirror_kind = str(_mirror.get("kind") or "vod")
+                response.mirror_dvr_start_sec = float(_mirror.get("dvr_start_sec") or 0.0)
                 response.mirror_note = _mirror_note()
                 inner = get_session(getattr(response, "session_id", ""))
                 if inner is not None:
@@ -2341,6 +2393,7 @@ async def preview_live(req: LivePreviewRequest):
                 audio_url=req.audio_url or "",
                 preview_height=int(req.preview_height or 0),
                 preview_ladder=req.preview_ladder or None,
+                dvr_start_sec=float(req.dvr_start_sec or 0.0),
             )
 
         session = await asyncio.get_running_loop().run_in_executor(

@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app import app  # noqa: F401 - import routers BEFORE channel-listing seam patches
 from routers import archive, preview as preview_router
 from services.preview.state_model import PreviewSession
+import time
 from services import archive_db, cross_platform as cp
 
 CAPTURE = "twitch-live-cellbit-1795473108000"
@@ -111,6 +112,8 @@ def mirror_world(monkeypatch):
         sys.modules["services"], "archive_ytdlp", _FakeYtdlp, raising=False
     )
     monkeypatch.setattr(cp, "_extract_mirror_metadata", _metadata)
+    monkeypatch.setattr(cp, "_platform_vod_rows", lambda *_a, **_k: [])
+    monkeypatch.setattr(cp, "_platform_live_status", lambda *_a, **_k: None)
     yield
     cp._MIRROR_CACHE.clear()
     cp._MIRROR_META_CACHE.clear()
@@ -197,15 +200,16 @@ def test_join_retargets_every_segment_with_the_proven_offset(mirror_world):
     assert all(s["platform"] == "youtube" and s["video_id"] == YOUTUBE for s in segs)
     assert segs[0]["start_sec"] == pytest.approx(454.154, abs=1.0)
     assert segs[-1]["end_sec"] == pytest.approx(25285.282, abs=1.0)
-    assert plan["mirrored"] == [{
-        "from": f"https://www.twitch.tv/videos/{TWITCH}",
-        "to": MIRROR_URL,
-        "offset_sec": -161.0,
-        "evidence": (
-            "archive row (same handle, started within 12 h) confirmed by "
-            "mirror metadata duration"
-        ),
-    }], plan["mirrored"]
+    mirrored = plan["mirrored"]
+    assert len(mirrored) == 1
+    assert mirrored[0]["from"] == f"https://www.twitch.tv/videos/{TWITCH}"
+    assert mirrored[0]["to"] == MIRROR_URL
+    assert mirrored[0]["platform"] == "youtube"
+    assert mirrored[0]["kind"] == "vod"
+    assert mirrored[0]["dvr_start_sec"] == 0.0
+    assert mirrored[0]["offset_sec"] == -161.0
+    assert "start-epoch" in mirrored[0]["evidence"]
+    assert "ranked" in mirrored[0]["evidence"]
     assert all(not s.get("mirror_note") for s in segs)
 
 
@@ -224,17 +228,17 @@ def test_no_offset_keeps_the_segment_and_says_why(monkeypatch, mirror_world):
 
 
 def test_segments_outside_the_mirror_are_skipped(monkeypatch, mirror_world):
-    # A 1 000 s late mirror is still inside the plausibility bound, but the
-    # last window no longer fits its 26 005 s timeline.
+    # An 800 s earlier mirror is inside the 900 s broadcast-start tolerance,
+    # but the last window no longer fits its 26 005 s timeline.
     monkeypatch.setattr(cp, "_extract_mirror_metadata", lambda *_a, **_k: {
         "id": YOUTUBE, "duration": 26005,
-        "release_timestamp": SOURCE_START - 1000.0,
+        "release_timestamp": SOURCE_START - 800.0,
     })
     plan = archive.build_context_join_segments(
         _hits(), window_sec=150, max_sec=3600, max_segments=40
     )
-    assert len(plan["segments"]) == 9
-    assert plan["skipped_unplayable"] == 3
+    assert len(plan["segments"]) == 10
+    assert plan["skipped_unplayable"] == 2
     assert all(s["video_id"] == YOUTUBE for s in plan["segments"])
 
 
@@ -271,3 +275,207 @@ def test_preview_session_switches_a_walled_vod_to_the_mirror(
     assert seen["url"] == MIRROR_URL
     assert seen["crop_start"] == pytest.approx(339.0, abs=0.01)
     assert seen["crop_end"] == pytest.approx(539.0, abs=0.01)
+
+
+def _plan_args(video_id=TWITCH, *, walled=True):
+    return dict(
+        platform="twitch", video_id=video_id,
+        source_url=f"https://www.twitch.tv/videos/{video_id}", walled=walled,
+    )
+
+
+def test_a_kick_copy_with_a_closer_start_beats_youtube(monkeypatch, mirror_world):
+    """The platform is a RESULT of ranking, never a hardcoded YouTube string."""
+    kick_id = "kick-same-broadcast"
+    archive_db.upsert_video({
+        "platform": "kick", "video_id": kick_id, "channel": "cellbit",
+        "kind": "vod", "started_at": "2026-11-23T22:31:54Z",
+        "duration_sec": 26160.0, "title": "same broadcast on Kick",
+    })
+    cp._MIRROR_CACHE.clear()
+    try:
+        plan = cp.mirror_plan_for_source(**_plan_args())
+        assert plan is not None
+        assert plan["platform"] == "kick"
+        assert plan["kind"] == "vod"
+        assert plan["video_id"] == kick_id
+        assert plan["offset_sec"] == 0.0
+        assert "start-epoch" in plan["evidence"]
+    finally:
+        archive_db.execute("DELETE FROM videos WHERE video_id = ?", (kick_id,))
+
+
+@pytest.mark.parametrize("listing_platform", ["kick", "twitch"])
+def test_public_listing_is_a_candidate_source(
+    monkeypatch, mirror_world, listing_platform
+):
+    """Each listing can supply the same-broadcast VOD without an archive row."""
+    monkeypatch.setattr(cp, "_extract_mirror_metadata", lambda *_a, **_k: {
+        "id": YOUTUBE, "duration": 26005, "timestamp": 1795500147,
+    })
+    vid = f"{listing_platform}-listing-mirror"
+    def _listing(platform, *_a, **_k):
+        return [{
+            "id": vid, "duration": 26160.0,
+            "created_at": "2026-11-23T22:31:54Z", "title": "same broadcast",
+            "url": f"https://example.test/{vid}",
+        }] if platform == listing_platform else []
+    monkeypatch.setattr(cp, "_platform_vod_rows", _listing)
+    cp._MIRROR_CACHE.clear()
+    plan = cp.mirror_plan_for_source(**_plan_args())
+    assert plan is not None
+    assert (plan["platform"], plan["video_id"]) == (listing_platform, vid)
+    assert plan["offset_sec"] == 0.0
+
+
+@pytest.mark.parametrize("live_platform", ["kick", "twitch", "youtube"])
+def test_live_dvr_is_a_candidate_source(
+    monkeypatch, mirror_world, live_platform
+):
+    """A currently-running copy of the SAME broadcast wins with its DVR shift."""
+    monkeypatch.setattr(cp, "_extract_mirror_metadata", lambda *_a, **_k: {
+        "id": YOUTUBE, "duration": 26005, "timestamp": 1795500147,
+    })
+    master = f"https://edge.example.test/{live_platform}/master.m3u8"
+    def _live(platform, *_a, **_k):
+        if platform != live_platform:
+            return None
+        return {
+            "live": True, "started_at": "2026-11-23T22:32:05Z",
+            "playable_without_login": True,
+            "url": f"https://example.test/{platform}/live",
+            "master_url": master, "headers": {"Referer": "https://example.test/"},
+            "videoId": f"live-{platform}", "title": "same broadcast live",
+        }
+    monkeypatch.setattr(cp, "_platform_live_status", _live)
+    cp._MIRROR_CACHE.clear()
+    plan = cp.mirror_plan_for_source(**_plan_args(CAPTURE, walled=False))
+    assert plan is not None
+    assert plan["platform"] == live_platform
+    assert plan["kind"] == "live"
+    assert plan["offset_sec"] == pytest.approx(-17.0, abs=0.5)
+    assert plan["dvr_start_sec"] == pytest.approx(-17.0, abs=0.5)
+    assert plan["url"] == master
+    assert plan["headers"] == {"Referer": "https://example.test/"}
+
+
+def test_preview_live_mirror_uses_live_path_with_dvr_start(
+    monkeypatch, mirror_world
+):
+    """A live mirror opens the live preview at the corresponding DVR second."""
+    master = "https://edge.example.test/kick/master.m3u8"
+    plan = {
+        "url": master, "platform": "kick", "kind": "live",
+        "video_id": "live-kick", "offset_sec": -17.0, "dvr_start_sec": -17.0,
+        "mirrored_from": f"https://www.twitch.tv/videos/{TWITCH}",
+        "evidence": "start-epoch match; ranked",
+        "headers": {"Referer": "https://example.test/"},
+    }
+    monkeypatch.setattr(cp, "mirror_plan_for_source", lambda **_kw: dict(plan))
+
+    from models.schemas import LivePreviewRequest
+    from routers.preview import MirroredPreviewSessionResponse
+
+    calls: list = []
+
+    async def _fake_live(req: LivePreviewRequest):
+        calls.append(req)
+        return MirroredPreviewSessionResponse(
+            session_id="live-mirror-sid", master_url=req.url, playback_url=req.url,
+            is_live=True,
+        )
+
+    monkeypatch.setattr(preview_router, "preview_live", _fake_live)
+    monkeypatch.setattr(preview_router, "get_session", lambda _sid: None)
+
+    with TestClient(app) as client:
+        resp = client.post("/api/preview/session", json={
+            "url": f"https://www.twitch.tv/videos/{TWITCH}",
+            "crop_start": 20.0, "crop_end": 0.0, "prefer_height": 360,
+        })
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["mirror_platform"] == "kick"
+    assert body["mirror_kind"] == "live"
+    assert body["mirrored_from"] == f"https://www.twitch.tv/videos/{TWITCH}"
+    assert body["mirror_offset_sec"] == -17.0
+    assert body["mirror_dvr_start_sec"] == -17.0
+    assert len(calls) == 1
+    assert calls[0].url == master
+    assert calls[0].platform == "Kick"
+    assert calls[0].dvr_start_sec == pytest.approx(3.0, abs=0.01)
+
+
+def test_download_live_mirror_captures_dvr_window(monkeypatch):
+    """The download branch seeks the live DVR by the same broadcast offset."""
+    from services import ytdlp_download as ytdl
+
+    seen: dict = {}
+
+    def _fake_capture(url, output, **kwargs):
+        seen.update(url=url, output=output, **kwargs)
+        return output
+
+    monkeypatch.setattr(
+        "services.live_capture.download_live_stream", _fake_capture
+    )
+    plan = {
+        "url": "https://edge.example.test/kick/master.m3u8",
+        "platform": "kick", "kind": "live", "offset_sec": -17.0,
+        "dvr_start_sec": -17.0, "mirrored_from": "https://walled.example.test/vod",
+        "headers": {"Referer": "https://example.test/"},
+    }
+    result = ytdl._mirror_live_download(plan, "out.mp4", 439.0, 559.0)
+    assert result == "out.mp4"
+    assert seen["url"] == plan["url"]
+    assert seen["dvr_start_sec"] == pytest.approx(439.0, abs=0.01)
+    assert seen["duration_sec"] == pytest.approx(120.0, abs=0.01)
+
+    mirrored = ytdl._mirror_result(result, plan, 439.0, 559.0)
+    assert mirrored.mirror_platform == "kick"
+    assert mirrored.mirror_kind == "live"
+    assert mirrored.mirror_dvr_start_sec == -17.0
+    assert mirrored.as_dict()["platform"] == "kick"
+
+
+def test_live_preview_session_stores_dvr_seek():
+    """The live session the route creates must carry the mirror's DVR seek."""
+    from services.preview.session import _manager, create_live_session
+
+    session = create_live_session(
+        "https://edge.example.test/kick/master.m3u8", {}, "kick",
+        dvr_start_sec=439.0,
+    )
+    try:
+        assert session.is_live
+        assert session.dvr_start_sec == pytest.approx(439.0, abs=0.01)
+        assert session.crop_start == pytest.approx(439.0, abs=0.01)
+        assert session.crop_end > session.crop_start
+    finally:
+        _manager.delete_session(session.session_id)
+
+
+def test_hanging_candidate_source_cannot_delay_the_plan(
+    monkeypatch, mirror_world
+):
+    """A source past its deadline is dropped; the request never waits for it."""
+    archive_db.execute(
+        "DELETE FROM semantic_meta WHERE key LIKE ?", ("mirror_plan:%",)
+    )
+    monkeypatch.setattr(cp, "CANDIDATE_SOURCE_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(cp, "PLANNER_BUDGET_SEC", 0.6)
+
+    def _hang(platform, *_a, **_k):
+        if platform == "kick":
+            time.sleep(2.0)
+        return []
+
+    monkeypatch.setattr(cp, "_platform_vod_rows", _hang)
+    monkeypatch.setattr(cp, "_platform_live_status", lambda *_a, **_k: None)
+    cp._MIRROR_CACHE.clear()
+    started = time.monotonic()
+    plan = cp.mirror_plan_for_source(**_plan_args())
+    elapsed = time.monotonic() - started
+    assert plan is not None
+    assert plan["platform"] == "youtube"
+    assert elapsed < 1.0, f"planner waited {elapsed:.2f}s on a hung source"
