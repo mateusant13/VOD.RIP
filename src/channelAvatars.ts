@@ -1,10 +1,11 @@
 /**
- * Real channel avatars for the archive search UI.
+ * Real channel avatars for every channel surface in the app.
  *
- * The backend only returns channels for which a real URL was captured from a
- * platform payload already in flight; a missing item means the initials path
- * in ChannelAvatar owns that channel. Callers do not need to know the route
- * or its 60-channel cap.
+ * A URL here is NEVER derived from a slug: it comes from a real platform
+ * payload already in flight, cached in archive_db.channel_avatars. Mounting a
+ * ChannelAvatar requests its key here; all mounts in the same paint coalesce
+ * into one batched API call, and a confirmed miss is cached as such. A channel
+ * with no captured URL is a letter only AFTER that call settles.
  */
 import { apiGet } from './hooks/useApiClient';
 
@@ -14,6 +15,19 @@ export type ChannelAvatarMap = Partial<Record<AvatarPlatform, string>>;
 export interface ChannelAvatarItem {
   channel: string;
   avatars: ChannelAvatarMap;
+}
+
+/** The key both sides use for an avatar lookup. A tile can name a channel by
+ *  handle (`@CellbitLives`), composite display name (`cellbit / cellbitlives`)
+ *  or full YouTube ref (`youtube.com/@cellbitlives/videos`); the archive stores
+ *  one lowercase handle per platform. Normalise on the client so the item the
+ *  server returns is the key the tile will look up again. */
+export function channelAvatarKey(raw: string | null | undefined): string {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (!value) return '';
+  const ref = value.match(/(?:^|[/?=])@([a-z0-9._-]+)/);
+  if (ref) return ref[1];
+  return value.split(' / ')[0].replace(/^@/, '').trim();
 }
 
 export const CHANNEL_AVATARS_PER_REQUEST = 60;
@@ -27,9 +41,14 @@ export function chunkChannelAvatars(
   channels: readonly string[],
   size = CHANNEL_AVATARS_PER_REQUEST,
 ): string[][] {
-  const names = Array.from(new Set(channels.map((c) => c.trim()).filter(Boolean)));
+  const names = new Map<string, string>();
+  for (const raw of channels) {
+    const key = channelAvatarKey(raw);
+    if (key && !names.has(key)) names.set(key, key);
+  }
+  const unique = [...names.keys()];
   const chunks: string[][] = [];
-  for (let i = 0; i < names.length; i += size) chunks.push(names.slice(i, i + size));
+  for (let i = 0; i < unique.length; i += size) chunks.push(unique.slice(i, i + size));
   return chunks;
 }
 
@@ -43,5 +62,77 @@ export async function fetchChannelAvatars(channels: readonly string[]): Promise<
       ),
     ),
   );
-  return pages.flatMap((page) => page.items ?? []);
+  return pages.flatMap((page) =>
+    (page.items ?? []).map((item) => ({ ...item, channel: channelAvatarKey(item.channel) })),
+  );
+}
+
+// --- mount-driven cache ---------------------------------------------------
+// One store for the whole app: the Channels grid, live strip, queue rows,
+// notifications and the archive popup all share a single in-flight request.
+export type AvatarFetchStatus = 'pending' | 'settled';
+
+export interface ChannelAvatarState {
+  /** null is a CONFIRMED miss (or a failed fetch), not an unknown value. */
+  avatars: ChannelAvatarMap | null;
+  status: AvatarFetchStatus;
+}
+
+const avatarStore = new Map<string, ChannelAvatarState>();
+const avatarListeners = new Set<() => void>();
+let avatarQueue = new Set<string>();
+let flushScheduled = false;
+
+function notifyAvatarListeners(): void {
+  for (const listener of [...avatarListeners]) listener();
+}
+
+function flushAvatarQueue(): void {
+  flushScheduled = false;
+  const keys = [...avatarQueue];
+  avatarQueue = new Set();
+  if (!keys.length) return;
+  for (const key of keys) {
+    if (!avatarStore.has(key)) avatarStore.set(key, { avatars: null, status: 'pending' });
+  }
+  notifyAvatarListeners();
+  fetchChannelAvatars(keys)
+    .then((items) => {
+      const found = new Map(items.map((item) => [channelAvatarKey(item.channel), item.avatars]));
+      for (const key of keys) {
+        avatarStore.set(key, { avatars: found.get(key) ?? null, status: 'settled' });
+      }
+    })
+    .catch(() => {
+      // A failed fetch is a confirmed miss, never an endless empty slot.
+      for (const key of keys) avatarStore.set(key, { avatars: null, status: 'settled' });
+    })
+    .finally(notifyAvatarListeners);
+}
+
+/** Ask for one channel's real photos. Repeated mounts are free. */
+export function requestChannelAvatar(raw: string | null | undefined): void {
+  const key = channelAvatarKey(raw);
+  if (!key || avatarStore.has(key) || avatarQueue.has(key)) return;
+  avatarQueue.add(key);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    queueMicrotask(flushAvatarQueue);
+  }
+}
+
+export function getChannelAvatarState(raw: string | null | undefined): ChannelAvatarState | undefined {
+  return avatarStore.get(channelAvatarKey(raw));
+}
+
+export function subscribeChannelAvatars(listener: () => void): () => void {
+  avatarListeners.add(listener);
+  return () => avatarListeners.delete(listener);
+}
+
+/** Test seam: a new page/stack must not inherit another run's cache. */
+export function resetChannelAvatarStore(): void {
+  avatarStore.clear();
+  avatarQueue = new Set();
+  flushScheduled = false;
 }

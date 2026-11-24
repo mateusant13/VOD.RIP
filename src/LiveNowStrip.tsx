@@ -17,6 +17,7 @@
  * state).
  */
 import { useEffect, useRef, useState } from 'react';
+import { ChannelAvatar } from './components/ChannelAvatar';
 
 /** Platforms in the order the owner reads them (Twitch, then Kick, then
  *  YouTube), so the "where it is live" line never shuffles. */
@@ -269,6 +270,7 @@ export default function LiveNowStrip({ channels, onOpen, onHover, onOpenChat }: 
               >
                 <LiveThumb entry={entry} index={idx} />
                 <span className="flex items-center gap-1.5 px-1.5 py-1 text-[10px] font-mono uppercase text-white min-w-0">
+                  <ChannelAvatar channel={channel.channelName} size={14} />
                   <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" aria-hidden="true" />
                   <span className="font-black truncate">{channel.channelName}</span>
                   {label && <span className="text-zinc-400 shrink-0">{label}</span>}

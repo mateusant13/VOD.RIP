@@ -5,6 +5,7 @@ import { vodCheckboxStyle, platformAccentColor } from '../platformColors';
 import { ActiveDownloadsList } from './ActiveDownloadsList';
 import DownloadThumb from './DownloadThumb';
 import PlatformVodIcon from './PlatformVodIcon';
+import { ChannelAvatar } from './ChannelAvatar';
 import type { DownloadState } from '../types';
 import { useI18n } from '../i18n';
 import { deleteTwitchClipHistory, fetchTwitchClipChat, fetchTwitchClipHistory, type TwitchClipRecord, type TwitchClipChat } from '../twitchClip';
@@ -492,6 +493,7 @@ export default function QueueTab({
                   className="shrink-0"
                   style={vodCheckboxStyle('#9146FF')}
                 />
+                <ChannelAvatar channel={c.channel} size={16} platform="twitch" />
                 {c.thumbnail_url ? (
                   <img
                     src={c.thumbnail_url}

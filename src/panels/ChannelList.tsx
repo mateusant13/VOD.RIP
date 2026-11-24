@@ -16,6 +16,7 @@ import { channelInsertIndex, dedupeLiveEntries, reorderChannelsById } from '../c
 import { warmChannelRowVod } from '../previewPlayerUtils';
 import { BlockedBadge, LiveBadge } from '../components/LiveBadge';
 import ChannelPlatformLabel from '../components/ChannelPlatformLabel';
+import { ChannelAvatar } from '../components/ChannelAvatar';
 import type { ChannelContentFilter } from '../channelContentFilter';
 import type { SavedChannel } from '../types';
 
@@ -250,6 +251,7 @@ const ChannelRow = memo(function ChannelRow({
         }}
         className="flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer"
       >
+          <span className="mr-1 inline-flex items-center"><ChannelAvatar channel={ch.displayName} size={18} /></span>
           <ChannelPlatformLabel
             kickSlug={ch.kickSlug}
             twitchSlug={ch.twitchSlug}

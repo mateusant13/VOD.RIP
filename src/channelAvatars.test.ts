@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chunkChannelAvatars, fetchChannelAvatars } from './channelAvatars';
+import { channelAvatarKey, chunkChannelAvatars, fetchChannelAvatars } from './channelAvatars';
 
 describe('channelAvatars API helper', () => {
   afterEach(() => {
@@ -34,5 +34,14 @@ describe('channelAvatars API helper', () => {
     expect(items).toEqual([
       { channel: 'srdogg', avatars: { twitch: 'https://static-cdn.jtvnw.net/a.jpeg' } },
     ]);
+  });
+
+  it('sends canonical keys for handles, display names and YouTube refs', () => {
+    expect(channelAvatarKey('@CellbitLives')).toBe('cellbitlives');
+    expect(channelAvatarKey('cellbit / cellbitlives')).toBe('cellbit');
+    expect(channelAvatarKey('https://www.youtube.com/@CellbitLives/videos')).toBe('cellbitlives');
+    expect(chunkChannelAvatars([
+      '@CellbitLives', 'cellbitlives', 'https://www.youtube.com/@cellbitlives',
+    ])).toEqual([['cellbitlives']]);
   });
 });

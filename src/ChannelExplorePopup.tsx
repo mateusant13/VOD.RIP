@@ -8,6 +8,7 @@ import { Play, Pause, X, Volume2, VolumeX, Maximize2, Minimize2, Download, Loade
 import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
 import { directApiUrl } from './lib/directApi';
 import { archiveVideoIdFromUrl } from './archiveScope';
+import { fmtDate } from './formatters';
 import TwitchClipPopup from './components/TwitchClipPopup';
 import { useI18n } from './i18n';
 import { usePlugin } from './lib/plugins';
@@ -98,6 +99,7 @@ import type { PreviewSessionResponse, AiAskResponse } from './types';
 import type { ArchiveSearchHit, ArchiveVideoRow } from './archiveSearchUtils';
 import { resolveVideoThumbnail, isSyntheticArchiveId } from './channelUtils';
 import { channelVodSubline } from './channelUtils';
+import { ChannelAvatar } from './components/ChannelAvatar';
 import { platformPreviewCtrlBtn, platformCardShadow, type PlatformStyleKey } from './platformStyles';
 import { platformAccentColor } from './platformColors';
 import { previewRetryAfterError, previewRetryMode, previewDeadlineVerdict, type PreviewRetryStage, type PreviewRetryState } from './previewRetry';
@@ -2425,6 +2427,7 @@ function ChannelExplorePopupInner({
             } : undefined}
           >
             <div className="min-w-0 flex items-start gap-1.5">
+              <ChannelAvatar channel={vod.channel} size={18} />
               <span
                 className="shrink-0 w-5 text-center text-[11px] font-mono font-bold tabular-nums leading-tight pt-0.5"
                 style={{ color: platformAccentColor(platform ?? 'kick') }}
@@ -2606,7 +2609,7 @@ function ChannelExplorePopupInner({
                             title={s.matched_text}
                           >
                             {s.video_title}
-                            {s.created_at ? ` · ${s.created_at.slice(0, 10)}` : ''}
+                            {s.created_at ? ` · ${fmtDate(s.created_at)}` : ''}
                           </span>
                         ))}
                       </div>

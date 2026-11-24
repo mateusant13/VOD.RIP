@@ -10,6 +10,7 @@ import { estimateDownloadBytes, type ChannelLinkDraft } from '../channelUtils';
 import ChannelLinkCard from '../components/ChannelLinkCard';
 import ClipDurationAdjustButtons from '../components/ClipDurationAdjustButtons';
 import EditableHmsTime from '../components/EditableHmsTime';
+import { ChannelAvatar } from '../components/ChannelAvatar';
 import type { VideoInfo } from '../types';
 
 /**
@@ -238,6 +239,7 @@ export default function UrlTabPanel(props: UrlTabPanelProps) {
               )}
             </div>
             <div className="flex flex-col justify-center overflow-hidden w-full min-w-0 gap-0.5">
+              <ChannelAvatar channel={videoInfo.uploader || ''} size={14} />
               <h3 className="font-bold truncate uppercase text-[10px] leading-tight">
                 {videoInfo.title || t('Untitled')}
               </h3>

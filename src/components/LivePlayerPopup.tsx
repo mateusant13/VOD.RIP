@@ -67,6 +67,7 @@ import { usePlugin } from '../lib/plugins';
 import { directApiUrl } from '../lib/directApi';
 import { EnablePluginPrompt } from './EnablePluginPrompt';
 import TwitchLogoIcon from './TwitchLogoIcon';
+import { ChannelAvatar } from './ChannelAvatar';
 import TwitchClipPopup from './TwitchClipPopup';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
 import { attachPreviewBufferingListeners, bufferingPaintMsFor, isPermanentPreviewFailure, type PreviewBufferingHandle } from '../previewPlayerUtils';
@@ -4019,6 +4020,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         style={{ cursor: 'grab' }}
       >
         <div className="flex items-start gap-1.5 min-w-0">
+          <ChannelAvatar channel={channelName} size={20} />
           <div className="min-w-0">
             <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 block">
               {mode === 'live' ? t('Live stream') : t('Live replay')}

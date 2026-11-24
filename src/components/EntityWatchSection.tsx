@@ -4,6 +4,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../hooks/useApiClient';
 import { useI18n } from '../i18n';
 import { applyListSort, loadListSort, nextListSort, saveListSort } from '../listSort';
 import Toggle from './Toggle';
+import { ChannelAvatar } from './ChannelAvatar';
 
 type Entity = {
   id: number;
@@ -296,6 +297,7 @@ export default function EntityWatchSection({
           {autos.map((entity) => (
             <li key={entity.id} className="flex items-center justify-between gap-2 border border-zinc-800 px-2 py-1.5">
               <span className="min-w-0 truncate text-[11px] font-mono text-zinc-200">{entity.text}</span>
+              <ChannelAvatar channel={entity.source_channel} size={14} />
               <span className="shrink-0 text-[9px] font-mono uppercase text-zinc-500">{entity.source_channel || t('Saved channel')}</span>
             </li>
           ))}
@@ -448,6 +450,7 @@ export default function EntityWatchSection({
                   </div>
                   <p className="text-[11px] text-zinc-200 break-words">{hit.snippet}</p>
                   <div className="flex items-center justify-between gap-2 text-[9px] font-mono text-zinc-500">
+                    <ChannelAvatar channel={hit.video_channel || hit.platform} size={14} />
                     <span className="truncate">{hit.video_channel || hit.platform}</span>
                     {url ? (
                       <a href={url} target="_blank" rel="noopener noreferrer" className="shrink-0 inline-flex items-center gap-1 text-zinc-300 hover:text-white">

@@ -5,6 +5,7 @@ import ArchiveSearchPopup, { deepPollIsTerminal } from './ArchiveSearchPopup';
 import { ApiError } from '../hooks/useApiClient';
 import { todayIso } from '../archiveSearchUtils';
 import { setLanguage } from '../i18n';
+import { resetChannelAvatarStore } from '../channelAvatars';
 import type { SavedChannel } from '../types';
 
 // Give-up ceiling, NOT a synchronization mechanism.
@@ -193,6 +194,7 @@ async function expectQuiet(fn: () => void, ms = SEARCH_DEBOUNCE_MS - 1) {
 }
 
 beforeEach(() => {
+  resetChannelAvatarStore();
   // The search panel is plugin-gated; ON by default so the pre-existing
   // assertions below run ungated. A gate test overrides it explicitly.
   setPlugins({ 'archive-search': true });
@@ -1202,8 +1204,10 @@ describe('ArchiveSearchPopup', () => {
     // The HIT row itself names the platform the matched message came from.
     expect(row.querySelector('[data-platform-badge="twitch"]')).toBeTruthy();
     expect(row.querySelector('[data-role-badge="MOD"]')).toBeTruthy();
-    expect(row.querySelector('[data-channel-avatar="srdogg"]')).toBeTruthy();
-    expect(container.querySelector('[data-hit-group] [data-channel-avatar="srdogg"]')).toBeTruthy();
+    await waitFor(() => {
+      expect(row.querySelector('[data-channel-avatar="srdogg"]')).toBeTruthy();
+      expect(container.querySelector('[data-hit-group] [data-channel-avatar="srdogg"]')).toBeTruthy();
+    });
     fireEvent.click(row);
     await screen.findByText(/kick message/i);
     const chatRow = (text: string) =>

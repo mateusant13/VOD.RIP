@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, ShieldAlert, Undo2 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { ChannelAvatar } from './ChannelAvatar';
 import {
   learnedAt,
   parkedState,
@@ -72,6 +73,7 @@ function ParkedRow({
       className="flex flex-col gap-1 border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 min-w-0"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+        <ChannelAvatar channel={row.channel} size={16} />
         {known ? (
           <ShieldAlert size={12} className="shrink-0 text-amber-400" aria-hidden />
         ) : (

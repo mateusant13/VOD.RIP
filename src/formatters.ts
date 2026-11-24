@@ -48,6 +48,11 @@ export function normalizeVideoDateInput(value: string): string {
   return raw;
 }
 
+/**
+ * Calendar date for display. A date-only wire value (YYYYMMDD or YYYY-MM-DD)
+ * IS a calendar date and is passed through; an ISO instant is converted to
+ * the machine's local day, so 02:00Z on Nov 24 reads Nov 23 on a UTC-3 box.
+ */
 export function fmtDate(value: string | null | undefined): string {
   if (!value) return '';
   const raw = String(value).trim();
@@ -56,6 +61,9 @@ export function fmtDate(value: string | null | undefined): string {
   if (/^\d{8}$/.test(raw)) {
     return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
   }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const local = localWallTime(raw);
+  if (local) return local.date;
   const m = raw.match(/^(\d{4}-\d{2}-\d{2})/);
   return m ? m[1] : '';
 }
@@ -89,6 +97,43 @@ export function parseVideoTs(value: string | null | undefined): number {
   }
   const t = Date.parse(normalizeVideoDateInput(raw));
   return Number.isNaN(t) ? 0 : t;
+}
+
+/**
+ * Wall-clock fields of an ISO instant in the MACHINE's local zone.
+ *
+ * `Intl` with no `timeZone` reads the runtime's IANA zone, so a UTC-3 box
+ * reads 14:00 for 17:00Z without anyone hardcoding -3. The formatter is built
+ * per call: a cached Intl object pins the zone it saw at construction, which
+ * would make a zone change (or a test that sets TZ) invisible. ponytail: cache
+ * it keyed by resolvedOptions().timeZone if this ever shows in a profile.
+ */
+export function localWallTime(iso: string | null | undefined): { date: string; time: string; dateTime: string } | null {
+  const raw = String(iso ?? '').trim();
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  const parts = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  let year = '', month = '', day = '', hour = '', minute = '';
+  for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value;
+    else if (p.type === 'day') day = p.value;
+    else if (p.type === 'hour') hour = p.value;
+    else if (p.type === 'minute') minute = p.value;
+  }
+  if (!year || !month || !day || !hour || !minute) return null;
+  const date = `${year}-${month}-${day}`;
+  const time = `${hour}:${minute}`;
+  return { date, time, dateTime: `${date} ${time}` };
+}
+
+/** `YYYY-MM-DD HH:MM` in the machine's zone, or null for an unreadable value. */
+export function fmtLocalDateTime(iso: string | null | undefined): string | null {
+  return localWallTime(iso)?.dateTime ?? null;
 }
 
 export function parseHmsDurationString(s: string): number | null {

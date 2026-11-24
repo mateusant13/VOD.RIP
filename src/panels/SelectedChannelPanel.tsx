@@ -29,6 +29,7 @@ import {
 import ChannelClipThumb from '../components/ChannelClipThumb';
 import ChannelListIndexBadge from '../components/ChannelListIndexBadge';
 import PlatformVodIcon from '../components/PlatformVodIcon';
+import { ChannelAvatar } from '../components/ChannelAvatar';
 import type { ChannelPreviewBadge, ListedChannelVideo, SavedChannel } from '../types';
 
 /**
@@ -203,6 +204,7 @@ export default function SelectedChannelPanel({
         return (
       <div className="flex flex-col gap-1.5 min-w-0 w-full">
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <ChannelAvatar channel={ch.displayName} size={18} />
         {(['Kick', 'Twitch', 'YouTube'] as const).map((platform) => {
           const slug = platform === 'Kick'
             ? ch.kickSlug

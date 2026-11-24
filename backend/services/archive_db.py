@@ -2658,10 +2658,32 @@ def channel_snapshot_age_sec(platform: str, channel_key: str) -> Optional[float]
 AVATAR_PLATFORMS = ("twitch", "kick", "youtube")
 
 
+def _avatar_channel_key(raw: Any) -> str:
+    """Canonical archive key for a channel ref used by an avatar lookup.
+
+    Requests arrive as a bare handle (`@CellbitLives`), a saved composite
+    display name (`cellbit / cellbitlives`) or a full YouTube ref. Rows written
+    before this rule existed can still be keyed by the ref, so the read path
+    applies the same rule to stored keys instead of leaving a formatting miss.
+    """
+    name = str(raw or "").strip().lower()
+    if not name:
+        return ""
+    if " / " in name:
+        name = name.split(" / ", 1)[0].strip()
+    handle = re.search(r"(?:^|[/?=])@([a-z0-9._-]+)", name)
+    if handle:
+        return handle.group(1)
+    legacy = re.search(r"youtube\.com/c/([a-z0-9._-]+)", name)
+    if legacy:
+        return legacy.group(1)
+    return name.lstrip("@")
+
+
 def upsert_channel_avatar(platform: str, channel: str, url: Any) -> None:
     """Store one REAL avatar URL, keyed by lowercase channel. No-op on junk."""
     p = str(platform or "").strip().lower()
-    name = str(channel or "").strip().lstrip("@").lower()
+    name = _avatar_channel_key(channel)
     value = str(url or "").strip()
     # YouTube's InnerTube channel renderer returns protocol-relative URLs.
     if value.startswith("//"):
@@ -2693,28 +2715,68 @@ def channel_avatars(channels: list[str]) -> list[dict]:
     """
     keys: list[str] = []
     seen: set[str] = set()
+    candidates: set[str] = set()
     for raw in channels or []:
-        name = str(raw or "").strip().lstrip("@").lower()
+        name = _avatar_channel_key(raw)
         if name and name not in seen:
             seen.add(name)
             keys.append(name)
+        # Rows captured before canonicalisation can still be keyed by the
+        # full ref. Include that spelling in the read, then map it back to the
+        # handle so the caller can find it.
+        stored = str(raw or "").strip().lower().lstrip("@")
+        if stored:
+            candidates.add(stored)
+            candidates.add(name)
+    candidates.update(keys)
     if not keys:
         return []
-    found: dict[str, dict[str, str]] = {}
+    wanted = set(keys)
+    found: dict[str, dict[str, tuple[int, str, str]]] = {}
+
+    def absorb(row: Any) -> None:
+        key = _avatar_channel_key(row["channel"])
+        if key not in wanted:
+            return
+        slot = found.setdefault(key, {})
+        platform = row["platform"]
+        # An exact-key row wins over a legacy ref; then the newest capture wins,
+        # never an arbitrary SQLite row order.
+        exact = 0 if str(row["channel"]).strip().lower().lstrip("@") == key else 1
+        stamp = str(row["fetched_at"] or "")
+        prev = slot.get(platform)
+        if prev is None or exact < prev[0] or (exact == prev[0] and stamp > prev[1]):
+            slot[platform] = (exact, stamp, row["url"])
+
     try:
-        for i in range(0, len(keys), 500):
-            chunk = keys[i:i + 500]
+        ordered = sorted(candidates - {""})
+        for i in range(0, len(ordered), 500):
+            chunk = ordered[i:i + 500]
             marks = ",".join("?" for _ in chunk)
             for row in query(
-                f"SELECT channel, platform, url FROM channel_avatars WHERE channel IN ({marks})",
+                f"SELECT channel, platform, url, fetched_at "
+                f"FROM channel_avatars WHERE lower(channel) IN ({marks})",
                 tuple(chunk),
             ):
-                found.setdefault(row["channel"], {})[row["platform"]] = row["url"]
+                absorb(row)
+        # A bare handle cannot reconstruct the full URL that an older writer
+        # used as a key. Measured 2026-11-24: all 25 such rows are YouTube, so
+        # only channels still lacking a YouTube row pay for this scan; the
+        # canonical check in absorb() rejects lookalike handles.
+        missing = [name for name in keys if "youtube" not in found.get(name, {})]
+        for i in range(0, len(missing), 100):
+            chunk = missing[i:i + 100]
+            clause = " OR ".join("lower(channel) LIKE ?" for _ in chunk)
+            for row in query(
+                f"SELECT channel, platform, url, fetched_at FROM channel_avatars WHERE {clause}",
+                tuple(f"%{name}" for name in chunk),
+            ):
+                absorb(row)
     except Exception:  # noqa: BLE001 - a missing table degrades to no avatars
         logger.debug("channel avatars read failed", exc_info=True)
         return []
     return [
-        {"channel": name, "avatars": {p: found[name][p] for p in AVATAR_PLATFORMS if p in found[name]}}
+        {"channel": name, "avatars": {p: found[name][p][2] for p in AVATAR_PLATFORMS if p in found[name]}}
         for name in keys
         if name in found
     ]

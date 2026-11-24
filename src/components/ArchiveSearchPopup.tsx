@@ -59,6 +59,7 @@ import {
   type ArchiveVideoRow,
   type ContextJoinPlan,
 } from '../archiveSearchUtils';
+import { fmtLocalDateTime } from '../formatters';
 import { deriveChannelDisplayName, displayTitle } from '../channelUtils';
 import { ageParkedCount } from '../captionsPark';
 import { resolveChatColor } from '../chatColors';
@@ -70,7 +71,6 @@ import type { SavedChannel } from '../types';
 import PlatformVodIcon from './PlatformVodIcon';
 import { ChatPlatformBadge, ChatRoleBadges } from './ChatRowBadges';
 import { ChannelAvatar } from './ChannelAvatar';
-import { fetchChannelAvatars, type ChannelAvatarMap } from '../channelAvatars';
 
 interface ArchiveSearchPopupProps {
   zIndex: number;
@@ -279,9 +279,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     visibleCountRef.current = visibleCount;
   }, [visibleCount]);
   const [videos, setVideos] = useState<Record<string, ArchiveVideoRow>>({});
-  /** Real avatars captured from platform payloads, keyed by lowercase channel.
-   *  A missing key is not an error: ChannelAvatar keeps the initials. */
-  const [avatars, setAvatars] = useState<Record<string, ChannelAvatarMap>>({});
+  // Avatars are owned by ChannelAvatar's shared store — no per-panel fetching.
   const [selected, setSelected] = useState<{ hit: ArchiveSearchHit; video: ArchiveVideoRow | undefined } | null>(null);
   const [chat, setChat] = useState<ArchiveChatMessage[] | null>(null);
   const [chatStatus, setChatStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -840,49 +838,6 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       });
   }, [query, channelFilter, platformFilter, kindFilter, dateFrom, dateTo, retryTick, sourceFilter, scopeActive, scopeVideoId, everyDay, langFilter, hintDisabled, searchMode, userFilter, remoteStreamEnabled, remoteYtHandle]);
 
-  // Real avatars for every channel the current result set mentions. One
-  // request per distinct channel list (the helper chunks at the backend's
-  // 60-channel cap); a channel without a captured URL keeps the initials.
-  const avatarChannels = useMemo(() => {
-    const names = new Set<string>();
-    const push = (c?: string | null) => {
-      const name = (c || '').trim().toLowerCase();
-      if (name) names.add(name);
-    };
-    for (const hit of [...hits, ...remoteHits]) {
-      push(hit.channel ?? videos[`${(hit.platform || '').toLowerCase()}:${hit.video_id}`]?.channel);
-    }
-    for (const m of chat ?? []) {
-      push(videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel);
-    }
-    return Array.from(names);
-  }, [hits, remoteHits, chat, videos]);
-  const avatarKey = avatarChannels.join(',');
-  useEffect(() => {
-    if (!avatarKey) return;
-    let alive = true;
-    fetchChannelAvatars(avatarKey.split(','))
-      .then((items) => {
-        if (!alive || !items.length) return;
-        setAvatars((prev) => {
-          const next = { ...prev };
-          for (const item of items) {
-            const key = item.channel.toLowerCase();
-            next[key] = { ...(prev[key] ?? {}), ...item.avatars };
-          }
-          return next;
-        });
-      })
-      .catch(() => {
-        /* initials stay; avatars are decoration, never an error surface */
-      });
-    return () => {
-      alive = false;
-    };
-  }, [avatarKey]);
-  const avatarFor = (channel?: string | null) =>
-    channel ? avatars[channel.trim().toLowerCase()] : undefined;
-
   // Remote YouTube channel-title search: the local index only holds the
   // newest ~100 uploads per saved channel (the panel fetch cap), so old
   // series are unreachable locally. Runs only when BOTH the transcript and
@@ -1347,6 +1302,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
             className="flex items-center gap-1.5 text-[8px] font-mono uppercase tracking-widest text-yellow-200/90 border border-yellow-300/40 bg-yellow-300/10 px-1.5 py-0.5 self-start"
             aria-label="Channel scope hint"
           >
+            <ChannelAvatar channel={channelHint} size={12} />
             <span className="font-bold">{t('scoped to {channel}', { channel: channelHint })}</span>
             <button
               type="button"
@@ -1699,7 +1655,8 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
           </span>
           <span data-channel-totals className="flex items-center gap-2 flex-wrap min-w-0 text-[9px] font-mono text-zinc-500">
             {hitChannelTotals.slice(0, 4).map(({ name, count }) => (
-              <span key={name.toLowerCase()} className="shrink-0">
+              <span key={name.toLowerCase()} className="shrink-0 inline-flex items-center gap-1">
+                <ChannelAvatar channel={name} size={12} />
                 @{name} <span className="text-zinc-300">{count}</span>
               </span>
             ))}
@@ -1823,11 +1780,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                     data-hit-group={groupKey}
                     className="sticky top-0 z-[1] flex items-center gap-1.5 min-w-0 bg-zinc-950/95 backdrop-blur-sm border-b border-zinc-800 px-1 pt-1.5 pb-1"
                   >
-                    <ChannelAvatar
-                      channel={hit.channel ?? video?.channel}
-                      avatars={avatarFor(hit.channel ?? video?.channel)}
-                      size={20}
-                    />
+                    <ChannelAvatar channel={hit.channel ?? video?.channel} size={20} />
                     <span className="text-[11px] font-bold text-zinc-100 truncate min-w-0 flex-1">
                       {videoTitle(video, hit)}
                     </span>
@@ -1904,11 +1857,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                     <span className="text-yellow-200/80 mr-1 shrink-0">{hit.author}:</span>
                   ) : null}
                   {hit.kind === 'message' && <ChatRoleBadges badges={hit.badges} />}
-                  <ChannelAvatar
-                    channel={hit.channel ?? video?.channel}
-                    avatars={avatarFor(hit.channel ?? video?.channel)}
-                    size={16}
-                  />
+                  <ChannelAvatar channel={hit.channel ?? video?.channel} size={16} />
                   {(hit.channel ?? video?.channel) ? (
                     <span className="text-zinc-500 mr-1">@{(hit.channel ?? video?.channel)}</span>
                   ) : null}
@@ -1981,6 +1930,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                       </span>
                     )}
                   </span>
+                  <ChannelAvatar channel={hit.channel ?? remoteYtHandle} size={12} />
                   <span className="text-[10px] text-zinc-500 break-words">
                     @{hit.channel ?? remoteYtHandle} — {t('click to open in the player')}
                   </span>
@@ -2130,7 +2080,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                         {formatArchiveOffset(r.ts)}
                       </span>
                     )}
-                    {r.date && <span className="text-[9px] font-mono text-zinc-500 shrink-0">{r.date}</span>}
+                    {r.date && <span className="text-[9px] font-mono text-zinc-500 shrink-0">{fmtLocalDateTime(r.date) ?? r.date}</span>}
                   </span>
                   <span className="text-[10px] text-zinc-500 break-words">{r.snippet}</span>
                 </a>
@@ -2257,11 +2207,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                   title={onSeekOffset ? t('Seek to {offset}', { offset: formatArchiveOffset(m.offset_sec) }) : undefined}
                   className={`text-[10px] leading-snug text-zinc-200 break-words ${onSeekOffset ? 'cursor-pointer select-none' : ''}`}
                 >
-                  <ChannelAvatar
-                    channel={videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel}
-                    avatars={avatarFor(videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel)}
-                    size={16}
-                  />
+                  <ChannelAvatar channel={videos[`${(m.platform || '').toLowerCase()}:${m.video_id}`]?.channel} size={16} />
                   <ChatPlatformBadge platform={m.platform} />
                   <span className="text-zinc-400 font-mono mr-1">{formatArchiveOffset(m.offset_sec)}</span>
                   <span className="font-bold" style={{ color: resolveChatColor(m.color, m.username, m.platform) }}>{m.username}:</span>

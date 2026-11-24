@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetChannelAvatarStore } from '../channelAvatars';
 import { ChannelAvatar } from './ChannelAvatar';
 
 const TW = 'https://static-cdn.jtvnw.net/jtv_user_pictures/xqc-profile_image-abc-300x300.jpeg';
@@ -25,36 +26,69 @@ describe('ChannelAvatar with real URLs', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('is a button only with two or more real URLs', () => {
-    const one = render(<ChannelAvatar channel="srdogg" avatars={{ twitch: TW }} />);
-    expect(screen.queryByRole('button')).toBeNull();
-    one.rerender(<ChannelAvatar channel="srdogg" avatars={{ kick: KICK, twitch: TW }} />);
-    expect(screen.getByRole('button')).toBeTruthy();
-  });
-
-  it('cycles twitch -> kick -> youtube and names the next platform', () => {
+  it('renders one plain image even with several URLs, preferring Twitch', () => {
     render(<ChannelAvatar channel="srdogg" avatars={{ youtube: YT, kick: KICK, twitch: TW }} />);
-    const button = screen.getByRole('button');
-    expect(button.getAttribute('title')).toBe('Switch to Kick photo');
-    expect(button.getAttribute('aria-label')).toContain('Kick');
     expect(screen.getByRole('img').getAttribute('src')).toBe(TW);
-
-    fireEvent.click(button);
-    expect(screen.getByRole('img').getAttribute('src')).toBe(KICK);
-    expect(button.getAttribute('title')).toBe('Switch to YouTube photo');
-
-    fireEvent.click(button);
-    expect(screen.getByRole('img').getAttribute('src')).toBe(YT);
-    expect(button.getAttribute('title')).toBe('Switch to Twitch photo');
-
-    fireEvent.click(button);
-    expect(screen.getByRole('img').getAttribute('src')).toBe(TW);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('keeps initials for a channel with no captured URL', () => {
-    render(<ChannelAvatar channel="srdogg" />);
+  it('honors an explicit platform without adding a control', () => {
+    render(<ChannelAvatar channel="srdogg" platform="kick" avatars={{ youtube: YT, kick: KICK, twitch: TW }} />);
+    expect(screen.getByRole('img').getAttribute('src')).toBe(KICK);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps initials for a confirmed miss (explicitly empty payload)', () => {
+    render(<ChannelAvatar channel="srdogg" avatars={{}} />);
     expect(screen.getByText('SR')).toBeTruthy();
     expect(screen.queryByRole('img')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('ChannelAvatar shared store', () => {
+  beforeEach(() => resetChannelAvatarStore());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('one batched request for N mounts, empty slot in flight, photos after settle', async () => {
+    let settle!: (value: unknown) => void;
+    const fetchMock = vi.fn((_input: unknown) => new Promise((resolve) => { settle = resolve; }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <>
+        <ChannelAvatar channel="cellbit" size={20} />
+        <ChannelAvatar channel="gaules" size={20} />
+        <ChannelAvatar channel="ironmouse" size={20} />
+        <ChannelAvatar channel="@CellbitLives" size={20} />
+      </>,
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(String(fetchMock.mock.calls[0][0])).toContain('cellbit%2Cgaules%2Cironmouse%2Ccellbitlives');
+    expect(screen.queryByText('CE')).toBeNull();
+    expect(document.querySelectorAll('[data-channel-avatar-pending]').length).toBe(4);
+    settle({
+      ok: true,
+      json: async () => ({
+        items: [
+          { channel: 'cellbit', avatars: { twitch: TW } },
+          { channel: 'gaules', avatars: { twitch: TW } },
+          { channel: 'ironmouse', avatars: { twitch: TW } },
+        ],
+      }),
+    });
+    await waitFor(() => expect(screen.getByRole('img', { name: 'cellbit' })).toBeTruthy());
+    expect(screen.getByRole('img', { name: 'gaules' }).getAttribute('src')).toBe(TW);
+    expect(screen.getByRole('img', { name: 'ironmouse' }).getAttribute('src')).toBe(TW);
+    expect(screen.getByText('CE')).toBeTruthy(); // @cellbitlives is a confirmed miss in this payload
+    expect(document.querySelectorAll('[data-channel-avatar-pending]').length).toBe(0);
+  });
+
+  it('shows initials once a fetch settles with no URL', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, json: async () => ({ items: [] }),
+    })));
+    render(<ChannelAvatar channel="nobody" />);
+    await waitFor(() => expect(screen.getByText('NO')).toBeTruthy());
+    expect(document.querySelector('[data-channel-avatar-pending]')).toBeNull();
   });
 });

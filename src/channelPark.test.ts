@@ -97,7 +97,14 @@ describe('channelPark - a counter that was not reported is not zero', () => {
   });
 
   it('shows the raw timestamp rather than inventing one', () => {
-    expect(learnedAt('2026-10-04T22:25:00+00:00')).toBe('2026-10-04 22:25');
+    const iso = '2026-10-04T22:25:00+00:00';
+    const d = new Date(iso);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const expected =
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+      `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    expect(learnedAt(iso)).toBe(expected);
+    expect(learnedAt(iso)).not.toMatch(/UTC|Z$/);
     // Unparseable and absent must both be visibly absent, never "now".
     expect(learnedAt('not a date')).toBe('not a date');
     expect(learnedAt('')).toBe('');

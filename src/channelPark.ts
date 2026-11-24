@@ -30,6 +30,7 @@
  */
 
 import { apiGet, apiPost } from './hooks/useApiClient';
+import { fmtLocalDateTime } from './formatters';
 
 /** The path the read endpoint lives at. Named so the route cannot drift. */
 export const PARKED_SNAPSHOT_PATH = '/api/channel/outcome-parks';
@@ -149,7 +150,8 @@ export function skippedOf(row: { skipped?: unknown } | null | undefined): number
 }
 
 /**
- * `first_seen` as `YYYY-MM-DD HH:MM` UTC, for a dense dark row.
+ * `first_seen` as `YYYY-MM-DD HH:MM` in the machine's local zone, for a dense
+ * dark row. The wire value stays ISO; only this human string is converted.
  *
  * Returns the RAW string when it will not parse rather than inventing a date:
  * an unreadable timestamp is a fact worth showing, and a fabricated "now" would
@@ -158,14 +160,7 @@ export function skippedOf(row: { skipped?: unknown } | null | undefined): number
 export function learnedAt(iso: string | null | undefined): string {
   const raw = str(iso).trim();
   if (!raw) return '';
-  const ms = Date.parse(raw);
-  if (Number.isNaN(ms)) return raw;
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return (
-    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ` +
-    `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
-  );
+  return fmtLocalDateTime(raw) ?? raw;
 }
 
 /**

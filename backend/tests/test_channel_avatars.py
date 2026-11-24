@@ -66,6 +66,37 @@ def test_upsert_then_read_prefers_twitch_and_normalizes_channel(client):
     assert resp.json()["items"][0]["avatars"]["twitch"] == TWITCH
 
 
+
+def test_legacy_ref_and_composite_display_name_resolve(client):
+    """A formatting variant must never look like a missing photo."""
+    yt = "https://yt3.ggpht.com/cellbitlives=s88"
+    tw = "https://static-cdn.jtvnw.net/jtv_user_pictures/cellbit.png"
+    legacy = "https://www.youtube.com/@cellbitlives"
+    archive_db.execute(
+        "INSERT INTO channel_avatars (platform, channel, url, fetched_at) VALUES (?,?,?,?)",
+        ("youtube", legacy, yt, "2026-11-24T00:00:00+00:00"),
+    )
+    archive_db.execute(
+        "INSERT INTO channel_avatars (platform, channel, url, fetched_at) VALUES (?,?,?,?)",
+        ("twitch", "cellbit", tw, "2026-11-24T00:00:00+00:00"),
+    )
+    expected_yt = [{"channel": "cellbitlives", "avatars": {"youtube": yt}}]
+    for ref in ("@CellbitLives", legacy, "cellbitlives"):
+        assert archive_db.channel_avatars([ref]) == expected_yt, ref
+        resp = client.get("/api/archive/channel-avatars", params={"channels": ref})
+        assert resp.json()["items"][0]["avatars"]["youtube"] == yt, ref
+    # A saved display name's first slug is the canonical channel.
+    assert archive_db.channel_avatars(["cellbit / cellbitlives"]) == [
+        {"channel": "cellbit", "avatars": {"twitch": tw}},
+    ]
+
+    # New captures are stored under the canonical key, not the full ref.
+    archive_db.upsert_channel_avatar("youtube", "https://www.youtube.com/@gaules/videos", yt)
+    assert sorted(r["channel"] for r in archive_db.query(
+        "SELECT channel FROM channel_avatars WHERE platform='youtube'"
+    )) == ["gaules", legacy]
+
+
 def test_javascript_and_data_urls_are_rejected(scratch_archive):
     archive_db.upsert_channel_avatar("twitch", "evil", "javascript:alert(1)")
     archive_db.upsert_channel_avatar("kick", "evil", "data:text/html,<script>alert(1)</script>")
