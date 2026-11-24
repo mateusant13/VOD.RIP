@@ -3616,6 +3616,132 @@ def _context_join_url(platform: Optional[str], video_id: str, channel: Optional[
     return f"https://kick.com/{slug}/videos/{vid}" if slug else f"https://kick.com/videos/{vid}"
 
 
+
+
+def _context_join_source_rows(windows: list[dict]) -> dict[tuple[str, str], dict]:
+    """One indexed read for the archive rows the resolved windows came from."""
+    keys: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for w in windows:
+        key = (str(w.get("platform") or "").strip().lower(), str(w.get("video_id") or ""))
+        if not key[1] or key in seen:
+            continue
+        seen.add(key)
+        keys.append(key)
+    if not keys:
+        return {}
+    try:
+        where = " OR ".join("(platform = ? AND video_id = ?)" for _ in keys)
+        params = [v for key in keys for v in key]
+        rows = archive_db.query(
+            "SELECT platform, video_id, channel, started_at, duration_sec, title, "
+            "vod_unavailable_at, vod_unavailable_reason FROM videos WHERE " + where,
+            params,
+        )
+        return {
+            (str(r["platform"]).strip().lower(), str(r["video_id"])): dict(r)
+            for r in rows
+        }
+    except Exception:
+        # A silent miss here is a WALL: the plan keeps the unplayable source and
+        # the user sees "subscriber only" with no clue why the mirror did not
+        # apply. Warning level because it changes an answer, not a decoration.
+        logger.warning("context-join source rows failed", exc_info=True)
+        return {}
+
+
+def _context_join_walled(row: dict) -> bool:
+    """Fresh upstream verdict, or an explicit wall on a Twitch/Kick row."""
+    stamp = str(row.get("vod_unavailable_at") or "")
+    reason = str(row.get("vod_unavailable_reason") or "")
+    if not stamp and not reason:
+        return False
+    from services.vod_availability import FRESH_S
+
+    if stamp:
+        try:
+            at = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            if time.time() - at < FRESH_S:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if str(row.get("platform") or "").strip().lower() not in ("twitch", "kick"):
+        return False
+    from services.cross_platform import is_access_wall
+
+    return is_access_wall(RuntimeError(reason))
+
+
+def _retarget_resolved_to_mirrors(windows: list[dict]) -> list[dict]:
+    """Move walled / cross-platform windows onto a PROVEN mirror timeline.
+
+    Every segment keeps its source second plus the proven offset; a segment
+    that lands outside the mirror is marked unplayable and counted as skipped
+    by the caller. Where no offset can be proved the segment stays untouched
+    with a note instead of a made-up shift.
+    """
+    from services import cross_platform as cp
+
+    sources = _context_join_source_rows(windows)
+    plans: dict[tuple[str, str], Optional[dict]] = {}
+    for key, row in sources.items():
+        platform, vid = key
+        walled = _context_join_walled(row)
+        if not (walled or platform in ("twitch", "kick")):
+            continue
+        plans[key] = cp.mirror_plan_for_source(
+            platform=platform, video_id=vid,
+            started_at=row.get("started_at"),
+            duration_sec=row.get("duration_sec"),
+            channel=row.get("channel"),
+            source_url=_context_join_url(platform, vid, row.get("channel")),
+            walled=walled,
+        )
+    evidence: list[dict] = []
+    for key, plan in plans.items():
+        if plan:
+            evidence.append({
+                "from": plan.get("mirrored_from") or f"{key[0]}/{key[1]}",
+                "to": plan["url"],
+                "offset_sec": plan["offset_sec"],
+                "evidence": plan.get("evidence") or "",
+            })
+    for w in windows:
+        key = (str(w.get("platform") or "").strip().lower(), str(w.get("video_id") or ""))
+        if key not in plans:
+            continue
+        plan = plans[key]
+        if not plan:
+            w["mirror_note"] = (
+                "source is unavailable; no mirror with a proved time offset was found"
+            )
+            continue
+        offset = float(plan["offset_sec"])
+        start = float(w.get("start_sec") or 0.0) + offset
+        end = float(w.get("end_sec") or 0.0) + offset
+        duration = float(plan.get("duration_sec") or 0.0)
+        if start < 0.0 or end > duration or end <= start:
+            # The mirror cannot serve this window: never clamp a window into
+            # a different moment just to keep the segment count.
+            w["playable"] = False
+            continue
+        w.update({
+            "platform": plan["platform"],
+            "video_id": plan["video_id"],
+            "channel": plan.get("channel") or w.get("channel"),
+            "title": plan.get("title") or w.get("title"),
+            "start_sec": start,
+            "end_sec": end,
+        })
+        hit = dict(w.get("hit") or {})
+        hit.update({
+            "platform": plan["platform"],
+            "video_id": plan["video_id"],
+            "offset_sec": max(0.0, float(hit.get("offset_sec") or 0.0) + offset),
+        })
+        w["hit"] = hit
+    return evidence
+
 def build_context_join_segments(
     hits: list[dict],
     *,
@@ -3626,7 +3752,8 @@ def build_context_join_segments(
 ) -> dict:
     """Merge search hits into playable time windows for a rough context cut.
 
-    Pure function: no I/O beyond `resolve_moment_targets` (SQL by video id).
+    I/O is the real archive read: `resolve_moment_targets` plus the mirror
+    proof (archive row, channel listing, one cached yt-dlp metadata call).
     ``window_sec`` is the full width of ONE window (half before, half after the
     hit). Windows on the same resolved VOD that are closer than
     ``merge_gap_sec`` coalesce, so a burst of chat around one exchange is one
@@ -3657,9 +3784,11 @@ def build_context_join_segments(
             "date": h.get("date"),
         })
     if not windows:
-        return {"segments": [], "skipped_unplayable": 0, "truncated": False}
+        return {"segments": [], "skipped_unplayable": 0, "truncated": False,
+                "total_sec": 0.0, "mirrored": []}
 
     resolved = archive_db.resolve_moment_targets(windows)
+    mirrored = _retarget_resolved_to_mirrors(resolved)
     skipped = 0
     by_video: dict[tuple[str, str], list[dict]] = {}
     for w in resolved:
@@ -3675,7 +3804,7 @@ def build_context_join_segments(
         by_video.setdefault((str(w["platform"]), str(w["video_id"])), []).append(w)
 
     def _head(row: dict) -> dict:
-        return {
+        head = {
             "platform": row["platform"], "video_id": row["video_id"],
             "channel": row.get("channel"), "title": row.get("title") or "",
             "date": row.get("date"), "url": row["url"],
@@ -3683,6 +3812,9 @@ def build_context_join_segments(
             "hits": 1, "texts": [row["text"]] if row.get("text") else [],
             "score": float(row.get("score") or 0.0),
         }
+        if row.get("mirror_note"):
+            head["mirror_note"] = row["mirror_note"]
+        return head
 
     merged: list[dict] = []
     for rows in by_video.values():
@@ -3737,6 +3869,7 @@ def build_context_join_segments(
         "skipped_unplayable": skipped,
         "truncated": truncated,
         "total_sec": round(used, 2),
+        "mirrored": mirrored,
     }
 
 

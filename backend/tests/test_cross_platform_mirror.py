@@ -130,7 +130,14 @@ def test_a_broadcast_is_listed_once_not_once_per_window(monkeypatch):
             calls.append(url)
             return [{"id": "kd4OVXavTFk", "duration": 40195.0, "title": "t"}]
 
-    monkeypatch.setitem(__import__("sys").modules, "services.archive_ytdlp", _FakeYdlp)
+    sys = __import__("sys")
+    monkeypatch.setitem(sys.modules, "services.archive_ytdlp", _FakeYdlp)
+    # `from services import archive_ytdlp` reads the PACKAGE attribute when a
+    # previous test (e.g. a preview TestClient) already imported the module.
+    # Patching sys.modules alone then silently lists ZERO channels.
+    monkeypatch.setattr(
+        sys.modules["services"], "archive_ytdlp", _FakeYdlp, raising=False
+    )
     first = cp2.find_mirror(
         platform="twitch", channel="cellbit", duration_sec=40260.0,
         video_id="2936467645",

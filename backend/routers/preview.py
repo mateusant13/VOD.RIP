@@ -84,6 +84,19 @@ from services.kick_api_service import KickNotFound
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["preview"])
 
+
+class MirroredPreviewSessionResponse(PreviewSessionResponse):
+    """Preview body that says when the URL was switched to a proved mirror.
+
+    Empty fields mean the native platform served the session. The same body is
+    returned by create and by the snapshot GET, so the player label survives
+    the instant-create poll.
+    """
+
+    mirrored_from: str = ""
+    mirror_offset_sec: float = 0.0
+    mirror_note: str = ""
+
 # Hard wall-clock cap for every preview session-create POST: FAIL FAST OR
 # SUCCEED. Measured 2026-10-20 against a gated YouTube IP, a cold click sat in
 # this handler for ~26 s (`all_fallbacks_exhausted`) before answering 503 — the
@@ -340,7 +353,7 @@ def _kickoff_clip_metadata(session, url: str) -> None:
         logger.debug("clip metadata kickoff skipped", exc_info=True)
 
 
-def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessionResponse:
+def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPreviewSessionResponse:
     master = f"/api/preview/hls/{session.session_id}/master.m3u8"
     if session.kind == "progressive":
         playback = f"/api/preview/hls/{session.session_id}/stream.mp4"
@@ -361,7 +374,7 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessio
     # cannot start without — came AFTER them. Timing them makes the next stall
     # name its own section instead of looking like a dead server.
     has_transcript, has_chat, channel_language = _preview_badge_fields(session)
-    return PreviewSessionResponse(
+    return MirroredPreviewSessionResponse(
         session_id=session.session_id,
         master_url=master,
         playback_url=playback,
@@ -392,8 +405,10 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> PreviewSessio
         resolve_ms=resolve_ms,
         resolving=bool(getattr(session, "resolving", False)),
         resolve_error=_resolve_error_and_evict_stale_live_badge(session),
+        mirrored_from=str(getattr(session, "mirrored_from", "") or ""),
+        mirror_offset_sec=float(getattr(session, "mirror_offset_sec", 0.0) or 0.0),
+        mirror_note=str(getattr(session, "mirror_note", "") or ""),
     )
-
 
 def _resolve_error_and_evict_stale_live_badge(session) -> str:
     """The session's resolve error, and the live badge it refutes.
@@ -1875,6 +1890,25 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     from deps import settings_mgr
     opts = settings_mgr.get()
     preview_url = (req.url or "").strip()
+    crop_start = float(req.crop_start or 0.0)
+    crop_end = float(req.crop_end or 0.0)
+    _mirror: Optional[dict] = None
+
+    def _mirror_note() -> str:
+        if _mirror is None:
+            return ""
+        return (
+            f"switched to mirror {_mirror.get('video_id') or ''} "
+            f"(offset {float(_mirror.get('offset_sec') or 0.0):+.1f} s; "
+            f"{_mirror.get('evidence') or 'proven offset'})"
+        )
+
+    def _mark_mirror(session) -> None:
+        if _mirror is None:
+            return
+        session.mirrored_from = str(_mirror.get("mirrored_from") or "")
+        session.mirror_offset_sec = float(_mirror.get("offset_sec") or 0.0)
+        session.mirror_note = _mirror_note()
     try:
         from services.kick_models import canonical_kick_clip_url, extract_clip_id
         if "kick.com" in preview_url.lower() and extract_clip_id(preview_url):
@@ -1893,16 +1927,38 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
 
     _gone = _vodavail.fresh_verdict(preview_url)
     if _gone:
-        logger.info(
-            "preview session refused from the persisted verdict url=%s: %s",
-            preview_url[:100], _gone[:200],
+        # A wall is not an answer when the SAME broadcast has a proved mirror.
+        # The switch happens BEFORE any resolve, so the user never sees the
+        # wall (or a 404) and the requested second is moved onto the mirror's
+        # timeline by the same offset the join uses.
+        from services import cross_platform as _cp
+
+        _ids = _vodavail.identity(preview_url) or ("", "")
+        _mirror = _cp.mirror_plan_for_source(
+            platform=str(_ids[0] or ""), video_id=str(_ids[1] or ""),
+            source_url=preview_url, walled=True,
         )
-        # THE STATUS SAYS WHICH KIND OF NO THIS IS. Both are "do not retry", so
-        # the client behaves the same, but 403 (needs a signed-in, age-verified
-        # account) and 404 (gone) are different facts and the UI reads them.
-        # `youtube_diag.youtube_http_status` is the same table that produced the
-        # verdict, so the stamp and the answer cannot disagree.
-        raise HTTPException(status_code=_vodavail.verdict_status(_gone), detail=_gone)
+        if _mirror:
+            _shift = float(_mirror["offset_sec"])
+            logger.info(
+                "preview session mirrored url=%s -> %s offset=%.1fs",
+                preview_url[:100], _mirror["url"], _shift,
+            )
+            preview_url = str(_mirror["url"])
+            crop_start = max(0.0, crop_start + _shift)
+            shifted_end = crop_end + _shift
+            crop_end = shifted_end if crop_end > 0 and shifted_end > crop_start else 0.0
+        else:
+            logger.info(
+                "preview session refused from the persisted verdict url=%s: %s",
+                preview_url[:100], _gone[:200],
+            )
+            # THE STATUS SAYS WHICH KIND OF NO THIS IS. Both are "do not retry", so
+            # the client behaves the same, but 403 (needs a signed-in, age-verified
+            # account) and 404 (gone) are different facts and the UI reads them.
+            # `youtube_diag.youtube_http_status` is the same table that produced the
+            # verdict, so the stamp and the answer cannot disagree.
+            raise HTTPException(status_code=_vodavail.verdict_status(_gone), detail=_gone)
     # Twitch clips used to be REFUSED here (a 400 added 2026-10-11, when the
     # clip URL drained into the Twitch VOD chain and answered 500 after 8,034
     # ms). That refusal outlived its reason: resolve_stream_info has resolved
@@ -1950,6 +2006,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                 warm_ms = (_time.monotonic() - t0) * 1000.0
                 log_server_session_created(warm, resolve_ms=warm_ms)
                 _vodavail.forget(preview_url)
+                _mark_mirror(warm)
                 return _preview_session_response(warm, warm_ms)
         # INSTANT CREATE. The POST used to hold this response for the whole
         # cold YouTube resolve (10.4-13.6 s measured through the Vite proxy).
@@ -1971,8 +2028,8 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             PREVIEW_EXECUTOR,
             lambda: create_session_pending(
                 preview_url,
-                req.crop_start,
-                req.crop_end,
+                crop_start,
+                crop_end,
                 prefer_height=req.prefer_height,
             ),
         )
@@ -1997,6 +2054,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
         resolve_exc = getattr(session, "resolve_exc", None)
         if resolve_exc is not None:
             raise resolve_exc
+        _mark_mirror(session)
         resolve_ms = (_time.monotonic() - t0) * 1000.0
         from services.preview_timing import log_server_session_created
         log_server_session_created(session, resolve_ms=resolve_ms)
@@ -2148,14 +2206,48 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             )
         from services.twitch_gql_service import TwitchVodUnavailable
         if isinstance(e, TwitchVodUnavailable):
+            # The verdict path above handles an ALREADY-stamped wall. This arm
+            # catches a wall learned during THIS resolve (the stamp is written
+            # on the resolve thread), so a first click never sees the 404 either.
+            if _mirror is None and "youtube.com" not in (req.url or "").lower():
+                from services import cross_platform as _cp
+
+                _ids = _vodavail.identity(preview_url) or ("", "")
+                _mirror = _cp.mirror_plan_for_source(
+                    platform=str(_ids[0] or ""), video_id=str(_ids[1] or ""),
+                    source_url=preview_url, walled=False,
+                )
+            if _mirror:
+                _shift = float(_mirror["offset_sec"])
+                logger.info(
+                    "preview session wall retried on mirror url=%s -> %s offset=%.1fs",
+                    preview_url[:100], _mirror["url"], _shift,
+                )
+                _new_start = max(0.0, crop_start + _shift)
+                _new_end = crop_end + _shift
+                retry = req.model_copy(update={
+                    "url": str(_mirror["url"]),
+                    "crop_start": _new_start,
+                    "crop_end": (
+                        _new_end if crop_end > 0 and _new_end > _new_start else 0.0
+                    ),
+                })
+                response = await preview_create_session(retry)
+                response.mirrored_from = str(_mirror.get("mirrored_from") or "")
+                response.mirror_offset_sec = _shift
+                response.mirror_note = _mirror_note()
+                inner = get_session(getattr(response, "session_id", ""))
+                if inner is not None:
+                    _mark_mirror(inner)
+                return response
             logger.warning(
                 "preview session rejected url=%s status=404 msg=%s",
                 preview_url[:100], e,
             )
-            # The next click answers from the stored verdict in ~ms instead of
-            # paying this resolve again (measured 9.0 s per click on 2883275549);
-            # the write itself belongs to _resolve_pending_session, the one
-            # place that sees the exception however the resolve was dispatched.
+            # No proved mirror: keep the terminal answer. The next click can
+            # answer from the stored verdict in ~ms instead of paying this
+            # resolve again (measured 9.0 s per click on 2883275549); the
+            # write belongs to _resolve_pending_session, the sole writer.
             raise HTTPException(status_code=404, detail=str(e))
         # One structured-playability lookup for both the status and the message,
         # so a probe landing between two lookups cannot pair a 404 with "try

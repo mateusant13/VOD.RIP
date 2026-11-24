@@ -33,6 +33,28 @@ from utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _with_mirror_payload(state):
+    """Attach the download worker's mirror proof to the queue/UI payload.
+
+    The worker returns a path (a `str` subclass that carries the fields), but
+    the download manager only keeps that path. The sidecar is the durable copy;
+    reading it here keeps the API additive and needs no manager change.
+    """
+    output = str(getattr(state, "output_file", "") or "")
+    if not output:
+        return state
+    try:
+        payload = json.loads(
+            Path(output + ".mirror.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return state
+    if isinstance(payload, dict) and payload.get("mirrored_from"):
+        state.extra = {**(state.extra or {}), **payload}
+    return state
+
 router = APIRouter(tags=["downloads"])
 
 
@@ -329,7 +351,7 @@ def list_audio_formats():
 
 @router.get("/api/downloads")
 async def list_downloads():
-    return download_mgr.get_active_and_history()
+    return [_with_mirror_payload(s) for s in download_mgr.get_active_and_history()]
 
 
 @router.post("/api/download/{download_id}/retry")
@@ -359,7 +381,7 @@ async def get_download(download_id: str):
     state = download_mgr.get(download_id)
     if not state:
         raise HTTPException(status_code=404, detail="Download not found")
-    return state
+    return _with_mirror_payload(state)
 
 
 @router.post("/api/download/{download_id}/cancel")

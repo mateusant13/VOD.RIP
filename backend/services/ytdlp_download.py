@@ -1317,6 +1317,121 @@ def _wrapped_mirror_error(original: BaseException, mirror: dict, exc: BaseExcept
         f"{mirror.get('video_id')} failed too: {exc}"
     )
 
+# The download manager keeps only the output PATH the worker returns. A `str`
+# subclass keeps every existing caller working (`os.path.isfile`, equality)
+# while carrying the proof to the caller; the sidecar carries it further to
+# `GET /api/downloads` (the queue UI) without touching the manager.
+_MIRROR_SIDECAR_SUFFIX = ".mirror.json"
+
+
+class MirrorDownloadResult(str):
+    """Output path plus the mirror evidence and the crop ACTUALLY downloaded."""
+
+    def __new__(cls, path, *, mirrored_from="", mirror_offset_sec=0.0,
+                crop_start=None, crop_end=None):
+        obj = super().__new__(cls, str(path))
+        obj.mirrored_from = str(mirrored_from or "")
+        obj.mirror_offset_sec = float(mirror_offset_sec or 0.0)
+        obj.crop_start = crop_start
+        obj.crop_end = crop_end
+        return obj
+
+    def as_dict(self):
+        return {
+            "mirrored_from": self.mirrored_from,
+            "mirror_offset_sec": self.mirror_offset_sec,
+            "crop_start": self.crop_start,
+            "crop_end": self.crop_end,
+        }
+
+
+def _mirror_result(result, plan: dict, crop_start, crop_end) -> MirrorDownloadResult:
+    payload = {
+        "mirrored_from": str(plan.get("mirrored_from") or ""),
+        "mirror_offset_sec": float(plan.get("offset_sec") or 0.0),
+        "crop_start": crop_start,
+        "crop_end": crop_end,
+    }
+    if isinstance(result, MirrorDownloadResult):
+        for key, value in payload.items():
+            setattr(result, key, value)
+        return result
+    return MirrorDownloadResult(result, **payload)
+
+
+def _clear_mirror_sidecar(output_path: str) -> None:
+    # The inner (mirror) call must not erase what the outer call will write.
+    if _mirror_depth.get():
+        return
+    try:
+        Path(str(output_path) + _MIRROR_SIDECAR_SUFFIX).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _write_mirror_sidecar(output_path: str, result: MirrorDownloadResult) -> None:
+    try:
+        Path(str(output_path) + _MIRROR_SIDECAR_SUFFIX).write_text(
+            json.dumps(result.as_dict(), ensure_ascii=False), encoding="utf-8",
+        )
+    except OSError:
+        logger.debug("mirror download sidecar failed for %s", output_path, exc_info=True)
+
+
+def _mirror_retry_details(
+    *, original: BaseException, platform: str, video_id: Optional[str],
+    channel: Optional[str], broadcast_duration: Optional[float],
+    source_url: str, crop_start: Optional[float], crop_end: Optional[float],
+):
+    """Proven mirror + the crop shifted onto ITS timeline. None = keep the wall.
+
+    A window entirely outside the mirror is a typed 'no playable source'
+    refusal: downloading the unshifted seconds would be the WRONG MOMENT of a
+    real broadcast, which is worse than reporting the wall.
+    """
+    from services import cross_platform as cp
+
+    plan = cp.mirror_plan_for_source(
+        platform=platform, video_id=str(video_id or ""), channel=channel,
+        duration_sec=broadcast_duration, source_url=source_url, walled=True,
+    )
+    if not plan:
+        return None
+    try:
+        offset = float(plan.get("offset_sec") or 0.0)
+        mirror_duration = float(plan.get("duration_sec") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    shifted_start, shifted_end = crop_start, crop_end
+    if shifted_start is not None and shifted_end is not None:
+        shifted_start += offset
+        shifted_end += offset
+        if mirror_duration <= 0 or shifted_end <= 0 or shifted_start >= mirror_duration:
+            raise _no_playable_refusal(platform, video_id, original)
+        shifted_start = max(0.0, min(shifted_start, mirror_duration))
+        shifted_end = max(shifted_start, min(shifted_end, mirror_duration))
+        if shifted_end <= shifted_start:
+            raise _no_playable_refusal(platform, video_id, original)
+    return plan, shifted_start, shifted_end
+
+
+def _no_playable_refusal(platform: str, video_id: Optional[str], original: BaseException):
+    """The same terminal type the source platform uses for a dead VOD."""
+    if (platform or "").lower() == "kick":
+        from services.kick_api_service import KickVideoUnavailable
+
+        return KickVideoUnavailable(
+            f"Kick video unavailable: no playable source on the proved mirror "
+            f"for video {video_id}: {original}"
+        )
+    from services.twitch_gql_service import TwitchVodUnavailable
+
+    return TwitchVodUnavailable(
+        f"Twitch VOD {video_id} is unavailable — the proved mirror reports no "
+        f"playable source for the requested window: {original}"
+    )
+
+
 def download_video_sync(
     url: str,
     output_path: str,
@@ -1673,28 +1788,28 @@ def download_video_sync(
             # subscriber wall surfaces here, not in the yt-dlp download above.
             # MEASURED 2026-11-23: `/api/download/video` on cellbit answered
             # `[twitch:vod] ... subscriber-only` straight from this path.
-            from services.cross_platform import find_mirror, is_access_wall
+            from services.cross_platform import is_access_wall
 
             if not is_access_wall(exc) or _mirror_depth.get() > 0:
                 raise
-            mirror = find_mirror(
-                platform=platform,
-                channel=_vod_channel,
-                duration_sec=_broadcast_duration,
-                video_id=_vod_id,
-                title="",
+            retry = _mirror_retry_details(
+                original=exc, platform=platform, video_id=_vod_id,
+                channel=_vod_channel, broadcast_duration=_broadcast_duration,
+                source_url=full_url, crop_start=crop_start, crop_end=crop_end,
             )
-            if mirror is None:
+            if retry is None:
                 raise
+            plan, mirror_start, mirror_end = retry
             logger.warning(
-                "HLS download walled on %s; retrying the same broadcast from %s (%s)",
-                platform, mirror["platform"], mirror["video_id"],
+                "HLS download walled on %s; retrying %s from %s (%s) crop %s-%s",
+                platform, full_url[:80], plan["platform"], plan["video_id"],
+                mirror_start, mirror_end,
             )
             _tok = _mirror_depth.set(_mirror_depth.get() + 1)
             try:
-                return download_video_sync(
-                    url=mirror["url"], output_path=output_path, quality=quality,
-                    crop_start=crop_start, crop_end=crop_end,
+                result = download_video_sync(
+                    url=plan["url"], output_path=output_path, quality=quality,
+                    crop_start=mirror_start, crop_end=mirror_end,
                     progress_hook=progress_hook, settings_mgr=settings_mgr,
                     cancel_event=cancel_event, pause_event=pause_event,
                     register_abort=register_abort,
@@ -1704,10 +1819,13 @@ def download_video_sync(
                 )
             except Exception as mirror_exc:
                 raise RuntimeError(
-                    _wrapped_mirror_error(exc, mirror, mirror_exc)
+                    _wrapped_mirror_error(exc, plan, mirror_exc)
                 ) from mirror_exc
             finally:
                 _mirror_depth.reset(_tok)
+            mirrored = _mirror_result(result, plan, mirror_start, mirror_end)
+            _write_mirror_sidecar(output_path, mirrored)
+            return mirrored
 
     else:
         crop = _normalize_crop_range(crop_start, crop_end)
@@ -1752,34 +1870,34 @@ def download_video_sync(
             # Only the WALL class is retried: an ordinary network error keeps
             # its existing retry path, and a mirror of a genuinely broken URL
             # would not help.
-            from services.cross_platform import find_mirror, is_access_wall
+            from services.cross_platform import is_access_wall
 
             if not is_access_wall(exc) or _mirror_depth.get() > 0:
                 raise
-            mirror = find_mirror(
-                platform=platform,
-                channel=_vod_channel,
-                duration_sec=_broadcast_duration,
-                video_id=_vod_id,
-                title="",
+            retry = _mirror_retry_details(
+                original=exc, platform=platform, video_id=_vod_id,
+                channel=_vod_channel, broadcast_duration=_broadcast_duration,
+                source_url=full_url, crop_start=crop_start, crop_end=crop_end,
             )
-            if mirror is None:
+            if retry is None:
                 raise
+            plan, mirror_start, mirror_end = retry
             logger.warning(
-                "download walled on %s; retrying the same broadcast from %s (%s)",
-                platform, mirror["platform"], mirror["video_id"],
+                "download walled on %s; retrying %s from %s (%s) crop %s-%s",
+                platform, full_url[:80], plan["platform"], plan["video_id"],
+                mirror_start, mirror_end,
             )
             # Recurse ONCE with the mirror as the source. The depth guard stops
             # a chain: a mirror that is ALSO walled must fail rather than
             # ping-pong between platforms.
             _tok = _mirror_depth.set(_mirror_depth.get() + 1)
             try:
-                return download_video_sync(
-                    url=mirror["url"],
+                result = download_video_sync(
+                    url=plan["url"],
                     output_path=output_path,
                     quality=quality,
-                    crop_start=crop_start,
-                    crop_end=crop_end,
+                    crop_start=mirror_start,
+                    crop_end=mirror_end,
                     progress_hook=progress_hook,
                     settings_mgr=settings_mgr,
                     cancel_event=cancel_event,
@@ -1792,10 +1910,13 @@ def download_video_sync(
                 )
             except Exception as mirror_exc:
                 raise RuntimeError(
-                    _wrapped_mirror_error(exc, mirror, mirror_exc)
+                    _wrapped_mirror_error(exc, plan, mirror_exc)
                 ) from mirror_exc
             finally:
                 _mirror_depth.reset(_tok)
+            mirrored = _mirror_result(result, plan, mirror_start, mirror_end)
+            _write_mirror_sidecar(output_path, mirrored)
+            return mirrored
         finally:
             _pp_state_ctx.reset(_pp_token)
 
