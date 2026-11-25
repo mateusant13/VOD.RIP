@@ -139,6 +139,27 @@ describe('live content on startup, before the Channels tab', () => {
     }
   });
 
+  it('paints the platform ICON (not just the platform name) on every live placement', () => {
+    const channels = [
+      {
+        channelId: 'ch_0',
+        channelName: 'chan 0',
+        entries: [
+          { ...LIVE_ENTRY, platform: 'twitch', viewers: 224 },
+          { ...LIVE_ENTRY, platform: 'kick', viewers: 16800 },
+          { ...LIVE_ENTRY, platform: 'youtube', viewers: 1200 },
+        ],
+      },
+    ];
+    const { container } = render(<LiveNowStrip channels={channels} onOpen={vi.fn()} />);
+    for (const platform of ['Twitch', 'Kick', 'YouTube']) {
+      expect(container.querySelector(`svg[aria-label="${platform}"]`)).toBeTruthy();
+    }
+    // The counts still identify the platform's audience after the text label
+    // was replaced by the icon.
+    expect(container.textContent).toContain('16.8K');
+  });
+
   it('the strip is a real entry point: clicking a channel hands its live entry to onOpen', async () => {
     // Why this is asserted on the component and not through <App />: App's live
     // popup is created through a portal and needs a session before it paints, so in

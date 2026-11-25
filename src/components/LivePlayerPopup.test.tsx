@@ -3254,6 +3254,29 @@ describe('LivePlayerPopup chat → watch re-fit', () => {
     await waitFor(() => expect(document.querySelector('[data-live-transport][data-compact="1"]')).toBeTruthy());
   });
 
+  it('chat-only shows the chat with NO player transport until playback is armed', async () => {
+    render(
+      <LivePlayerPopup
+        entry={ENTRY}
+        channelName="srdogg / srdoglol"
+        onClose={vi.fn()}
+        channelSlug="srdoglol"
+        onOpenHit={vi.fn()}
+        savedChannels={[]}
+        chatOnly
+      />,
+    );
+    expect(document.querySelector('[data-live-chat-only]')).toBeTruthy();
+    expect(document.querySelector('[data-live-transport]')).toBeNull();
+    // The chat-only header is the chat + one way into playback, not the whole
+    // player chrome wall.
+    expect(document.querySelector('[data-live-arm-play]')).toBeTruthy();
+    expect(document.querySelector('.live-popup-chat')).toBeNull();
+
+    fireEvent.click(document.querySelector('[data-live-arm-play]') as HTMLElement);
+    await waitFor(() => expect(document.querySelector('[data-live-transport]')).toBeTruthy());
+  });
+
   it('re-fits the chat-only box again once the stream reports its aspect', async () => {
     render(
       <LivePlayerPopup

@@ -18,6 +18,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { ChannelAvatar } from './components/ChannelAvatar';
+import PlatformVodIcon from './components/PlatformVodIcon';
 
 /** Platforms in the order the owner reads them (Twitch, then Kick, then
  *  YouTube), so the "where it is live" line never shuffles. */
@@ -201,7 +202,8 @@ function LiveThumb({ entry, index = 0 }: { entry: LiveNowEntry; index?: number }
           className="absolute inset-0 w-full h-full object-cover"
         />
       ) : (
-        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-mono uppercase text-zinc-600">
+        <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[10px] font-mono uppercase text-zinc-600">
+          <PlatformVodIcon platform={entry.platform} className="w-4 h-4" />
           {entry.platform}
         </span>
       )}
@@ -275,11 +277,15 @@ export default function LiveNowStrip({ channels, onOpen, onHover, onOpenChat }: 
                   <span className="font-black truncate">{channel.channelName}</span>
                   {label && <span className="text-zinc-400 shrink-0">{label}</span>}
                 </span>
-                <span className="flex items-center gap-1 px-1.5 pb-1 text-[9px] font-mono uppercase text-zinc-500 min-w-0">
+                <span className="flex items-center gap-1.5 px-1.5 pb-1 text-[9px] font-mono uppercase text-zinc-500 min-w-0">
                   {where.map((p) => (
-                    <span key={p.platform} className="truncate">
-                      {p.platform}
-                      {p.viewers > 0 ? ` ${viewerLabel(p.viewers)}` : ''}
+                    <span
+                      key={p.platform}
+                      className="inline-flex items-center gap-0.5 shrink-0"
+                      title={p.platform}
+                    >
+                      <PlatformVodIcon platform={p.platform} className="w-2.5 h-2.5" />
+                      {p.viewers > 0 && <span>{viewerLabel(p.viewers)}</span>}
                     </span>
                   ))}
                 </span>

@@ -18,7 +18,7 @@ const CARD_BORDER_PX = 2;
  */
 const PANEL_MIN: PanelSize = { w: 240, h: 180 };
 
-export { VIEWPORT_EDGE_LOCK, PANEL_MIN };
+export { VIEWPORT_EDGE_LOCK, PANEL_MIN, CARD_BORDER_PX };
 
 /** Border + compact/standard padding the resize strips must clear. */
 export function panelResizeHandleInset(compact: boolean): number {

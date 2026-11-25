@@ -3686,6 +3686,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // A chat→watch re-fit (or a small viewport) leaves a narrow video stage.
   // Compact the transport instead of letting the buttons stack vertically.
   const compactTransport = size.w - chatDockW < 640;
+  /** Narrow player chrome: the header's labeled action buttons wrap into a
+   *  button wall that eats the stage. Keep the icons (title/aria-label carry
+   *  the meaning) and drop the text below this width. */
+  const compactChrome = size.w < 620;
   // CC is a STATE toggle, not a Twitch-brand control: ON is the same opaque
   // white inverted chrome as SEARCH/CHAT when active (never a transparent or
   // purple tint), OFF is a dim NEUTRAL outline — no platform colour even in
@@ -4169,7 +4173,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               Before this button the endpoint had ZERO callers while README
               line 22 promised "Record live streams" — the feature was shipped
               as an API nothing invoked (2026-11-15 audit, F-4). */}
-          {onRecordLive && mode === 'live' && (
+          {onRecordLive && mode === 'live' && armed && (
             <button
               type="button"
               className={`live-popup-record p-1 shrink-0 transition-colors ${
@@ -4185,7 +4189,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               {recording ? <Loader2 size={13} className="animate-spin" /> : <Disc size={13} />}
             </button>
           )}
-          {channelUrl && (
+          {channelUrl && armed && (
             <button
               className="live-popup-link text-zinc-500 hover:text-white p-1 shrink-0"
               onClick={() => window.open(channelUrl, '_blank', 'noopener,noreferrer')}
@@ -4211,7 +4215,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           {/* Search affordance is fullscreen-hostile (the docked panel covers
               the video) — remove it while fullscreen, like ChannelExplorePopup
               hides its header. State survives: the panel reopens on exit. */}
-          {!isFullscreen && (
+          {!isFullscreen && armed && (
             <button
               type="button"
               onClick={() => setSearchOpen((o) => !o)}
@@ -4224,13 +4228,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               title={t('Search the local archive (transcripts + chat)')}
             >
               <Search size={10} className="shrink-0" />
-              <span className="truncate">{searchOpen ? t('CLOSE SEARCH') : t('SEARCH ARCHIVE')}</span>
+              {!compactChrome && (
+                <span className="truncate">{searchOpen ? t('CLOSE SEARCH') : t('SEARCH ARCHIVE')}</span>
+              )}
             </button>
           )}
           {/* Live chat dock toggle — same chrome language as SEARCH ARCHIVE.
               live-chat OFF removes this button AND the docked panel it opens
               (the panel below carries the same gate). */}
-          {liveChatOn && (
+          {liveChatOn && armed && (
             <button
               type="button"
               onClick={toggleChat}
@@ -4243,7 +4249,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               title={chatOpen ? t('Close live chat') : t('Live chat')}
             >
               <MessageSquare size={10} className="shrink-0" />
-              <span className="truncate">{chatOpen ? t('Close live chat') : t('Live chat')}</span>
+              {!compactChrome && (
+                <span className="truncate">{chatOpen ? t('Close live chat') : t('Live chat')}</span>
+              )}
             </button>
           )}
         </div>
@@ -4432,7 +4440,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         {/* Transport controls — same layout as the mini preview player: a
             timeline row (current/total timestamps + rail) above the transport
             row (play, volume, live-edge, quality, fullscreen). No trim here. */}
-        {!error && ((!sessionPendingRef.current && (mode === 'live' || mode === 'replay')) || !loading) && (
+        {armed && !error && ((!sessionPendingRef.current && (mode === 'live' || mode === 'replay')) || !loading) && (
           <div
             data-live-transport
             data-compact={compactTransport ? '1' : undefined}
