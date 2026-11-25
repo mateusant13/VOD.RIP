@@ -31,7 +31,7 @@ def test_strengthen_reads_browser_cookies():
     assert strong.cookie_header == "YSC=x"
 
 
-def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click():
+def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click(monkeypatch):
     """The profile walk must never be paid by the request that clicks preview.
 
     Profiled 2026-11-05: `extract_cookies_from_browser` walks every candidate
@@ -48,6 +48,14 @@ def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click():
     A._BROWSER_CACHE.clear()
     A._BROWSER_REFRESHING.clear()
     A._BROWSER_FAIL_UNTIL.clear()
+    # Hermetic: this test is about the CACHED entry, so the project's own cookie
+    # store must not answer first. MEASURED 2026-11-25 in a full warm slice: the
+    # real store returned this box's live browser cookies and the assertion
+    # compared them to the injected stale header ("APISID=... == 'YSC=stale'"),
+    # which is also how a real credential ended up in test output.
+    from services import cookie_store
+
+    monkeypatch.setattr(cookie_store, "pull_netscape", lambda platform: "")
     stale_session = MagicMock()
     A._BROWSER_CACHE["edge"] = (
         time.time() - A._BROWSER_CACHE_TTL_SEC - 60,
