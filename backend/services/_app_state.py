@@ -1,6 +1,6 @@
-"""Shared application state — breaks the ``shutdown_util → main`` circular import.
+"""Shared application state — breaks the ``shutdown_util → app`` circular import.
 
-``main.py`` sets ``download_mgr`` during startup; ``shutdown_util.py`` reads
+``deps.py`` sets ``download_mgr`` during startup; ``shutdown_util.py`` reads
 it during shutdown. Both import a third module instead of one importing the
 other, which eliminates the import-cycle hazard entirely.
 """

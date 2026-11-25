@@ -43,7 +43,7 @@ block_cipher = None
 a = Analysis(
     [
         str(H.BACKEND_DIR / "__main_launcher__.py"),
-        str(H.BACKEND_DIR / "main.py"),
+        str(H.BACKEND_DIR / "app.py"),
     ],
     pathex=[str(H.BACKEND_DIR)],
     binaries=H.ffmpeg_binaries() + H.bundled_node_binaries(),

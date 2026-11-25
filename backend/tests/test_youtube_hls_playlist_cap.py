@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from main import app
+from app import app
 from services import preview_service as ps
 
 
