@@ -650,28 +650,102 @@ def _probe_single_flight(read_fn):
             _probe_inflight = False
 
 
-def _mem_field(which: str):
-    """This process's private-commit / rss in MB, or None when unreadable."""
+def _thread_count() -> int:
+    """Python-managed threads in this process (pool threads are stacks, and
+    stacks are commit).
+
+    psutil's num_threads() walks the system process table with the GIL held
+    (measured 300-500 ms on this box), and a ctypes Toolhelp walk was worse:
+    the Python loop over every thread held the GIL for up to 1.2 s. The
+    threads this app creates — executors, daemons, request workers — are all
+    threading.Thread instances, so active_count() answers the question a
+    supervisor asks ("did a pool run away?") without a system call. Native
+    library threads (BLAS) are fixed by the runtime and are not counted.
+    """
+    return threading.active_count()
+
+# The process stats are advisory (the 200 and the heartbeat are the liveness
+# verdict), so one sample per second is enough for a supervisor's memory
+# claim. The cache also keeps a burst of health probes off the OS counters.
+_PROCESS_STATS_TTL_S = 1.0
+_process_stats_lock = threading.Lock()
+_process_stats_cached: tuple | None = None
+_process_stats_at = 0.0
+
+
+def _read_process_stats() -> tuple:
+    """(private MB, RSS MB, thread count), read without holding the GIL.
+
+    psutil's process-table call holds the GIL throughout (measured 300-500 ms
+    per call here), so it freezes the loop even from a worker thread. ctypes
+    releases the GIL around the Win32 call, and POSIX /proc reads are cheap.
+    """
+    if os.name != "nt":
+        try:
+            import psutil
+
+            proc = psutil.Process()
+            with proc.oneshot():
+                info = proc.memory_info()
+            private = getattr(info, "private", info.rss)
+            return (
+                round(private / 1_048_576, 1),
+                round(info.rss / 1_048_576, 1),
+                _thread_count(),
+            )
+        except Exception:  # noqa: BLE001 - a missing psutil never breaks /api/health
+            return None, None, None
+    import ctypes
+    from ctypes import wintypes
+
+    class _PMC(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+        _fields_ = [  # noqa: RUF012
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
     try:
-        import os
-        import psutil
+        fn = ctypes.windll.psapi.GetProcessMemoryInfo
+        fn.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        if not fn(
+            ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb
+        ):
+            return None, None, None
+        return (
+            round(pmc.PrivateUsage / 1_048_576, 1),
+            round(pmc.WorkingSetSize / 1_048_576, 1),
+            _thread_count(),
+        )
+    except Exception:  # noqa: BLE001 - health degrades, never raises
+        return None, None, None
 
-        info = psutil.Process(os.getpid()).memory_info()
-        value = info.rss if which == "rss" else getattr(info, "private", 0)
-        return round(value / 1_048_576, 1)
-    except Exception:  # noqa: BLE001 - a missing psutil never breaks /api/health
-        return None
 
-
-def _thread_count():
-    """Threads in this process (pool threads are stacks, and stacks are commit)."""
-    try:
-        import os
-        import psutil
-
-        return psutil.Process(os.getpid()).num_threads()
-    except Exception:  # noqa: BLE001
-        return None
+def _process_stats() -> tuple:
+    """(private MB, RSS MB, thread count), refreshed at most once per second."""
+    global _process_stats_cached, _process_stats_at
+    now = time.monotonic()
+    with _process_stats_lock:
+        if (
+            _process_stats_cached is not None
+            and now - _process_stats_at < _PROCESS_STATS_TTL_S
+        ):
+            return _process_stats_cached
+        fields = _read_process_stats()
+        _process_stats_cached = fields
+        _process_stats_at = time.monotonic()
+        return fields
 
 
 @router.get("/api/health")
@@ -771,6 +845,10 @@ async def health():
         except Exception:  # noqa: BLE001 - health degrades, never raises
             return {"private_mb": None, "ceiling_mb": None, "over": None, "age_s": None}
 
+    # psutil holds the GIL for its process-table call, so even a worker thread
+    # would stall the loop; the shared 1 Hz cache above bounds both.
+    mem_private_mb, mem_rss_mb, threads = await asyncio.to_thread(_process_stats)
+
     return {
         "ok": True,
         "name": "VOD.RIP",
@@ -795,11 +873,12 @@ async def health():
         # NEIGHBOURING number off the same pid and ask the owner to pay for it.
         # Two measurements of one process must not need a python probe each
         # time: these three fields are the process's own page-file-backed
-        # reservation, resident set and thread count (psutil, ~1 ms, no I/O),
-        # so a DM and the receipt quote the same number.
-        "mem_private_mb": _mem_field("private"),
-        "mem_rss_mb": _mem_field("rss"),
-        "threads": _thread_count(),
+        # reservation, resident set and thread count. They are sampled
+        # together off the loop above, at most one second old, so a DM and
+        # the receipt quote the same number.
+        "mem_private_mb": mem_private_mb,
+        "mem_rss_mb": mem_rss_mb,
+        "threads": threads,
         # In-memory, free, and the one field a supervisor needs before it is
         # allowed to interrupt the app: true while a person is waiting on a
         # click/seek (services.user_activity). dev-all waits for this to go
