@@ -43,7 +43,7 @@ def _clean():
 def _patch_uncached(monkeypatch, payload):
     calls: list[str] = []
 
-    def fake(handle):
+    def fake(handle, *, fast=False):
         calls.append(handle)
         return dict(payload) if isinstance(payload, dict) else payload
 
@@ -121,7 +121,7 @@ def test_clear_negative_live_memo_keeps_live_answers(monkeypatch):
     lc.youtube_live_info("@livechannel")
     calls.clear()
     monkeypatch.setattr(
-        lc, "_youtube_live_info_uncached", lambda h: {"reason": "Stream is not live"}
+        lc, "_youtube_live_info_uncached", lambda h, *, fast=False: {"reason": "Stream is not live"}
     )
     lc.youtube_live_info("@offlinechannel")
     assert lc.clear_negative_live_memo() == 1
@@ -165,7 +165,7 @@ def test_the_live_window_straddles_the_status_ttl(monkeypatch):
 def test_concurrent_callers_share_one_extract(monkeypatch):
     calls: list[str] = []
 
-    def slow(handle):
+    def slow(handle, *, fast=False):
         import time as _t
 
         calls.append(handle)

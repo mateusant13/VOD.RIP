@@ -138,14 +138,18 @@ def test_select_skip_fresh_snapshots():
 # ── failure classification ─────────────────────────────────────────────
 
 def test_full_chain_failure_marks_vid_dead_without_global_pause():
-    """Per-video exhaustion must dead-skip the vid — never arm the 2h pause."""
+    """A per-video 'preview unavailable' is NOT a gate: no dead-skip, no pause.
+
+    ytdlp_hls._YT_SOFT_NEG_MARKERS excludes this string on purpose — dead-skip
+    for 6 h on it starved every YouTube click during the five-channel sweep.
+    """
     with um.patch(
         "services.preview.session.resolve_stream_info",
         side_effect=RuntimeError("YouTube preview unavailable for this video"),
     ):
         with pytest.raises(RuntimeError):
             _w.warm_youtube_preview_resolve(_vid_url("deadvid1234"), reraise=True)
-    assert _w._warm_vid_dead("deadvid1234")
+    assert not _w._warm_vid_dead("deadvid1234")
     assert _w._warm_bot_gate_pause_until == 0.0
     assert _w._warm_soft_neg_streak == 0
 

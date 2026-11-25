@@ -45,7 +45,8 @@ def test_the_window_self_closes():
     """RED: a window that never expires would silence the lanes forever."""
     text = FILE.read_text(encoding="utf-8")
     assert "_priorityUntil" in text
-    assert "Date.now() < _priorityUntil" in text
+    assert "return now < _priorityUntil ||" in text
+    assert "_priorityUntil = 0" in text
 
 
 def test_the_control_arm_can_disable_it():

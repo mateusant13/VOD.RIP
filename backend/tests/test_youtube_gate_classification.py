@@ -110,15 +110,16 @@ def test_soft_verdict_never_stamps_fatal_cache():
 
 
 def test_soft_verdict_uses_short_neg_cache_only():
-    """Soft verdict + generic soft-collapse message -> 30s neg cache, never the
-    300s fatal cache."""
+    """Soft verdict + a genuine gate message -> 30s neg cache, never the
+    300s fatal cache. The wrapper text 'preview unavailable' is deliberately
+    NOT a soft-negative marker (ytdlp_hls._YT_SOFT_NEG_MARKERS)."""
     _clear_caches()
     key = _extract_cache_key(YOUTUBE_URL, {})
     try:
         with ExitStack() as stack:
             _cache_patches(
                 stack,
-                RuntimeError("YouTube preview unavailable for this video"),
+                RuntimeError("Sign in to confirm you're not a bot"),
                 ("retry", "LOGIN_REQUIRED", "Sign in to confirm you're not a bot"),
             )
             with pytest.raises(RuntimeError):

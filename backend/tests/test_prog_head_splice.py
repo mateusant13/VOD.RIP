@@ -164,6 +164,10 @@ class _UnresolvedSession:
     prefer_height = 480  # the head was captured at the only muxed tier (360)
     entry_url = ""
     variant_entries: list = []
+    kind = "hls"  # mirrors create_session_pending's shell
+    custom_master = None
+    master_url = ""
+    is_live = False
 
 
 def test_the_head_is_served_before_the_resolve_lands(head_on_disk, monkeypatch):

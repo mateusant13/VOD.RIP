@@ -31,7 +31,7 @@ YOUTUBE = "https://www.youtube.com/watch?v=cGohSg8mOfo"
 YOUTUBE2 = "https://www.youtube.com/watch?v=bXmj5_duK_s"
 
 
-def _accept(sink: list, url: str) -> str:
+def _accept(sink: list, url: str, *, source: str = "auto") -> str:
     """Stub for `kickoff_youtube_batch_warm`: record the row, answer "queued".
 
     The real function RETURNS its answer since 2026-11-10 (the vocabulary is
@@ -58,7 +58,7 @@ def _drive(monkeypatch, gated: bool):
 
     monkeypatch.setattr(
         "services.preview_service.kickoff_youtube_batch_warm",
-        lambda url, prefer_height=360: _accept(scheduled, url),
+        lambda url, prefer_height=360, **kw: _accept(scheduled, url, **kw),
     )
     monkeypatch.setattr("services.yt_gate.youtube_gate_active", lambda: gated)
     monkeypatch.setattr("services.yt_gate.gate_remaining_sec", lambda: 1800.0)
