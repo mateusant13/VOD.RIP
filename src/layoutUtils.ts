@@ -2,10 +2,11 @@
  * Layout/panel utility functions extracted from App.tsx.
  */
 import { panelMaxWidthCap, readUiScale } from './uiScale';
-import { panelResizeHandleInset, makeRafMoveLoop, suspendPanelTransitions, restorePanelTransitions, type ResizeEdge } from './explorePopupUtils';
+import { makeRafMoveLoop, suspendPanelTransitions, restorePanelTransitions, type ResizeEdge } from './explorePopupUtils';
 import type { PanelSize, PanelPos, LayoutPanelKey, LayoutPanelBoundsInput, PersistedPanelLayout } from './types';
 import type { MutableRefObject, Dispatch, SetStateAction, PointerEvent as ReactPointerEvent } from 'react';
 import {
+  panelResizeHandleInset,
   layoutRowEdgeInsets,
   viewportContentBox,
   applyExplorePopupWindowPosition,

@@ -6,10 +6,11 @@
  * had already drifted. Everything here is pure except for reading viewport
  * dimensions at call time.
  */
-import { panelResizeHandleInset, type ResizeEdge } from './explorePopupUtils';
+import type { ResizeEdge } from './explorePopupUtils';
 import type { PanelPos, PanelSize } from './types';
 
 const VIEWPORT_EDGE_LOCK = 40;
+const CARD_BORDER_PX = 2;
 /**
  * Minimum width for urlAside/main panels. 240 keeps every panel's text on one
  * line (channel rows, VOD rows, trim UI, action bars all fit with truncation);
@@ -18,6 +19,11 @@ const VIEWPORT_EDGE_LOCK = 40;
 const PANEL_MIN: PanelSize = { w: 240, h: 180 };
 
 export { VIEWPORT_EDGE_LOCK, PANEL_MIN };
+
+/** Border + compact/standard padding the resize strips must clear. */
+export function panelResizeHandleInset(compact: boolean): number {
+  return CARD_BORDER_PX + (compact ? 4 : 6);
+}
 
 /** Clear space between panel chrome (incl. shadow) and viewport edges, plus
  *  the width left for the docked row after both insets. */

@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, SetStateAction } from 'react';
 import {
+  CARD_BORDER_PX,
+  panelResizeHandleInset,
   VIEWPORT_EDGE_LOCK,
   viewportContentBox,
   applyExplorePopupWindowPosition,
@@ -22,7 +24,6 @@ export const EXPLORE_VIDEO_ASPECT_DEFAULT = 16 / 9;
 /** Free-form (non-aspect-locked) panel bounds — search popup window chrome. */
 export const EXPLORE_PANEL_BOX_MIN_W = 320;
 export const EXPLORE_PANEL_BOX_MIN_H = 280;
-const CARD_BORDER_PX = 2;
 /** Standard diagonal grab block (px) — also the hard cap for clipped hosts.
  *  For hosts whose handles can paint OUTSIDE their border (overflow
  *  visible/clip-with-margin), the block is anchored at the band's outer edge,
@@ -68,10 +69,6 @@ const RESIZE_EDGE_CURSORS: Record<ResizeEdge, string> = {
   se: 'nwse-resize',
   sw: 'nesw-resize',
 };
-
-export function panelResizeHandleInset(compact: boolean): number {
-  return CARD_BORDER_PX + (compact ? 4 : 6);
-}
 
 /** Widest OPAQUE band (px) in a computed box-shadow list — the colored ring the
  *  resize strips must reach so hovering any of its pixels shows the resize
