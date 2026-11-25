@@ -1,0 +1,41 @@
+# Declared artifact families for VOD.RIP.
+# Consumed by I:/!watcher/tools/artifact-manifest.py (exit 5 when absent).
+# cap_gib is in GiB (1 GiB = 1024 MB); the tool compares bytes against cap_gib * 2^30.
+# Retention is documented in comments where the tool has no dedicated key.
+
+[[family]]
+name = "backend-static"
+roots = ["backend/static"]
+producer = "npm run build-copy"
+kind = "reclaimable"
+cap_gib = 0.078125  # 80 MB — only the current build survives; build-copy prunes *.js / *.css before copying
+
+[[family]]
+name = "state"
+roots = ["state"]
+producer = "backend/services/preview_timing.py, state/audit"
+kind = "reclaimable"
+cap_gib = 0.048828125  # 50 MB — rotate the telemetry log at 2 MB, keep one rotation
+
+[[family]]
+name = "tmp"
+roots = ["tmp"]
+producer = "test/probe scratch"
+kind = "reclaimable"
+cap_gib = 0.5859375  # 600 MB — retention is manual; never git-register a scratch path
+exclude = ["tmp/wt_head"]  # registered git worktree — never delete
+
+[[family]]
+name = "runs"
+roots = ["runs"]
+producer = "receipts"
+kind = "reclaimable"
+cap_gib = 0.1953125  # 200 MB
+keep_newest = 50  # keep the newest 50 files per directory
+
+[[family]]
+name = "worktrees"
+roots = ["I:/vod-rip-wt"]
+producer = "git worktree add"
+kind = "external"
+cap_gib = 2.0  # 2 GB — one worktree per active lane, retired on merge
