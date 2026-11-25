@@ -1,0 +1,8 @@
+journey	step	method	path	body	expect	ceiling	max_bytes
+boot	health	GET	/api/health		"ok":true	0.3	4096
+boot	plugins	GET	/api/plugins		"plugins"	0.3	16384
+boot	settings	GET	/api/settings		"plugins"	0.3	262144
+info	meta	GET	/api/info		"version"	0.3	4096
+browse	cache	GET	/api/preview/cache/stats		"cache_bytes"	0.5	4096
+browse	list	GET	/api/archive/videos?limit=20		"videos"	1.0	262144
+browse	search	GET	/api/archive/search?q=shaco&limit=5		"hits"	1.0	262144
