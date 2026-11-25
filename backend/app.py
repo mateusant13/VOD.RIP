@@ -86,7 +86,7 @@ def _no_daemons_warm_skip() -> bool:
         # warning level: plain uvicorn --log-level info leaves this logger
         # without a handler, so only WARNING+ reaches the boot log. The
         # owner's run.py basicConfig shows INFO lines too.
-        logger.warning("warm skipped (VODRIP_NO_DAEMONS=1): no network warm")
+        logger.warning("warm skipped (VODRIP_NO_DAEMONS=1): no network warm or background ingest")
     return True
 
 # Defer the chat dedupe past the startup click burst: a pass over the live
@@ -522,9 +522,10 @@ async def _app_lifespan(_app: FastAPI):
         # thread's load is harmless: both hit the same module-level session
         # cache and the loser's session is garbage-collected.
         try:
-            from services.archive_embed import warmup_if_indexed
+            if not _no_daemons_warm_skip():
+                from services.archive_embed import warmup_if_indexed
 
-            warmup_if_indexed()
+                warmup_if_indexed()
         except Exception:
             logger.debug("startup embed warm skipped", exc_info=True)
 
@@ -543,7 +544,7 @@ async def _app_lifespan(_app: FastAPI):
         # since the last pass (see dedupe_messages), so deferring it costs
         # nothing but removes it from the startup click burst.
         global _chat_dedupe_done
-        if not _chat_dedupe_done:
+        if not _chat_dedupe_done and not _no_daemons_warm_skip():
             _chat_dedupe_done = True
             try:
                 import time as _time
@@ -1198,8 +1199,14 @@ async def _app_lifespan(_app: FastAPI):
     # request path). Only meaningful archives trigger it (>=500 missing);
     # after a complete pass every boot finds 0 missing and exits at once.
     # VODRIP_EMBED_BACKFILL=0 opts out (tests/constrained boxes).
+    # VODRIP_NO_DAEMONS=1 also opts out: this pass loads ONNX and writes
+    # thousands of rows, so a "daemon-free" boot that keeps it is not
+    # daemon-free (measured 2026-11-25: an idle flag-booted server ran this
+    # thread at ~100% of a core and 14 MB/s of DB reads behind every latency
+    # row the metric audit took).
     try:
-        if os.environ.get("VODRIP_EMBED_BACKFILL", "1").strip() not in ("0", "false", "no"):
+        if (not _no_daemons_warm_skip()
+                and os.environ.get("VODRIP_EMBED_BACKFILL", "1").strip() not in ("0", "false", "no")):
 
             def _embed_backfill_guarded() -> None:
                 # The plugin flag is read PER PASS (archive_embed.backfill_allowed)
@@ -1324,11 +1331,22 @@ async def _app_lifespan(_app: FastAPI):
     # captions/subtitles, and tops up the low-priority whisper queue. First
     # pass runs immediately at boot; later passes every ~3 min and right
     # after a channel is added (kick_scheduler_pass in routers/settings).
+    #
+    # Under VODRIP_NO_DAEMONS=1 it must NOT start: it is the biggest daemon in
+    # the process. MEASURED 2026-11-25, a "quiet" instance booted with the flag
+    # read 14.14 MB/s from the 18.9 GB archive while serving ZERO requests -
+    # py-spy showed the `archive-scheduler` thread inside yt-dlp channel
+    # enumeration, writing WAL pages behind every latency row this audit took.
+    # That is why the flag exists; a scheduler that survives it turns every
+    # measurement into a measurement of the scheduler.
     try:
-        from services.archive_scheduler import start_archive_scheduler
+        if _no_daemons_warm_skip():
+            logger.info("archive scheduler skipped (VODRIP_NO_DAEMONS=1): no network ingest")
+        else:
+            from services.archive_scheduler import start_archive_scheduler
 
-        start_archive_scheduler(delay=_ARCHIVE_FIRST_PASS_DELAY_SEC)
-        logger.info("Archive scheduler started")
+            start_archive_scheduler(delay=_ARCHIVE_FIRST_PASS_DELAY_SEC)
+            logger.info("Archive scheduler started")
     except Exception:
         logger.debug("Archive scheduler start skipped", exc_info=True)
 

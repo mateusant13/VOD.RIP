@@ -22,7 +22,7 @@ def test_flag_suppresses_the_warm_entry_point(monkeypatch, caplog):
         assert app._no_daemons_warm_skip() is True
         assert app._no_daemons_warm_skip() is True  # every entry point calls it
     lines = [r.getMessage() for r in caplog.records if "warm skipped" in r.getMessage()]
-    assert lines == ["warm skipped (VODRIP_NO_DAEMONS=1): no network warm"]
+    assert lines == ["warm skipped (VODRIP_NO_DAEMONS=1): no network warm or background ingest"]
 
 
 def test_flag_off_leaves_the_warm_path_untouched(monkeypatch, caplog):
