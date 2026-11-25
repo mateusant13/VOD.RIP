@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import FirstRunWizard from './FirstRunWizard';
-import { resetOnboarding } from '../lib/featureFlags';
+import { resetOnboarding } from '../lib/onboarding';
 import { isPluginEnabled, PLUGINS, ALWAYS_ON } from '../lib/plugins';
 import { getLanguage, setLanguage } from '../i18n';
 

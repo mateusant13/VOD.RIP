@@ -37,7 +37,7 @@ import LocalFilePopup, { type LocalFilePopupItem } from './LocalFilePopup';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
 import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBudget';
-import { syncFromBackend } from './lib/featureFlags';
+import { recordUserEvent, timeUserAction } from './userEvents';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { liveArchiveContext, appendLivePopup } from './livePlayerLevels';
 import { noteLiveTileWatch, sortByLiveClicks } from './liveClickOrder';
@@ -347,9 +347,8 @@ export const PREVIEW_CHAT_DEFAULT_OPEN = false;
 
 export default function App() {
   const viewportTier = useViewportTier();
-  useEffect(() => { void syncFromBackend(); }, []);
   // Backend plugins are the source of truth; 404 (route not deployed) leaves
-  // the mirrored catalog in localStorage in charge. Same contract as features.
+  // the mirrored catalog in localStorage in charge.
   useEffect(() => { void syncPluginsFromBackend(); }, []);
   // A disabled plugin hides its main-nav entry instead of greying it out.
   const archiveSearchPluginOn = usePlugin('archive-search');
@@ -404,6 +403,9 @@ export default function App() {
     setPreviewRetry(s);
   }, []);
 
+  /** Terminal callback for the last user open, settled by the existing
+   *  canplay/error funnels so the trail's ms covers click → first frame. */
+  const previewOpenDoneRef = useRef<((ok: boolean) => void) | null>(null);
   /** Record which single media failed and at which stage. Keeps the per-media
    *  retry count so the NEXT RETRY click escalates stage retry → full pipeline. */
   const markPreviewError = useCallback((mediaUrl: string, stage: PreviewRetryStage) => {
@@ -411,6 +413,11 @@ export default function App() {
     // Every failure path in this component funnels through here, so one call
     // covers them all. markFailed itself ignores post-playable failures.
     previewTimingRef.current?.markFailed(`main:${stage}`);
+    const settle = previewOpenDoneRef.current;
+    if (settle) {
+      previewOpenDoneRef.current = null;
+      settle(false);
+    }
     const wasRetry = previewRetryingRef.current;
     previewRetryingRef.current = false;
     setPreviewRetryBoth(previewRetryAfterError(previewRetryRef.current, mediaUrl, stage, wasRetry));
@@ -2061,7 +2068,7 @@ export default function App() {
     return guard;
   };
 
-  const openPreview = useCallback(async (targetUrl?: string): Promise<boolean> => {
+  const openPreviewCore = useCallback(async (targetUrl?: string): Promise<boolean> => {
     // §88: `targetUrl` is the value in the URL BOX at the moment of the press.
     // The state can still be one render behind a paste (the same race that
     // `handleGetInfo` documents), and Enter now opens the preview directly.
@@ -2466,6 +2473,31 @@ export default function App() {
     }
   }, [url, trimEndSec, trimStartSec, vodDurationSec, previewSessionId, destroyPreviewPlayer, videoInfo, videoInfo?.qualities, videoInfo?.title]);
 
+  /** Every user path that opens the main preview lands here (VOD card effect,
+   *  Enter on the URL, WATCH PREVIEW buttons). canplay/error settle the timer. */
+  const openPreview = useCallback(async (targetUrl?: string): Promise<boolean> => {
+    const target = (targetUrl ?? url).trim();
+    if (!target) return false;
+    const done = timeUserAction('preview_open', {
+      action: 'open',
+      target,
+      surface: 'main',
+    });
+    previewOpenDoneRef.current = done;
+    let ok = false;
+    try {
+      ok = await openPreviewCore(targetUrl);
+    } catch {
+      ok = false;
+    }
+    if (!ok && previewOpenDoneRef.current === done) {
+      // Invalid trim or superseded open: no error funnel ran for this click.
+      previewOpenDoneRef.current = null;
+      done(false);
+    }
+    return ok;
+  }, [url, openPreviewCore]);
+
   // List-VOD click → main preview. selectVod records the clicked URL; once the
   // info fetch for it lands (and the video gate passes — the same conditions
   // that enable the WATCH PREVIEW button), open the preview. The pending flag
@@ -2736,6 +2768,14 @@ export default function App() {
     };
 
     const onCanPlay = () => {
+      const settle = previewOpenDoneRef.current;
+      if (settle) {
+        previewOpenDoneRef.current = null;
+        settle(true);
+        recordUserEvent('preview_painted', {
+          action: 'open', target: previewPageUrl, surface: 'main', ok: true,
+        });
+      }
       // The frame is up: the deferred metadata backfill may run now.
       const deferredMeta = previewMetaBackfillRef.current;
       if (deferredMeta) {

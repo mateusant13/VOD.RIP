@@ -21,16 +21,8 @@
  * localStorage copy is the optimistic cache that keeps the UI instant and lets
  * it render before the first fetch resolves. An ALWAYS_ON id is never written:
  * it has no toggle, and the backend rejects it with 400.
- *
- * The three plugins that already existed as *features* (featureManifest.ts)
- * keep one effective truth through PLUGIN_FEATURE_ALIAS: with nothing stored
- * for them yet, the feature flag decides, and a toggle writes BOTH the plugin
- * key and the legacy feature key (so the backend feature registry stays in sync
- * instead of silently disagreeing with the plugin UI). 'live-chat' used to be
- * aliased here; it is ALWAYS_ON now, so its alias was dropped.
  */
 import { useSyncExternalStore, type ReactNode } from 'react';
-import { setFeature as setFeatureFlag } from './featureFlags';
 
 export type PluginId = string;
 
@@ -121,14 +113,6 @@ export const ALWAYS_ON: AlwaysOnDef[] = [
 
 export const PLUGIN_IDS: PluginId[] = PLUGINS.map((p) => p.id);
 export const ALWAYS_ON_IDS: PluginId[] = ALWAYS_ON.map((a) => a.id);
-
-/** Plugins that were features first: the feature flag stays the truth until a
- *  plugin toggle writes a value of its own. */
-export const PLUGIN_FEATURE_ALIAS: Record<PluginId, string> = {
-  'transcribe': 'transcribe-vod',
-  'live-subtitles': 'live-captions',
-  'live-preview': 'live-preview',
-};
 
 /** Main-nav entries owned by a plugin. A disabled plugin removes its entry
  *  from the tab bar (the URL/history/settings tabs have no plugin — core).
@@ -327,8 +311,8 @@ function applyLocal(patch: Record<string, boolean>): void {
 }
 
 function pushToBackend(id: PluginId, enabled: boolean): Promise<void> {
-  // Fire-and-forget, exactly like the feature flags it replaces: the local
-  // cache is the UI's truth and a failed POST only desyncs settings.json.
+  // Fire-and-forget: the local cache is the UI's truth and a failed POST only
+  // desyncs settings.json.
   try {
     return fetch('/api/plugins', {
       method: 'POST',
@@ -346,8 +330,6 @@ export async function setPluginEnabled(id: PluginId, enabled: boolean): Promise<
   // backend would reject with 400.
   if (!catalogDef(id)) return;
   applyLocal({ [id]: enabled });
-  const alias = PLUGIN_FEATURE_ALIAS[id];
-  if (alias) setFeatureFlag(alias, enabled);
   await pushToBackend(id, enabled);
 }
 
@@ -355,8 +337,6 @@ export async function setPluginsBulk(patch: Record<string, boolean>): Promise<vo
   const wanted = Object.fromEntries(Object.entries(patch).filter(([id]) => !!catalogDef(id)));
   applyLocal(wanted);
   for (const [id, on] of Object.entries(wanted)) {
-    const alias = PLUGIN_FEATURE_ALIAS[id];
-    if (alias) setFeatureFlag(alias, on);
     await pushToBackend(id, on);
   }
 }
