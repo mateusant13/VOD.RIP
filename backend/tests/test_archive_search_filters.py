@@ -920,6 +920,28 @@ def test_token_expansions_prefix_gate_blocks_high_freq_token():
             archive_db._token_cache.clear()
 
 
+def test_repeated_token_expansion_is_generation_keyed_not_ttl_keyed(monkeypatch):
+    # Repeats are free: with an unchanged vocabulary the memoised expansion
+    # must be reused even after a clock-based TTL would have expired. HEAD
+    # re-runs the fuzzy walk and returns a fresh list; generation-keying
+    # returns the same object until the vocabulary generation moves.
+    vocab = {
+        4: [("manda", 5)],
+        5: [("mandy", 2), ("mande", 3)],
+        6: [("mandi", 1)],
+    }
+    with archive_db._vocab_lock:
+        archive_db._token_cache.clear()
+    monkeypatch.setattr(archive_db, "_VOCAB_TTL_S", 0.0)
+    try:
+        first = archive_db._token_expansions("mandy", [vocab], None)
+        second = archive_db._token_expansions("mandy", [vocab], None)
+        assert second is first, "unchanged generation must reuse the cached expansion"
+    finally:
+        with archive_db._vocab_lock:
+            archive_db._token_cache.clear()
+
+
 def test_search_cata_suppresses_cara_noise():
     # R2+R3 end-to-end: 'cara' is chat-spam common (~1500 corpus rows) and
     # 'catarina' is the rare intended target; search('cata') / search('kata')
