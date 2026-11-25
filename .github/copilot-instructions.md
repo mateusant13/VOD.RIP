@@ -55,6 +55,11 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy
   job with no ceiling named in the command is a stutter in advance.
+- **Correctness is `suite-gate`; budget is `metric-gate`.** `scripts/metric-gate.py --base-url <running app>`
+  replays `scripts/metric-journeys.tsv` (every step carries a p95 ceiling and, where it matters, a `max_bytes`
+  cap) and exits 2 on any breach, 3 when a declared step produced no sample or the server is unreachable —
+  so a missing row refuses instead of greening. A perf claim is a row in that file plus the printed number,
+  because prose ceilings have been re-negotiated away every time the product got slower.
 - **A pass on a surface the owner does not use is not a pass.** Measured 2026-11-08, three owner turns in nine
   minutes: *"tu e incapaz de testar e fazer essa porra funcionar? EU ACABEI DE ATUALIZAR O LOCALHOST (F5), FUI NUM
   CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS"* (05:59) · *"ME FALA COMO QUE ESSE BUG
