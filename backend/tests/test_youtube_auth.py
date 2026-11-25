@@ -60,7 +60,10 @@ def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click():
 
     def fake_extract(name):
         started.append(name)
-        finish.wait(5)
+        # The patch is process-wide: background resolves may walk OTHER
+        # browsers. Only the browser under test is the click's critical path.
+        if name == "edge":
+            finish.wait(5)
         return "YSC=fresh", MagicMock()
 
     with patch("services.youtube_auth._extract_browser_cookies", side_effect=fake_extract):
@@ -70,12 +73,12 @@ def test_a_stale_cookie_entry_is_served_and_refreshed_behind_the_click():
 
     assert header == "YSC=stale" and http is stale_session
     assert elapsed < 0.5, f"the click waited {elapsed:.2f}s for a cookie refresh"
-    assert started == ["edge"], "the refresh did not start"
+    assert [n for n in started if n == "edge"] == ["edge"], "the refresh did not start"
 
     # A second caller while the refresh runs must not start a second walk.
     with patch("services.youtube_auth._extract_browser_cookies", side_effect=fake_extract):
         A.browser_cookie_session("edge")
-    assert started == ["edge"], "two clicks walked the profile directory twice"
+    assert [n for n in started if n == "edge"] == ["edge"], "two clicks walked the profile directory twice"
 
     finish.set()
     for _ in range(100):

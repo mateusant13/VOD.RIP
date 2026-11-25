@@ -52,7 +52,7 @@ def _drive(mod, urls, monkeypatch):
         resolved.append(url)
         return ("https://usher.example/vod.m3u8", {}, [])
 
-    async def fake_kickoff(url, prefer_height=360):
+    def fake_kickoff(url, prefer_height=360, *, source="auto"):
         return None
 
     monkeypatch.setattr(
@@ -248,7 +248,7 @@ def test_a_frozen_youtube_batch_names_its_rows_instead_of_claiming_them(monkeypa
     urls = [YOUTUBE, "https://www.youtube.com/watch?v=bXmj5_duK_s"]
     scheduled: list[str] = []
 
-    def fake_kickoff(url, prefer_height=360):
+    def fake_kickoff(url, prefer_height=360, *, source="auto"):
         scheduled.append(url)
         return None
 
@@ -276,7 +276,7 @@ def test_an_open_gate_still_schedules_the_same_batch(monkeypatch):
     urls = [YOUTUBE, "https://www.youtube.com/watch?v=bXmj5_duK_s"]
     scheduled: list[str] = []
 
-    def fake_kickoff(url, prefer_height=360):
+    def fake_kickoff(url, prefer_height=360, *, source="auto"):
         scheduled.append(url)
         return None
 
