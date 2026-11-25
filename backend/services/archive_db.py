@@ -7905,34 +7905,23 @@ def _titles_search(
         accept_cache[qt] = hit
         return hit
 
-    out: list[dict] = []
-    for r in query(sql, params):
-        # Matching folds BOTH titles: the stored copy (what the walk saw) and
-        # the WS-4 original (what the channel actually titled the video) —
-        # "fim" finds "The END of Physical Media…" via "O FIM da Mídia…".
-        # The fold itself is cached per (platform, video_id): see
-        # _titles_fold_map (880 ms per search -> one pass per videos write).
-        title = str(r["title"] or "")
-        original = str(r["original_title"] or "")
-        vkey = (r["platform"], r["video_id"])
-        entry = folded_titles.get(vkey)
-        if entry is None:
-            toks = tuple(_fold_tokens(f"{title} {original}"))
-            tokset = frozenset(toks)
-        else:
-            _, toks, tokset = entry
-        if not toks:
+    # COST GATE (same shape as the span pass's COUNT probe in
+    # _phrase_span_rows): size the candidate POOL before fetching any row
+    # text. The fold map is already in RAM, keyed on the videos generation,
+    # so this walk is pure set work; the old path materialised every videos
+    # row (two title strings each) and folded/scored all 41k of them for a
+    # one-word query. Only the top `fetch` keys reach SQL.
+    accepted: frozenset[str] = frozenset().union(*(_accepts(qt) for qt in q_tokens))
+    scored: list[tuple[float, bool, tuple[str, str]]] = []
+    for vkey, (_, _toks, tokset) in folded_titles.items():
+        if not tokset or tokset.isdisjoint(accepted):
             continue
         if exact:
             # EXACT coverage: every typed token must be covered -- equality,
             # _tok_eq, or (absent/low-freq token) a >=4-char SUBSTRING of a
             # title token -- across the folded title+original. Research doc
-            # F2: the old test was a CONTIGUOUS needle ("needle in
-            # ' '.join(toks)"), so 'games vida' never matched "TOP 10 GAMES
-            # da vida!" (tokens scattered) and 'estranheza games'/'graficos
-            # ruins vale' never matched rq7SIAPbgX4. Contiguity is a SCORE
-            # bonus, not an acceptance gate. Using every q_tokens (not just
-            # q_scored) keeps the literal-phrase invariant: a query with an
+            # F2: contiguity is a SCORE bonus, not an acceptance gate. Every
+            # q_tokens (not just q_scored) is required, so a query with an
             # extra word MUST NOT match a phrase title.
             if not all(not tokset.isdisjoint(_accepts(qt)) for qt in q_tokens):
                 continue
@@ -7955,7 +7944,26 @@ def _titles_search(
             )
         if not matched:
             continue
-        score = matched / den
+        scored.append((matched / den, matched_all < len(q_tokens), vkey))
+    if not scored:
+        return []
+    # Stable sort: ties keep the fold map's table order, the same order the
+    # full videos scan used to hand rows to the old score sort.
+    scored.sort(key=lambda c: c[0], reverse=True)
+    chosen = scored[:fetch]
+    # ONE indexed lookup for the page, not a full-table scan. At most `fetch`
+    # pairs (<= 1000 at the route): 2000 bound variables, under SQLite's cap.
+    placeholders = ",".join("(?,?)" for _ in chosen)
+    sql += (" WHERE " if not where else " AND ") + f"(platform, video_id) IN ({placeholders})"
+    params.extend(v for _, _, key in chosen for v in key)
+    score_by_key = {key: (score, partial) for score, partial, key in chosen}
+    order_by_key = {key: i for i, (_, _, key) in enumerate(chosen)}
+    out: list[dict] = []
+    for r in query(sql, params):
+        vkey = (r["platform"], r["video_id"])
+        score, partial = score_by_key[vkey]
+        title = str(r["title"] or "")
+        original = str(r["original_title"] or "")
         display = original or title
         out.append({
             "kind": "title",
@@ -7970,12 +7978,12 @@ def _titles_search(
             "date": r["date"],
             "video_kind": r["video_kind"],
             "channel_language": r["channel_language"],
-            "partial": matched_all < len(q_tokens),
+            "partial": partial,
             "_rowid": f"t:{r['platform']}:{r['video_id']}",
             "_raw": score,
         })
-    out.sort(key=lambda h: h["score"], reverse=True)
-    return out[:fetch]
+    out.sort(key=lambda h: order_by_key[(h["platform"], h["video_id"])])
+    return out
 
 
 _RANK_SORT_MAX_ROWS = 50000
