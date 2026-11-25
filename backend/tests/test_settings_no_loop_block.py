@@ -178,6 +178,128 @@ class _ExclusiveHolder:
         self._thread.join(timeout=15)
 
 
+async def _beat_and_poller(client, loop, body):
+    """Run one beat + poller window around `body`.
+
+    Calibration and the locked save MUST use the same instrument and the same
+    thread population. Measuring ambient with a bare ``asyncio.sleep`` loop and
+    then measuring the save with a poller thread hammering four executor-backed
+    endpoints compares an idle app against an app under thread pressure. Measured
+    2026-11-25: ambient 9ms vs 1,075/1,172/1,112ms during the save on this box,
+    while a quieter box read 14/27/141ms vs 25/117/116ms. Only the body differs:
+    an idle sleep in calibration, the blocked POST in the locked arm.
+
+    Returns (loop_delays, per_url, poller_errors, elapsed, beat_unfinished).
+    """
+    per_url: dict[str, list[float]] = {u: [] for u in _PROBE_URLS}
+    poller_errors: list[BaseException] = []
+    stop = threading.Event()
+    index = itertools.count()
+    loop_delays: list[float] = []
+
+    async def _loop_beat() -> None:
+        # A beat that re-arms itself ON the loop and records how LATE it
+        # wakes. This - not a request round-trip - is the loop's own
+        # responsiveness: a request can be slow in a worker thread while
+        # the loop is perfectly free (measured: 1277ms on /api/asr/runtime
+        # with the loop answering /api/health in 28ms in the same window).
+        while True:
+            t0 = time.perf_counter()
+            await asyncio.sleep(_LOOP_BEAT_S)
+            now = time.perf_counter()
+            loop_delays.append(max(0.0, now - t0 - _LOOP_BEAT_S))
+            if stop.is_set():
+                # One final wake AFTER the spin. Cancelling the beat in the
+                # finally instead would drop exactly this delay: cancellation
+                # is delivered before an overdue sleep resumes, so a block
+                # that ended with the save (the handler doing sync work after
+                # its last await) would never be recorded and the test would
+                # pass over a frozen loop. The beat exits here instead.
+                return
+
+    async def _probe_one(url: str) -> None:
+        resp = await client.get(url)
+        assert resp.status_code == 200, url
+
+    def _next_url() -> str:
+        return _PROBE_URLS[next(index) % len(_PROBE_URLS)]
+
+    def _poller() -> None:
+        # Time from SUBMISSION (not inside the coroutine): while the loop
+        # is frozen the coroutine body never even starts, so timing inside
+        # it would hide the queueing delay. This is the in-process
+        # equivalent of the smoke poller's request->response wall time.
+        # Single writer thread, so appending needs no lock.
+        while not stop.is_set():
+            url = _next_url()
+            t_send = time.perf_counter()
+            fut = asyncio.run_coroutine_threadsafe(_probe_one(url), loop)
+            try:
+                fut.result(timeout=60)
+            except asyncio.CancelledError:
+                # A probe still queued when the client/loop tears down is
+                # cancelled. Do NOT record a sample for it: its "latency"
+                # is submission->cancellation (the loop draining the save),
+                # which can be hundreds of ms and says nothing about the
+                # endpoint. Only COMPLETED probes measure a round-trip,
+                # and cancellation is only reachable AFTER stop.set() —
+                # i.e. after the save's spin is over — so this can never
+                # discard a sample from inside the measured window.
+                break
+            except BaseException as exc:  # noqa: BLE001 - re-raised below
+                # A real probe failure (non-200 assert, endpoint
+                # exception, 60s result timeout = hard wedge) must FAIL
+                # the test, not die as an "unhandled thread exception"
+                # warning that pytest reports as a pass. Collected and
+                # re-asserted on the main thread.
+                poller_errors.append(exc)
+                break
+            per_url[url].append(time.perf_counter() - t_send)
+            time.sleep(0.05)
+
+    poller = threading.Thread(target=_poller, daemon=True)
+    poller.start()
+    beat = asyncio.create_task(_loop_beat())
+    t_body0 = time.perf_counter()
+    try:
+        await body()
+    finally:
+        # The SPIN is over the moment the body returns. Measured here and
+        # not after the shutdown below: poller.join(timeout=15) can consume
+        # its whole timeout, and a 10s spin then reads as 26s (measured 2 of
+        # 4 runs) - which made "the save really spun" true for the wrong
+        # reason and inflated the window the beat is compared against.
+        elapsed = time.perf_counter() - t_body0
+        t_stop = time.perf_counter()
+        stop.set()
+        # Join the poller OFF the loop. poller.join() is synchronous, and
+        # the poller may be sitting in fut.result(timeout=60) on a coroutine
+        # that only the loop can run, so joining it from the loop deadlocks
+        # the loop for the whole timeout. Measured 2 of 4 runs: 15s of frozen
+        # loop caused by THIS test's teardown, which the beat then reported
+        # as a stall of 14,983ms - the instrument blocking the thing it
+        # measures. to_thread leaves the loop free, the pending request runs,
+        # and the thread exits in milliseconds.
+        await asyncio.to_thread(poller.join, 15)
+        poller_exit_s = time.perf_counter() - t_stop
+        beat_unfinished = False
+        try:
+            await asyncio.wait_for(beat, timeout=_BEAT_DRAIN_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            beat.cancel()
+            beat_unfinished = True
+        # The poller must actually be gone: a thread still waiting on its
+        # last request has an UNMEASURED window, and "no slow sample" would
+        # then mean "no sample" - the shape of a check that can never fail.
+        # Before the join moved off the loop this could not even be
+        # asserted, because the join itself was what kept the thread alive.
+        assert not poller.is_alive(), (
+            f"the poller thread was still alive {poller_exit_s:.1f}s after stop - its"
+            " last request never completed, so the window is unmeasured"
+        )
+
+    return loop_delays, per_url, poller_errors, elapsed, beat_unfinished
+
 @pytest.mark.asyncio
 async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     """POST /api/settings (real sqlite write, WAL-blocked → 10s spin) must
@@ -241,130 +363,44 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
         # it on another day, on another disk, with another game running.
         idle_worst[url] = max(attempts)
 
-    # The beat below measures THIS BOX as much as the handler: a 20ms timer on a
-    # machine running five other agents is late by the scheduler's delay, not by
-    # anything this test is about. Measured 2026-11-25 with two lanes running:
-    # 448ms and 1218ms stalls on the same code that passes at 0.0% idle CPU. So
-    # calibrate the ambient stall with the DB unlocked, first. If the machine
-    # cannot hold the budget with nothing blocked, the test refuses by name
-    # instead of blaming the loop; if it can, the budget below is compared
-    # against the machine's own noise floor as well as the fixed contract.
-    ambient_worst = 0.0
-    _calib_end = time.perf_counter() + 1.5
-    while time.perf_counter() < _calib_end:
-        _t0 = time.perf_counter()
-        await asyncio.sleep(_LOOP_BEAT_S)
-        ambient_worst = max(ambient_worst, time.perf_counter() - _t0 - _LOOP_BEAT_S)
+    # Calibration measures THIS BOX with the SAME instrument as the locked arm:
+    # beat + four-endpoint poller + off-loop join + beat drain. An idle-app beat
+    # with no poller is not a comparable baseline — measured 2026-11-25, that arm
+    # saw 9ms ambient while the poller-loaded save saw 1,075/1,172/1,112ms on this
+    # box, against 14/27/141ms vs 25/117/116ms on a quieter one. The only
+    # difference now is the body: an idle sleep here, the blocked POST below.
+    async def _idle_window() -> None:
+        await asyncio.sleep(2.0)
+
+    (ambient_delays, _ambient_per_url, ambient_errors, _ambient_elapsed,
+     ambient_beat_unfinished) = await _beat_and_poller(client, loop, _idle_window)
+    if not ambient_delays or ambient_errors or ambient_beat_unfinished:
+        pytest.skip(
+            "CANNOT-MEASURE: the calibration window produced no usable sample"
+            f" (beats={len(ambient_delays)}, errors={ambient_errors!r},"
+            f" beat_unfinished={ambient_beat_unfinished})"
+        )
+    ambient_worst = max(ambient_delays)
     if ambient_worst > _LOOP_STALL_BUDGET_S:
         pytest.skip(
             f"CANNOT-MEASURE: this box stalls {ambient_worst * 1000:.0f}ms per "
-            f"{_LOOP_BEAT_S * 1000:.0f}ms beat with NO lock held (budget "
-            f"{_LOOP_STALL_BUDGET_S * 1000:.0f}ms) — the save's stall cannot be "
-            "separated from the scheduler's on this machine"
+            f"{_LOOP_BEAT_S * 1000:.0f}ms beat with the SAME beat+poller workload "
+            f"but NO lock held (budget {_LOOP_STALL_BUDGET_S * 1000:.0f}ms) — the "
+            "save's stall cannot be separated from the scheduler's on this machine"
         )
     stall_bound = max(_LOOP_STALL_BUDGET_S, ambient_worst * 2.0)
 
+    resp = None
+
+    async def _save_window() -> None:
+        nonlocal resp
+        resp = await asyncio.wait_for(
+            client.post("/api/settings", json=payload), timeout=60
+        )
+
     with _ExclusiveHolder(db_path):
-        per_url: dict[str, list[float]] = {u: [] for u in _PROBE_URLS}
-        poller_errors: list[BaseException] = []
-        stop = threading.Event()
-        index = itertools.count()
-        loop_delays: list[float] = []
-        beat_marks: list[float] = []
-
-        async def _loop_beat() -> None:
-            # A beat that re-arms itself ON the loop and records how LATE it
-            # wakes. This - not a request round-trip - is the loop's own
-            # responsiveness: a request can be slow in a worker thread while
-            # the loop is perfectly free (measured: 1277ms on /api/asr/runtime
-            # with the loop answering /api/health in 28ms in the same window).
-            while True:
-                t0 = time.perf_counter()
-                await asyncio.sleep(_LOOP_BEAT_S)
-                now = time.perf_counter()
-                loop_delays.append(max(0.0, now - t0 - _LOOP_BEAT_S))
-                beat_marks.append(now)
-                if stop.is_set():
-                    # One final wake AFTER the spin. Cancelling the beat in the
-                    # finally instead would drop exactly this delay: cancellation
-                    # is delivered before an overdue sleep resumes, so a block
-                    # that ended with the save (the handler doing sync work after
-                    # its last await) would never be recorded and the test would
-                    # pass over a frozen loop. The beat exits here instead.
-                    return
-
-        async def _probe_one(url: str) -> None:
-            resp = await client.get(url)
-            assert resp.status_code == 200, url
-
-        def _next_url() -> str:
-            return _PROBE_URLS[next(index) % len(_PROBE_URLS)]
-
-        def _poller() -> None:
-            # Time from SUBMISSION (not inside the coroutine): while the loop
-            # is frozen the coroutine body never even starts, so timing inside
-            # it would hide the queueing delay. This is the in-process
-            # equivalent of the smoke poller's request->response wall time.
-            # Single writer thread, so appending needs no lock.
-            while not stop.is_set():
-                url = _next_url()
-                t_send = time.perf_counter()
-                fut = asyncio.run_coroutine_threadsafe(_probe_one(url), loop)
-                try:
-                    fut.result(timeout=60)
-                except asyncio.CancelledError:
-                    # A probe still queued when the client/loop tears down is
-                    # cancelled. Do NOT record a sample for it: its "latency"
-                    # is submission->cancellation (the loop draining the save),
-                    # which can be hundreds of ms and says nothing about the
-                    # endpoint. Only COMPLETED probes measure a round-trip,
-                    # and cancellation is only reachable AFTER stop.set() —
-                    # i.e. after the save's spin is over — so this can never
-                    # discard a sample from inside the measured window.
-                    break
-                except BaseException as exc:  # noqa: BLE001 - re-raised below
-                    # A real probe failure (non-200 assert, endpoint
-                    # exception, 60s result timeout = hard wedge) must FAIL
-                    # the test, not die as an "unhandled thread exception"
-                    # warning that pytest reports as a pass. Collected and
-                    # re-asserted on the main thread.
-                    poller_errors.append(exc)
-                    break
-                per_url[url].append(time.perf_counter() - t_send)
-                time.sleep(0.05)
-        poller = threading.Thread(target=_poller, daemon=True)
-        poller.start()
-        beat = asyncio.create_task(_loop_beat())
-        t_post0 = time.perf_counter()
-        try:
-            resp = await asyncio.wait_for(
-                client.post("/api/settings", json=payload), timeout=60
-            )
-        finally:
-            # The SPIN is over the moment the POST returns. Measured here and
-            # not after the shutdown below: poller.join(timeout=15) can consume
-            # its whole timeout, and a 10s spin then reads as 26s (measured 2 of
-            # 4 runs) - which made "the save really spun" true for the wrong
-            # reason and inflated the window the loop beat is compared against.
-            post_elapsed = time.perf_counter() - t_post0
-            t_stop = time.perf_counter()
-            stop.set()
-            # Join the poller OFF the loop. poller.join() is synchronous, and
-            # the poller may be sitting in fut.result(timeout=60) on a coroutine
-            # that only the loop can run, so joining it from the loop deadlocks
-            # the loop for the whole timeout. Measured 2 of 4 runs: 15s of frozen
-            # loop caused by THIS test's teardown, which the beat then reported
-            # as a stall of 14,983ms - the instrument blocking the thing it
-            # measures. to_thread leaves the loop free, the pending request runs,
-            # and the thread exits in milliseconds.
-            await asyncio.to_thread(poller.join, 15)
-            poller_exit_s = time.perf_counter() - t_stop
-            beat_unfinished = False
-            try:
-                await asyncio.wait_for(beat, timeout=_BEAT_DRAIN_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                beat.cancel()
-                beat_unfinished = True
+        (loop_delays, per_url, poller_errors, post_elapsed,
+         beat_unfinished) = await _beat_and_poller(client, loop, _save_window)
 
     # A probe that failed/raised on the poller thread must fail THIS test —
     # otherwise the exception dies as an "unhandled thread exception"
@@ -412,8 +448,9 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     # the window, so coverage would otherwise hide the real number.
     assert worst_stall < stall_bound, (
         f"the event loop stalled {worst_stall * 1000:.0f}ms while a WAL-busy save"
-        f" spun (budget {stall_bound * 1000:.0f}ms; ambient on this box with no"
-        f" lock held {ambient_worst * 1000:.0f}ms; spin {post_elapsed:.1f}s,"
+        f" spun (budget {stall_bound * 1000:.0f}ms; ambient on this box under the"
+        f" SAME beat+poller workload with no lock held"
+        f" {ambient_worst * 1000:.0f}ms; spin {post_elapsed:.1f}s,"
         f" {len(loop_delays)} beats) — the loop was blocked"
     )
     # A beat that died early would report no stall and pass, so show that it
@@ -424,9 +461,7 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     assert len(loop_delays) * _LOOP_BEAT_S >= post_elapsed * 0.5, (
         f"the loop beat covered only {len(loop_delays) * _LOOP_BEAT_S:.1f}s of the"
         f" {post_elapsed:.1f}s spin — it did not watch the window it reports on"
-        f" (beats from +{(beat_marks[0] - t_post0):.1f}s to"
-        f" +{(beat_marks[-1] - t_post0):.1f}s of the spin, worst delay"
-        f" {max(loop_delays) * 1000:.0f}ms, poller exit {poller_exit_s:.1f}s;"
+        f" ({len(loop_delays)} beats, worst delay {max(loop_delays) * 1000:.0f}ms;"
         " endpoints"
         + "".join(f" {u}={max(v) * 1000:.0f}ms" for u, v in per_url.items() if v)
         + ")"
@@ -435,15 +470,6 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     #    loop-bound routes are held to the fixed contract; the executor-bound
     #    one is held to its OWN idle baseline, because its handler does not run
     #    on the loop and its round-trip is the disk's and the pool's.
-    # The poller must actually be gone: a thread still waiting on its last
-    # request has an UNMEASURED window, and "no slow sample" would then mean "no
-    # sample" - the shape of a check that can never fail. Before the join moved
-    # off the loop this could not even be asserted, because the join itself was
-    # what kept the thread alive.
-    assert not poller.is_alive(), (
-        f"the poller thread was still alive {poller_exit_s:.1f}s after stop - its"
-        " last request never completed, so the window is unmeasured"
-    )
     assert any(per_url.values()), "poller captured nothing"
     for url, got in per_url.items():
         assert got, f"{url} was never sampled"
@@ -461,6 +487,12 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
             f" (budget {budget*1000:.0f}ms, idle baseline {idle*1000:.0f}ms) while a"
             f" WAL-busy save spun — {why}"
         )
+    print(
+        f"LOOP-CAL ambient_worst={ambient_worst * 1000:.0f}ms"
+        f" worst_stall={worst_stall * 1000:.0f}ms"
+        f" stall_bound={stall_bound * 1000:.0f}ms"
+        f" post_elapsed={post_elapsed:.1f}s VERDICT=PASS"
+    )
 
 
 @pytest.mark.asyncio
