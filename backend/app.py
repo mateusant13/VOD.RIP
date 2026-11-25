@@ -1732,12 +1732,16 @@ class _JsonGZipMiddleware:
     """
 
     #: Byte-streaming endpoints: never even inspected for compression.
+    # /api/health is a liveness probe: its 2.5 KB of advisory fields is not
+    # worth a worker-thread gzip round trip, which queued behind the settings
+    # save's own to_thread work and added hundreds of ms to the probe.
     _BYPASS = (
         "/api/preview/hls/",
         "/api/previews/",
         "/api/live/",
         "/api/downloads/",
         "/api/clips/",
+        "/api/health",
     )
 
     def __init__(self, app, minimum_size: int = 1024) -> None:  # type: ignore[no-untyped-def]
