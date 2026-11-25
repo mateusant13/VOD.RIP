@@ -45,11 +45,11 @@ function PluginRow({
         checked={plugin.enabled}
         onChange={(e) => onToggle(plugin.id, e.target.checked)}
         className="mt-1"
-        aria-label={plugin.name}
+        aria-label={t(`plugin.${plugin.id}.name`)}
       />
       <div className="flex-1 min-w-0">
-        <div className="text-xs font-mono font-bold text-white">{plugin.name}</div>
-        <div className="text-[11px] font-mono text-zinc-400">{plugin.blurb}</div>
+        <div className="text-xs font-mono font-bold text-white">{t(`plugin.${plugin.id}.name`)}</div>
+        <div className="text-[11px] font-mono text-zinc-400">{t(`plugin.${plugin.id}.blurb`)}</div>
         <div
           className={`text-[10px] font-mono ${shared ? 'text-emerald-400' : 'text-zinc-500'}`}
           data-testid={`wizard-cost-${plugin.id}`}
@@ -131,8 +131,8 @@ export default function FirstRunWizard({ onDone }: { onDone?: () => void }) {
           <div className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Always on')}</div>
           <div className="flex flex-wrap gap-1.5 mt-1.5">
             {ALWAYS_ON.map(a => (
-              <span key={a.id} title={a.blurb} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
-                {a.name}
+              <span key={a.id} title={t(`alwaysOn.${a.id}.blurb`)} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
+                {t(`alwaysOn.${a.id}.name`)}
               </span>
             ))}
           </div>

@@ -43,9 +43,11 @@ export type PluginCost = 'leve' | 'pesado';
  *  (backend/services/plugin_registry.py::PluginDef). */
 export interface PluginDef {
   id: PluginId;
-  /** pt-BR display name. */
+  /** pt-BR name from the backend mirror — NOT the rendered text: the UI reads
+   *  plugin.<id>.name from i18n. */
   name: string;
-  /** One pt-BR line: what it does. */
+  /** pt-BR blurb from the backend mirror — NOT the rendered text: the UI reads
+   *  plugin.<id>.blurb from i18n. */
   blurb: string;
   /** Boolean key in settings.json. */
   settingsKey: string;
@@ -78,6 +80,7 @@ export interface PluginState extends PluginDef {
  *  Mirrors backend/services/plugin_registry.py::ALWAYS_ON (same order). */
 export interface AlwaysOnDef {
   id: PluginId;
+  /** pt-BR mirror values — the UI renders alwaysOn.<id>.name / .blurb from i18n. */
   name: string;
   blurb: string;
 }

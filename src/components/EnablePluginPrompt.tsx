@@ -4,9 +4,10 @@
  * The rule this exists for: when a plugin is off, a surface that needs it must
  * not simply vanish. The user never learns the feature exists nor how to turn
  * it on. A gate that would otherwise render `null` renders this instead: the
- * plugin's name, what it costs (disk / VRAM, read from the catalog MIRROR —
- * `src/lib/plugins.tsx` locally, `GET /api/plugins` when the API answers),
- * and one button that calls `setPluginEnabled(id, true)`.
+ * plugin's translated name (i18n, keyed by id), what it costs (disk / VRAM,
+ * read from the catalog MIRROR — `src/lib/plugins.tsx` locally, `GET
+ * /api/plugins` when the API answers), and one button that calls
+ * `setPluginEnabled(id, true)`.
  *
  * NOT for always-on ids: a feature that is not in the plugin catalog is not a
  * plugin and has nothing to enable, so this renders nothing for it. That also
@@ -30,7 +31,6 @@ import { pluginCatalog, setPluginEnabled, usePlugin } from '../lib/plugins';
  * dropped and a prompt never claims a plugin is free because of a spelling.
  */
 interface CatalogCostView {
-  name?: string;
   disk_mb?: number;
   vram_mb?: number;
   diskMb?: number;
@@ -82,7 +82,7 @@ export function EnablePluginPrompt({
   if (!def) return null;
 
   const view = def as unknown as CatalogCostView;
-  const name = view.name || pluginId;
+  const name = t(`plugin.${pluginId}.name`);
   const disk = positive(view.disk_mb ?? view.diskMb);
   const vram = positive(view.vram_mb ?? view.vramMb);
   const costs = [

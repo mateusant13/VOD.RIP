@@ -2934,7 +2934,7 @@ describe('LivePlayerPopup plugin gates', () => {
     // and offers the switch. A gate that returns null would fail here.
     const prompt = document.querySelector('[data-enable-plugin="live-preview"]');
     expect(prompt).toBeTruthy();
-    expect(prompt?.textContent ?? '').toContain('Prévia ao vivo is off');
+    expect(prompt?.textContent ?? '').toContain('Live preview is off');
     expect(screen.getByRole('button', { name: 'Enable' })).toBeTruthy();
 
     // Stronger than "not rendered": the body is UNMOUNTED, so its mount
@@ -2976,7 +2976,7 @@ describe('LivePlayerPopup plugin gates', () => {
     // Enable) in place of the overlay, so the feature stays discoverable.
     const prompt = document.querySelector('[data-live-subtitles-prompt]');
     expect(prompt).toBeTruthy();
-    expect(prompt?.textContent ?? '').toContain('Legendas ao vivo is off');
+    expect(prompt?.textContent ?? '').toContain('Live subtitles is off');
     expect(prompt?.querySelector('[data-enable-plugin="live-subtitles"]')).toBeTruthy();
   });
 
