@@ -57,20 +57,6 @@ def preview_clip(req: dict) -> dict:
     return {"preview": entry}
 
 
-@router.get("/heavy-cache")
-def previews_heavy_cache() -> dict:
-    """Orphaned channels whose heavy media is still inside its grace window.
-
-    Policy: a removed channel keeps its preview media for 48h; if that already
-    elapsed when the app opened, a 1h countdown runs before deletion, and
-    re-adding the channel cancels it. This endpoint is the read-only view of
-    that ledger — it never deletes anything.
-    """
-    from services import heavy_cache
-
-    return {"orphans": heavy_cache.status()}
-
-
 @router.get("/{clip_id}/media")
 def preview_media(clip_id: str, request: Request):
     # path traversal guard — clip_id is URL-decoded by FastAPI;

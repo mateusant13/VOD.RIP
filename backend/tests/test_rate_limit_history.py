@@ -11,7 +11,6 @@ What this pins, in the order the foundation had to be trustworthy:
   5. retention keeps a 24/7 table bounded;
   6. yt_gate/kick_gate arm EXACTLY as before (timing, longest-wins, the
      3-event escalation) and additionally leave a row behind;
-  7. the two read-only endpoints answer.
 """
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ os.environ["VODRIP_ARCHIVE_DB"] = str(
     Path(tempfile.mkdtemp(prefix="rate-limit-history-")) / "archive.db")
 
 import pytest  # noqa: E402
-from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from services import archive_db, kick_gate, yt_gate  # noqa: E402
 
@@ -455,67 +453,3 @@ def test_kick_gate_classification():
     assert _rows()[0]["kind"] == "other"
 
 
-# --- 7. read-only API ------------------------------------------------------
-
-@pytest.fixture
-def _client():
-    from app import app
-
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-
-
-async def _get(client, url):
-    # No `async with`: the ASGI transport needs no teardown and the same
-    # client is reused across several calls in one test.
-    r = await client.get(url)
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
-@pytest.mark.anyio
-async def test_recent_endpoint(_client):
-    archive_db.record_rate_limit(
-        "youtube", "bot_gate", surface="captions", origin="user", context="ctx",
-    )
-    body = await _get(_client, "/api/archive/rate-limits/recent?since_hours=24")
-    assert body["count"] == 1 and body["since_hours"] == 24
-    assert body["events"][0]["origin"] == "user"
-    assert body["events"][0]["surface"] == "captions"
-
-    scoped = await _get(
-        _client, "/api/archive/rate-limits/recent?platform=kick&since_hours=24")
-    assert scoped["count"] == 0, "platform filter is honored"
-
-    # An unknown platform is a 400 (the router's _require_platform), not a 500.
-    r = await _client.get(
-        "/api/archive/rate-limits/recent?platform=nope&since_hours=24")
-    assert r.status_code == 400, r.text
-
-
-@pytest.mark.anyio
-async def test_summary_endpoint(_client):
-    archive_db.record_rate_limit(
-        "youtube", "http_429", origin="auto", recent_requests=50)
-    archive_db.record_rate_limit(
-        "youtube", "http_429", origin="user", recent_requests=5)
-    archive_db.record_rate_limit("kick", "http_403", origin="auto")
-
-    body = await _get(_client, "/api/archive/rate-limits/summary?since_hours=24")
-    assert body["since_hours"] == 24 and body["generated_at"]
-    assert body["totals"]["events"] == 3
-    assert body["totals"]["auto"] == 2 and body["totals"]["user"] == 1
-    yt_auto = next(
-        g for g in body["groups"]
-        if g["platform"] == "youtube" and g["origin"] == "auto")
-    assert yt_auto["count"] == 1
-    assert yt_auto["requests_at_limit_mean"] == 50.0
-    assert yt_auto["kinds"] == {"http_429": 1}
-
-    scoped = await _get(
-        _client, "/api/archive/rate-limits/summary?platform=youtube")
-    assert {g["platform"] for g in scoped["groups"]} == {"youtube"}
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"

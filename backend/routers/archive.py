@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request, Depends
+from fastapi import APIRouter, HTTPException, Query, Request, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -868,31 +868,6 @@ def archive_videos_upsert(video: dict):
     return {"ok": True}
 
 
-@router.post("/api/archive/messages")
-def archive_messages(platform: str, video_id: str, body: Any = Body(...)):
-    _require_platform(platform)
-    if not video_id:
-        raise HTTPException(status_code=400, detail="video_id required")
-    # Accept both raw array (legacy) and {messages: [...]} (documented contract).
-    messages = body.get("messages") if isinstance(body, dict) and "messages" in body else body
-    if not isinstance(messages, list):
-        raise HTTPException(status_code=400, detail="body must be a list or {messages: [...]}")
-    count = archive_db.insert_messages(platform, video_id, messages)
-    return {"ok": True, "inserted": count}
-
-
-@router.post("/api/archive/transcripts")
-def archive_transcripts(platform: str, video_id: str, body: Any = Body(...)):
-    _require_platform(platform)
-    if not video_id:
-        raise HTTPException(status_code=400, detail="video_id required")
-    segments = body.get("segments") if isinstance(body, dict) and "segments" in body else body
-    if not isinstance(segments, list):
-        raise HTTPException(status_code=400, detail="body must be a list or {segments: [...]}")
-    count = archive_db.insert_transcript(platform, video_id, segments)
-    return {"ok": True, "inserted": count}
-
-
 _SEMANTIC_REASON_TEXT = {
     "embedder_missing": "the embedder model is not installed",
     "embedder_unloadable": "the embedder model is installed but failed to load",
@@ -1520,111 +1495,12 @@ def archive_chat_window(
     return {"messages": delivered, "truncated": truncated, "platforms": platforms, "next_offsets": next_offsets}
 
 
-@router.post("/api/archive/videos/{platform}/{video_id}/chat/backfill")
-def archive_chat_backfill(platform: str, video_id: str):
-    """Queue a background Twitch chat backfill for one archived VOD.
-
-    Twitch-only (Kick/YouTube chats arrive via the queue/worker — Kick has
-    no retro API; YouTube chat is enqueued at ingest). Status words:
-    'queued' (task started now), 'running' (already in flight),
-    'already' (chat rows exist), 'failed' (could not start)."""
-    p = _require_platform(platform)
-    if p != "twitch":
-        raise HTTPException(status_code=400, detail="chat backfill is twitch-only")
-    if not video_id or not str(video_id).isdigit():
-        raise HTTPException(status_code=400, detail="video_id must be numeric")
-    row = archive_db.query(
-        "SELECT channel FROM videos WHERE platform=? AND video_id=?", (p, str(video_id))
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="video not found")
-    status = _kick_backfill(str(video_id), row[0]["channel"] or "")
-    return {"ok": status != "failed", "status": status}
-
-
-@router.get("/api/archive/videos/{platform}/{video_id}/transcript")
-def archive_transcript(platform: str, video_id: str):
-    _require_platform(platform)
-    # Cross-platform fallback: a video with no transcript rows of its own
-    # serves its canonical twin's rows (youtube > twitch > kick), so a
-    # Twitch VOD with a transcribed YouTube mirror shows its transcript in
-    # the player's Transcript tab. source_platform/source_video_id tell the
-    # UI where the rows came from (own rows -> the requested ids).
-    src_platform, src_video_id = archive_db.transcript_source(platform, video_id) or (
-        platform, video_id
-    )
-    return {
-        "segments": archive_db.transcript_for(src_platform, src_video_id),
-        "source_platform": src_platform,
-        "source_video_id": src_video_id,
-    }
-
-
 @router.get("/api/archive/dedupe")
 def archive_dedupe():
     # content_groups: byte-identical media files (SHA-256) shared by >= 2
     # rows — the content-dedup layer, distinct from canonical_key groups.
     return {"groups": archive_db.dedupe_view(),
             "content_groups": archive_db.content_duplicates()}
-
-
-@router.get("/api/archive/rate-budget")
-def archive_rate_budget():
-    """Read-only view of the adaptive rate governor (no mutations, no reset).
-
-    Shows the learned per-platform ceiling, the AUTO/USER token pools under
-    it, the hot-path counters, and the last throttle decisions — enough to
-    watch the governor learn (ceiling drops on a 429, creeps back on clean
-    windows) without touching anything.
-    """
-    from services import rate_budget
-
-    return rate_budget.status()
-
-
-@router.post("/api/archive/aliases")
-def archive_aliases(platform: str, video_id: str, canonical_key: str, note: str = ""):
-    _require_platform(platform)
-    if not canonical_key.strip():
-        raise HTTPException(status_code=400, detail="canonical_key required")
-    archive_db.set_alias(platform, video_id, canonical_key.strip(), note)
-    return {"ok": True}
-
-
-# --- rate-limit history (read-only) ----------------------------------------
-# The gates (yt_gate / kick_gate) freeze per-process and forget on restart.
-# These two endpoints expose the DURABLE record so a later policy lane — or
-# a human — can see when each platform limits us and whether the work that
-# tripped it was background ('auto') or user-initiated ('user'). Read-only
-# by design: this lane adds no way to arm or clear a gate from the API.
-
-
-@router.get("/api/archive/rate-limits/recent")
-def archive_rate_limits_recent(
-    platform: Optional[str] = None,
-    since_hours: int = Query(24, ge=1, le=24 * 30),
-    limit: int = Query(200, ge=1, le=2000),
-):
-    """Recent rate-limit / bot-gate events, newest first."""
-    if platform is not None:
-        _require_platform(platform)
-    events = archive_db.recent_rate_limits(
-        platform=platform, since_hours=since_hours, limit=limit,
-    )
-    return {"events": events, "count": len(events), "since_hours": since_hours}
-
-
-@router.get("/api/archive/rate-limits/summary")
-def archive_rate_limits_summary(
-    since_hours: int = Query(24, ge=1, le=24 * 30),
-    platform: Optional[str] = None,
-):
-    """How often we get limited, per platform, split auto vs user work."""
-    if platform is not None:
-        _require_platform(platform)
-    return archive_db.rate_limit_summary(
-        since_hours=since_hours, platform=platform,
-    )
 
 
 @router.post("/api/archive/jobs/clear")

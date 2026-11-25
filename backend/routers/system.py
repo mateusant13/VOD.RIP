@@ -965,17 +965,6 @@ async def ytdlp_status():
         return {"available": False, "version": None}
 
 
-@router.get("/api/system/window-state")
-async def window_state():
-    """Current VOD.RIP window state for runtime policy decisions."""
-    from services.app_lifecycle import is_window_active, is_window_minimized, get_window_policy
-    return {
-        "active": is_window_active(),
-        "minimized": is_window_minimized(),
-        "policy": get_window_policy(),
-    }
-
-
 @router.post("/api/presence")
 async def presence(body: dict):
     """Presence heartbeat: POST {foreground: bool} toggles governor ceiling 40%<->80%."""

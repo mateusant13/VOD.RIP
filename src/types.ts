@@ -328,15 +328,6 @@ export interface RateBudgetDecision {
   reason: string;
 }
 
-/** Read-only view of the adaptive rate governor (Settings > Platform Requests). */
-export interface RateBudgetStatus {
-  auto_share: number;
-  max_auto_wait_s: number;
-  platforms: RateBudgetPlatform[];
-  scheduler?: Record<string, { auto_exhausted: boolean; backoff_s: number }>;
-  recent_decisions?: RateBudgetDecision[];
-}
-
 export interface UpdateInfo {
   version: string;
   release_notes?: string;

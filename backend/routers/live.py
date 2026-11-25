@@ -240,13 +240,6 @@ async def _live_stream_gen(request: Request, session) -> "AsyncGenerator[str, No
         session.detach()
 
 
-@router.get("/live/captions/errors")
-def live_captions_errors(limit: int = Query(20, ge=1, le=50)) -> dict:
-    """Recent live-caption errors (HLS/ASR/translate)."""
-    from services.live_captions import get_error_ring
-    # unauthenticated but bounded (50 entries, no secrets); gate behind auth when app auth lands.
-    return {"errors": get_error_ring(limit)}
-
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
