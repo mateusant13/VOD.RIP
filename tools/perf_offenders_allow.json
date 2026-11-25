@@ -112,10 +112,6 @@
       "why": "owner decision 2026-11-08 (verbatim: 'tira os caps que apenas sao os mais sem sentido'): a bounded queue with drop-oldest could discard the TERMINAL event and leave the UI loading forever; the SSE generator drains it",
       "bound": "one queue per open SSE connection, released when the stream ends"
     },
-    "QUEUE-UNBOUNDED|backend/routers/live.py|subscribe": {
-      "why": "owner decision 2026-11-08: dropping the oldest rows loses chat the viewer is reading; the consumer is that viewer's own socket",
-      "bound": "one queue per subscribed viewer, dropped on unsubscribe"
-    },
     "UNPACED-MEDIA|backend/services/parakeet_onnx.py|read_audio": {
       "why": "decodes the WHOLE file on purpose: a -t ceiling truncated long VOD audio and produced an incomplete transcript (owner removed it)",
       "bound": "media duration x 64 kbps (audio-only source); caller passes a local file"
@@ -133,8 +129,8 @@
       "bound": "<= 32 admitted URLs per request (_TWITCH_WARM_MAX_TASKS), of which at most 2 resolves run at once (_TWITCH_WARM_POOL max_workers=2, ~1.5 s each), and the task set holds only live tasks: each is discarded in its done callback"
     },
     "BUSY-LOOP|backend/services/archive_transcribe.py|_drain_in_order_locked": {
-      "why": "the loop does not SPIN: every iteration either pops one entry out of state.pending or raises next_ci, and both paths end in `break` once pending is empty (or, with final=True, once no pending index sits above next_ci). It is BOUNDED by the number of chunk indices the job declared; the detector only recognises return/raise as terminators, not break.",
-      "bound": "iterations <= number of chunk indices in state.pending (one pop per pass, monotone next_ci)"
+      "why": "every pass either pops one index out of state.pending or moves next_ci to a strictly later key (_next_chunk_after returns ci+1 or the next lower_bound of chunk_order; the final=True branch takes min(later) with later > next_ci); it breaks when next_ci is None. No blocking call is needed because the loop is data-bounded, not time-bounded.",
+      "bound": "iterations <= len(state.pending) + len(state.chunk_order) + 1, both of which only shrink/stay fixed while locked"
     },
     "BUSY-LOOP|backend/services/preview/warm_refresher.py|youtube_rendered_rows": {
       "why": "rank-major interleave: each pass appends at most one row per channel group and stops as soon as a full pass adds nothing (`added=False` -> break). BOUNDED by max(len(group) for group in per_channel_rows), which _youtube_per_channel_slots caps at per_limit (default PLAN_PER_PLATFORM).",
@@ -171,6 +167,18 @@
     "UNBOUNDED-WALK|backend/services/ytdlp_ffmpeg.py|_probe_ffmpeg_dir": {
       "why": "a fixed candidate list (n=6 well-known FFmpeg install roots) then, only if those miss, a bounded rglob under the WinGet packages dir for ffmpeg.exe, returning on the FIRST hit.",
       "bound": "6 fixed candidates + returns at the first ffmpeg.exe found under %LOCALAPPDATA%\\...\\WinGet\\Packages"
+    },
+    "QUEUE-UNBOUNDED|backend/routers/archive.py|archive_search_stream": {
+      "why": "the sink is fed by ONE search call that itself is capped: at most 2 sources x limit rows plus a meta line, and the route clamps limit to 1000. A slow or gone client cannot make the producer emit more than the search it already bounded.",
+      "bound": "<= 2 * 1000 rows + 2 meta lines = 2002 queued strings per request; the producer is the request's own search, which ends with it"
+    },
+    "UNBOUNDED-WALK|backend/services/channel_discovery.py|walk": {
+      "why": "not a filesystem walk: it recurses over ONE YouTube search response's JSON tree to collect channelRenderer nodes. The tree is the payload the extractor already downloaded, and Python's recursion limit bounds a pathological nesting with an error rather than a hang.",
+      "bound": "<= 5000 nodes per 20-result page (measured population), depth <= JSON nesting of one response"
+    },
+    "UNBOUNDED-WALK|backend/services/channel_discovery.py|search_channels": {
+      "why": "owns the single walk above; it is called once per discovery request and stops when that response is consumed.",
+      "bound": "1 response per call, <= 5000 nodes"
     }
   }
 }

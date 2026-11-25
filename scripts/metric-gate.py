@@ -103,7 +103,18 @@ def main(argv: list[str] | None = None) -> int:
            "--ramp", args.ramp, "--level-seconds", str(args.level_seconds), "--think", str(args.think),
            "--out", str(out)]
     print("metric-gate: measuring " + " ".join(cmd[1:]), flush=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # The driver's own window is level_seconds per level; the deadline is that
+    # plus a fixed allowance, so a wedged driver refuses BY NAME instead of
+    # leaving the gate hanging until an outer clock kills it (the gate is the
+    # decider, so it must print its own verdict).
+    levels = len([x for x in args.ramp.split(",") if x.strip()])
+    deadline = args.level_seconds * max(1, levels) + 120
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=deadline)
+    except subprocess.TimeoutExpired:
+        print(f"metric-gate: CANNOT-MEASURE — driver exceeded {deadline}s "
+              f"({levels} level(s) x {args.level_seconds}s + 120s); no scorecard verdict", flush=True)
+        return 3
     tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
     for line in tail:
         print("  " + line, flush=True)
