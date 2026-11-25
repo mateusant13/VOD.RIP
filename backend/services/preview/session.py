@@ -5886,6 +5886,7 @@ def resolve_stream_info(
                 return cached
 
         terminal_error: Optional[BaseException] = None
+        gql_error: Optional[BaseException] = None
         try:
             variants = get_clip_signed_variants_sync(url)
         except Exception as exc:
@@ -5898,6 +5899,7 @@ def resolve_stream_info(
             # forever. Keep the terminal one and raise it when nothing else
             # serves the media.
             logger.debug("Twitch clip signed GQL resolve failed: %s", exc)
+            gql_error = exc
             if _clip_error_is_terminal(exc):
                 terminal_error = exc
 
@@ -5921,6 +5923,16 @@ def resolve_stream_info(
         if not variants:
             if terminal_error is not None:
                 raise terminal_error
+            if gql_error is not None:
+                # SAY WHAT UPSTREAM SAID. "no progressive formats" claims the clip
+                # was found and had none; MEASURED 2026-11-25, a clip Twitch
+                # answered `clip not found` for (its page still 200) surfaced as
+                # that sentence, so the URL card blamed the formats for a resolve
+                # that never happened. The not-found stays TRANSIENT (see
+                # `vod_availability.is_terminal_gone`), only the wording changes.
+                raise RuntimeError(
+                    f"Twitch clip resolve failed: {type(gql_error).__name__}: {gql_error}"
+                ) from gql_error
             raise RuntimeError("Twitch clip has no progressive formats")
         chosen_url = _pick_variant_by_height(
             [(int(v.get("height") or 0), v.get("url") or "") for v in variants],

@@ -37,6 +37,28 @@ CLIP_URL = "https://clips.twitch.tv/ColorfulBlindingEmuPicoMause-2ZWixeGOPIGpLrT
 RESOLVE_TIMEOUT_SEC = 20.0
 
 
+def _live_clip_url() -> str:
+    """A clip that exists RIGHT NOW, discovered through the product's own lister.
+
+    MEASURED 2026-11-25: the pinned slug above went not-found upstream, so this
+    test failed on a healthy resolver (`test_a_twitch_clip_previews_as_a_progressive_mp4`
+    asserted `kind == "progressive"`, got `hls`, while two clips listed minutes
+    earlier answered 4 progressive variants each). A pinned clip is a fixture
+    that rots on Twitch's schedule, so pick a fresh one and keep the constant
+    only as a last resort.
+    """
+    try:
+        from services.twitch_gql_service import list_channel_clips_sync
+
+        for clip in list_channel_clips_sync("xqc", limit=5) or []:
+            url = clip.get("url")
+            if url:
+                return str(url)
+    except Exception:  # noqa: BLE001 - discovery is best effort, the pin is the floor
+        pass
+    return CLIP_URL
+
+
 @pytest.fixture(scope="module")
 def client():
     from app import app
@@ -56,7 +78,7 @@ def _resolved(client: TestClient, session_id: str) -> dict:
 
 
 def test_a_twitch_clip_previews_as_a_progressive_mp4(client):
-    created = client.post("/api/preview/session", json={"url": CLIP_URL}, timeout=90)
+    created = client.post("/api/preview/session", json={"url": _live_clip_url()}, timeout=90)
     assert created.status_code == 200, created.text[:300]
 
     session = _resolved(client, created.json()["session_id"])
