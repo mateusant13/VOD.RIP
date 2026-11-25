@@ -5,6 +5,26 @@ import { panelMaxWidthCap, readUiScale } from './uiScale';
 import { panelResizeHandleInset, makeRafMoveLoop, suspendPanelTransitions, restorePanelTransitions, type ResizeEdge } from './explorePopupUtils';
 import type { PanelSize, PanelPos, LayoutPanelKey, LayoutPanelBoundsInput, PersistedPanelLayout } from './types';
 import type { MutableRefObject, Dispatch, SetStateAction, PointerEvent as ReactPointerEvent } from 'react';
+import {
+  layoutRowEdgeInsets,
+  viewportContentBox,
+  applyExplorePopupWindowPosition,
+  edgeAffectsWest,
+  edgeAffectsNorth,
+  widthDeltaFromEdge,
+  PANEL_MIN,
+  VIEWPORT_EDGE_LOCK,
+} from './panelGeometry';
+export {
+  layoutRowEdgeInsets,
+  viewportContentBox,
+  applyExplorePopupWindowPosition,
+  edgeAffectsWest,
+  edgeAffectsNorth,
+  widthDeltaFromEdge,
+  PANEL_MIN,
+  VIEWPORT_EDGE_LOCK,
+} from './panelGeometry';
 
 export function panelMaxW(): number {
   return panelMaxWidthCap();
@@ -12,23 +32,6 @@ export function panelMaxW(): number {
 /** Minimum clear space between panel chrome (incl. shadow) and viewport edges. */
 export function panelMaxHeight() {
   return Math.round(window.innerHeight * 0.92);
-}
-export function viewportContentBox(shadowPad = panelResizeHandleInset(false)): { maxW: number; maxH: number } {
-  const { usableWidth } = layoutRowEdgeInsets(shadowPad);
-  return {
-    maxW: Math.max(PANEL_MIN.w, usableWidth),
-    maxH: Math.max(PANEL_MIN.h, window.innerHeight - VIEWPORT_EDGE_LOCK * 2 - shadowPad),
-  };
-}
-export function layoutRowEdgeInsets(shadowPad = panelResizeHandleInset(false)): {
-  left: number;
-  right: number;
-  usableWidth: number;
-} {
-  const left = VIEWPORT_EDGE_LOCK + shadowPad;
-  const right = VIEWPORT_EDGE_LOCK + shadowPad;
-  const usableWidth = Math.max(PANEL_MIN.w, window.innerWidth - left - right);
-  return { left, right, usableWidth };
 }
 export function layoutRowGap(previewOpen: boolean, urlPanelAside: boolean): number {
   const count = (previewOpen ? 1 : 0) + (urlPanelAside ? 1 : 0) + 1;
@@ -516,20 +519,6 @@ export const PREVIEW_PLAYER_ROW_FIXED_W = 36 + 8;
 export function previewPlayerColumnWidth(cardW: number, chatW: number): number {
   return Math.max(0, cardW - PREVIEW_PLAYER_ROW_FIXED_W - chatW);
 }
-export function applyExplorePopupWindowPosition(el: HTMLElement, pos: PanelPos) {
-  el.style.position = 'fixed';
-  el.style.top = `${pos.y}px`;
-  el.style.left = `${pos.x}px`;
-  el.style.right = 'auto';
-  el.style.bottom = 'auto';
-  el.style.zIndex = String(EXPLORE_POPUP_Z);
-}
-export function edgeAffectsWest(edge: ResizeEdge): boolean {
-  return edge === 'w' || edge === 'nw' || edge === 'sw';
-}
-export function edgeAffectsNorth(edge: ResizeEdge): boolean {
-  return edge === 'n' || edge === 'ne' || edge === 'nw';
-}
 // New position for a floating popup after resizing to `nextSize` from `startSize`
 // at `startPos`: west/north edges keep their outer edge fixed, then the result is
 // clamped to stay `margin` px inside `viewport`. Used by the live player popup.
@@ -564,19 +553,6 @@ export function calcPanelSizeFromEdge(
   if (edge === 's' || edge === 'se' || edge === 'sw') h = startH + dy;
   else if (edge === 'n' || edge === 'ne' || edge === 'nw') h = startH - dy;
   return { w, h };
-}
-export function widthDeltaFromEdge(edge: ResizeEdge, dx: number, dy: number, aspect: number): number {
-  switch (edge) {
-    case 'e': return dx;
-    case 'w': return -dx;
-    case 's': return dy * aspect;
-    case 'n': return -dy * aspect;
-    case 'se': return Math.max(dx, dy * aspect);
-    case 'sw': return Math.max(-dx, dy * aspect);
-    case 'ne': return Math.max(dx, -dy * aspect);
-    case 'nw': return Math.max(-dx, -dy * aspect);
-    default: return dx;
-  }
 }
 export function applyPanelSize(el: HTMLElement, size: PanelSize) {
   el.style.width = `${size.w}px`;
@@ -772,6 +748,7 @@ export function startPanelWidthResize(
       const pos = { x, y };
       opts.posRef.current = pos;
       applyExplorePopupWindowPosition(panelEl, pos);
+      panelEl.style.zIndex = String(EXPLORE_POPUP_Z);
     } else {
       widthRef.current = nextW;
     }
@@ -1093,15 +1070,8 @@ export const URL_ASIDE_PANEL_DEFAULT: PanelSize = { w: 288, h: 480 };
 /** Min height when trim UI + action buttons must stay visible. */
 export const URL_ASIDE_TRIM_MIN_H = 480;
 export const MAIN_PANEL_DEFAULT: PanelSize = { w: 448, h: 448 };
-/**
- * Minimum width for urlAside/main panels. 240 keeps every panel's text on one
- * line (channel rows, VOD rows, trim UI, action bars all fit with truncation);
- * below it the fixed-content flex rows collapse their text children to 0.
- */
-export const PANEL_MIN: PanelSize = { w: 240, h: 180 };
 /** Hard upper bound for stored panel height (viewport-independent). */
 export const PANEL_MAX_H_HARD = 3000;
-export const VIEWPORT_EDGE_LOCK = 40;
 export const EXPLORE_POPUP_Z = 9999;
 /** Floating archive-search panels — own base of the SAME ladder players
  *  use (SEARCH_POPUP_Z + popupZOrder rank, rank from the shared counter),

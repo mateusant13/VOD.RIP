@@ -21,7 +21,6 @@ import {
   PANEL_LAYOUT_STORAGE_KEY,
   PREVIEW_PANEL_MIN_W,
   LIVE_PANEL_MIN_W,
-  PANEL_MIN,
   URL_ASIDE_PANEL_DEFAULT,
   URL_ASIDE_TRIM_MIN_H,
   MAIN_PANEL_DEFAULT,
@@ -32,6 +31,7 @@ import {
   MAX_EXPLORE_POPUPS,
 } from './layoutUtils';
 import type { LayoutPanelBoundsInput } from './types';
+import { PANEL_MIN } from './panelGeometry';
 
 const tripleLayout = (): LayoutPanelBoundsInput => ({
   previewOpen: true,

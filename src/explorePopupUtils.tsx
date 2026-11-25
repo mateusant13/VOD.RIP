@@ -1,9 +1,17 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, SetStateAction } from 'react';
+import {
+  VIEWPORT_EDGE_LOCK,
+  viewportContentBox,
+  applyExplorePopupWindowPosition,
+  edgeAffectsWest,
+  edgeAffectsNorth,
+  widthDeltaFromEdge,
+} from './panelGeometry';
+export { VIEWPORT_EDGE_LOCK, applyExplorePopupWindowPosition } from './panelGeometry';
 
 export type PanelPos = { x: number; y: number };
 
-export const VIEWPORT_EDGE_LOCK = 40;
 export const EXPLORE_PANEL_DEFAULT_W = 288;
 export const EXPLORE_PANEL_MIN_W = 100;
 export const EXPLORE_PANEL_MAX_W = 960;
@@ -117,13 +125,6 @@ export function maxBoxShadowBandPx(boxShadow: string): number {
   return max;
 }
 
-function viewportContentBox(shadowPad = panelResizeHandleInset(false)): { maxW: number; maxH: number } {
-  return {
-    maxW: Math.max(200, window.innerWidth - VIEWPORT_EDGE_LOCK * 2 - shadowPad),
-    maxH: Math.max(180, window.innerHeight - VIEWPORT_EDGE_LOCK * 2 - shadowPad),
-  };
-}
-
 function exploreViewportBox(): { maxW: number; maxH: number } {
   const shadowPad = panelResizeHandleInset(true);
   const box = viewportContentBox(shadowPad);
@@ -170,14 +171,6 @@ export function defaultExplorePopupPosition(panelW: number, panelH: number, stac
   };
 }
 
-export function applyExplorePopupWindowPosition(el: HTMLElement, pos: PanelPos) {
-  el.style.position = 'fixed';
-  el.style.top = `${pos.y}px`;
-  el.style.left = `${pos.x}px`;
-  el.style.right = 'auto';
-  el.style.bottom = 'auto';
-}
-
 export function applyExplorePopupFullscreenPosition(el: HTMLElement) {
   el.style.position = 'fixed';
   el.style.top = '0';
@@ -199,14 +192,6 @@ export function layoutExplorePopupWindow(
   }
   applyExplorePopupWindowPosition(el, posRef.current);
   return posRef.current;
-}
-
-function edgeAffectsWest(edge: ResizeEdge): boolean {
-  return edge === 'w' || edge === 'nw' || edge === 'sw';
-}
-
-function edgeAffectsNorth(edge: ResizeEdge): boolean {
-  return edge === 'n' || edge === 'ne' || edge === 'nw';
 }
 
 /** rAF-coalesced move loop shared by every drag/resize helper: pointermove
@@ -260,20 +245,6 @@ export function suspendPanelTransitions(el: HTMLElement | null): string | null {
 export function restorePanelTransitions(el: HTMLElement | null, prev: string | null): void {
   if (!el) return;
   el.style.transition = prev ?? '';
-}
-
-function widthDeltaFromEdge(edge: ResizeEdge, dx: number, dy: number, aspect: number): number {
-  switch (edge) {
-    case 'e': return dx;
-    case 'w': return -dx;
-    case 's': return dy * aspect;
-    case 'n': return -dy * aspect;
-    case 'se': return Math.max(dx, dy * aspect);
-    case 'sw': return Math.max(-dx, dy * aspect);
-    case 'ne': return Math.max(dx, -dy * aspect);
-    case 'nw': return Math.max(-dx, -dy * aspect);
-    default: return dx;
-  }
 }
 
 export function PanelResizeHandles({
