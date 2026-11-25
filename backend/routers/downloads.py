@@ -354,12 +354,6 @@ async def list_downloads():
     return [_with_mirror_payload(s) for s in download_mgr.get_active_and_history()]
 
 
-@router.post("/api/download/{download_id}/retry")
-async def retry_download(download_id: str):
-    """Re-queue a failed, cancelled, or interrupted download (alias for resume)."""
-    return await resume_download(download_id)
-
-
 @router.post("/api/download/{download_id}/resume")
 async def resume_download(download_id: str):
     opts = settings_mgr.get()

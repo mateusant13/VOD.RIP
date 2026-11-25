@@ -149,24 +149,6 @@ def _load_settings_with_reconcile() -> AppSettings:
     return settings
 
 
-@router.get("/api/settings/youtube-auth")
-async def youtube_auth_status():
-    """Which browser / PO providers auto-auth will use (diagnostics for Settings)."""
-    from deps import INFO_EXECUTOR
-    from services.youtube_auth import auth_status
-
-    loop = asyncio.get_running_loop()
-    # settings_mgr.get() is blocking JSON IO (plus the ffmpeg autofill probe),
-    # so it resolves INSIDE the executor job, never on the loop.
-    def _job():
-        s = settings_mgr.get()
-        return auth_status(
-            getattr(s, "youtube_auto_auth", True),
-            s.youtube_cookies_browser or "",
-        )
-    return await loop.run_in_executor(INFO_EXECUTOR, _job)
-
-
 @router.post("/api/settings", response_model=AppSettings)
 async def update_settings(update: SettingsUpdate):
     # Same rule as GET /api/settings: every blocking store touch of the save

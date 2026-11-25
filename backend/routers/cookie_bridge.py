@@ -1242,39 +1242,6 @@ async def session_cookies_status(request: Request):
     }
 
 
-@router.post("/api/session/cookies/gate/clear")
-async def session_cookies_gate_clear():
-    """Lift the process-wide YouTube bot-gate freeze right now.
-
-    clear_youtube_gate() has always described itself as the "tests / operator
-    escape hatch" (services/yt_gate.py:154), but it had test-only callers: no
-    route, no CLI, no setting. A freeze armed by a misread bot signal - and
-    160 of the 162 arms in the API log came from one misread threshold - could
-    therefore not be lifted by anything the operator or the app could reach.
-    It freezes the archive worker and channel previews for up to 30 minutes,
-    longest-wins, so a wrong arm was also a self-extending one.
-    """
-    from services.yt_gate import (
-        clear_youtube_gate,
-        gate_remaining_sec,
-        youtube_gate_active,
-    )
-
-    was_active = bool(youtube_gate_active())
-    cleared_sec = float(gate_remaining_sec())
-    clear_youtube_gate()
-    logger.info(
-        "YouTube bot gate cleared by operator (was_active=%s, cleared %.0fs)",
-        was_active,
-        cleared_sec,
-    )
-    return {
-        "ok": True,
-        "was_active": was_active,
-        "cleared_sec": cleared_sec,
-        "active": bool(youtube_gate_active()),
-    }
-
 @router.post("/api/session/cookies/disable")
 async def session_cookies_disable(request: Request):
     _require_loopback(request)
