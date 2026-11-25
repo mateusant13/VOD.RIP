@@ -3,7 +3,7 @@
 VOD.RIP — Production launch entry point (all platforms).
 
 This module is the single entry point for the packaged application. It is
-not imported during development — ``main.py`` is still the dev entry point.
+not imported during development — ``run.py`` serves ``app:app`` there.
 
 Responsibilities
 ----------------

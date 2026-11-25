@@ -4,7 +4,7 @@ MEASURED 2026-11-01 in tmp/vodrip-devall-api.log: "Daemon warm:" 16 times in 70
 minutes, "detached supervisor spawned" 34 times, "API won :7897" once. Each of
 those boots ran the entire startup - boot maintenance, the 45-channel live warm,
 two YouTube sync-warps, the ONNX load, the embed backfill - and only then called
-`uvicorn.run("main:app")`, which imports `main` -> `app` -> bind. Losing that
+`uvicorn.run("app:app")`, which imports `app` -> bind. Losing that
 bind to a sibling therefore cost ~18 s of CPU and a warm storm on the machine
 the winner was serving.
 

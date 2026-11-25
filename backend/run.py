@@ -197,7 +197,7 @@ def _probe_listener(
 # Every one of those boots ran the ENTIRE startup first - boot maintenance, the
 # 45-channel live warm (135 platform fetches), two YouTube sync-warps, the ONNX
 # model load, up to 20 000 embed-backfill segments - and only THEN reached
-# uvicorn.run(), which imports `main:app` and binds. A process that loses that
+# uvicorn.run(), which imports `app:app` and binds. A process that loses that
 # bind has already burned ~18 s of CPU and a warm storm on the machine the
 # winner is trying to serve, ~14 times an hour.
 #
@@ -208,7 +208,7 @@ def _probe_listener(
 #   ok=0  it exited without the port; `cpu_s` (process_time) is the proof that
 #         the warm work was skipped rather than merely not logged
 #
-# uvicorn.Config("main:app", ...) does NOT import the app - that happens in
+# uvicorn.Config("app:app", ...) does NOT import the app - that happens in
 # Config.load(), inside Server.run(). Verified against uvicorn 0.34.2 here.
 
 _BOOT_STATION = "BOOT_STATION"
@@ -967,15 +967,15 @@ def main():
     # says so in the log instead of pretending it got the socket.
     if use_reload:
         _boot_station(False, "reload-mode")
-        uvicorn.run("main:app", host=bind_host, port=port, reload=True)
+        uvicorn.run("app:app", host=bind_host, port=port, reload=True)
         return
 
-    # THE BOOT STATION. Everything below this line is warm work: `main:app` is
+    # THE BOOT STATION. Everything below this line is warm work: `app:app` is
     # imported by uvicorn's Config.load() inside Server.run, which is where the
     # 45-channel live warm, the YouTube sync-warps, the ONNX load and the embed
     # backfill all begin. It runs only for the process that already OWNS the
     # listener, so a lost supervisor race costs a bind, not a boot.
-    config = uvicorn.Config("main:app", host=bind_host, port=port)
+    config = uvicorn.Config("app:app", host=bind_host, port=port)
     sock = _boot_station_bind(bind_host, port)
 
     # One watchdog for the process, armed only once OUR server serves this
