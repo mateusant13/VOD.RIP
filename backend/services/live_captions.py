@@ -31,7 +31,6 @@ generator.
 from __future__ import annotations
 
 import asyncio
-import collections
 import logging
 import os
 import re
@@ -44,6 +43,7 @@ from typing import Any, Deque, Optional
 
 import requests
 from services import hidden_spawn
+from services.error_log import record_error as _record_app_error
 from services.http_fingerprint import BROWSER_USER_AGENT
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
 from urllib.parse import urljoin
@@ -53,10 +53,7 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_PLATFORMS = ("twitch", "kick", "youtube")
 
-# --- error ring + file log (Phase D) ----------------------------------------
-_ERROR_RING_MAX = 50
-_ERROR_RING: "collections.deque[dict]" = collections.deque(maxlen=_ERROR_RING_MAX)
-_ERROR_RING_LOCK = threading.Lock()
+# --- diagnostic file log + forwarding to the app error ring ---------------
 
 def _error_log_path() -> Path:
     try:
@@ -67,8 +64,6 @@ def _error_log_path() -> Path:
 
 def _record_error(kind: str, message: str, platform: str = "", channel: str = "") -> None:
     entry = {"ts": time.time(), "kind": kind, "message": str(message)[:500], "platform": platform, "channel": channel}
-    with _ERROR_RING_LOCK:
-        _ERROR_RING.append(entry)
     try:
         pp = _error_log_path()
         pp.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +84,7 @@ def _record_error(kind: str, message: str, platform: str = "", channel: str = ""
             f.write(line)
     except Exception:
         logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
+    _record_app_error("live-" + kind, f"{message} [{platform or '-'}/{(channel or '-')}]")
 
 # --- in-memory caption replay cache ------------------------------------------
 # Seeking back inside a live broadcast replays already-processed text from
