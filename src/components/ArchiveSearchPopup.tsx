@@ -19,12 +19,12 @@ import {
   VIEWPORT_EDGE_LOCK,
   PanelResizeHandles,
   applyExplorePopupWindowPosition,
-  panelResizeHandleInset,
   startExplorePanelBoxResize,
   startFloatingPanelDrag,
   type PanelPos,
   type ResizeEdge,
 } from '../explorePopupUtils';
+import { panelResizeHandleInset } from '../panelGeometry';
 import {
   ARCHIVE_FILTER_KINDS,
   ARCHIVE_KIND_LABELS,
