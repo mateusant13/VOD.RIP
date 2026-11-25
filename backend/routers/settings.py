@@ -78,9 +78,12 @@ def _prioritize_new_channels(old: list, new: list) -> None:
         logger.debug("channel priority mark skipped", exc_info=True)
 
 
-@router.get("/api/settings", response_model=AppSettings)
+@router.get("/api/settings", response_model=AppSettings, response_model_exclude={"saved_channels"})
 async def get_settings():
-    # Every blocking store touch on this path (settings JSON read, the
+    # Boot read: everything except saved_channels. The channel list is a
+    # separate, multi-megabyte resource (GET /api/settings/saved-channels),
+    # fetched by the channel/video pickers instead of every app start.
+    # Every blocking store touch (settings JSON read, the
     # channel-snapshots sqlite read, the reconcile write-back) runs on a
     # worker thread via asyncio.to_thread — NEVER on the event loop. sqlite's
     # busy_timeout (10s) is an in-process C-level spin: one WAL-busy write
@@ -94,7 +97,7 @@ async def get_settings():
 
 
 def _load_settings_with_reconcile() -> AppSettings:
-    """Sync body of GET /api/settings — runs on a worker thread (see caller)."""
+    """Sync body of both settings reads — runs on a worker thread."""
     settings = settings_mgr.get()
     # Reconcile saved_channels with the browse index: every channel that ever
     # had a successful fetch lives in channel_snapshots, so a channel the user
@@ -149,7 +152,18 @@ def _load_settings_with_reconcile() -> AppSettings:
     return settings
 
 
-@router.post("/api/settings", response_model=AppSettings)
+@router.get("/api/settings/saved-channels")
+async def get_saved_channels():
+    """The saved-channel list (identity + cached clip/VOD catalogs).
+
+    Same reconciled store as the old settings payload had: indexed channels
+    are merged and persisted before the list is returned, so a picker that
+    opens before the first settings GET still sees the whole list.
+    """
+    return (await asyncio.to_thread(_load_settings_with_reconcile)).saved_channels or []
+
+
+@router.post("/api/settings", response_model=AppSettings, response_model_exclude={"saved_channels"})
 async def update_settings(update: SettingsUpdate):
     # Same rule as GET /api/settings: every blocking store touch of the save
     # (settings JSON read + atomic write, the mark_channel_priority /

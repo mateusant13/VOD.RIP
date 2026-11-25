@@ -124,7 +124,7 @@ import { actionBtnHover, platformCardShadow, platformVodPanelBtn, platformWatchP
 import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
 import { livePrefetchKey, livePrefetchUsable, type LivePrefetchEntry, type LivePrefetchMap } from './livePrefetch';
-import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, normalizeSavedChannel, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   isClipLikeFilter,
@@ -6563,37 +6563,50 @@ export default function App() {
 
   // ── Load settings ──
 
-  const hydrateSavedChannelsOnce = useCallback((apiChannels?: SavedChannel[] | null) => {
+  const hydrateSavedChannelsOnce = useCallback(async () => {
     if (channelsHydratedRef.current) return;
     channelsHydratedRef.current = true;
-    const local = loadSavedChannels();
-    if (!apiChannels || apiChannels.length === 0) {
-      if (local.length > 0) setSavedChannels(local);
+    try {
+      const apiChannels = await apiGet<SavedChannel[]>('/api/settings/saved-channels');
+      if (!Array.isArray(apiChannels) || apiChannels.length === 0) {
+        const local = loadSavedChannels();
+        if (local.length > 0) setSavedChannels(local);
+        return;
+      }
+      // The API list carries DB-indexed channels merged into the server's
+      // saved_channels. Local entries win — they hold cached VOD/clip rows
+      // and the user's manual ordering — and indexed channels are appended.
+      // Local-only channels the index does not know stay pinned.
+      const local = loadSavedChannels();
+      const byId = new Map(local.map((ch) => [ch.id, ch]));
+      const merged: SavedChannel[] = [...local];
+      for (const raw of apiChannels) {
+        const ch = normalizeSavedChannel(raw);
+        if (byId.has(ch.id)) continue;
+        byId.set(ch.id, ch);
+        merged.push(ch);
+      }
+      // Indexed rows sharing a platform slug with a local channel would
+      // double-render one row — merge by identity instead.
+      const deduped = dedupeSavedChannels(merged);
+      setSavedChannels(deduped);
+      if (deduped.some((ch) => !local.some((l) => l.id === ch.id))) {
+        persistChannels(deduped);
+      }
+    } catch {
+      // localStorage already seeded the list; a dead backend must not blank it.
+    } finally {
       channelsPersistReadyRef.current = true;
-      return;
     }
-    // Reconcile: the API list already carries the DB-indexed channels merged
-    // into saved_channels (see backend get_settings). Local entries win — they
-    // hold cached VOD/clips rows and the user's manual ordering — and missing
-    // indexed channels are appended. Local-only channels the index does not
-    // know (never fetched) are kept too: removing them would discard a
-    // channel the user explicitly pinned.
-    const byId = new Map(local.map((ch) => [ch.id, ch]));
-    const merged: SavedChannel[] = [...local];
-    for (const ch of apiChannels) {
-      if (byId.has(ch.id)) continue;
-      byId.set(ch.id, ch);
-      merged.push(ch);
-    }
-    // Indexed rows that share a platform slug with a local channel would
-    // otherwise double-render one row — merge by identity instead.
-    const deduped = dedupeSavedChannels(merged);
-    setSavedChannels(deduped);
-    if (deduped.some((ch) => !local.some((l) => l.id === ch.id))) {
-      persistChannels(deduped);
-    }
-    channelsPersistReadyRef.current = true;
   }, []);
+
+  // Only the channel/video pickers need the multi-megabyte channel list.
+  // Boot settings carry everything else; this request never runs at boot.
+  useEffect(() => {
+    if (tab === 'channels' || archiveSearchOpen || previewSearchOpen) {
+      void hydrateSavedChannelsOnce();
+    }
+  }, [tab, archiveSearchOpen, previewSearchOpen, hydrateSavedChannelsOnce]);
 
   // The settings/update backend contract (initial load, idle-deferred; save
   // round-trip; version + update probe) lives in the hook. It is called HERE —
@@ -6623,9 +6636,7 @@ export default function App() {
     previewPanelWidth,
     urlAsidePanelSize,
     mainPanelSize,
-    savedChannels,
     restorePanelLayout,
-    hydrateSavedChannelsOnce,
     channelUiPersistReadyRef,
     panelLayoutPersistReadyRef,
     activeTab: tab,
@@ -6794,12 +6805,11 @@ export default function App() {
   // holds - no request, no timer, no extra platform traffic. One card per
   // channel, first live entry, deduped exactly like the grid's badge.
   const liveNowChannels = useMemo<LiveNowChannel[]>(() => {
-    // Driven by the live-status map, NOT by savedChannels: the strip is the first
-    // thing on screen, and savedChannels only exists once the 3.2 MB /api/settings
-    // payload has landed (measured 2026-10-26: strip appeared at 13.2 s, DOM at
-    // 0.98 s). The batch endpoint now carries each channel's `name`, so this
-    // renders from the 20 KB response alone; savedChannels only upgrades the
-    // display name when it arrives.
+    // Driven by the live-status map, NOT by the saved-channel fetch: the strip
+    // is the first thing on screen, and savedChannels now arrives only when a
+    // channel/video picker is opened. The batch endpoint carries each
+    // channel's `name`, so this renders from the 20 KB response alone;
+    // savedChannels only upgrades the display name when it lands.
     const names = new Map<string, string>();
     for (const channel of savedChannels) names.set(String(channel.id), channel.displayName);
     const out: LiveNowChannel[] = [];

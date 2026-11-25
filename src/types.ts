@@ -119,7 +119,6 @@ export interface AppSettings {
   quality: string;
   panel_layout?: PersistedPanelLayout | null;
   window_geometry?: Record<string, number | boolean> | null;
-  saved_channels?: SavedChannel[] | null;
   channel_kick_enabled?: boolean;
   channel_twitch_enabled?: boolean;
   channel_youtube_enabled?: boolean;

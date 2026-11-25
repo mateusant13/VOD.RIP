@@ -437,21 +437,23 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
 
 
 @pytest.mark.asyncio
-async def test_get_settings_reconcile_shape_preserved(client, monkeypatch):
-    """GET /api/settings must still merge indexed channels into
-    saved_channels with the identical entry shape (the offloaded body
-    cannot change the payload)."""
+async def test_saved_channels_reconcile_shape_preserved(client, monkeypatch):
+    """The dedicated saved-channels endpoint must still merge indexed
+    channels into the list with the identical entry shape, and boot settings
+    must no longer carry that list at all."""
     import routers.live as live_mod
 
     monkeypatch.setattr(live_mod, "trigger_live_detection", lambda channel_id: None)
     archive_db.has_pending_jobs()  # ensure schema before direct write
     archive_db.touch_channel_snapshot("twitch", "reconchan")
 
-    resp = await client.get("/api/settings")
+    boot = await client.get("/api/settings")
+    assert boot.status_code == 200
+    assert "saved_channels" not in boot.json()  # the 2.4 MB is off this path
+
+    resp = await client.get("/api/settings/saved-channels")
     assert resp.status_code == 200
-    data = resp.json()
-    assert "download_threads" in data  # AppSettings shape
-    merged = {str(c.get("id")): c for c in data["saved_channels"]}
+    merged = {str(c.get("id")): c for c in resp.json()}
     assert "idx_reconchan" in merged
     entry = merged["idx_reconchan"]
     assert entry["twitchSlug"] == "reconchan"

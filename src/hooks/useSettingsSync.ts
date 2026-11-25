@@ -3,16 +3,15 @@
 // Cut out of App.tsx (state-owner cut, report.md #8). It owns only the
 // "what did the backend say, and how do we write it back" side: the initial
 // `/api/settings` load (idle-deferred, one retry), the save round-trip, and the
-// version/update probe. The VIEW state it feeds (settings values, channel
-// filters, panel widths, saved channels) stays with the caller and is passed in
-// both as the live values a save echoes back and as the setters the load seeds.
+// version/update probe. The VIEW state it feeds (settings values and channel
+// filters) stays with the caller and is passed in both as the live values a
+// save echoes back and as the setters the load seeds.
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { detectSystemLanguage, langFamily, setLanguage, useI18n, type Lang } from '../i18n';
 import { apiGet, apiGetShared, apiPost } from './useApiClient';
 import { channelFilterFromSettings } from '../applyPersistedChannelFilter';
 import type { ChannelContentFilter } from '../channelContentFilter';
-import { normalizeSavedChannel } from '../channelUtils';
-import type { AppSettings, PanelSize, PersistedPanelLayout, SavedChannel, Tab, UpdateInfo } from '../types';
+import type { AppSettings, PanelSize, PersistedPanelLayout, Tab, UpdateInfo } from '../types';
 
 export interface UseSettingsSyncOptions {
   /** The Settings tab's live form state — owned by the caller, echoed by save. */
@@ -31,11 +30,8 @@ export interface UseSettingsSyncOptions {
   previewPanelWidth: number;
   urlAsidePanelSize: PanelSize;
   mainPanelSize: PanelSize;
-  savedChannels: SavedChannel[];
   /** Restores `panel_layout` from the server payload. */
   restorePanelLayout: (layout: PersistedPanelLayout) => void;
-  /** Reconciles the server's indexed channels with localStorage (runs once). */
-  hydrateSavedChannelsOnce: (apiChannels?: SavedChannel[] | null) => void;
   /** Gates that open only after the first hydration/persist pass. */
   channelUiPersistReadyRef: MutableRefObject<boolean>;
   panelLayoutPersistReadyRef: MutableRefObject<boolean>;
@@ -70,9 +66,7 @@ export function useSettingsSync({
   previewPanelWidth,
   urlAsidePanelSize,
   mainPanelSize,
-  savedChannels,
   restorePanelLayout,
-  hydrateSavedChannelsOnce,
   channelUiPersistReadyRef,
   panelLayoutPersistReadyRef,
   activeTab,
@@ -127,11 +121,6 @@ export function useSettingsSync({
         setSettings((prev) => ({ ...prev, ...seed }));
         void apiPost('/api/settings', seed).catch(() => {});
       }
-      hydrateSavedChannelsOnce(
-        Array.isArray(s.saved_channels)
-          ? s.saved_channels.map((ch) => normalizeSavedChannel(ch as SavedChannel))
-          : null,
-      );
       if (s.panel_layout) {
         const pl = s.panel_layout as PersistedPanelLayout;
         if (pl.previewPanelWidth && pl.urlAside && pl.main) {
@@ -140,14 +129,8 @@ export function useSettingsSync({
       }
     } catch (err: unknown) {
       console.warn('[settings] initial load failed', err);
-      if (!settingsRetryScheduledRef.current) {
-        // The backend may still be booting when the UI mounts — retry once
-        // shortly instead of silently stranding the app on stale settings.
-        settingsRetryScheduledRef.current = true;
-        window.setTimeout(() => { void loadSettings(); }, 2500);
-      } else {
-        hydrateSavedChannelsOnce(null);
-      }
+      settingsRetryScheduledRef.current = true;
+      window.setTimeout(() => { void loadSettings(); }, 2500);
     } finally {
       channelUiPersistReadyRef.current = true;
       panelLayoutPersistReadyRef.current = true;
@@ -158,27 +141,21 @@ export function useSettingsSync({
     setTwitchEnabled,
     setYoutubeEnabled,
     setChannelContentFilter,
-    hydrateSavedChannelsOnce,
     restorePanelLayout,
     channelUiPersistReadyRef,
     panelLayoutPersistReadyRef,
   ]);
 
   useEffect(() => {
-    // THE 3.3 MB PARSE MUST NOT BLOCK THE FIRST PAINT.
+    // KEEP THE START VIEW OFF THE SETTINGS PATH.
     //
-    // `/api/settings` is 3 385 559 bytes on this box (measured 2026-10-27 17:4x:
-    // 3 518 KB of it is `saved_channels` carrying each channel's clip/VOD catalog),
-    // and `res.json()` parses that on the main thread. The live strip does not read
-    // a byte of it — it paints from `/api/channels/live-status` alone, by design —
-    // yet it was being held behind the parse: the falsifier's startup arm reported
-    // `strip at 1 205 ms` while its own page-side stamp put the strip's render in
-    // the 200-300 ms range on an idle API, and the arm's resource marks put
-    // `settings` at 270→746 ms in the same window (TC-20261027 §33.2).
+    // Boot settings are small now: saved_channels lives behind its own
+    // endpoint and is fetched only by the channel/video pickers. Still,
+    // nothing on the start view consumes settings synchronously — the live
+    // strip reads `/api/channels/live-status` alone — so the load waits for
+    // the browser to be idle instead of racing the first paint.
     //
-    // So the initial load waits for the browser to be idle instead of racing the
-    // first paint. Nothing on the start view consumes settings synchronously, and
-    // every consumer already renders after the fetch resolves — this only moves the
+    // Every consumer renders after the fetch resolves; this only moves the
     // work off the paint the owner actually sees.
     // THE PLAYER MODULE IS ON THE CLICK PATH; THE START VIEW MUST WARM IT TOO.
     //
@@ -191,7 +168,7 @@ export function useSettingsSync({
     // 3 026-4 572 ms in a fresh one, and the difference is the chunk.
     //
     // Queued BEFORE the settings load on purpose: 900 KB of player is on the
-    // owner's click, 3.2 MB of settings is not on any path they wait for.
+    // owner's click, settings is not on any path they wait for.
     const idle = (
       globalThis as {
         requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
@@ -275,7 +252,6 @@ export function useSettingsSync({
           urlAside: urlAsidePanelSize,
           main: mainPanelSize,
         },
-        saved_channels: savedChannels.map(({ loading: _loading, ...ch }) => ch),
         channel_kick_enabled: kickEnabled,
         channel_twitch_enabled: twitchEnabled,
         channel_youtube_enabled: youtubeEnabled,
@@ -293,7 +269,6 @@ export function useSettingsSync({
     previewPanelWidth,
     urlAsidePanelSize,
     mainPanelSize,
-    savedChannels,
     kickEnabled,
     twitchEnabled,
     youtubeEnabled,
