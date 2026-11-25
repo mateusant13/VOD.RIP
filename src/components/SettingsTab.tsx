@@ -326,12 +326,12 @@ export default function SettingsTab({
         {plugins.map(p => (
           <div key={p.id} className="flex flex-col gap-0.5">
             <Toggle
-              label={p.name}
+              label={t(`plugin.${p.id}.name`)}
               checked={p.enabled}
               onChange={c => { void setPluginEnabled(p.id, c); }}
               ariaLabel={p.id}
             />
-            <span className="text-[10px] font-mono text-zinc-500">{p.blurb}</span>
+            <span className="text-[10px] font-mono text-zinc-500">{t(`plugin.${p.id}.blurb`)}</span>
             <PluginCostLine plugin={p} enabledIds={enabledIds} />
           </div>
         ))}
@@ -350,8 +350,8 @@ export default function SettingsTab({
         <div className="text-[10px] font-black uppercase tracking-wide text-zinc-500">{t('Always on')}</div>
         <div className="flex flex-wrap gap-1.5 mt-1.5">
           {ALWAYS_ON.map(a => (
-            <span key={a.id} title={a.blurb} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
-              {a.name}
+            <span key={a.id} title={t(`alwaysOn.${a.id}.blurb`)} className="text-[10px] font-mono px-1.5 py-0.5 border border-zinc-700 text-zinc-400">
+              {t(`alwaysOn.${a.id}.name`)}
             </span>
           ))}
         </div>

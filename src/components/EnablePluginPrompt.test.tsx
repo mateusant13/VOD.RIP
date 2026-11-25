@@ -67,12 +67,12 @@ afterEach(() => {
 });
 
 describe('EnablePluginPrompt', () => {
-  it('renders the plugin name and its cost from the mirror while the plugin is off', () => {
+  it('renders the translated plugin name and its cost from the mirror while the plugin is off', () => {
     seed({ transcribe: false });
     render(<EnablePluginPrompt pluginId="transcribe" />);
 
-    // Name comes from the catalog, not the id.
-    expect(screen.getByText('Transcrição is off')).toBeTruthy();
+    // Name comes from i18n, keyed by the catalog id — not the pt-BR mirror.
+    expect(screen.getByText('Transcription is off')).toBeTruthy();
     // Cost comes from the mirror's disk_mb/vram_mb — 2048 MB is "2 GB".
     expect(screen.getByText('Disk: 397 MB · VRAM: 2 GB')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Enable' })).toBeTruthy();
@@ -117,7 +117,7 @@ describe('EnablePluginPrompt', () => {
     seed({ 'ai-ask': false });
     render(<EnablePluginPrompt pluginId="ai-ask" />);
 
-    expect(screen.getByText('Perguntar à IA is off')).toBeTruthy();
+    expect(screen.getByText('Ask the AI is off')).toBeTruthy();
     expect(screen.getByText('No download and no GPU use.')).toBeTruthy();
   });
 
@@ -142,6 +142,8 @@ describe('EnablePluginPrompt', () => {
     for (const key of [
       'plugins.prompt.title', 'plugins.prompt.body', 'plugins.enable',
       'plugins.cost.disk', 'plugins.cost.vram', 'plugins.cost.none',
+      'plugin.transcribe.name', 'plugin.transcribe.blurb',
+      'plugin.ai-ask.name', 'plugin.ai-ask.blurb',
     ]) {
       expect(DICTS.en[key], `en is missing "${key}"`).toBeTruthy();
       for (const lang of ['pt-BR', 'es'] as const) {
