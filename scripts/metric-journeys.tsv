@@ -6,3 +6,4 @@ info	meta	GET	/api/info		"version"	0.3	4096
 browse	cache	GET	/api/preview/cache/stats		"cache_bytes"	0.5	4096
 browse	list	GET	/api/archive/videos?limit=20		"videos"	1.0	262144
 browse	search	GET	/api/archive/search?q=shaco&limit=5		"hits"	1.0	262144
+browse	searchhard	GET	/api/archive/search?q=mandy&limit=5		"hits"	1.0	262144
