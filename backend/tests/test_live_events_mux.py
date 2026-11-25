@@ -106,7 +106,7 @@ def mux(monkeypatch):
     monkeypatch.setattr("services.live_captions.get_captioner", _get_captioner)
     # The caption gate + ASR runtime probe are the leaves; the test drives the
     # mux's own add/drop/emit logic, not the model downloader.
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: True)
+    monkeypatch.setattr("services.plugin_registry.is_enabled", lambda pid: True)
     monkeypatch.setattr("services.asr_runtime.ensure_runtime", lambda progress=None: None)
     monkeypatch.setattr(live_events, "_CHAT_FANOUT", {})
     monkeypatch.setattr(live_events, "_MUX", {})
@@ -235,11 +235,11 @@ async def test_offline_retires_the_sub_so_a_resend_rebuilds_it(mux):
 
 @pytest.mark.anyio
 async def test_caption_gate_refusal_is_a_frame_not_a_dead_page(mux, monkeypatch):
-    """Feature gate off: the chat subscription of the SAME page still works and
+    """Plugin gate off: the chat subscription of the SAME page still works and
     the refusal arrives as one ``sub-error`` frame (the retired endpoint 503'd
     the whole connection, which would have taken chat down with it)."""
     live_events, _captioners = mux
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: False)
+    monkeypatch.setattr("services.plugin_registry.is_enabled", lambda pid: False)
     session = live_events.attach_mux_session("page-5", asyncio.get_running_loop())
 
     await session.set_subs([

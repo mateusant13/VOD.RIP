@@ -302,14 +302,14 @@ async def test_semantic_refusal_names_a_disabled_backfill(scratch, monkeypatch):
     batch, `embed_backfill_cycle_max` is never written, and the cursor sits
     at 2 831 783 while the last written vector is id 2 113 135. A bare
     percentage hides that; the refusal must name it."""
-    import services.feature_registry as features
+    import services.plugin_registry as plugins
     import services.archive_embed
 
     from routers.archive import archive_search
 
     monkeypatch.setattr(services.archive_embed, "model_available", lambda: False)
     monkeypatch.setattr(services.archive_embed, "embed_fingerprint", lambda: None)
-    monkeypatch.setattr(features, "is_enabled", lambda name: False)
+    monkeypatch.setattr(plugins, "is_enabled", lambda name: False)
     scratch._meta_set("embed_backfill_cursor", "2831783")
 
     resp = await archive_search(q="estranheza", mode="semantic", limit=10)

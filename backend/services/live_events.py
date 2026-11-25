@@ -204,12 +204,12 @@ async def _caption_refusal(platform: str, channel: str) -> str | None:
     not to app startup or the cheap ``/captions/available`` probe.
     """
     try:
-        from services.feature_registry import is_enabled
+        from services.plugin_registry import is_enabled
 
-        if not is_enabled("live-captions"):
-            return "live-captions feature is disabled"
+        if not is_enabled("live-subtitles"):
+            return "live-subtitles plugin is disabled"
     except Exception:  # noqa: BLE001 - an unreadable registry is a refusal, not a crash
-        return "live-captions feature is disabled"
+        return "live-subtitles plugin is disabled"
     from services.asr_runtime import ensure_runtime
 
     try:

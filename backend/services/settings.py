@@ -454,20 +454,9 @@ class SettingsManager:
             prev = self._settings
             with _settings_write_lock(self._settings_dir):
                 merged, data_dir_changed = self._merge_and_write(settings, prev)
-            # Feature-gate consumers (routers, captioner, etc.) read the
-            # memoized map on every request; any save re-arms it. Lazy import
-            # — module-level would be a cycle (feature_registry -> deps ->
-            # SettingsManager).
-            try:
-                from services.feature_registry import invalidate_enabled_cache
-
-                invalidate_enabled_cache()
-            except Exception:
-            # best-effort — invalidation must never break a save
-                logger.debug("settings: swallowed in a best-effort path", exc_info=True)
             # Gap 3a: the archive DB path memo reads settings.data_dir — any
             # save may change the data-disk pick, so drop the memo too. Lazy
-            # import, same pattern as feature_registry above.
+            # import, same pattern as every other service in this method.
             try:
                 from services.archive_db import invalidate_db_path_cache
 

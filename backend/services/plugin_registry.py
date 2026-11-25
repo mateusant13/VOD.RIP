@@ -227,13 +227,12 @@ _FEATURE_TO_PLUGIN: Dict[str, str] = {fid: pid for pid, fid in PLUGIN_FEATURE_AL
 def feature_settings_key(feature_id: str) -> Optional[str]:
     """The settingsKey of the plugin that OWNS this legacy feature id.
 
-    The two registries must not disagree. A plugin toggle writes
-    ``plugins["plugin_<id>"]`` and never the legacy ``features`` map, while
-    feature_registry reads only that map — measured 2026-11-10, settings.json
-    carried ``plugins["plugin_live_preview"] = true`` beside
-    ``features["live-preview"] = false``. A code path gated on the legacy flag
-    (the embed backfill gates on ``transcribe-vod``) therefore stayed off
-    forever after the owner switched the plugin ON, with no field saying so.
+    A plugin toggle writes ``plugins["plugin_<id>"]`` and never the legacy
+    ``features`` map. Measured 2026-11-10, settings.json carried
+    ``plugins["plugin_live_preview"] = true`` beside
+    ``features["live-preview"] = false``; feature_registry is now a derived
+    view over this registry, so its answer and a gate on the plugin id cannot
+    diverge again.
     """
     pid = _FEATURE_TO_PLUGIN.get(feature_id)
     if pid is None:

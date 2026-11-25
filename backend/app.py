@@ -1060,28 +1060,19 @@ async def _app_lifespan(_app: FastAPI):
             logger.debug("Live status warm skipped", exc_info=True)
 
     def _live_preview_enabled() -> bool:
-        """Is the live-preview plugin ON? The PLUGIN registry answers.
+        """Is the live-preview plugin ON? plugin_registry is the only answer.
 
-        The plugin registry is the source of truth since the plugin model (the
-        owner: "tudo que é adicional é plugin que pode ser habilitado ou
-        desabilitado"). Measured 2026-10-24 on this box: settings.plugins.
-        plugin_live_preview was TRUE while the legacy features["live-preview"] was
-        FALSE, and this gate asked the LEGACY flag — so the live warm and the
-        YouTube snapshot warm were skipped on every boot while the UI showed the
-        plugin enabled. The symptom is the owner's own: the grid and the previews
-        start cold, and the warm pass never ran at all.
+        Measured 2026-10-24: settings.plugins.plugin_live_preview was TRUE
+        while legacy features["live-preview"] was FALSE. The old double check
+        still had a legacy fallback; feature_registry is now a derived view of
+        the plugin map, so a second answer would be a second source of truth.
         """
         try:
             from services.plugin_registry import is_enabled as _plugin_enabled
 
             return bool(_plugin_enabled("live-preview"))
         except Exception:
-            try:
-                from services.feature_registry import is_enabled as _feature_enabled
-
-                return bool(_feature_enabled("live-preview"))
-            except Exception:
-                return False
+            return False
 
     def _live_warm_allowed() -> bool:
         return _live_preview_enabled()
@@ -1383,19 +1374,6 @@ async def _app_lifespan(_app: FastAPI):
         global _archive_worker_started
         if _warm_shutdown.wait(_BOOT_WARM_GRACE_SEC):
             return
-        # MEASURED 2026-11-24: with VODRIP_NO_DAEMONS=1 the detached spawn
-        # returns None, so the route fell through to 'inprocess' and the app
-        # still became a consumer — three transcribe/download threads, two
-        # ffmpeg children, 8.9 % of one core and 10.3 MB written in 45 idle
-        # seconds on a stack that was declared daemon-free. The flag names
-        # "no daemons"; a consumer living inside the API is one.
-        if _worker_boot_route(
-            spawned_pid=None,
-            supervisor_alive=False,
-            daemons_disabled=os.environ.get("VODRIP_NO_DAEMONS") == "1",
-        ) == "skipped":
-            logger.info("Archive worker boot skipped (VODRIP_NO_DAEMONS=1)")
-            return
         try:
             from services import archive_db
 
@@ -1418,6 +1396,20 @@ async def _app_lifespan(_app: FastAPI):
                     )
             except Exception:
                 logger.debug("startup dead-owner sweep failed", exc_info=True)
+
+            # MEASURED 2026-11-24: with VODRIP_NO_DAEMONS=1 the detached spawn
+            # returns None, so the route fell through to 'inprocess' and the app
+            # still became a consumer — three transcribe/download threads, two
+            # ffmpeg children, 8.9 % of one core and 10.3 MB written in 45 idle
+            # seconds on a stack that was declared daemon-free. The flag names
+            # "no daemons"; a consumer living inside the API is one.
+            if _worker_boot_route(
+                spawned_pid=None,
+                supervisor_alive=False,
+                daemons_disabled=os.environ.get("VODRIP_NO_DAEMONS") == "1",
+            ) == "skipped":
+                logger.info("Archive worker boot skipped (VODRIP_NO_DAEMONS=1) — dead owners still reclaimed")
+                return
 
             pending = archive_db.has_pending_jobs()
             spawned_pid = _spawn_detached_worker() if pending else None
@@ -1516,43 +1508,20 @@ async def _app_lifespan(_app: FastAPI):
             logger.debug("archive worker boot skipped", exc_info=True)
 
     def _archive_worker_allowed() -> bool:
-        # Gap 3b: the worker is also the ONLY consumer of 'chat' jobs (the
-        # twitch/kick backfill queue) — gating boot on transcribe-vod alone
-        # left every queued tw-backfill-* job stranded with a "worker will
-        # pick this up" error while no worker existed. chat-live needs it too.
+        # The worker is the ONLY consumer of both transcribe and 'chat' jobs
+        # (the twitch/kick backfill queue). live-chat is ALWAYS_ON in
+        # plugin_registry: no toggle, is_enabled() answers TRUE, so chat
+        # capture can enqueue at any moment and must find a consumer. This is
+        # option (a) — boot whenever the always-on consumer needs it. Cheaper
+        # than option (b): no transcribe gate plus a second copy of the
+        # dead-owner sweep outside the boot path, and no stranded rows.
         try:
-            from services.feature_registry import is_enabled as _fe_aw
-            return _fe_aw("transcribe-vod") or _fe_aw("chat-live")
+            from services.plugin_registry import is_enabled as _plugin_enabled
+            return bool(_plugin_enabled("live-chat") or _plugin_enabled("transcribe"))
         except Exception:
             return False
     if _archive_worker_allowed():
         threading.Thread(target=_boot_archive_worker, daemon=True, name="archive-worker-boot").start()
-    else:
-        # A DISABLED CONSUMER STILL LEAVES ORPHANS BEHIND. The dead-owner sweep
-        # lives inside `_boot_archive_worker`, so with the feature off nothing
-        # ever looked at a row its previous owner had claimed — and the row kept
-        # reporting `running` with a frozen progress forever.
-        # MEASURED 2026-11-14 on this box: `transcribe-vod` and `chat-live` both
-        # false, `archive_jobs` held 680 queued + 1 `running` whose
-        # `worker_pid=24584` was already dead, progress stuck at 0.2241 across a
-        # 25 s window, and NO process in the census owned it. The sweep is one
-        # CAS UPDATE and needs no consumer, so it runs here whether or not the
-        # feature is on; without it the queue can never be honest about itself.
-        try:
-            _reclaimed = __import__(
-                "services.archive_db", fromlist=["requeue_dead_owner_jobs"]
-            ).requeue_dead_owner_jobs()
-            if _reclaimed:
-                logging.getLogger(__name__).warning(
-                    "startup: released %d 'running' row(s) whose owning process is gone "
-                    "(worker disabled — the row would otherwise never move)",
-                    _reclaimed,
-                )
-        except Exception:
-            logging.getLogger(__name__).debug(
-                "startup dead-owner sweep failed (worker disabled)", exc_info=True
-            )
-        import logging as _lg4; _lg4.getLogger(__name__).info("Archive worker boot skipped (transcribe-vod and chat-live disabled)")
 
     # Entity watcher — scans new transcription segments for saved words /
     # saved channels (auto mode), once at startup then every minute.

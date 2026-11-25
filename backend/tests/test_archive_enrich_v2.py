@@ -41,12 +41,12 @@ def _private_archive_db(monkeypatch):
     """
     monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(_DB))
     # The search TRANSCRIBE producer now asks the same permission the consumer
-    # does (`queue_policy.auto_transcribe_enabled` reads the feature flag), so a
+    # does (`queue_policy.auto_transcribe_enabled` reads the plugin flag), so a
     # producer test needs the permission ON. Patching the module attribute is
     # enough: queue_policy imports `is_enabled` inside the function.
-    from services import feature_registry as _fr
+    from services import plugin_registry as _pr
 
-    monkeypatch.setattr(_fr, "is_enabled", lambda name: True)
+    monkeypatch.setattr(_pr, "is_enabled", lambda name: True)
     yield
 
 
@@ -403,14 +403,14 @@ def test_transcribe_candidates_include_fileless_twitch(monkeypatch):
                            (vid, "twitch-live-alanzoka-1795093996000"))
 
 
-def test_transcribe_is_not_enqueued_while_the_feature_is_off(monkeypatch):
+def test_transcribe_is_not_enqueued_while_the_plugin_is_off(monkeypatch):
     """A queued row no consumer will claim is the /api/archive/jobs lie."""
-    import services.feature_registry as _fr
+    import services.plugin_registry as _pr
 
     vid = "tw-vod-2"
     _upsert("twitch", vid, channel="qp-off", title="off", status="known")
     _reset_enrichment_state()
-    monkeypatch.setattr(_fr, "is_enabled", lambda name: False)
+    monkeypatch.setattr(_pr, "is_enabled", lambda name: False)
     try:
         enriching = _maybe_enrich(platform="twitch", channel="qp-off",
                                   source="transcript", q="off")
