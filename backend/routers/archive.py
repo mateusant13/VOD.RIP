@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from services import archive_db, archive_twitch, queue_policy
+from services.search_gate import WorkGate
 from services.archive_scheduler import TRANSCRIBE_PRIORITY_HIGH, _chat_job_guard
 
 
@@ -60,6 +61,13 @@ def _no_stream_sink() -> None:
 # round-trip, the local pass only touches a local SQLite file, so it gets a
 # slightly larger budget.
 _SEARCH_TIMEOUT_S = 30.0
+
+# Search and its advisory moment pass are the only multi-second SQLite reads on
+# this API. They get their own bounded pools: the loop's default pool also runs
+# plugins, settings and gzip, so an unbounded burst of searches there starved
+# those routes for seconds (measured 2026-11-25 at 40 users).
+_SEARCH_GATE = WorkGate(2, "archive-search")
+_MOMENT_GATE = WorkGate(1, "archive-moment")
 
 
 def _start_frozen_archive_worker() -> None:
@@ -431,6 +439,7 @@ def _title_relevance(q: str, title: str) -> int:
 def _maybe_auto_backfill(
     *, platform: Optional[str], channel: Optional[str], source: str,
     q: str = "", video_id: Optional[str] = None,
+    loop: Optional[asyncio.AbstractEventLoop] = None,
 ) -> list[dict]:
     """Chat half of _maybe_enrich: lazily kick chat backfill for chat-less
     Twitch VODs in scope.
@@ -515,7 +524,13 @@ def _maybe_auto_backfill(
                 break  # ceiling reached: the next pass picks the rest up
             _backfill_inflight.add(vid)
             kicked.append(r)
-        asyncio.get_running_loop().create_task(_run_backfill(vid, r["channel"] or ""))
+        backfill = _run_backfill(vid, r["channel"] or "")
+        if loop is not None:
+            # Off-loop enrichment: create_task is not thread-safe, but this
+            # bridge is, and keeps the kick on the request loop.
+            asyncio.run_coroutine_threadsafe(backfill, loop)
+        else:
+            asyncio.get_running_loop().create_task(backfill)
     if kicked:
         with _backfill_lock:
             _last_auto_kick = now
@@ -664,17 +679,18 @@ def _transcribe_candidates(
 def _maybe_enrich(
     *, platform: Optional[str], channel: Optional[str], source: str, q: str,
     video_id: Optional[str] = None,
+    loop: Optional[asyncio.AbstractEventLoop] = None,
 ) -> list[dict]:
     """Targeted background enrichment for the search scope.
 
     Chat half: kick chat backfill for chat-less Twitch VODs (existing
     behavior + title-relevance ordering; single-video scope when the search
     is video-scoped). Transcript half: enqueue ONE transcribe job for the
-    best eligible YouTube video. Runs inline (a few indexed SELECTs, at most
-    one INSERT, one create_task) — never awaited, never blocks the search
-    response. Returns what was actually kicked as the response's
-    'enriching' list ({platform, video_id, kind, channel, title}); empty
-    when idle."""
+    best eligible YouTube video. The route awaits this OFF the event loop:
+    its indexed SELECTs cost ~1.2 s cold on the real archive, which used to
+    hold up every cheap endpoint during a search burst. Returns what was
+    actually kicked as the response's 'enriching' list
+    ({platform, video_id, kind, channel, title}); empty when idle."""
     enriching: list[dict] = []
     source_set = {s for s in source.split(",") if s}
     if "both" in source_set or not source_set:
@@ -682,7 +698,7 @@ def _maybe_enrich(
     if "chat" in source_set:
         for r in _maybe_auto_backfill(
             platform=platform, channel=channel, source=source, q=q,
-            video_id=video_id,
+            video_id=video_id, loop=loop,
         ):
             enriching.append({
                 "platform": "twitch",
@@ -1108,39 +1124,47 @@ async def archive_search(
             return _finish(_semantic_refusal(
                 sem_state, sem_state.get("reason") or "embedder_unavailable"
             ))
-    # Bounded like the remote path below (wait_for, not a bare to_thread): a
-    # pathological query — a 1-char token that expands to a huge fuzzy tier,
-    # a broad-mode chain of passes over a multi-million-row archive, a DB
-    # page thrashing under a concurrent transcribe — otherwise parks the
-    # request forever and the panel's spinner never resolves. 30s is well
-    # past any honest local search (the slowest measured hit on the real
-    # archive was ~2.2s cold) and past the deepest sweep's own budget, so it
-    # only fires when the pass is genuinely stuck. The thread is NOT
-    # cancellable, but the response is abandoned and the search cache it
-    # would have published is keyed to a generation that a later write retires.
+    # Bounded twice: wait_for caps what the CALLER waits; _SEARCH_GATE caps how
+    # many SQLite passes run at once and coalesces identical ones. wait_for
+    # only stops the waiter either way, but the work now occupies a private
+    # pool instead of the default pool that serves plugins/settings/gzip.
+    def _search_work():
+        # Out-params belong to the shared pass, not to one caller's response:
+        # replay them below so every waiter sees the same hint/semantic verdict.
+        shared_hint: list[str] = []
+        shared_sem: dict[str, Any] = {}
+        rows = archive_db.search(
+            q,
+            platform=platform or None,
+            channel=channel or None,
+            date_from=date_from,
+            date_to=date_to,
+            kind=kind or None,
+            source=source,
+            video_id=video_id or None,
+            lang=lang or None,
+            limit=limit,
+            semantic=semantic,
+            mode=mode,
+            _channel_hint_out=shared_hint if hint else None,
+            username=username or None,
+            _semantic_out=shared_sem,
+            on_batch=on_batch,
+        )
+        return rows, (shared_hint[0] if shared_hint else None), shared_sem
+
+    search_key = (
+        str(archive_db._db_path()), q, platform or None, channel or None,
+        date_from, date_to, kind or None, source, video_id or None, lang or None,
+        limit, semantic, mode, username or None, bool(hint),
+        id(sink) if sink is not None else None,
+    )
     try:
-        hits = await asyncio.wait_for(
-            asyncio.to_thread(
-                archive_db.search,
-                q,
-                platform=platform or None,
-                channel=channel or None,
-                date_from=date_from,
-                date_to=date_to,
-                kind=kind or None,
-                source=source,
-                video_id=video_id or None,
-                lang=lang or None,
-                limit=limit,
-                semantic=semantic,
-                mode=mode,
-                _channel_hint_out=hint_box if hint else None,
-                username=username or None,
-                _semantic_out=_semantic_sink,
-                on_batch=on_batch,
-            ),
+        hits, shared_hint, shared_sem = await asyncio.wait_for(
+            _SEARCH_GATE.run(search_key, _search_work),
             timeout=_SEARCH_TIMEOUT_S,
         )
+        hits = list(hits)
     except asyncio.TimeoutError:
         # Graceful, same style as the remote path: the FE surfaces `error` as
         # a retryable banner, never a 500. A semantic request cannot answer
@@ -1154,11 +1178,15 @@ async def archive_search(
             "enriching": [],
             "error": "Search took too long — narrow it with a channel, date or kind filter.",
         })
+    if shared_hint:
+        hint_box.append(shared_hint)
+    _semantic_sink.update(shared_sem)
     channel_hint = hint_box[0] if hint_box else None
     # Targeted enrichment: lazily kick chat backfill / enqueue transcribe
-    # jobs for videos in scope. Runs inline but only fires background tasks;
-    # the 'enriching' list reports what was actually kicked. The explicit
-    # channel param wins over the hint for scoping.
+    # jobs for videos in scope. Its indexed SELECTs and job INSERT used to run
+    # inline on the event loop (1.2 s cold on the real archive); off-loop so a
+    # burst of searches cannot hold up the cheap routes. The explicit channel
+    # param wins over the hint for scoping.
     enriching: list[dict] = []
     try:
         from deps import settings_mgr  # lazy: keeps routers.archive import-light
@@ -1169,12 +1197,14 @@ async def archive_search(
     if smart_enrich and q.strip():
         # Empty q = author-history mode: never let enrichment kick a
         # transcribe/backfill job as a side effect of a pure username query.
-        enriching = _maybe_enrich(
+        enriching = await asyncio.to_thread(
+            _maybe_enrich,
             platform=platform or None,
             channel=channel or channel_hint,
             source=source,
             q=q,
             video_id=video_id or None,
+            loop=asyncio.get_running_loop(),
         )
     if enriching:
         threading.Thread(
@@ -1210,7 +1240,9 @@ async def archive_search(
         thin_page = len(hits) < archive_db._MOMENT_POOL_MIN_HITS
         try:
             pool = await asyncio.wait_for(
-                asyncio.to_thread(
+                _MOMENT_GATE.run(
+                    (str(archive_db._db_path()), q, platform or None,
+                     channel or channel_hint, source, video_id or None),
                     archive_db.collect_moment_pool,
                     q,
                     platform=platform or None,
