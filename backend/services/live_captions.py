@@ -89,14 +89,7 @@ def _record_error(kind: str, message: str, platform: str = "", channel: str = ""
             f.write(line)
     except Exception:
         logger.debug("live_captions: swallowed in a best-effort path", exc_info=True)
-def get_error_ring(limit: int = 50) -> list[dict]:
-    with _ERROR_RING_LOCK:
-        items = list(_ERROR_RING)[-max(1, min(limit, _ERROR_RING_MAX)):]
-    return items
 
-def _clear_error_ring_for_tests() -> None:
-    with _ERROR_RING_LOCK:
-        _ERROR_RING.clear()
 # --- in-memory caption replay cache ------------------------------------------
 # Seeking back inside a live broadcast replays already-processed text from
 # memory; it must never re-transcribe the same audio. One bounded ring per
