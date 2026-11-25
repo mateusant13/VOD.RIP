@@ -10869,11 +10869,10 @@ def _channel_hint_for(q: str) -> Optional[str]:
 # degrades to the exact token pattern on failure.
 
 _VOCAB_MAX_TOKENS = 25_000
-# 30 min: the vocab rebuild is row-count-gated and invalidates per-token
-# expansions via the generation bump, so a long TTL only defers the cold
-# fuzzy-expansion cost (~200ms/token) — restart or corpus growth still
-# refresh it promptly. Was 300s: every new backend process re-paid the
-# full expansion scan for each unique word within minutes.
+# 30 min for the vocab snapshot itself: a reload bumps _vocab_generation and
+# that stamp is what invalidates the per-token expansion cache (no TTL there —
+# an unchanged vocabulary means an unchanged expansion). Restart or material
+# corpus growth still refreshes it promptly.
 _VOCAB_TTL_S = 1800.0
 # Disk snapshot of the vocab (pickle beside the DB): the fts5vocab GROUP BY
 # costs ~0.5-1s per table on a fresh process — the dominant cold-search tax
@@ -10895,8 +10894,11 @@ _vocab_lock = threading.Lock()
 # (db_path, loaded_at, by_len, row_count) per table — db_path guards against
 # test suites rebinding VODRIP_ARCHIVE_DB mid-process.
 _vocab_cache: dict[str, tuple[str, float, dict[int, list[tuple[str, int]]], int]] = {}
-# query token -> (expanded_at_monotonic, [terms, ...])
-_token_cache: dict[tuple[str, str, str], tuple[float, list[str]]] = {}
+# query token -> ((db path, vocabulary generation), expansion). The expansion
+# is a pure function of the token and the vocabulary, so a generation stamp is
+# the exact invalidation contract — the same shape _titles_fold_cache uses.
+# A clock-based TTL threw away still-valid results and re-paid the fuzzy walk.
+_token_cache: dict[str, tuple[tuple[str, int], list[tuple[str, int]]]] = {}
 _vocab_generation: dict[str, int] = {}
 # tables with a background vocab rebuild in flight (search-latency guard)
 _vocab_rebuild_pending: set[str] = set()
@@ -11501,12 +11503,11 @@ def _token_expansions(
     # and the ai corrector all share this one function.
     if len(token) < 4 or _strip_diacritics(token) in _STOPWORDS:
         return [(token, 0)]
-    now = time.monotonic()
     dbp = str(_db_path())
     with _vocab_lock:
-        gen = _vocab_generation.get(dbp, 0)
-        hit = _token_cache.get((dbp, gen, token))
-        if hit and now - hit[0] < _VOCAB_TTL_S:
+        gen = (dbp, _vocab_generation.get(dbp, 0))
+        hit = _token_cache.get(token)
+        if hit is not None and hit[0] == gen:
             return hit[1]
     best: dict[str, tuple[int, int]] = {}  # term -> (dist, -freq)
     # Damerau budget on the raw spelling. The admission gate below keeps a raw
@@ -11529,27 +11530,32 @@ def _token_expansions(
             for bucket in vocab.values():
                 for term, freq in bucket:
                     merged_freq[term] = merged_freq.get(term, 0) + freq
+    # Only walk length buckets that can actually contribute, in the same
+    # shape as the titles universe in _titles_fold_map: a raw candidate needs
+    # |len(token)-len(term)| <= raw_max, and a fold-equal one needs
+    # len(fold) <= len(term) because the fold never lengthens. A bucket below
+    # both bounds cannot produce a hit. The upper bound stays at +2: a longer
+    # raw term can fold down to the query's fold ('xauuu' -> 'xau').
+    lo = min(max(1, len(token) - raw_max), len(fold))
     for vocab in vocabs:
         if not vocab:
             continue
-        for n in range(max(1, len(token) - 2), len(token) + 3):
+        for n in range(lo, len(token) + 3):
             for term, freq in vocab.get(n, ()):
                 # Chat-spam noise ("kk", "c++", emoji runs) skews the top-N
                 # vocab; never offer it as an expansion candidate.
                 if len(term) < 3 or not term.isalnum():
                     continue
                 # Length-gate both distance calls before paying for the DP —
-                # ~half of the bucket window is outside the raw budget, and
-                # the folded form is cached (lru on _phonetic_fold), so the
-                # per-candidate cost is a dict hit + two int compares.
+                # buckets past the raw budget are fold-only, and the folded
+                # form is cached (lru on _phonetic_fold).
                 d = None
-                if abs(len(token) - len(term)) <= raw_max:
+                if len(term) <= len(token) + raw_max:
                     d = _damerau_levenshtein(token, term, raw_max)
-                fterm = _phonetic_fold(term)
                 fd = None
                 if d == 0:
                     fd = 0  # raw-exact: fold can't beat dist 0
-                elif len(fterm) == len(fold):
+                elif len(term) >= len(fold):
                     # A fold distance only matters at 0: `fd == 0` is the
                     # deliberate phonetic bridge the admission gate keeps, and
                     # every `fd > 0` candidate is dropped by that same gate (it
@@ -11559,7 +11565,9 @@ def _token_expansions(
                     # `abs(len(fold) - len(fterm)) <= fold_max` window (fold_max
                     # grows with the token: 6 for a 20-char word) put 498 079
                     # Damerau calls inside one 40-token sentence, 15.8 s of it.
-                    fd = 0 if fterm == fold else _damerau_levenshtein(fold, fterm, fold_max)
+                    fterm = _phonetic_fold(term)
+                    if len(fterm) == len(fold):
+                        fd = 0 if fterm == fold else _damerau_levenshtein(fold, fterm, fold_max)
                 if d is None and fd is None:
                     continue
                 dist = min(d if d is not None else 99, fd if fd is not None else 99)
@@ -11658,7 +11666,7 @@ def _token_expansions(
         # Unbounded user input -> bounded cache; a clear is cheaper than LRU.
         if len(_token_cache) > 4096:
             _token_cache.clear()
-        _token_cache[(dbp, gen, token)] = (now, out)
+        _token_cache[token] = (gen, out)
     return out
 
 
