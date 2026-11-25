@@ -259,6 +259,25 @@ async def _beat_and_poller(client, loop, body):
 
     poller = threading.Thread(target=_poller, daemon=True)
     poller.start()
+    # A THREAD beat beside the loop beat. Same 20ms period, same process, but it
+    # does not need the event loop. That difference is the whole point: a CPU
+    # quota suspends the PROCESS, so both beats stall together; a blocked loop
+    # stalls only the async one. MEASURED 2026-11-25 under a 10% Job Object
+    # cage: the async beat was late by 14.04s of a 14.10s window while
+    # /api/health answered in 38ms - the process was suspended by its own quota,
+    # not blocked, and a single-beat instrument called that "the loop was
+    # blocked". Reading the excess of the async beat over this one is what
+    # makes the assertion about the code.
+    thread_delays: list[float] = []
+
+    def _thread_beat() -> None:
+        while not stop.is_set():
+            t0 = time.perf_counter()
+            stop.wait(_LOOP_BEAT_S)
+            thread_delays.append(max(0.0, time.perf_counter() - t0 - _LOOP_BEAT_S))
+
+    tbeat = threading.Thread(target=_thread_beat, daemon=True)
+    tbeat.start()
     beat = asyncio.create_task(_loop_beat())
     t_body0 = time.perf_counter()
     try:
@@ -282,6 +301,7 @@ async def _beat_and_poller(client, loop, body):
         # and the thread exits in milliseconds.
         await asyncio.to_thread(poller.join, 15)
         poller_exit_s = time.perf_counter() - t_stop
+        await asyncio.to_thread(tbeat.join, 5)
         beat_unfinished = False
         try:
             await asyncio.wait_for(beat, timeout=_BEAT_DRAIN_TIMEOUT_S)
@@ -298,7 +318,7 @@ async def _beat_and_poller(client, loop, body):
             " last request never completed, so the window is unmeasured"
         )
 
-    return loop_delays, per_url, poller_errors, elapsed, beat_unfinished
+    return loop_delays, per_url, poller_errors, elapsed, beat_unfinished, thread_delays
 
 @pytest.mark.asyncio
 async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
@@ -373,7 +393,8 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
         await asyncio.sleep(2.0)
 
     (ambient_delays, _ambient_per_url, ambient_errors, _ambient_elapsed,
-     ambient_beat_unfinished) = await _beat_and_poller(client, loop, _idle_window)
+     ambient_beat_unfinished, ambient_thread) = await _beat_and_poller(
+        client, loop, _idle_window)
     if not ambient_delays or ambient_errors or ambient_beat_unfinished:
         pytest.skip(
             "CANNOT-MEASURE: the calibration window produced no usable sample"
@@ -400,7 +421,8 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
 
     with _ExclusiveHolder(db_path):
         (loop_delays, per_url, poller_errors, post_elapsed,
-         beat_unfinished) = await _beat_and_poller(client, loop, _save_window)
+         beat_unfinished, thread_delays) = await _beat_and_poller(
+            client, loop, _save_window)
 
     # A probe that failed/raised on the poller thread must fail THIS test —
     # otherwise the exception dies as an "unhandled thread exception"
@@ -438,6 +460,23 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
         " blocked when the test ended"
     )
     worst_stall = max(loop_delays)
+    worst_thread = max(thread_delays) if thread_delays else 0.0
+    # A process-wide suspension (a CPU quota suspending the Job Object, the box
+    # swapping, a phone-home scanner freezing the tree) is late on BOTH beats.
+    # That is not a loop block, and reporting it as one is how a gate starts
+    # lying in the direction that gets it muted. MEASURED 2026-11-25: under a
+    # 10% cage the async beat read 14.04s of a 14.10s window while /api/health
+    # answered in 38ms and the wrapper was "not scheduled (governor
+    # throttle/suspension)" for 1.8-2.1s.
+    if worst_thread > _LOOP_STALL_BUDGET_S:
+        pytest.skip(
+            f"CANNOT-MEASURE: this process itself was suspended for "
+            f"{worst_thread * 1000:.0f}ms (an ordinary thread beat is late by "
+            f"that much with no loop involved; budget "
+            f"{_LOOP_STALL_BUDGET_S * 1000:.0f}ms) — a CPU cage, paging or a "
+            "machine-wide freeze, so the loop's own block cannot be read"
+        )
+    loop_excess = max(0.0, worst_stall - worst_thread)
     # THE loop assertion. The module docstring's contract is "the loop froze, so
     # every endpoint queued"; this measures exactly that, and it cannot be
     # satisfied by a worker thread. Gate run 5 is why it exists: the endpoint
@@ -445,13 +484,16 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     # /api/health answered in 28ms in the same window. Checked BEFORE the
     # coverage guard, because a stall is the verdict and coverage is only the
     # sanity check on the instrument: a long stall makes the beat cover less of
-    # the window, so coverage would otherwise hide the real number.
-    assert worst_stall < stall_bound, (
+    # the window, so coverage would otherwise hide the real number. The verdict
+    # is the EXCESS over the thread beat (both stall under suspension, only the
+    # async beat stalls when the loop itself is blocked).
+    assert loop_excess < stall_bound, (
         f"the event loop stalled {worst_stall * 1000:.0f}ms while a WAL-busy save"
-        f" spun (budget {stall_bound * 1000:.0f}ms; ambient on this box under the"
-        f" SAME beat+poller workload with no lock held"
-        f" {ambient_worst * 1000:.0f}ms; spin {post_elapsed:.1f}s,"
-        f" {len(loop_delays)} beats) — the loop was blocked"
+        f" spun, {loop_excess * 1000:.0f}ms of it beyond what an ordinary thread"
+        f" in the same process saw ({worst_thread * 1000:.0f}ms), so the loop"
+        f" itself was blocked (budget {stall_bound * 1000:.0f}ms; ambient with no"
+        f" lock held {ambient_worst * 1000:.0f}ms; spin {post_elapsed:.1f}s,"
+        f" {len(loop_delays)} beats)"
     )
     # A beat that died early would report no stall and pass, so show that it
     # COVERED the window it claims to have watched. Measured: one beat per 20ms,
