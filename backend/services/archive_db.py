@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import gc
 import html
 import itertools
 import bisect
@@ -7719,6 +7720,39 @@ _titles_fold_cache: dict[
 ] = {}
 _titles_fold_lock = threading.Lock()
 
+# The fold map is a pure function of the videos rows, so a cold process can
+# LOAD it instead of paying the 8.5 s rebuild (43 623 rows measured on the
+# quiet box). One sidecar family, written with the same `_np_save_atomic` used
+# by the embedding matrix: hidden db-named `.npy` beside the archive DB, the
+# stamp in the name, atomic replace, and superseded stamps pruned after write.
+# `last_source` is the observable load/build marker: an acceptance arm reads
+# it through `_titles_fold_stats_snapshot()` instead of guessing from timing.
+_titles_fold_stats: dict[str, object] = {
+    "builds": 0,
+    "loads": 0,
+    "last_source": "",
+    "last_ms": 0.0,
+    "last_sidecar": "",
+}
+
+
+def _titles_fold_stats_snapshot() -> dict[str, object]:
+    """Copy of the load/build counters under the same lock that guards the map."""
+    with _titles_fold_lock:
+        return dict(_titles_fold_stats)
+
+
+def _titles_fold_sidecar(gen: int, rows: int) -> Path:
+    """The one sidecar for this (db path, videos generation, row count) stamp."""
+    dbp = Path(_db_path())
+    return dbp.parent / f".{dbp.name}.titles-fold.{gen}.{rows}.npy"
+
+
+def _titles_fold_sidecars() -> list[Path]:
+    """Every fold sidecar in the DB's directory, for the bounded-family prune."""
+    dbp = Path(_db_path())
+    return sorted(dbp.parent.glob(f".{dbp.name}.titles-fold.*.npy"))
+
 
 def _titles_fold_map() -> tuple[
     dict[tuple[str, str], tuple[tuple[str, str], tuple[str, ...], frozenset[str]]],
@@ -7742,36 +7776,128 @@ def _titles_fold_map() -> tuple[
     Computing it once per query turns the per-video walk (1.63M `_tok_eq`
     calls for an 8-token query on the 20k-title archive, 2.2 s warm,
     measured 2026-11-09) into a per-token pass over ~3 length buckets.
-    Built here, once per videos write."""
-    key = (str(_db_path()), _search_gen_now(("videos",))[0])
+    Built here once per videos generation, then persisted beside the DB so
+    the next cold process loads it instead of rebuilding from sqlite."""
     with _titles_fold_lock:
+        # The FIRST query in a process runs _init_schema, which legitimately
+        # bumps the videos generation. Sample the stamp AFTER that query —
+        # sampling before it used to name the sidecar with the pre-init gen
+        # while every later search ran on the post-init gen, so the map was
+        # rebuilt on the next search even with a fresh sidecar on disk.
+        rows = int(query("SELECT COUNT(*) AS n FROM videos")[0]["n"])
+        db_key = str(Path(_db_path()).resolve())
+        key = (db_key, _search_gen_now(("videos",))[0])
         hit = _titles_fold_cache.get(_TITLES_FOLD_KEY)
         if hit is not None and hit[0] == key:
             return hit[1], hit[2]
+        gen = key[1]
+        sidecar = _titles_fold_sidecar(gen, rows)
+        started = time.perf_counter()
+        folded: dict[
+            tuple[str, str], tuple[tuple[str, str], tuple[str, ...], frozenset[str]]
+        ] = {}
+        by_len: dict[int, tuple[str, ...]] = {}
+        loaded = False
+        if sidecar.exists():
+            try:
+                import numpy as np
+
+                # numpy pickles object arrays with protocol 2 (16.5 MB
+                # here); protocol 5 on the payload bytes is 10.7 MB. Cyclic
+                # GC must be off while unpickling 300k short-lived objects:
+                # measured 77-237 ms with GC off vs 922-1 534 ms on. The
+                # `.npy` wrapper and `_np_save_atomic` stay the one idiom.
+                blob = np.load(sidecar).tobytes()
+                gc_on = gc.isenabled()
+                if gc_on:
+                    gc.disable()
+                try:
+                    payload = pickle.loads(blob)
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("db") == db_key
+                        and payload.get("gen") == gen
+                        and payload.get("rows") == rows
+                        and len(payload.get("keys") or ()) == rows
+                    ):
+                        folded = dict(zip(
+                            payload["keys"],
+                            zip(payload["sigs"], payload["toks"], payload["tsets"]),
+                        ))
+                        by_len = payload["by_len"]
+                        loaded = True
+                finally:
+                    if gc_on:
+                        gc.enable()
+            except Exception:  # noqa: BLE001 - a broken sidecar is a cache miss
+                logger.debug("archive_db: titles fold sidecar unreadable", exc_info=True)
+            if not loaded:
+                sidecar.unlink(missing_ok=True)
+            else:
+                ms = (time.perf_counter() - started) * 1000.0
+                _titles_fold_stats["loads"] = int(_titles_fold_stats["loads"]) + 1
+                _titles_fold_stats["last_source"] = "load"
+                _titles_fold_stats["last_ms"] = ms
+                _titles_fold_stats["last_sidecar"] = str(sidecar)
+                logger.info(
+                    "archive_db: titles fold map LOAD %s in %.1f ms (%d rows)",
+                    sidecar.name, ms, rows,
+                )
+                _titles_fold_cache[_TITLES_FOLD_KEY] = (key, folded, by_len)
+                return folded, by_len
         # Reuse the previous fold for every row whose titles did not change.
         # Live capture bumps the videos generation every few seconds, so a
         # full re-fold (500 ms of _fold_tokens over 20k titles, measured) was
         # paid on nearly every search. A rebuild after one captured video is
         # now the 87 ms scan + one fold.
         prev = hit[1] if hit is not None else {}
-    folded = {}
-    universe: dict[int, set[str]] = {}
-    for r in query("SELECT platform, video_id, title, original_title FROM videos"):
-        sig = (str(r["title"] or ""), str(r["original_title"] or ""))
-        vkey = (r["platform"], r["video_id"])
-        old = prev.get(vkey)
-        if old is not None and old[0] == sig:
-            toks, tset = old[1], old[2]
-        else:
-            toks = tuple(_fold_tokens(f"{sig[0]} {sig[1]}"))
-            tset = frozenset(toks)
-        folded[vkey] = (sig, toks, tset)
-        for t in toks:
-            universe.setdefault(len(t), set()).add(t)
-    by_len = {n: tuple(sorted(v)) for n, v in universe.items()}
-    with _titles_fold_lock:
+        folded = {}
+        universe: dict[int, set[str]] = {}
+        for r in query("SELECT platform, video_id, title, original_title FROM videos"):
+            sig = (str(r["title"] or ""), str(r["original_title"] or ""))
+            vkey = (r["platform"], r["video_id"])
+            old = prev.get(vkey)
+            if old is not None and old[0] == sig:
+                toks, tset = old[1], old[2]
+            else:
+                toks = tuple(_fold_tokens(f"{sig[0]} {sig[1]}"))
+                tset = frozenset(toks)
+            folded[vkey] = (sig, toks, tset)
+            for t in toks:
+                universe.setdefault(len(t), set()).add(t)
+        by_len = {n: tuple(sorted(v)) for n, v in universe.items()}
+        try:
+            import numpy as np
+
+            pairs = list(folded.items())
+            payload = pickle.dumps(
+                {
+                    "db": db_key, "gen": gen, "rows": rows,
+                    "keys": [k for k, _ in pairs],
+                    "sigs": [v[0] for _, v in pairs],
+                    "toks": [v[1] for _, v in pairs],
+                    "tsets": [v[2] for _, v in pairs],
+                    "by_len": by_len,
+                },
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+            _np_save_atomic(sidecar, np.frombuffer(payload, dtype=np.uint8))
+            for stale in _titles_fold_sidecars():
+                if stale != sidecar:
+                    stale.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001 - disk cache is best-effort; RAM still serves
+            logger.debug("archive_db: titles fold sidecar write failed", exc_info=True)
+        ms = (time.perf_counter() - started) * 1000.0
+        _titles_fold_stats["builds"] = int(_titles_fold_stats["builds"]) + 1
+        _titles_fold_stats["last_source"] = "build"
+        _titles_fold_stats["last_ms"] = ms
+        _titles_fold_stats["last_sidecar"] = str(sidecar)
+        logger.info(
+            "archive_db: titles fold map BUILD %s in %.1f ms (%d rows)",
+            sidecar.name, ms, rows,
+        )
         _titles_fold_cache[_TITLES_FOLD_KEY] = (key, folded, by_len)
-    return folded, by_len
+        return folded, by_len
 
 
 def _titles_search(
