@@ -214,15 +214,15 @@ def test_concurrency_default_is_one_and_configurable(monkeypatch):
 def test_auto_transcribe_defaults_on_and_toggleable(monkeypatch):
     """Default ON — GIVEN the feature is installed.
 
-    The permission is read too (`features["transcribe-vod"]`), and this box has
+    The permission is read too (`plugins["plugin_transcribe"]`), and this box has
     it OFF, so the unpatched call answered False and the arm read as a defect.
     Patching the permission is not weakening the test: the arm is about the
     SETTING's default and its env override, and `test_the_permission_gates_the_
     setting` below pins the permission half as its own claim.
     """
-    import services.feature_registry as _fr
+    import services.plugin_registry as _pr
 
-    monkeypatch.setattr(_fr, "is_enabled", lambda name: name == "transcribe-vod")
+    monkeypatch.setattr(_pr, "is_enabled", lambda pid: pid == "transcribe")
     monkeypatch.delenv(queue_policy.ENV_AUTO_TRANSCRIBE, raising=False)
     assert queue_policy.auto_transcribe_enabled() is True
     monkeypatch.setenv(queue_policy.ENV_AUTO_TRANSCRIBE, "0")
@@ -237,9 +237,9 @@ def test_the_permission_gates_the_setting(monkeypatch):
     `worker_pid: null`. A queue nobody consumes looks like progress, so the two
     gates must agree.
     """
-    import services.feature_registry as _fr
+    import services.plugin_registry as _pr
 
-    monkeypatch.setattr(_fr, "is_enabled", lambda name: False)
+    monkeypatch.setattr(_pr, "is_enabled", lambda pid: False)
     monkeypatch.delenv(queue_policy.ENV_AUTO_TRANSCRIBE, raising=False)
     assert queue_policy.auto_transcribe_enabled() is False
 

@@ -110,11 +110,11 @@ async def live_captions_available(
         raise HTTPException(status_code=400, detail="platform must be one of twitch/kick/youtube and channel is required")
     # Feature gate: live-captions OFF => unavailable without burning GPU
     try:
-        from services.feature_registry import is_enabled as _feat_enabled
-        if not _feat_enabled("live-captions"):
-            return {"available": False, "pending": False, "reason": "live-captions feature is disabled", "translation_available": False, "low_latency": False}
+        from services.plugin_registry import is_enabled as _feat_enabled
+        if not _feat_enabled("live-subtitles"):
+            return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "translation_available": False, "low_latency": False}
     except Exception:
-        return {"available": False, "pending": False, "reason": "live-captions feature is disabled", "translation_available": False, "low_latency": False}
+        return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "translation_available": False, "low_latency": False}
     import os
     from services.live_captions import (
         LOW_LATENCY_ENV,

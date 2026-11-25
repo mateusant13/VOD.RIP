@@ -1665,12 +1665,12 @@ def archive_jobs(limit: int = Query(50, ge=1, le=500)):
     # names the reason on the rows themselves, where the reader already looks.
     if jobs and any(j.get("status") == "queued" for j in jobs):
         try:
-            from services.feature_registry import is_enabled as _fe_on
+            from services.plugin_registry import is_enabled as _fe_on
 
-            if not _fe_on("transcribe-vod") and not _fe_on("chat-live"):
+            if not _fe_on("transcribe") and not _fe_on("live-chat"):
                 for j in jobs:
                     if j.get("status") == "queued":
-                        j["blocked"] = "feature transcribe-vod is off, so no worker consumes this queue"
+                        j["blocked"] = "plugin transcribe is off, so no worker consumes this queue"
         except Exception:  # noqa: BLE001 - reporting must never fail the list
             pass
     return {"jobs": jobs}

@@ -25,7 +25,7 @@ os.environ["VODRIP_ARCHIVE_DB"] = str(_DB)
 import pytest  # noqa: E402
 
 from services import archive_db, archive_scheduler, queue_policy  # noqa: E402
-from services import feature_registry as _fr  # noqa: E402
+from services import plugin_registry as _pr  # noqa: E402
 from services import archive_transcribe as at  # noqa: E402
 
 
@@ -60,15 +60,14 @@ def _module_scratch_db():
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.setattr(at, "_transcribe_cap", [0])
-    # `transcribe-vod` is defaultEnabled=False (feature_registry.py:23-27,
-    # cost heavy) and queue_policy.auto_transcribe_enabled() reads it
-    # BEFORE the archive_auto_transcribe setting (queue_policy.py:146-150,
-    # the 2026-11-15 "enqueue and consume read the same flag" change).
-    # Without this pin the two scheduler arms below asserted against a
-    # feature that is off on a clean box, so "enqueues on an idle queue"
-    # went RED and its "disabled" sibling passed VACUOUSLY - nothing
-    # enqueued for either reason (measured 2026-11-19, standalone).
-    monkeypatch.setattr(_fr, "is_enabled", lambda fid: fid == "transcribe-vod")
+    # `transcribe` is a heavy plugin defaulting OFF (plugin_registry.py) and
+    # queue_policy.auto_transcribe_enabled() reads it BEFORE the
+    # archive_auto_transcribe setting (queue_policy.py:146-150, the 2026-11-15
+    # "enqueue and consume read the same flag" change). Without this pin the
+    # two scheduler arms below asserted against a plugin that is off on a
+    # clean box, so "enqueues on an idle queue" went RED and its "disabled"
+    # sibling passed VACUOUSLY - nothing enqueued for either reason.
+    monkeypatch.setattr(_pr, "is_enabled", lambda pid: pid == "transcribe")
     # _claim_next_job's behaviour depends on the lane plan, and the plan
     # builder is lru_cache'd off device detection + env. A previous test
     # module that monkeypatched VODRIP_WHISPER_DEVICE / a GPU probe leaves a

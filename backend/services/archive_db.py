@@ -9943,9 +9943,9 @@ def _backfill_state(
     cycle_max = _as_int(meta.get(_EMBED_CYCLE_MAX_KEY))
     rewalk_from = _as_int(meta.get(_EMBED_REWALK_KEY)) or None
     try:
-        from services.feature_registry import is_enabled
+        from services.plugin_registry import is_enabled
 
-        feature_enabled: Optional[bool] = bool(is_enabled("transcribe-vod"))
+        feature_enabled: Optional[bool] = bool(is_enabled("transcribe"))
     except Exception:  # noqa: BLE001 - a probe that cannot answer says so
         feature_enabled = None
     try:

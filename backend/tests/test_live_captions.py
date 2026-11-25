@@ -725,8 +725,7 @@ async def test_captioner_pdt_with_zone_offset_parses_to_utc_epoch(monkeypatch):
 @pytest.mark.anyio
 async def test_available_endpoint_shape(monkeypatch):
     from services import live_captions
-    from services.feature_registry import is_enabled as _orig_enabled
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: True if fid == "live-captions" else _orig_enabled(fid))
+    monkeypatch.setattr("services.plugin_registry.is_enabled", lambda pid: True)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         monkeypatch.setattr(live_captions, "captions_available", lambda plat: (True, ""))
@@ -1069,11 +1068,11 @@ async def test_fast_live_clip_ffmpeg_failure_returns_available_false(monkeypatch
 
 @pytest.mark.anyio
 async def test_captions_available_returns_false_when_gate_off(monkeypatch):
-    """When the live-captions feature is off, /available returns available:false (not 503)."""
+    """When the live-subtitles plugin is off, /available returns available:false (not 503)."""
     from httpx import ASGITransport, AsyncClient
     from app import app as _app
 
-    monkeypatch.setattr("services.feature_registry.is_enabled", lambda fid: False)
+    monkeypatch.setattr("services.plugin_registry.is_enabled", lambda pid: False)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
         res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"})
@@ -1085,14 +1084,14 @@ async def test_captions_available_returns_false_when_gate_off(monkeypatch):
 
 @pytest.mark.anyio
 async def test_captions_available_returns_false_when_gate_raises(monkeypatch):
-    """When feature_registry.is_enabled raises, /available returns available:false fail-closed."""
+    """When plugin_registry.is_enabled raises, /available returns available:false fail-closed."""
     from httpx import ASGITransport, AsyncClient
     from app import app as _app
 
     def _boom(fid):
         raise RuntimeError("db unavailable")
 
-    monkeypatch.setattr("services.feature_registry.is_enabled", _boom)
+    monkeypatch.setattr("services.plugin_registry.is_enabled", _boom)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
         res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"})
@@ -1111,7 +1110,6 @@ def test_captions_available_youtube_true_when_model_present(monkeypatch):
     from pathlib import Path
     from services import live_captions as lc
     from services import asr_runtime
-    from services.feature_registry import is_enabled as _orig_enabled  # noqa: F401 — keep import shape
 
     monkeypatch.setattr(asr_runtime, "runtime_available", lambda: True)
     monkeypatch.setattr(lc, "_parakeet_model_dir_probe", lambda: Path("/fake/parakeet"))

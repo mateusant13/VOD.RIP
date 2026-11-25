@@ -494,7 +494,7 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
 @router.get("/api/settings/features")
 async def get_features():
     from services.feature_registry import get_enabled_map, get_manifest
-    # get_enabled_map() is memoized; on a cold cache it reads settings via
+    # The map is derived from plugin_registry, which reads settings via
     # settings_mgr.get() (in-memory copy under the manager lock, which can
     # queue behind a concurrent save's disk write, and may probe ffmpeg) —
     # worker thread.

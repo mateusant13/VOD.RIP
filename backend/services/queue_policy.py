@@ -143,9 +143,9 @@ def auto_transcribe_enabled() -> bool:
     that refuses, because it looks like progress. The two gates now read the
     SAME flag, so "enqueue" and "consume" cannot disagree again.
     """
-    from services.feature_registry import is_enabled as _feature_on
+    from services.plugin_registry import is_enabled as _feature_on
 
-    if not _feature_on("transcribe-vod"):
+    if not _feature_on("transcribe"):
         return False
     return _env_bool(
         ENV_AUTO_TRANSCRIBE, bool(_setting("archive_auto_transcribe", True))

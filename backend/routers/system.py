@@ -94,11 +94,11 @@ async def server_info():
         # asr_runtime_status below.
         from services.feature_registry import get_enabled_map
 
-        # get_enabled_map() is memoized; cold cache reads settings_mgr.get()
-        # (in-memory snapshot under the manager lock, may probe ffmpeg) —
-        # INFO_EXECUTOR, its own named pool. It must NOT share LIVENESS:
-        # the ffmpeg probe is a process spawn, not a sub-second read, and
-        # LIVENESS is the pool the lock-free /api/asr/runtime depends on
+        # The map is derived from plugin_registry, which reads the in-memory
+        # settings snapshot under the manager lock (the first call may probe
+        # ffmpeg) — INFO_EXECUTOR, its own named pool. It must NOT share
+        # LIVENESS: the ffmpeg probe is a process spawn, not a sub-second read,
+        # and LIVENESS is the pool the lock-free /api/asr/runtime depends on
         # (see HEALTH_EXECUTOR above for the same head-of-line reasoning).
         # The liveness test already documents this route as INFO_EXEC.
         return get_enabled_map()
@@ -986,17 +986,3 @@ async def presence(body: dict):
     except Exception:
         target = 0.80 if fg else 0.40
     return {"foreground": fg, "effective_target": target}
-
-
-@router.get("/api/features")
-async def list_features():
-    """Canonical feature list — manifest + current enabled map."""
-    from services.feature_registry import get_manifest, get_enabled_map
-    return {"manifest": get_manifest(), "features": get_enabled_map()}
-
-
-@router.get("/api/info/features")
-async def info_features():
-    """Deprecated alias for /api/features — kept for backward compat."""
-    from services.feature_registry import get_manifest, get_enabled_map
-    return {"manifest": get_manifest(), "features": get_enabled_map()}

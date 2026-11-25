@@ -409,9 +409,9 @@ def backfill_allowed() -> bool:
     read where the job runs.
     """
     try:
-        from services.feature_registry import is_enabled
+        from services.plugin_registry import is_enabled
 
-        return bool(is_enabled("transcribe-vod"))
+        return bool(is_enabled("transcribe"))
     except Exception:
         return False
 
