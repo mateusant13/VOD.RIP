@@ -47,6 +47,7 @@ import {
   liveDelay,
   liveDelayAimSec,
   liveDelayCorrection,
+  liveStartPlacement,
   liveStartReady,
   liveDelayLabel,
   liveDelayHudSec,
@@ -56,6 +57,7 @@ import {
   LIVE_DELAY_HUD_MS,
   LIVE_DELAY_MAX_LATENCY_SEC,
   livePanelSizeFromAspect,
+  liveChatDockFits,
   liveWatchPanelSizeFromChatOnly,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
@@ -732,6 +734,45 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const [chatOpen, setChatOpen] = useState(chatOnly ? true : (initialChatOpen ?? INITIAL_CHAT_OPEN));
   const chatOpenRef = useRef(chatOnly ? true : (initialChatOpen ?? INITIAL_CHAT_OPEN));
   useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
+  // A DOCK IS A COLUMN ONLY WHILE THE WINDOW CAN GIVE THE VIDEO A STAGE.
+  // Owner report 2026-11-24: in a narrow window (485x802 capture ≈ 412 px
+  // viewport) the 260 px dock left a 380 px box with a 120 px video column,
+  // the loading label wrapped through it. Below `LIVE_PANEL_MIN_W` of stage
+  // the chat floats OVER the video instead of stealing its width, and arming
+  // playback closes it so the stream owns the box.
+  const [viewportW, setViewportW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const liveClamp: LivePanelAspectClamp = {
+    minW: LIVE_PANEL_MIN_W,
+    minH: LIVE_PANEL_MIN_H,
+    maxW: LIVE_PANEL_MAX_W,
+    maxH: LIVE_PANEL_MAX_H,
+  };
+  const chatDocked = liveChatDockFits(viewportW, LIVE_CHAT_PANEL_W, liveClamp);
+  const chatDockedRef = useRef(chatDocked);
+  useEffect(() => { chatDockedRef.current = chatDocked; }, [chatDocked]);
+  /** Width the docked column takes from the stage — 0 when closed or floating. */
+  const chatDockW = chatOpen && chatDocked ? LIVE_CHAT_PANEL_W : 0;
+  // A window that narrows under a docked panel must not leave the box wider
+  // than the viewport: the dock becomes an overlay and the box gives back its
+  // column, so the video keeps the same pixels it had.
+  useEffect(() => {
+    if (chatDocked) return;
+    setSize((prev) => {
+      const maxW = Math.max(LIVE_PANEL_MIN_W, Math.min(window.innerWidth - RESIZE_MARGIN, LIVE_PANEL_MAX_W));
+      if (prev.w <= maxW) return prev;
+      const w = maxW;
+      const stageW = Math.max(0, w);
+      const h = Math.round(Math.min(LIVE_PANEL_MAX_H, Math.max(LIVE_PANEL_MIN_H,
+        (headerRef.current?.offsetHeight || POPUP_HEADER_EST) + stageW / Math.max(0.01, videoAspectRef.current))));
+      sizeRef.current = { w, h };
+      return { w, h };
+    });
+  }, [chatDocked]);
   /** Twitch clip mini-preview — opened at the live playhead (120s window,
    *  user trims there and creates the clip). Mirrors the preview clip popup
    *  state (ChannelExplorePopup). */
@@ -777,7 +818,14 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     if (!chatOnlyRef.current) return;
     chatOnlyRef.current = false;
     chatOnlyStartRef.current = sizeRef.current;
-    const chatW = chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0;
+    // Arming IS the video intent: a chat that cannot dock (narrow window)
+    // would otherwise open as an overlay covering the stream the owner just
+    // asked for. The toggle reopens it as the overlay.
+    if (chatOpenRef.current && !chatDockedRef.current) {
+      chatOpenRef.current = false;
+      setChatOpen(false);
+    }
+    const chatW = chatOpenRef.current && chatDockedRef.current ? LIVE_CHAT_PANEL_W : 0;
     const clamp: LivePanelAspectClamp = {
       minW: LIVE_PANEL_MIN_W,
       minH: LIVE_PANEL_MIN_H,
@@ -1678,12 +1726,12 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
    *  stall 3s in), and only runs when "small" actually flips, so a drag across
    *  the threshold is one switch, not a level thrash. */
   useEffect(() => {
-    const videoW = size.w - (chatOpen ? LIVE_CHAT_PANEL_W : 0);
+    const videoW = size.w - chatDockW;
     const small = isSmallPreview(videoW, isFullscreen);
     if (smallPreviewRef.current === small) return;
     smallPreviewRef.current = small;
     applyQualityPolicy();
-  }, [size.w, chatOpen, isFullscreen, applyQualityPolicy]);
+  }, [size.w, chatDockW, isFullscreen, applyQualityPolicy]);
 
   // Registry membership: register on mount (notifies every player — this one
   // no-ops until its manifest parses), unregister on unmount (reverts the
@@ -2192,6 +2240,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     hls.attachMedia(video);
     let networkRetries = 0;
     let mediaRetries = 0;
+    // One-shot live-start edge placement (see liveStartPlacement): hls.js
+    // starts at `edge - TARGETDURATION`, and these playlists advertise 6 s
+    // while their segments are 2 s.
+    let startPlaced = startPos >= 0;
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
       // CLIENT TIMELINE (measured 2026-11-11, §190.3/§190.5): the server's own
@@ -2302,6 +2354,36 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (!frag) return;
       if (!performance.getEntriesByName('vodrip:preview:frag', 'mark').length) {
         performance.mark('vodrip:preview:frag');
+      }
+      // FRESH LIVE START, ONE PLACEMENT: trust the BUFFER, not the playlist's
+      // advertised TARGETDURATION. MEASURED 2026-11-24: IVS and Twitch both
+      // advertise 6 s and publish 2 s segments, so hls.js's own start sits 6 s
+      // back while 2 s of runway is all playback needs — the owner reads that
+      // as "16 s behind instead of 5". This fires on the first FRAG_BUFFERED
+      // that leaves `minBuffer` seconds of REAL buffered media ahead, so the
+      // seek never lands on a dry playhead.
+      if (!startPlaced && modeRef.current === 'live') {
+        const v = videoRef.current;
+        if (v) {
+          let seekEnd: number | null = null;
+          try {
+            const s = v.seekable;
+            seekEnd = s && s.length ? s.end(s.length - 1) : null;
+          } catch {
+            seekEnd = null;
+          }
+          const target = liveStartPlacement({
+            currentTime: v.currentTime,
+            forwardBufferSec: forwardBufferSec(v),
+            seekableEnd: seekEnd,
+          });
+          if (target != null) {
+            startPlaced = true;
+            console.info('[live] start-placement', Math.round((target - v.currentTime) * 1000) / 1000);
+            v.currentTime = target;
+            lastSeekMsRef.current = Date.now();
+          }
+        }
       }
       const pos = frag.start;
       // Deferred quality-pin arming (live only): once the forward buffer
@@ -2958,6 +3040,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       if (!v || v.readyState < 3 || v.paused || !(v.currentTime > 0)) return;
       // CLIENT TIMELINE, last mark: first painted frame (see the mount mark).
       performance.mark('vodrip:preview:frame');
+      // THE SPINNER ENDS HERE TOO. `onLoadedData` is the documented clear, but
+      // MEASURED 2026-11-24 (owner: "a live demora mais de 3 s"; headless 90 s
+      // arm): the element reached rs=4 and advanced while `loading` stayed
+      // true, the overlay never came down and the 62 s first-frame watchdog
+      // then declared a failure on a playing stream. A decoded, advancing frame
+      // is the strongest proof of playback this component has, so it clears the
+      // overlay and disarms the watchdog on the spot.
+      setLoading(false);
+      clearFirstFrameWatchdog();
       firstFrameLoggedRef.current = true;
       console.info('[live] first-frame', Math.round(performance.now() - firstFrameStartRef.current));
       // Ledger row: the click is answered. Carries the diag trace, so a live
@@ -3439,6 +3530,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const next = !chatOpenRef.current;
     chatOpenRef.current = next;
     setChatOpen(next);
+    // A floating chat costs the video NOTHING: in a narrow window it overlays
+    // the stage, so the box keeps its width.
+    if (!chatDockedRef.current) return;
     // Keep the VIDEO at its current width: growing/shrinking the popup by
     // the chat panel width, never stealing pixels from the video area.
     const s = sizeRef.current;
@@ -3470,7 +3564,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const startPos = { ...posRef.current };
     const viewport = { w: window.innerWidth, h: window.innerHeight };
     const headerH = headerRef.current?.offsetHeight || POPUP_HEADER_EST;
-    const chatW = chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0;
+    const chatW = chatOpenRef.current && chatDockedRef.current ? LIVE_CHAT_PANEL_W : 0;
     const maxW = Math.min(viewport.w - RESIZE_MARGIN, LIVE_PANEL_MAX_W);
     const maxH = Math.min(viewport.h - RESIZE_MARGIN, LIVE_PANEL_MAX_H);
     const clamp: LivePanelAspectClamp = {
@@ -3591,7 +3685,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const transportBtn = platformPreviewCtrlBtn(ctrlPlatform, isFullscreen, false);
   // A chat→watch re-fit (or a small viewport) leaves a narrow video stage.
   // Compact the transport instead of letting the buttons stack vertically.
-  const compactTransport = size.w - (chatOpen ? LIVE_CHAT_PANEL_W : 0) < 640;
+  const compactTransport = size.w - chatDockW < 640;
   // CC is a STATE toggle, not a Twitch-brand control: ON is the same opaque
   // white inverted chrome as SEARCH/CHAT when active (never a transparent or
   // purple tint), OFF is a dim NEUTRAL outline — no platform colour even in
@@ -4157,10 +4251,12 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
       {/* Video area + docked live chat — the chat panel takes its own column
           right of the video (same side-dock pattern as the archive preview's
-          chat panel), never over the video while fullscreen. */}
+          chat panel), never over the video while fullscreen. A window too
+          narrow to leave the video a stage floats the chat OVER the video
+          (owner report 2026-11-24) instead of squeezing it to a strip. */}
       <div
         className="flex flex-1 min-h-0 overflow-hidden"
-        style={{ minHeight: 0 }}
+        style={{ minHeight: 0, position: 'relative' }}
         // The body is the natural grab surface (and the one that reaches the
         // video), so it drags too — controls are excluded by beginDrag's
         // closest() guard.
@@ -4224,7 +4320,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 { w: window.innerWidth, h: window.innerHeight },
                 aspect,
                 headerRef.current?.offsetHeight || POPUP_HEADER_EST,
-                chatOpenRef.current ? LIVE_CHAT_PANEL_W : 0,
+                chatOpenRef.current && chatDockedRef.current ? LIVE_CHAT_PANEL_W : 0,
                 {
                   minW: LIVE_PANEL_MIN_W,
                   minH: LIVE_PANEL_MIN_H,
@@ -4701,13 +4797,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           </div>
         )}
       </div>
-      {/* Docked live chat — always mounted when chat sources exist (preloads
-          EventSource + /api/chat/history on live open); visually hidden
-          when chatOpen is false so the EventSource starts immediately. */}
+      {/* Live chat — always mounted when chat sources exist (preloads
+          EventSource + /api/chat/history on live open); visually hidden when
+          chatOpen is false so the EventSource starts immediately. Docked as a
+          column only when the stage keeps `LIVE_PANEL_MIN_W`; otherwise it
+          floats over the video at the dock width, anchored right. */}
       {armed && liveChatOn && !isFullscreen && chatSources.length > 0 && (
         <div
-          className={chatOpen ? 'flex min-h-0 overflow-hidden shrink max-w-full' : 'hidden w-0 overflow-hidden'}
-          style={chatOpen ? { width: LIVE_CHAT_PANEL_W, maxWidth: '100%', minHeight: 0, overflow: 'hidden' } : { position: 'absolute', height: 0, width: 0, overflow: 'hidden' }}
+          data-live-chat-float={chatOpen && !chatDocked ? '1' : undefined}
+          className={chatOpen
+            ? `flex min-h-0 overflow-hidden shrink max-w-full${chatDocked ? '' : ' absolute top-0 right-0 bottom-0 z-20'}`
+            : 'hidden w-0 overflow-hidden'}
+          style={chatOpen
+            ? chatDocked
+              ? { width: LIVE_CHAT_PANEL_W, maxWidth: '100%', minHeight: 0, overflow: 'hidden' }
+              : { width: LIVE_CHAT_PANEL_W, maxWidth: '100%', minHeight: 0, overflow: 'hidden', boxShadow: '-2px 0 0 0 #27272a' }
+            : { position: 'absolute', height: 0, width: 0, overflow: 'hidden' }}
           aria-hidden={!chatOpen}
         >
           <LiveChatPanel

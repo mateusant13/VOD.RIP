@@ -2387,15 +2387,17 @@ function ChannelExplorePopupInner({
       >
       {/* ONE close control for the window AND fullscreen (owner order
           2026-11-24: "precisamos do botao de fechar padronizado, sempre
-          naquele lugar") — top-right corner, same red X, never inside the
-          toolbar row where it used to sit next to CHAT. */}
+          naquele lugar") — top-right corner, NEUTRAL zinc like every other
+          window close (owner report 2026-11-24: "o botao de x ta vermelho
+          quando deveria ser preto/cinza"), never inside the toolbar row where
+          it used to sit next to CHAT. */}
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); onClose(); }}
         onPointerDown={(e) => e.stopPropagation()}
         draggable={false}
         data-popup-close=""
-        className="absolute top-1.5 right-1.5 z-30 text-red-500 hover:text-red-300 p-1 leading-none"
+        className="absolute top-1.5 right-1.5 z-30 text-zinc-400 hover:text-white p-1 leading-none"
         title={t('Close player')}
         aria-label={t('Close player')}
       >

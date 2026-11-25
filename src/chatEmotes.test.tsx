@@ -89,6 +89,28 @@ describe('splitChatEmotes', () => {
     ]);
   });
 
+  it("renders Kick's own [emote:id:name] wire tokens from the id, no custom map", () => {
+    // Owner report 2026-11-24: the panel painted "ta só codigo de emote".
+    const segs = splitChatEmotes(
+      'vai [emote:37232:PeeepoClap] e [emote:4148074:HYPERCLAP]',
+      new Map(),
+    );
+    expect(segs).toEqual([
+      { text: 'vai' },
+      { text: ' ' },
+      { emote: 'PeeepoClap', url: 'https://files.kick.com/emotes/37232/fullsize' },
+      { text: ' ' },
+      { text: 'e' },
+      { text: ' ' },
+      { emote: 'HYPERCLAP', url: 'https://files.kick.com/emotes/4148074/fullsize' },
+    ]);
+    // Glued text keeps its place around the placeholder.
+    expect(splitChatEmotes('[emote:37226:KEKW]!', new Map())).toEqual([
+      { emote: 'KEKW', url: 'https://files.kick.com/emotes/37226/fullsize' },
+      { text: '!' },
+    ]);
+  });
+
   it('is whole-word only: fooKEKW does not match KEKW', () => {
     const segs = splitChatEmotes('fooKEKW', emoteMap([['KEKW', 'https://cdn.example/KEKW.png']]));
     expect(segs).toEqual([{ text: 'fooKEKW' }]);
@@ -127,6 +149,13 @@ describe('ChatEmoteText', () => {
     expect(screen.getByText('hi')).toBeTruthy();
     expect(screen.getByText('there')).toBeTruthy();
     expect(container.textContent).toBe('hi  there');
+  });
+
+  it('renders a Kick placeholder as an image even with NO custom emote set', () => {
+    render(<ChatEmoteText text="vai [emote:37232:PeeepoClap]" emotes={new Map()} />);
+    const img = screen.getByAltText('PeeepoClap');
+    expect(img).toHaveAttribute('src', 'https://files.kick.com/emotes/37232/fullsize');
+    expect(screen.queryByText(/\[emote:/)).toBeNull();
   });
 });
 

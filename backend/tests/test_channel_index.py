@@ -489,3 +489,58 @@ async def test_content_archives_returns_only_broadcast_archives(client, monkeypa
     assert [v["id"] for v in mixed_rows] == ["a1", "h1", "a2"], mixed_rows
     assert {v["broadcast_type"] for v in mixed_rows} == {"ARCHIVE", "HIGHLIGHT"}
     assert seen and seen[0] is None, seen
+
+
+@pytest.mark.asyncio
+async def test_streams_serves_the_index_before_a_slow_youtube_crawl(
+    client, _fake_platform_services, _scratch_archive_db
+):
+    """`content=streams` must answer from the disk index, not wait on a crawl.
+
+    MEASURED 2026-11-25 on the owner's channel (`cellbitlives`): the YouTube
+    `/streams` crawl took 22.8 s cold, and the branch answered ONLY from it —
+    the YouTube-only "VODs" tab showed an empty grid for every one of those
+    seconds, which is the owner's "mostra ZERO vods". The index read answers in
+    milliseconds and the vods branch already works this way.
+    """
+    upsert_channel_video({
+        "platform": "youtube",
+        "video_id": "41k67p7_XLA",
+        "channel": "@titiltei",
+        "title": "CELLBIT JOGANDO GTA 6",
+        "kind": "stream",
+        "started_at": "2026-11-25T03:51:43+00:00",
+        "duration_sec": 26300,
+    })
+    calls = _fake_platform_services
+
+    r = await client.get(_videos_url(24, platforms="YouTube", content="streams"))
+    assert r.status_code == 200
+    body = r.json()
+    ids = [v["id"] for v in body["videos"]]
+    assert "41k67p7_XLA" in ids, body
+    row = next(v for v in body["videos"] if v["id"] == "41k67p7_XLA")
+    assert row["content_kind"] == "stream"
+    assert row["url"] == "https://www.youtube.com/watch?v=41k67p7_XLA"
+    # The index WAS the answer: no blocking crawl, no error banner.
+    assert "YouTube" not in (body.get("per_platform_errors") or {})
+    assert "YouTube" not in calls
+
+    # A channel with NO index rows still crawls, and is not left empty.
+    calls.clear()
+    fresh_url = "/api/channel/videos?" + "&".join(
+        f"{k}={v}" for k, v in {
+            "url": "freshyt",
+            "limit": "24",
+            "days": "0",
+            "platforms": "YouTube",
+            "content": "streams",
+            "youtube_slug": "@freshyt",
+            "force": "1",
+        }.items()
+    )
+    r2 = await client.get(fresh_url)
+    assert r2.status_code == 200
+    ids2 = [v["id"] for v in r2.json()["videos"]]
+    assert "y1" in ids2, ids2
+    assert "YouTube" in calls

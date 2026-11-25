@@ -271,6 +271,15 @@ describe("ChannelExplorePopup AI ask", () => {
 });
 
 describe("ChannelExplorePopup mini-preview transport buttons", () => {
+  it("uses a neutral close X — red belongs to stream/error state, not chrome", async () => {
+    stubFetch();
+    renderPopup();
+    await waitFor(() => expect(screen.getByText("Channel VOD explore")).toBeInTheDocument());
+    const close = document.querySelector("[data-popup-close]") as HTMLElement;
+    expect(close.className).toContain("text-zinc-400");
+    expect(close.className).not.toMatch(/text-red/);
+  });
+
   it("renders the clip and Download buttons icon-only with a11y labels", async () => {
     stubFetch();
     renderPopup();

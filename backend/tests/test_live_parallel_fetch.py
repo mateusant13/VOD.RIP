@@ -239,10 +239,10 @@ def test_ttl_trip_waits_and_returns_fresh(monkeypatch, _isolate_live_state):
     live_router._LIVE_STATUS_CACHE["ch_trip1"] = (
         time.monotonic() - live_router._LIVE_STATUS_TTL_SEC - 1.0, stale,
     )
-    monkeypatch.setattr(
-        live_router, "_fetch_channel_live_payload",
-        lambda ch: fresh,
-    )
+    def fake_fetch(ch, *, fast=False):
+        return fresh
+
+    monkeypatch.setattr(live_router, "_fetch_channel_live_payload", fake_fetch)
 
     payload = live_router.channel_live_status("ch_trip1")
     assert payload == fresh, "TTL-trip must return the refreshed payload, not the stale one"

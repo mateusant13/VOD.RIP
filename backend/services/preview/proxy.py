@@ -38,6 +38,7 @@ from services.preview.long_vod_window import set_window_position as _set_window_
 from services.preview.playlist import (
     _ORIGIN_RE,
     _install_playlist_body,
+    _normalize_live_target_duration,
     _playlist_motion,
     _playlist_total_duration,
     _rewrite_playlist,
@@ -1489,12 +1490,23 @@ def _fetch_and_rewrite_playlist_streaming(
     # every few seconds while the player is open, and rewriting the whole DVR to
     # discard 99% of it was ~1 s of CPU per reload.
     trimmed = _trim_live_dvr_playlist("\n".join(raw) + "\n", session, upstream_url)
+    # THE PLAYER'S OWN MEDIA-PLAYLIST PATH IS THIS ONE, so the honest
+    # TARGETDURATION has to be applied here as well as in
+    # `playlist._rewrite_playlist` (masters, cached bodies). See
+    # `_normalize_live_target_duration` for why the tag matters: hls.js starts
+    # at `edge - TARGETDURATION` and reloads every `TARGETDURATION / 2`, and
+    # both platforms declare 6 s over 2 s segments.
+    body_lines = trimmed.splitlines()
+    if getattr(session, "is_live", False) and not any(
+        line.strip() == "#EXT-X-ENDLIST" for line in body_lines
+    ):
+        body_lines = _normalize_live_target_duration(body_lines)
     out = bytearray()
     # This path — not `_rewrite_playlist` — is what the PLAYER's media-playlist
     # requests go through, so it is the one that has to supersede the previous
     # body of this url (playlist._install_playlist_body).
     minted: dict = {}
-    for line in trimmed.splitlines():
+    for line in body_lines:
         row = (
             _rewrite_playlist_line(
                 line, session, upstream_url, base, base_host, None, minted

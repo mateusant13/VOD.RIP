@@ -7,7 +7,7 @@
  */
 
 import { buildVodUrl, isPublicVideo } from './channelUtils';
-import { edgeAffectsNorth, edgeAffectsWest, widthDeltaFromEdge } from './layoutUtils';
+import { LIVE_PANEL_MIN_W, edgeAffectsNorth, edgeAffectsWest, widthDeltaFromEdge } from './layoutUtils';
 import type { PanelSize, SavedChannel } from './types';
 import type { ResizeEdge } from './explorePopupUtils';
 
@@ -350,8 +350,35 @@ export function liveWatchPanelSizeFromChatOnly(
   // own width, but NEVER below a usable video stage.
   const videoW = Math.max(watchVideoW, Math.min(maxW - chatW, chatOnlySize.w - chatW));
   const w = Math.round(Math.min(maxW, Math.max(clamp.minW, videoW + chatW)));
-  const h = Math.round(Math.min(maxH, Math.max(clamp.minH, headerH + videoW / Math.max(0.01, aspect))));
+  // Height comes from the STAGE the clamp actually left (`w - chatW`), never
+  // from the pre-clamp `videoW`: on a narrow viewport the box stops at maxW
+  // and a height derived from the 480px wish left a letterboxed strip.
+  const stageW = Math.max(0, w - chatW);
+  const h = Math.round(Math.min(maxH, Math.max(clamp.minH, headerH + stageW / Math.max(0.01, aspect))));
   return { w, h };
+}
+
+/**
+ * Can the chat DOCK beside the video instead of covering it?
+ *
+ * Owner report 2026-11-24 (485x802 screenshot): a narrow window armed from a
+ * chat-only popup kept the 260 px dock, so a 380 px box gave the video a
+ * 120 px column with the loading label wrapped across it. The dock is a
+ * COLUMN only while the viewport can still leave the video a usable stage
+ * (`LIVE_PANEL_MIN_W`); below that the chat is an overlay over the stage,
+ * exactly like the main preview's chat panel, and the popup never widens for
+ * it.
+ *
+ * Pure so the popup, its tests and the e2e arm agree on one number.
+ */
+export function liveChatDockFits(
+  viewportW: number,
+  chatW: number,
+  clamp: LivePanelAspectClamp,
+  minVideoW = LIVE_PANEL_MIN_W,
+): boolean {
+  const maxW = Math.max(clamp.minW, Math.min(clamp.maxW, viewportW - 32));
+  return maxW - chatW >= minVideoW;
 }
 
 /**
@@ -475,6 +502,19 @@ export const LIVE_DELAY_SEEK_BAND_SEC = 8;
  *  the seek loop that produced the owner's time skips. */
 export const LIVE_DELAY_SEEK_MIN_GAP_MS = 20_000;
 
+/** The miss at which the spacing above stops protecting anything.
+ *
+ *  MEASURED 2026-11-25 in a headless Chrome on Kick (60 s trace, 500 ms
+ *  samples): the popup sat between 10.7 s and 21.6 s behind for ~35 s because a
+ *  previous seek had stamped the clock and the next one was refused until the
+ *  full 20 s elapsed — the owner's "16 seconds behind" reading is that wait, not
+ *  the aim. Above the band by this much, waiting buys nothing: the delay is
+ *  already a visible lag, and one seek that lands at the aim is cheaper than
+ *  20 s of it. The shorter spacing keeps a pathological anchor from seeking
+ *  every tick. */
+export const LIVE_DELAY_SEEK_URGENT_SEC = 2;
+export const LIVE_DELAY_SEEK_URGENT_MIN_GAP_MS = 3_000;
+
 /** Minimum spacing between RATE changes.
  *
  *  MEASURED 2026-11-19, after the first rewrite: 30 `ratechange` events in 60 s
@@ -556,6 +596,76 @@ export const LIVE_DELAY_SEEK_HEADROOM_SEC = 0.75;
  */
 export const LIVE_DELAY_BUFFER_RESERVE_SEC = 6;
 
+/**
+ * THE AIM'S OWN RESERVE — how deep below the newest published segment the
+ * governor lets the playhead sit at steady state, in seconds of media.
+ *
+ * MEASURED 2026-11-24 (owner: "as lives tao falando 16 seconds behind inves de
+ * 5"), same instrument on a live Kick tile through this proxy:
+ *  - the playlists ADVERTISE `#EXT-X-TARGETDURATION:6` on BOTH platforms while
+ *    every `#EXTINF` is `2.0` (checked on IVS and on Twitch's usher playlist) —
+ *    hls.js therefore clamps its own start to `edge - 6`, 4 s of placement the
+ *    protocol does not need;
+ *  - hls.js prefetches FAR beyond the aim: the popup sat `13.8 s behind` with
+ *    `bufferedAhead 11.29 s`, so the forward buffer is not the constraint the
+ *    6 s reserve assumed — the reserve was only deciding how deep we sit;
+ *  - a fragment costs ~200 ms and a playlist ~100-300 ms on this proxy, and the
+ *    media playlist TTL is 2 s (one real segment), so a 2 s reserve still has a
+ *    full segment of runway plus hls.js's own prefetch behind it.
+ *
+ * The gate (`LIVE_DELAY_BUFFER_RESERVE_SEC`, 6 s) is unchanged: a rate catch-up
+ * never eats a buffer thinner than that. Only the TARGET moved, because the
+ * probe above falsified the old invariant ("at the aim, forward buffer =
+ * reserve") — 8.6 s behind with 11.3 s buffered.
+ */
+export const LIVE_DELAY_AIM_RESERVE_SEC = 2;
+
+/** Forward buffer a fresh live start must already hold before its one-shot
+ *  edge placement runs, so the seek never lands on a dry playhead. */
+export const LIVE_START_PLACE_MIN_BUFFER_SEC = 4;
+
+/** Runway kept AHEAD of the playhead by that placement — one real segment. */
+export const LIVE_START_PLACE_RESERVE_SEC = 2;
+
+/** A placement smaller than this is not worth the seek. */
+export const LIVE_START_PLACE_MIN_GAIN_SEC = 1.5;
+
+/**
+ * WHERE A FRESH LIVE START SHOULD PUT THE PLAYHEAD.
+ *
+ * `null` = leave the clock alone. Otherwise a media-time position that keeps
+ * `reserveSec` of already-buffered media ahead of it.
+ *
+ * WHY THIS EXISTS: hls.js computes its own start from the playlist's
+ * `TARGETDURATION`, and every live playlist here advertises 6 s while its
+ * segments are 2 s (MEASURED 2026-11-24, IVS + Twitch), so hls.js starts 6 s
+ * back when 2 s of runway is what playback actually needs. Waiting for the
+ * forward buffer instead of trusting that number is free: the placement only
+ * fires once `minBufferSec` of media is REALLY buffered, and it never moves
+ * past the seekable end.
+ */
+export function liveStartPlacement(opts: {
+  currentTime: number;
+  forwardBufferSec: number | null;
+  seekableEnd?: number | null;
+  reserveSec?: number;
+  minBufferSec?: number;
+  minGainSec?: number;
+}): number | null {
+  const { currentTime } = opts;
+  if (!isFiniteNum(currentTime) || currentTime <= 0) return null;
+  const ahead = opts.forwardBufferSec;
+  if (!isFiniteNum(ahead)) return null;
+  const minBuffer = isFiniteNum(opts.minBufferSec) ? opts.minBufferSec : LIVE_START_PLACE_MIN_BUFFER_SEC;
+  if (ahead < minBuffer) return null;
+  const reserve = isFiniteNum(opts.reserveSec) ? opts.reserveSec : LIVE_START_PLACE_RESERVE_SEC;
+  const minGain = isFiniteNum(opts.minGainSec) ? opts.minGainSec : LIVE_START_PLACE_MIN_GAIN_SEC;
+  let target = currentTime + ahead - reserve;
+  if (isFiniteNum(opts.seekableEnd)) target = Math.min(target, opts.seekableEnd - 0.25);
+  if (target - currentTime < minGain) return null;
+  return Math.max(0, target);
+}
+
 /** Below this a seek is not worth the buffer it drops. */
 export const LIVE_DELAY_SEEK_MIN_GAIN_SEC = 2;
 
@@ -569,8 +679,19 @@ export const LIVE_DELAY_SEEK_MIN_GAIN_SEC = 2;
  *
  *  The cushion is the one number that decides when a live start is allowed to
  *  play. It is expressed as the same forward-buffer measurement the governor
- *  gate uses, so the two cannot disagree about what "buffered enough" means. */
-export const LIVE_START_CUSHION_SEC = 2.5;
+ *  gate uses, so the two cannot disagree about what "buffered enough" means.
+ *
+ *  LOWERED 2.5 → 1.0 s on 2026-11-24, with the numbers that made 2.5 s wrong:
+ *  every live playlist here publishes 2 s segments, so requiring 2.5 s meant
+ *  waiting for a SECOND fragment even when the first one had already been
+ *  appended and decoded. MEASURED in a real browser on a cold Kick tile
+ *  (headless Chromium, dev UI): manifest +1 577 ms, first FRAG_BUFFERED
+ *  +2 076 ms, first painted frame +3 807 ms — i.e. 1 731 ms between the media
+ *  being ready and `play()` being called, on a backend whose slowest stage was
+ *  666 ms. One 2 s fragment IS a runway, and since the same change places the
+ *  fresh start at `bufferedEnd - 2`, the playhead starts with that whole
+ *  fragment ahead of it instead of 0.28 s inside it. */
+export const LIVE_START_CUSHION_SEC = 1.0;
 
 /** May a live start be shown to the user yet?
  *
@@ -808,7 +929,7 @@ export function liveDelayCorrection(opts: {
   const idle: LiveDelayCorrection = { rate: 1, seekTo: null };
   const { trueDelaySec, ceilingSec, currentTime, seekableEnd, msSinceLastSeek } = opts;
   if (!isFiniteNum(trueDelaySec)) return idle;
-  const aim = liveDelayAimSec(ceilingSec, opts.edgeAgeSec, opts.bufferReserveSec);
+  const aim = liveDelayAimSec(ceilingSec, opts.edgeAgeSec);
   const miss = trueDelaySec - aim;
   const currentRate = isFiniteNum(opts.currentRate) ? opts.currentRate : 1;
   const heldMs = isFiniteNum(opts.msSinceLastRateChange) ? opts.msSinceLastRateChange : Infinity;
@@ -831,7 +952,13 @@ export function liveDelayCorrection(opts: {
   const thin = isFiniteNum(opts.forwardBufferSec) && opts.forwardBufferSec < reserve;
   const rate = thin ? 1 : held;
   if (miss <= LIVE_DELAY_SEEK_BAND_SEC) return { rate, seekTo: null };
-  if (msSinceLastSeek < LIVE_DELAY_SEEK_MIN_GAP_MS) return { rate, seekTo: null };
+  // A miss this deep is already the owner-visible lag; the normal spacing would
+  // hold it there for up to 20 s (measured 2026-11-25: 10.7–21.6 s behind while
+  // the clock ran down).
+  const minGap = miss > LIVE_DELAY_SEEK_BAND_SEC + LIVE_DELAY_SEEK_URGENT_SEC
+    ? LIVE_DELAY_SEEK_URGENT_MIN_GAP_MS
+    : LIVE_DELAY_SEEK_MIN_GAP_MS;
+  if (msSinceLastSeek < minGap) return { rate, seekTo: null };
   // Land `headroom` INSIDE the aim (delay = aim - headroom) so the next tick
   // does not immediately re-arm, and never past the last playable second.
   let target = currentTime + miss + LIVE_DELAY_SEEK_HEADROOM_SEC;
@@ -857,7 +984,7 @@ export function liveDelayCorrection(opts: {
 export function liveDelayAimSec(
   ceilingSec: number,
   edgeAgeSec?: number | null,
-  reserveSec: number = LIVE_DELAY_BUFFER_RESERVE_SEC,
+  reserveSec: number = LIVE_DELAY_AIM_RESERVE_SEC,
 ): number {
   const floor = isFiniteNum(edgeAgeSec) ? edgeAgeSec + reserveSec : 0;
   return Math.max(ceilingSec, floor);

@@ -163,14 +163,16 @@ export function useChannelLiveStatus({
     // restarting the fast window, and the immediate-start rule only applies
     // when we are genuinely due.
     const FAST_POLL_MS = 1_000;
-    const SLOW_POLL_MS = 30_000;
-    // Detection must be FINER than the budget it certifies. The preview objective
-    // is 3 s, and "this channel is live" is only as fresh as this batch: at the
-    // old 3 s fast cadence a stream that went live right after a tick was painted
-    // up to 3 s late, i.e. the instrument was as coarse as the claim it proves.
-    // 1 s for the first 10 ticks keeps the whole startup window under the budget
-    // and still leaves exactly ONE request per grid per second (the burst defect
-    // fixed above was several chains firing at once, not a steady cadence).
+    // 2026-11-24 owner report: a stream that just went live took ages to show
+    // up. The backend now probes offline channels every ~8 s with native
+    // status reads; a 30 s visible poll added up to 30 s of pure CLIENT lag on
+    // top of that, so no backend change could make the strip appear quickly.
+    // Hidden tabs keep the quiet 30 s cadence — a hidden strip paints nothing.
+    const SLOW_POLL_MS = 3_000;
+    const HIDDEN_POLL_MS = 30_000;
+    // Detection must be FINER than the budget it certifies: 1 s for the first
+    // 10 ticks keeps the startup window inside the 3 s preview budget, and one
+    // steady 3 s visible poll keeps client-side detection lag bounded.
     const FAST_POLLS = 10;
     // Preload the hls.js chunk while the Channels tab renders - the popup's
     // dynamic import then resolves from the module cache instead of pulling
@@ -188,7 +190,7 @@ export function useChannelLiveStatus({
       // server was answering three live channels in 13 ms.
       if (document.hidden && livePollCountRef.current > 0) {
         lastLivePollAtRef.current = Date.now();
-        timeout = window.setTimeout(tick, SLOW_POLL_MS);
+        timeout = window.setTimeout(tick, HIDDEN_POLL_MS);
         return;
       }
       livePollCountRef.current++;

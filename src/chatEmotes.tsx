@@ -39,6 +39,29 @@ const emoteInflight = new Map<string, Promise<EmoteMap>>();
 const SEGMENT_CACHE_MAX = 512;
 const segmentCache = new WeakMap<EmoteMap, Map<string, EmoteSegment[]>>();
 
+/** Kick's OWN emote wire format rides inside `content`:
+ *  `[emote:37232:PeeepoClap]` / `[emote:4148074:HYPERCLAP]` (captured frames
+ *  2026-11-19 and 2026-11-24). The id IS the CDN key, so these render without
+ *  the custom-emote map at all — before this the panel painted the raw
+ *  placeholder, which is the owner's "ta só codigo de emote" (2026-11-24). */
+const KICK_EMOTE_TOKEN = /\[emote:(\d+):([^\]]*)\]/g;
+const kickEmoteUrl = (id: string) => `https://files.kick.com/emotes/${id}/fullsize`;
+
+function pushTextRun(out: EmoteSegment[], part: string): void {
+  if (!part.includes('[emote:')) {
+    out.push({ text: part });
+    return;
+  }
+  KICK_EMOTE_TOKEN.lastIndex = 0;
+  let last = 0;
+  for (let m = KICK_EMOTE_TOKEN.exec(part); m; m = KICK_EMOTE_TOKEN.exec(part)) {
+    if (m.index > last) out.push({ text: part.slice(last, m.index) });
+    out.push({ emote: m[2] || m[1], url: kickEmoteUrl(m[1]) });
+    last = m.index + m[0].length;
+  }
+  if (last < part.length) out.push({ text: part.slice(last) });
+}
+
 function segmentsFor(text: string, emotes: EmoteMap): EmoteSegment[] {
   let byText = segmentCache.get(emotes);
   if (!byText) {
@@ -52,7 +75,8 @@ function segmentsFor(text: string, emotes: EmoteMap): EmoteSegment[] {
     if (part === '') continue; // split's leading/trailing empties — nothing to render
     const url = emotes.get(part);
     if (url) out.push({ emote: part, url });
-    else out.push({ text: part });
+    else if (/^\s+$/.test(part)) out.push({ text: part });
+    else pushTextRun(out, part);
   }
   if (byText.size >= SEGMENT_CACHE_MAX) byText.clear();
   byText.set(text, out);
@@ -61,9 +85,12 @@ function segmentsFor(text: string, emotes: EmoteMap): EmoteSegment[] {
 
 /**
  * Tokenize a chat message for emote rendering: split on whitespace (keeping
- * separators), exact case-sensitive whole-word match against `emotes`.
- * Non-matching tokens (and all whitespace) stay verbatim; concatenating the
- * segments reproduces the original text exactly.
+ * separators), exact case-sensitive whole-word match against `emotes`, plus
+ * Kick's inline `[emote:<id>:<name>]` wire tokens (rendered from the id, no
+ * map needed). Non-matching text (and all whitespace) stays verbatim;
+ * concatenating the TEXT segments reproduces the original text exactly, and a
+ * Kick placeholder is the one segment that replaces the wire token with its
+ * name.
  *
  * Memoised per (text, emote set) — the returned array is the cached instance
  * and MUST be treated as read-only by callers.
@@ -156,9 +183,10 @@ export const ChatEmoteText = memo(function ChatEmoteText({
   text: string;
   emotes: EmoteMap;
 }) {
-  if (emotes.size === 0) {
+  if (emotes.size === 0 && !text.includes('[emote:')) {
     // single span when there are no emotes — keeps rows cheap and
-    // the DOM text contiguous (tests/copy see the whole message).
+    // the DOM text contiguous (tests/copy see the whole message). A Kick
+    // placeholder still needs the split: its id is the CDN key.
     return <span>{text}</span>;
   }
   return (

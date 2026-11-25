@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LIVE_DELAY_AIM_RESERVE_SEC,
   LIVE_DELAY_BUFFER_RESERVE_SEC,
   LIVE_DELAY_CATCHUP_RATE_MAX,
   LIVE_DELAY_CEILING_SEC,
@@ -21,8 +22,12 @@ import {
   liveDelayHudSec,
   liveDelayLabel,
   LIVE_DELAY_HUD_WINDOW,
+  LIVE_DELAY_SEEK_URGENT_MIN_GAP_MS,
+  LIVE_DELAY_SEEK_URGENT_SEC,
   livePanelSizeFromAspect,
+  liveChatDockFits,
   liveWatchPanelSizeFromChatOnly,
+  liveStartPlacement,
   liveStartReady,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
@@ -308,6 +313,30 @@ describe('liveWatchPanelSizeFromChatOnly', () => {
     );
     expect(next.w).toBeLessThanOrEqual(468);
     expect(next.h).toBeLessThanOrEqual(368);
+  });
+
+  it('on a narrow viewport the height follows the stage the clamp left, not the 480px wish', () => {
+    // 412 px viewport, no dock: the box stops at 380 and the video fills it.
+    const next = liveWatchPanelSizeFromChatOnly(
+      { w: 380, h: 640 }, { w: 412, h: 802 }, 16 / 9, 52, 0, CLAMP,
+    );
+    expect(next.w).toBe(380);
+    expect(next.h).toBe(Math.round(52 + 380 / (16 / 9)));
+  });
+});
+
+describe('liveChatDockFits', () => {
+  const CLAMP = { minW: 320, minH: 200, maxW: 1280, maxH: 800 };
+
+  it('docks when the viewport can leave the video its minimum stage', () => {
+    expect(liveChatDockFits(1024, 260, CLAMP)).toBe(true);
+    // 612 px is the exact boundary: 580 of content + 32 of margin.
+    expect(liveChatDockFits(612, 260, CLAMP)).toBe(true);
+  });
+
+  it('refuses the dock in the narrow window that produced the 120px strip', () => {
+    expect(liveChatDockFits(412, 260, CLAMP)).toBe(false);
+    expect(liveChatDockFits(500, 260, CLAMP)).toBe(false); // 468 − 260 = 208 < 320
   });
 });
 
@@ -601,6 +630,29 @@ describe('liveDelayCorrection — the governor decision', () => {
     expect(near.seekTo).toBeNull();
   });
 
+  it('a DEEP miss seeks without waiting the 20 s gap, and the gap still exists', () => {
+    // MEASURED 2026-11-25 (headless Chrome, Kick, 500 ms samples): the HUD sat
+    // between 10.7 s and 21.6 s behind for ~35 s because a previous seek stamped
+    // the clock and the 20 s spacing refused the next one. The owner reads that
+    // window as "16 s behind".
+    const deep = {
+      ...base,
+      trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_SEEK_BAND_SEC + LIVE_DELAY_SEEK_URGENT_SEC + 0.6,
+      msSinceLastSeek: LIVE_DELAY_SEEK_MIN_GAP_MS - 1_000,
+    };
+    expect(liveDelayCorrection(deep).seekTo).not.toBeNull();
+    // ... but not on every tick: the shorter spacing still applies.
+    expect(liveDelayCorrection({ ...deep, msSinceLastSeek: LIVE_DELAY_SEEK_URGENT_MIN_GAP_MS - 500 }).seekTo)
+      .toBeNull();
+    // A miss under band + urgent keeps the long spacing.
+    const shallow = {
+      ...base,
+      trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_SEEK_BAND_SEC + 0.1,
+      msSinceLastSeek: LIVE_DELAY_SEEK_MIN_GAP_MS - 1_000,
+    };
+    expect(liveDelayCorrection(shallow).seekTo).toBeNull();
+  });
+
   it('the seek band is where drift stops being drift', () => {
     const inside = liveDelayCorrection({ ...base, trueDelaySec: LIVE_DELAY_CEILING_SEC + LIVE_DELAY_SEEK_BAND_SEC });
     expect(inside.seekTo).toBeNull();
@@ -634,17 +686,17 @@ describe('liveDelayCorrection — the governor decision', () => {
   // 6.61 YouTube. A flat-5 s governor chased that and bought 20 s of stalls in
   // 45 s on Twitch. These two cases are that measurement as a rule.
   it('a stale playlist raises the aim instead of chasing an unreachable 5 s', () => {
-    // MEASURED 2026-11-20 (owner's "in 1 second it started buffering"): the aim
-    // must ALSO carry the forward buffer the playhead holds, or the governor
-    // pulls straight into a dry playhead. The reserve is one TARGETDURATION
-    // (6 s on these playlists) because that is hls.js's own `edge -
-    // targetduration` clamp and the measured stall span needed it: with a 4 s
-    // reserve, 6 of 6 `waiting` in 100 s were still dry (probe-live-stall4.mjs).
-    // edgeAge 8 -> aim 8 + 6 = 14, so a 14.4 s delay is 0.4 s of miss.
+    // MEASURED 2026-11-24 (owner's "16 seconds behind instead of 5"): the aim
+    // carries the playlist's own staleness plus a ONE-SEGMENT runway (2 s; the
+    // playlists advertise TARGETDURATION 6 but publish 2 s segments). The 6 s
+    // GATE still applies before any catch-up — see the split in
+    // LIVE_DELAY_AIM_RESERVE_SEC vs LIVE_DELAY_BUFFER_RESERVE_SEC.
+    // edgeAge 8 -> aim 8 + 2 = 10, so a 14.4 s delay is 4.4 s of miss.
+    expect(LIVE_DELAY_AIM_RESERVE_SEC).toBe(2);
     expect(LIVE_DELAY_BUFFER_RESERVE_SEC).toBe(6);
     expect(liveDelayCorrection({ ...base, trueDelaySec: 14.4, edgeAgeSec: 8 }))
-      .toEqual({ rate: 1, seekTo: null });
-    // ... and 24 s (a full seek band past that aim) is a discontinuity.
+      .toEqual({ rate: LIVE_DELAY_CATCHUP_RATE_MAX, seekTo: null });
+    // ... and 24 s (past the seek band over that aim) is a discontinuity.
     expect(liveDelayCorrection({ ...base, trueDelaySec: 24, edgeAgeSec: 8 }).seekTo).not.toBeNull();
   });
 
@@ -697,22 +749,44 @@ describe('liveDelayLabel — what the HUD prints', () => {
 
   it('past the reachable aim names the aim, so the owner knows what we hold to', () => {
     expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s behind (aim 5s)');
-    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 11s)');
+    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 7s)');
   });
 
   it('no measurement prints nothing', () => {
     expect(liveDelayLabel(null, LIVE_DELAY_CEILING_SEC)).toBe('');
   });
 
-  it('the aim is the ceiling raised to the playlist floor plus the reserve', () => {
+  it('the aim is the ceiling raised to the playlist floor plus the runway', () => {
     expect(liveDelayAimSec(5, null)).toBe(5);
-    expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(4.66 + LIVE_DELAY_BUFFER_RESERVE_SEC, 2);
-    // A stale-playlist floor below the reserve still cannot beat the reserve:
-    // the buffer is owed whatever the playlist's own age is (MEASURED
-    // 2026-11-20 — a 4 s reserve left 6 of 6 `waiting` dry in 100 s).
-    expect(liveDelayAimSec(5, 0.4)).toBeCloseTo(0.4 + LIVE_DELAY_BUFFER_RESERVE_SEC, 2);
+    expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(4.66 + LIVE_DELAY_AIM_RESERVE_SEC, 2);
+    // A small playlist floor cannot beat the 5 s ceiling, however small the
+    // runway is — the ceiling is the product's promise.
+    expect(liveDelayAimSec(5, 0.4)).toBe(5);
+    expect(liveDelayAimSec(5, 3.5)).toBeCloseTo(3.5 + LIVE_DELAY_AIM_RESERVE_SEC, 2);
     // ... and with no edgeAge measured at all the plain ceiling applies.
     expect(liveDelayAimSec(5, null, 2)).toBe(5);
+  });
+});
+
+describe('liveStartPlacement — where a fresh live start puts the playhead', () => {
+  it('leaves 2 s of REAL buffered media ahead, not the advertised 6 s', () => {
+    // hls.js started at the playlist edge minus TARGETDURATION (6 s) while
+    // the buffer only had to reach the edge (2 s segments).
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 6, seekableEnd: 28 })).toBe(26);
+    // Not enough buffered media yet: leave the clock alone.
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 2, seekableEnd: 24 })).toBeNull();
+    // Unknown buffer is not permission to seek.
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: null })).toBeNull();
+  });
+
+  it('never seeks past the seekable end and skips a pointless jump', () => {
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 9, seekableEnd: 26.4 })).toBe(26.15);
+    // A thin buffer is not enough runway to spend on a seek.
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 3.5, seekableEnd: 30 })).toBeNull();
+    // A sub-minimum gain is not worth the seek either, whatever the runway.
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 4, seekableEnd: 30, minGainSec: 3 })).toBeNull();
+    // A replay-style position (0) is not a live start.
+    expect(liveStartPlacement({ currentTime: 0, forwardBufferSec: 10 })).toBeNull();
   });
 });
 

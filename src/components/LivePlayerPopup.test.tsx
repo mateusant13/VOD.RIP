@@ -3285,6 +3285,42 @@ describe('LivePlayerPopup chat → watch re-fit', () => {
     expect(close.className).not.toContain('text-red');
     expect(document.querySelector('[data-live-header] .bg-red-500')).toBeTruthy();
   });
+
+  it('a narrow window arms with the WHOLE box for the video, never a 120px strip', async () => {
+    const wide = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 412 });
+    try {
+      render(
+        <LivePlayerPopup
+          entry={ENTRY}
+          channelName="srdogg / srdoglol"
+          onClose={vi.fn()}
+          channelSlug="srdoglol"
+          onOpenHit={vi.fn()}
+          savedChannels={[]}
+          chatOnly
+        />,
+      );
+      const popup = document.querySelector('[data-live-popup]') as HTMLElement;
+      expect(popup.style.width).toBe('380px');
+      fireEvent.click(document.querySelector('[data-live-arm-play]') as HTMLElement);
+      // 380 − 260 dock = a 120 px stage: arming closes the chat instead.
+      await waitFor(() => expect(popup.style.width).toBe('380px'));
+      expect(document.querySelector('[data-live-chat-only]')).toBeNull();
+      // Closed, not unmounted: the panel stays mounted so its EventSource is
+      // warm (LiveChatPanel's own contract), so the proof is the wrapper being
+      // `hidden` and the float attribute being absent.
+      expect(document.querySelector('[data-live-chat-float]')).toBeNull();
+      const chatWrap = document.querySelector('[data-live-chat-panel]')?.parentElement as HTMLElement | null;
+      expect(chatWrap?.className).toContain('hidden');
+      // The chat is one click away and floats over the stage, costing it nothing.
+      fireEvent.click(screen.getByTitle('Live chat'));
+      await waitFor(() => expect(document.querySelector('[data-live-chat-float]')).toBeTruthy());
+      expect(popup.style.width).toBe('380px');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: wide });
+    }
+  });
 });
 
 describe('LivePlayerPopup live DVR caption cache', () => {

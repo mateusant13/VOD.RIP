@@ -762,10 +762,17 @@ def _yt_live_note_started(vid: str) -> None:
                 _yt_live_memo.pop(k, None)
 
 
-def youtube_live_info(handle: str) -> Optional[dict]:
-    """Memoised front door: one extract per handle per 75 s."""
+def youtube_live_info(handle: str, *, fast: bool = False) -> Optional[dict]:
+    """Memoised front door: one extract per handle per 75 s.
+
+    ``fast=True`` is the strip's detection path: it ignores the 300 s negative
+    memo (a broadcast that just started must not inherit "was offline"), stops
+    after the channel page + one InnerTube player probe, and never runs the
+    13-29 s yt-dlp fallback. Positive answers are still memoised so the click
+    that follows the badge lands on the same HLS URL.
+    """
     key = _yt_live_memo_key(handle)
-    cached = _yt_live_memo_get(key)
+    cached = None if fast else _yt_live_memo_get(key)
     if cached is not None:
         logger.debug("youtube_live_info(%r): memo hit", handle)
         return cached
@@ -774,11 +781,14 @@ def youtube_live_info(handle: str) -> Optional[dict]:
     with _yt_live_memo_lock:
         lock = _yt_live_inflight.setdefault(key, threading.Lock())
     with lock:
-        cached = _yt_live_memo_get(key)
+        cached = None if fast else _yt_live_memo_get(key)
         if cached is not None:
             return cached
-        payload = _youtube_live_info_uncached(handle)
-        _yt_live_memo_put(key, payload)
+        payload = _youtube_live_info_uncached(handle, fast=fast)
+        # A fast probe may only store a POSITIVE result: the 300 s negative
+        # window is exactly the detection lag this path exists to remove.
+        if not fast or (payload and payload.get("url")):
+            _yt_live_memo_put(key, payload)
         if len(_yt_live_inflight) > _YT_LIVE_MEMO_MAX * 4:
             with _yt_live_memo_lock:
                 _yt_live_inflight.pop(key, None)
@@ -1027,17 +1037,28 @@ def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
     return payload
 
 
-def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
+def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[dict]:
     """Return live-stream metadata dict or None if offline/unavailable.
 
     Resolves ``https://www.youtube.com/@{handle}/live`` → videoId, then
     attempts extraction via yt-dlp (which uses innertube when available).
     Returns None with a ``reason`` key when auth is missing (bot wall).
+
+    ``fast=True`` stops after the InnerTube verdict: no yt-dlp fallback, no
+    "not started" latch. ``probe_failed`` means NO verdict, which the caller
+    must treat as unknown — never as "this channel is offline".
     """
-    import yt_dlp
+    if not fast:
+        import yt_dlp
 
-    from services.ytdlp_guard import ytdlp_console_logger, ytdlp_js_runtimes
+        from services.ytdlp_guard import ytdlp_console_logger, ytdlp_js_runtimes
 
+    def unknown(vid: str) -> dict:
+        return {
+            "reason": "Live status unknown (probe failed) - retrying",
+            "videoId": vid,
+            "probe_failed": True,
+        }
     live_url = (
         f"https://www.youtube.com/channel/{handle}/live"
         if handle.startswith("UC")
@@ -1062,6 +1083,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
             if payload:
                 _yt_live_note_started(remembered)
                 return payload
+        if fast:
+            return unknown(remembered) if probe_failed else None
 
     # Fetch the /live redirect page to get the actual videoId
     try:
@@ -1073,7 +1096,7 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         )
     except requests.RequestException as exc:
         logger.debug("youtube_live_info(%r) page fetch failed: %s", handle, exc)
-        return {"reason": f"Page fetch failed: {exc}"}
+        return unknown("") if fast else {"reason": f"Page fetch failed: {exc}"}
 
     vid_match = _YT_LIVE_PAGE_RE.search(resp.content or b"")
     if not vid_match:
@@ -1126,6 +1149,8 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
         if payload:
             _yt_live_set_last_vid(key, vid)
             return payload
+    if fast:
+        return unknown(vid) if probe_failed else None
 
     # A live that has not started must not be re-probed on the badge cadence.
     #
@@ -1157,6 +1182,9 @@ def _youtube_live_info_uncached(handle: str) -> Optional[dict]:
     # produced no verdict THIS time, the honest answer is "unknown" and the next
     # poll retries (an unknown payload is not memoised: `_yt_live_memo_ttl` returns
     # 0.0 for it), instead of a `not_started` tile that hides a live broadcast.
+    if fast:
+        # No yt-dlp fallback on the detection path: it is the 13-29 s tail.
+        return unknown(vid) if probe_failed else None
     if live_upcoming_backoff.is_backing_off(vid) and probe_failed:
         logger.info(
             "youtube_live_info(%r): live %s is latched as upcoming but InnerTube "

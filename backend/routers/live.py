@@ -28,6 +28,8 @@ from services.live_events import (
 
 from deps import settings_mgr
 from services import hidden_spawn
+from services import kick_api_service, twitch_gql_service
+from services import live_capture as live_capture_module
 from services.live_capture import (
     kick_live_info,
     twitch_live_info,
@@ -541,6 +543,21 @@ def check_live_status(
 
 _LIVE_STATUS_CACHE: dict[str, tuple[float, dict]] = {}
 _LIVE_STATUS_TTL_SEC = 60.0
+# A channel that is OFFLINE needs a much shorter bound: that is the only state
+# from which a stream can go live without any other signal reaching the app.
+# MEASURED 2026-11-24, this box, 62 saved channels (46 offline), real network:
+# cheap native status reads cost ~0.3 s Twitch GQL, ~0.3-1.0 s Kick channel API,
+# ~0.5-1.5 s YouTube /live page; the OLD full path cost 13-29 s for an offline
+# YouTube extract (and 14.3 s for a LIVE Twitch master rotation). With the old
+# single 60 s TTL a stream that went live one second after a probe waited the
+# rest of 60 s, plus up to 30 s of steady frontend poll, plus the fetch — and
+# the 62-channel wave never fit in 60 s (`stale: 52` on every poll).
+# Offline channels are probed on THIS bound with the cheap path; live channels
+# keep the 60 s full-payload TTL because their URL/headers must stay clickable.
+# The bound is env-tunable so it can be raised deliberately, never silently.
+_LIVE_PROBE_TTL_SEC = max(
+    1.0, float(os.environ.get("VODRIP_LIVE_PROBE_TTL_SEC", "8") or 8)
+)
 # Serving a "LIVE" badge older than this is a lie: when refreshes keep
 # failing (platform outage, parse breakage) the stale-serve path must stop
 # returning ancient payloads and report unknown (empty) instead.
@@ -735,9 +752,57 @@ def _live_preview_fields(info: dict) -> dict:
     }
 
 
+def _cheap_platform_info(plat: str, ident: str) -> Optional[dict]:
+    """One platform's NATIVE "is broadcasting?" read, no full resolve.
+
+    The strip only needs to know that a broadcast STARTED. The full fetchers
+    also mint ad-rotation masters (Twitch 14.3 s measured), walk HLS ladders
+    (Kick) or run a yt-dlp fallback on an offline /live page (YouTube 13-29 s
+    measured) — none of that is needed to detect the transition. Returns the
+    same ``info`` shape the full fetchers return, so the strip entry builder
+    below is shared by both paths. ``None`` means offline; a raise means
+    "unknown" and must never be cached as offline.
+    """
+    if plat == "kick":
+        ch = kick_api_service.get_channel_api(f"https://kick.com/{ident}")
+        if not ch.is_live or not ch.playback_url:
+            return None
+        return {
+            "url": ch.playback_url,
+            "headers": {"Referer": "https://kick.com/", "Origin": "https://kick.com/"},
+            "title": ch.live_title or ident,
+            "viewers": ch.viewers or 0,
+            "thumbnail": ch.thumbnail or "",
+        }
+    if plat == "twitch":
+        status = twitch_gql_service.get_channel_stream_status_sync(ident)
+        if not status or not status.get("live"):
+            return None
+        master = live_capture_module.probe_twitch_live_master(ident, quick=True)
+        if not master or not master.get("url"):
+            return None
+        return {
+            "url": master["url"],
+            "headers": dict(master.get("headers") or {}),
+            "title": status.get("title") or ident,
+            "viewers": status.get("viewers") or 0,
+            "started_at": status.get("started_at"),
+            "player_type": master.get("player_type"),
+            "ad_free": bool(master.get("ad_free")),
+            "thumbnail": live_capture_module._twitch_thumbnail(ident),
+        }
+    if plat == "youtube":
+        # fast=True: the channel's own /live page + one InnerTube probe; never
+        # the 13-29 s yt-dlp fallback or the 300 s negative memo.
+        return live_capture_module.youtube_live_info(ident, fast=True)
+    return None
+
+
 def _fetch_channel_live_payload(
     channel: dict,
     platform_pool: Optional[ThreadPoolExecutor] = None,
+    *,
+    fast: bool = False,
 ) -> dict:
     """Build the response payload for a single channel's live status.
 
@@ -748,6 +813,8 @@ def _fetch_channel_live_payload(
     steady-state polls keep the small pool so periodic refreshes never slam
     the rate-limited platform APIs. The returned dict matches the live
     router response: ``{"live": [...], "channel_id": ...}``.
+    ``fast=True`` swaps the three full fetchers for their native status reads;
+    the response shape is identical so the rest of this builder is shared.
     """
     pool = platform_pool or _PLATFORM_FETCH_POOL
 
@@ -755,13 +822,18 @@ def _fetch_channel_live_payload(
     ts = (channel.get("twitchSlug") or "").strip()
     ys = (channel.get("youtubeSlug") or "").strip()
 
+    def submit(plat: str, ident: str, full) -> "Future":
+        if fast:
+            return pool.submit(_cheap_platform_info, plat, ident)
+        return pool.submit(full, ident)
+
     jobs: list[tuple[str, str, "object"]] = []
     if ks:
-        jobs.append(("kick", ks, pool.submit(kick_live_info, ks)))
+        jobs.append(("kick", ks, submit("kick", ks, kick_live_info)))
     if ts:
-        jobs.append(("twitch", ts, pool.submit(twitch_live_info, ts)))
+        jobs.append(("twitch", ts, submit("twitch", ts, twitch_live_info)))
     if ys:
-        jobs.append(("youtube", ys, pool.submit(youtube_live_info, ys)))
+        jobs.append(("youtube", ys, submit("youtube", ys, youtube_live_info)))
 
     # Settle all futures. A single platform outage (Kick/Twitch/YT down or
     # parsing broken) must NOT fail the whole channel refresh — that drops
@@ -783,12 +855,23 @@ def _fetch_channel_live_payload(
         # that raised is not. Counting the difference is what stops the empty
         # payload below from being cached as "this channel is offline" when in
         # truth every platform refused us (rate limit, bot gate, network).
+        # ``probe_failed`` is the fast YouTube path's "NO verdict" sentinel:
+        # caching it as offline would hide a stream that just went live.
+        if info and isinstance(info, dict) and info.get("probe_failed"):
+            logger.debug(
+                "live status %s probe gave no verdict for %s", plat,
+                channel.get("id") or "?",
+            )
+            continue
         ok_fetches += 1
         if info and isinstance(info, dict):
             infos[plat] = info
             # The strip just paid this resolve — hand it to the click memo so
-            # opening the tile does not pay it again. No thread, no warmer.
-            _live_resolve_prime(plat, ident, info)
+            # opening the tile does not pay it again. A cheap probe carries NO
+            # HLS ladder; priming that would make the click open a single-rung
+            # master, so the click re-resolves the full payload instead.
+            if not fast:
+                _live_resolve_prime(plat, ident, info)
 
     # No YouTube slug yet? Ask discovery to find the account the streamer
     # actually broadcasts from (owner order 2026-11-23: `cellbit`'s live account
@@ -949,6 +1032,8 @@ def _submit_refresh(
     channel: dict,
     warm_pool: Optional[ThreadPoolExecutor] = None,
     platform_pool: Optional[ThreadPoolExecutor] = None,
+    *,
+    fast: bool = False,
 ) -> Optional["Future"]:
     """Submit a deduped background refresh for a channel.
 
@@ -960,6 +1045,9 @@ def _submit_refresh(
     ``warm_pool``/``platform_pool`` let the boot warm burst widen concurrency
     temporarily; the steady-state pools (4 warm / 6 platform) stay small so
     periodic TTL-trip refreshes never slam Kick/Twitch/YouTube.
+    ``fast`` selects native status reads for an OFFLINE channel — the only
+    state from which a stream can just go live. Live payloads keep the full
+    resolve so the click still opens an ad-checked master with a ladder.
     """
     pool = warm_pool or _LIVE_WARM_POOL
     with _LIVE_STATUS_LOCK:
@@ -969,8 +1057,11 @@ def _submit_refresh(
     try:
         if platform_pool is not None:
             fut = pool.submit(
-                _refresh_channel_live_cache, channel_id, channel, platform_pool
+                _refresh_channel_live_cache, channel_id, channel, platform_pool,
+                **({"fast": True} if fast else {}),
             )
+        elif fast:
+            fut = pool.submit(_refresh_channel_live_cache, channel_id, channel, fast=True)
         else:
             # 2-arg call keeps existing monkeypatched signatures working
             # (tests stub _refresh_channel_live_cache(cid, channel)).
@@ -1083,6 +1174,8 @@ def _refresh_channel_live_cache(
     channel_id: str,
     channel: dict,
     platform_pool: Optional[ThreadPoolExecutor] = None,
+    *,
+    fast: bool = False,
 ) -> dict:
     """Re-fetch a channel's live status and update the cache. Returns the payload."""
     # A PERSON'S CLICK OUTRANKS THE BACKGROUND CACHE.
@@ -1099,10 +1192,16 @@ def _refresh_channel_live_cache(
     # The wait is ONE shared window for the whole wave (see
     # `_stand_down_for_user`): paying it per channel is what made 51 channels
     # take 178 s against a 60 s TTL and left `stale: 51` permanent.
-    _stand_down_for_user()
+    # A cheap native status read costs ~0.3-1.5 s and IS the detection path:
+    # parking it for up to 10 s on every owner click was how a stream that
+    # just went live stayed invisible. Only the FULL fetch stands down.
+    if not fast:
+        _stand_down_for_user()
     try:
         if platform_pool is not None:
-            payload = _fetch_channel_live_payload(channel, platform_pool)
+            payload = _fetch_channel_live_payload(channel, platform_pool, fast=fast)
+        elif fast:
+            payload = _fetch_channel_live_payload(channel, fast=True)
         else:
             # 1-arg call keeps existing monkeypatched signatures working
             # (tests stub _fetch_channel_live_payload(channel)).
@@ -1468,8 +1567,11 @@ def channels_live_status_batch() -> dict:
 
     This endpoint never waits: it returns whatever the cache holds (the cache
     is persisted to disk, so a restart paints immediately) and kicks a
-    background refresh for anything stale or missing. The next poll — 3s
-    later on the fast cadence — picks the refreshed entry up. Staleness is
+    background refresh for anything stale or missing. The next poll — 3 s on
+    the visible cadence — picks the refreshed entry up. An OFFLINE channel is
+    re-probed every ``_LIVE_PROBE_TTL_SEC`` with native platform status reads
+    (that is the transition we must catch); a LIVE channel keeps the 60 s TTL
+    because its cached HLS URL/headers must stay clickable. Staleness is
     bounded by ``_LIVE_STATUS_MAX_STALE_SEC``: past that a channel reports
     unknown rather than a days-old "LIVE" lie.
 
@@ -1499,27 +1601,29 @@ def channels_live_status_batch() -> dict:
             cached = _LIVE_STATUS_CACHE.get(cid)
             if not cached:
                 statuses[cid] = {"live": [], "channel_id": cid, "name": name}
-                refresh.append((cid, ch))
+                refresh.append((cid, ch, True))  # cold: cheap first probe
                 continue
             ts, payload = cached
             age = now - ts
             if age >= _LIVE_STATUS_MAX_STALE_SEC:
                 payload = {"live": [], "channel_id": cid}
-            if age >= _LIVE_STATUS_TTL_SEC and not _refresh_backing_off(cid):
-                refresh.append((cid, ch))
+            known_live = isinstance(payload, dict) and bool(payload.get("live"))
+            ttl = _LIVE_STATUS_TTL_SEC if known_live else _LIVE_PROBE_TTL_SEC
+            if age >= ttl and not _refresh_backing_off(cid):
+                refresh.append((cid, ch, not known_live))
             # Copy, never mutate: the cached dict is shared with every other reader.
             # A payload that is not a dict cannot be copied and must not take the
             # whole response down with it — treat it as the cold row it is.
             if not isinstance(payload, dict):
                 statuses[cid] = {"live": [], "channel_id": cid, "name": name}
-                refresh.append((cid, ch))
+                refresh.append((cid, ch, True))
                 continue
             payload = dict(payload)
             payload["name"] = name
             statuses[cid] = payload
     # Background only — never block the request path on a platform fetch.
-    for cid, ch in refresh:
-        _submit_refresh(cid, ch)
+    for cid, ch, fast in refresh:
+        _submit_refresh(cid, ch, fast=fast)
     return {"statuses": statuses, "stale": len(refresh)}
 
 
@@ -1555,16 +1659,14 @@ def channel_live_status(channel_id: str) -> dict:
 
     if cached:
         ts, payload = cached
-        if (now - ts) < _LIVE_STATUS_TTL_SEC:
+        known_live = isinstance(payload, dict) and bool(payload.get("live"))
+        ttl = _LIVE_STATUS_TTL_SEC if known_live else _LIVE_PROBE_TTL_SEC
+        if (now - ts) < ttl:
             return payload
         # TTL-trip: WAIT (bounded) on the kicked refresh and return the FRESH
-        # payload. The old fire-and-forget path returned the stale payload
-        # here, so the frontend only saw the refreshed state on its NEXT poll
-        # (60s later) — LIVE badges lagged a full poll cycle behind the
-        # streamer going live, and since MAX_STALE == TTL the stale entry was
-        # served as empty, blinking the badge out every cycle. Waiting makes
-        # the poll that crosses the TTL the one that updates the badge.
-        fut = _submit_refresh(cid, channel)
+        # payload. An offline channel takes the cheap path here too: the poll
+        # that crosses its probe bound is the one that sees the new stream.
+        fut = _submit_refresh(cid, channel, fast=not known_live)
         if fut is not None:
             try:
                 return fut.result(timeout=_LIVE_REFRESH_WAIT_SEC)
@@ -1579,8 +1681,8 @@ def channel_live_status(channel_id: str) -> dict:
         return payload
 
     # True cold miss (boot before the warm finishes): return empty instantly
-    # and schedule the background refresh.
-    _submit_refresh(cid, channel)
+    # and schedule the cheap background probe.
+    _submit_refresh(cid, channel, fast=True)
     return {"live": [], "channel_id": cid}
 
 

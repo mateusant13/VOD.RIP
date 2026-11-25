@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -444,6 +445,70 @@ def _rewrite_playlist_line(
 
 _EXTINF_RE = re.compile(r"#EXTINF:")
 _MEDIA_SEQ_RE = re.compile(r"#EXT-X-MEDIA-SEQUENCE:\s*(\d+)")
+_EXTINF_DUR_RE = re.compile(r"#EXTINF:\s*([\d.]+)")
+
+
+def _normalize_live_target_duration(lines: List[str]) -> List[str]:
+    """Rewrite `#EXT-X-TARGETDURATION` to the duration the list ACTUALLY has.
+
+    MEASURED 2026-11-24, on both platforms this product plays live:
+
+      Twitch usher media playlist: `#EXT-X-TARGETDURATION:6`, 15 × `#EXTINF:2.0`
+      Kick/IVS media playlist:    `#EXT-X-TARGETDURATION:6`, 14 × `#EXTINF:2.0`
+
+    The HLS spec defines TARGETDURATION as the EXTINF maximum rounded up to the
+    next integer, so 6 s is simply wrong for a list whose longest segment is
+    2.0 s. hls.js trusts the tag for two things that both cost the owner real
+    seconds, and he reported the sum of them as "as lives tao falando 16 seconds
+    behind inves de 5":
+
+      1. its start position is `edge - TARGETDURATION` (latency-controller), so
+         every open began 6 s back when 2 s of media is what the player needs;
+      2. its live playlist reload cadence is `TARGETDURATION / 2`, i.e. one
+         reload every 3 s, so the edge we know lags the broadcast by up to 3 s
+         on top of the 2 s cache TTL (`LIVE_MEDIA_PLAYLIST_TTL_SEC`).
+
+    With the honest value the same player starts 2 s back, reloads every second,
+    and the measured `edgeAge` that the delay governor's aim is built on drops
+    with it. Nothing else in the playlist changes: the URIs are rewritten as
+    always, and a list that already declares the right value is returned as-is.
+
+    The caller applies this ONLY to a live body with no `#EXT-X-ENDLIST` — the
+    DVR trim's own "has this finished" clock reads the same tag and must keep
+    seeing what the platform declared.
+    """
+    max_dur = 0.0
+    declared: Optional[float] = None
+    for line in lines:
+        s = line.strip()
+        m = _EXTINF_DUR_RE.match(s)
+        if m:
+            try:
+                max_dur = max(max_dur, float(m.group(1)))
+            except ValueError:
+                continue
+        elif s.startswith("#EXT-X-TARGETDURATION:") and declared is None:
+            try:
+                declared = float(s.split(":", 1)[1].strip())
+            except ValueError:
+                declared = None
+    if max_dur <= 0:
+        return lines
+    want = math.ceil(max_dur - 1e-9)
+    if declared is not None and declared == want:
+        return lines
+    tag = f"#EXT-X-TARGETDURATION:{want}"
+    out: List[str] = []
+    replaced = False
+    for line in lines:
+        if not replaced and line.strip().startswith("#EXT-X-TARGETDURATION:"):
+            out.append(tag)
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.insert(1 if out and out[0].strip() == "#EXTM3U" else 0, tag)
+    return out
 
 
 def _playlist_motion(text: str) -> str:
@@ -497,6 +562,15 @@ def _rewrite_playlist(
             for line in trimmed.splitlines()
         ]
     _install_playlist_body(session, playlist_url, minted)
+    # A LIVE body's TARGETDURATION drives hls.js's start position and its
+    # reload cadence, and both platforms declare 6 s on 2 s segments (see
+    # _normalize_live_target_duration). Applied to the REWRITTEN lines so the
+    # `parsed` fast path above keeps its identity check, and skipped on a body
+    # that declares itself finished — the DVR trim reads that tag as its clock.
+    if getattr(session, "is_live", False) and not any(
+        line.strip() == "#EXT-X-ENDLIST" for line in out
+    ):
+        out = _normalize_live_target_duration(out)
     return "\n".join(out) + "\n"
 
 

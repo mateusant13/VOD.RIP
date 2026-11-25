@@ -149,6 +149,59 @@ def _is_index_only_video_id(video_id: str) -> bool:
     return video_id.startswith("mention-")
 
 
+def _youtube_archive_stream_rows(channel: str, youtube_ref: str) -> List[dict]:
+    """YouTube broadcast archives already in the disk index, as payload items.
+
+    Why it exists: the `content=streams` branch used to answer ONLY from a live
+    crawl, and that crawl is slow and bot-gated — MEASURED 2026-11-25 on the
+    owner's channel (`cellbitlives`): 22.8 s cold while the index read answers in
+    milliseconds, so the YouTube-only "VODs" tab showed an empty grid for every
+    one of those seconds and the owner read it as *"zero vods"*. The vods branch
+    never blocks on a cold YouTube crawl for exactly this reason; this is the
+    streams branch's copy of that rule.
+
+    Rows carry the same shape as the vods branch's `_row_to_payload_item` so the
+    UI's cache never sees two conventions for one row."""
+    out: List[dict] = []
+    seen: set[str] = set()
+    for key in dict.fromkeys([channel, youtube_ref]):
+        if not key:
+            continue
+        try:
+            rows = list_videos(platform="youtube", channel=key)
+        except Exception:  # noqa: BLE001 — an index read must never fail the route
+            logger.debug("youtube index read failed for %s", key, exc_info=True)
+            continue
+        for r in rows:
+            vid = str(r.get("video_id") or "")
+            if not vid or vid in seen:
+                continue
+            if _is_synthetic_video_id(vid) or _is_index_only_video_id(vid):
+                continue
+            if str(r.get("kind") or "").lower() != "stream":
+                continue
+            seen.add(vid)
+            out.append({
+                "id": vid,
+                "platform": "YouTube",
+                "title": r.get("original_title") or r.get("title") or "Untitled",
+                "original_title": r.get("original_title"),
+                "original_language": r.get("original_language"),
+                "duration": r.get("duration_sec"),
+                "duration_string": r.get("duration_string"),
+                "created_at": r.get("started_at"),
+                "views": r.get("views"),
+                "thumbnail_url": r.get("thumbnail_url"),
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "channel": r.get("channel") or channel,
+                "content_kind": "stream",
+                "broadcast_type": r.get("broadcast_type"),
+                "language": None,
+            })
+    out.sort(key=lambda v: str(v.get("created_at") or ""), reverse=True)
+    return out
+
+
 def merge_youtube_playlists(vods: List[dict], streams: List[dict]) -> List[dict]:
     """Merge /videos and /streams tab fetches for one channel.
 
@@ -174,6 +227,14 @@ def _cache_channel_payload(key: str, payload: dict) -> dict:
     or when `refreshing` is set — a cold index answers empty while the
     background crawl that fills it is still running.
 
+    `refreshing` is checked BEFORE the row count on purpose. MEASURED
+    2026-11-25: a cold 3-platform read answered 3 rows (Kick + Twitch, YouTube
+    skipped for the background crawl) with `refreshing: True`, and this helper
+    stripped the flag and cached those 3 rows for the full TTL — so the forced
+    re-read answered the SAME 3 rows in milliseconds with no crawl at all, and
+    the YouTube rows never arrived. An unfinished answer is not cacheable at any
+    row count; the follow-up poll is what fills it.
+
     A clean empty answer (an empty channel, an `archives` filter with no
     archive rows) is real, so it caches — but for seconds, not the full
     300 s: an empty list is the one answer where being wrong is invisible
@@ -187,17 +248,16 @@ def _cache_channel_payload(key: str, payload: dict) -> dict:
     """
     errs = payload.get("per_platform_errors") or {}
     rows = payload.get("videos") or payload.get("clips") or []
+    if payload.get("refreshing"):
+        # Unfinished at ANY row count (see the measurement above).
+        return payload
     if not rows:
-        if errs or payload.get("refreshing"):
+        if errs:
             return payload
         # The refreshing flag is request-scoped: a hit must not keep
         # scheduling follow-up refreshes.
         set_cached(key, {**payload, "refreshing": False}, ttl=_EMPTY_PAYLOAD_TTL_SEC)
         return payload
-    # The refreshing flag is request-scoped: a 300 s hit must not keep
-    # scheduling follow-up refreshes.
-    if "refreshing" in payload:
-        payload = {**payload, "refreshing": False}
     set_cached(key, payload)
     return payload
 
@@ -653,31 +713,47 @@ async def channel_videos(
             sat_streams = False
             loop = asyncio.get_running_loop()
             if "YouTube" in wanted and youtube_ref:
-                try:
-                    from functools import partial
-                    fetched = await asyncio.wait_for(
-                        loop.run_in_executor(
-                            USER_CHANNEL_EXECUTOR,
-                            partial(
-                                youtube_list_channel_videos_sync,
-                                youtube_ref,
-                                need,
-                                playlist="streams",
-                                enrich=True,
-                                return_has_more=True,
+                # INDEX FIRST, CRAWL SECOND. The live crawl measured 22.8 s cold
+                # on the owner's channel while the disk index answers in
+                # milliseconds; blocking on it is what showed "ZERO vods".
+                all_videos.extend(_youtube_archive_stream_rows(channel, youtube_ref))
+                known = {str(v.get("id") or "") for v in all_videos}
+                # A non-empty index IS the answer: an explicit refresh (`force=1`)
+                # still pays the crawl, a plain open does not — the same trade the
+                # vods branch makes when it serves a stale snapshot.
+                if not all_videos or force_refresh:
+                    try:
+                        from functools import partial
+
+                        fetched = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                USER_CHANNEL_EXECUTOR,
+                                partial(
+                                    youtube_list_channel_videos_sync,
+                                    youtube_ref,
+                                    need,
+                                    playlist="streams",
+                                    enrich=True,
+                                    return_has_more=True,
+                                ),
                             ),
-                        ),
-                        timeout=YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC,
-                    )
-                    if isinstance(fetched, tuple):
-                        all_videos.extend(fetched[0])
-                        sat_streams = bool(fetched[1])
-                    else:
-                        all_videos.extend(fetched)
-                except asyncio.TimeoutError:
-                    per_platform_errors["YouTube"] = "Stream VOD fetch timed out — try again"
-                except Exception as e:
-                    per_platform_errors["YouTube"] = format_platform_error(e)
+                            timeout=YOUTUBE_CHANNEL_FETCH_TIMEOUT_SEC,
+                        )
+                        if isinstance(fetched, tuple):
+                            fresh_rows, sat_streams = fetched[0], bool(fetched[1])
+                        else:
+                            fresh_rows, sat_streams = fetched, False
+                        known |= {str(v.get("id") or "") for v in all_videos}
+                        all_videos.extend(
+                            v for v in fresh_rows
+                            if str(v.get("id") or "") not in known
+                        )
+                    except asyncio.TimeoutError:
+                        if not all_videos:
+                            per_platform_errors["YouTube"] = "Stream VOD fetch timed out — try again"
+                    except Exception as e:  # noqa: BLE001 — surfaced to the caller
+                        if not all_videos:
+                            per_platform_errors["YouTube"] = format_platform_error(e)
             elif "YouTube" in wanted:
                 per_platform_errors["YouTube"] = "YouTube channel is required"
             for k, v in list(per_platform_errors.items()):
