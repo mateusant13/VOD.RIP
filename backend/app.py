@@ -64,6 +64,31 @@ logger = logging.getLogger(__name__)
 
 # At-most-once-per-boot guard for the startup chat dedupe (see lifespan).
 _chat_dedupe_done = False
+
+# One "warm skipped" announcement per process, not one per warm entry point.
+_warm_skip_announced = False
+
+
+def _no_daemons_warm_skip() -> bool:
+    """One gate for every boot-time network warm under VODRIP_NO_DAEMONS=1.
+
+    The flag is documented as "tests: never leak orphaned daemons" (see
+    ``_spawn_detached_worker``). Every warm entry point below fans out yt-dlp
+    extracts whose JS challenge solvers run as node/deno/bun children, so a
+    daemon-free test boot must skip all of them. Flag-off returns False
+    without touching anything, so the normal boot path is unchanged.
+    """
+    global _warm_skip_announced
+    if os.environ.get("VODRIP_NO_DAEMONS") != "1":
+        return False
+    if not _warm_skip_announced:
+        _warm_skip_announced = True
+        # warning level: plain uvicorn --log-level info leaves this logger
+        # without a handler, so only WARNING+ reaches the boot log. The
+        # owner's run.py basicConfig shows INFO lines too.
+        logger.warning("warm skipped (VODRIP_NO_DAEMONS=1): no network warm")
+    return True
+
 # Defer the chat dedupe past the startup click burst: a pass over the live
 # archive is minutes of reads (see _boot_maintenance) and the app must be
 # instant in the first seconds after a restart, which is exactly when it runs.
@@ -606,6 +631,10 @@ async def _app_lifespan(_app: FastAPI):
         is bounded - one settings read and, at most, ONE channel probe - and it
         never raises into the boot path.
         """
+        # Cookie load + youtube_live_info probe here spawn the yt-dlp JS
+        # challenge children (node/deno/bun) a daemon-free boot forbids.
+        if _no_daemons_warm_skip():
+            return
         try:
             s = settings_mgr.get()
             from services.youtube_auth import load_best_browser_session
@@ -668,6 +697,12 @@ async def _app_lifespan(_app: FastAPI):
         logger.debug("settings wpc clamp skipped", exc_info=True)
 
     def _warm_youtube() -> None:
+        # MEASURED 2026-11-25: a flag-on uvicorn boot showed bun.exe/deno.exe
+        # children plus youtube_live_info probes; one shared gate suppresses
+        # all of the warm entry points, flag-off path stays byte-identical.
+        if _no_daemons_warm_skip():
+            _lifespan_ready.set()
+            return
         from services.ytdlp_hls import preview_fast_only_mode
 
         if preview_fast_only_mode():
@@ -1044,6 +1079,8 @@ async def _app_lifespan(_app: FastAPI):
         empty + schedules a background refresh for any channel this warm
         hasn't reached yet.
         """
+        if _no_daemons_warm_skip():
+            return
         try:
             if _warm_shutdown.wait(_LIVE_WARM_GRACE_SEC):
                 return  # cold live cache is handled by the router's cold-miss path
@@ -1116,6 +1153,8 @@ async def _app_lifespan(_app: FastAPI):
     _YOUTUBE_PREWARM_PERIOD_SEC = 15 * 60
 
     def _periodic_prewarm() -> None:
+        if _no_daemons_warm_skip():
+            return
         from services.preview.warm import warm_youtube_recent_channels
 
         while not _warm_shutdown.wait(_YOUTUBE_PREWARM_PERIOD_SEC):
@@ -1147,7 +1186,8 @@ async def _app_lifespan(_app: FastAPI):
     # VOD row is not a live tile, and gating its warmth on the live plugin
     # silently does nothing while the owner's order covers every platform's
     # VOD rows. Opt out with VODRIP_VOD_WARM_REFRESH=0.
-    if str(os.environ.get("VODRIP_VOD_WARM_REFRESH", "1")).strip() not in ("0", "false", "no"):
+    if (not _no_daemons_warm_skip()
+            and str(os.environ.get("VODRIP_VOD_WARM_REFRESH", "1")).strip() not in ("0", "false", "no")):
         from services.preview import warm_refresher
 
         warm_refresher.start()
@@ -1227,9 +1267,10 @@ async def _app_lifespan(_app: FastAPI):
     # Fill mirror plans for walled VODs from archive rows + persisted proofs.
     # Background only: boot readiness never waits on a network extraction.
     try:
-        from services.cross_platform import warm_walled_plans
+        if not _no_daemons_warm_skip():
+            from services.cross_platform import warm_walled_plans
 
-        warm_walled_plans()
+            warm_walled_plans()
     except Exception:
         logger.debug("walled mirror plan warm skipped", exc_info=True)
 
@@ -1240,10 +1281,13 @@ async def _app_lifespan(_app: FastAPI):
     # the live router, starts/stops the platform chat sinks, writes rows
     # through archive_db).
     try:
-        from services.archive_watchdog import start_archive_watchdog
+        if _no_daemons_warm_skip():
+            pass  # no live-capture daemon on a daemon-free boot
+        else:
+            from services.archive_watchdog import start_archive_watchdog
 
-        start_archive_watchdog()
-        logger.info("Archive chat watchdog started")
+            start_archive_watchdog()
+            logger.info("Archive chat watchdog started")
     except Exception:
         logger.debug("Archive chat watchdog start skipped", exc_info=True)
 
@@ -2068,6 +2112,8 @@ app.include_router(user_events.router)
 
 
 def _warm_youtube_session() -> None:
+    if _no_daemons_warm_skip():
+        return
     from services.ytdlp_hls import preview_fast_only_mode
 
     if preview_fast_only_mode():
