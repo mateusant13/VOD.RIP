@@ -1,23 +1,15 @@
 /**
- * The startup paint must not wait for the 3.3 MB settings parse.
+ * The startup paint must not be held up by settings work.
  *
- * Measured 2026-10-27 (§33.2 of runs/TC-20261027-preview-3s.md): `/api/settings`
- * is 3 385 559 bytes, `saved_channels` is 3 518 KB of it (each channel carrying
- * its whole clip/VOD catalog), and `res.json()` parses that on the main thread.
- * The live strip reads none of it — it paints from `/api/channels/live-status`
- * alone — but the falsifier's startup arm reported `strip at 1 205 ms` with
- * `settings 270→746 ms` in the same window, i.e. the strip was queued behind a
- * parse it does not need.
+ * `/api/settings` used to be 3.3 MB because `saved_channels` carried each
+ * channel's whole clip/VOD catalog. That list now lives on its own endpoint,
+ * fetched only when a channel/video picker opens; boot settings are small.
+ * This test pins BOTH halves: the settings read is deferred past the first
+ * paint, and the multi-megabyte channel list is NOT read at boot at all.
  *
- * The fix is a deferral (requestIdleCallback, setTimeout(0) fallback), so this
- * test pins the DEFERRAL: at mount, before any timer or idle callback has run,
- * `/api/settings` must not have been requested. It also pins the complement —
- * the request MUST happen once the callback runs — because "never fetch it" would
- * satisfy the first assertion and break the app.
- *
- * Mutation check (recorded in the run receipt): replacing the deferral with a
- * direct `loadSettings()` makes the first assertion fail; deleting the call
- * entirely makes the second fail. Neither arm can pass vacuously.
+ * Mutation check: replacing the deferral with a direct `loadSettings()` makes
+ * the first assertion fail; deleting the call entirely makes the complement
+ * fail. Fetching saved channels on boot makes the new guard fail.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
@@ -48,7 +40,7 @@ const LIVE_ENTRY = {
 };
 
 function installTap() {
-  const tap = { settings: 0, liveStatus: 0 };
+  const tap = { settings: 0, savedChannels: 0, liveStatus: 0 };
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(typeof input === 'string' ? input : ((input as URL).href ?? input));
     if (url.includes('/api/channels/live-status')) {
@@ -65,16 +57,20 @@ function installTap() {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    // EXACT path, not a prefix: `/api/settings/features` is a small, separate
-    // read that other components legitimately fire at mount, and counting it here
-    // made the first assertion fail for the wrong reason (measured in this very
-    // test's first run: `tap.settings` was 1 before any deferral had run).
-    if (url.split('?')[0].endsWith('/api/settings')) {
+    // EXACT paths, not prefixes: `/api/settings/features` and the new
+    // `/api/settings/saved-channels` are separate reads other surfaces own.
+    const path = url.split('?')[0];
+    if (path === '/api/settings/saved-channels') {
+      tap.savedChannels += 1;
+      return new Response(JSON.stringify(CHANNELS), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (path === '/api/settings') {
       tap.settings += 1;
-      return new Response(
-        JSON.stringify({ saved_channels: CHANNELS, channel_kick_enabled: true }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      return new Response(JSON.stringify({ channel_kick_enabled: true }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
     }
     return new Response(JSON.stringify({}), {
       status: 200,
@@ -109,17 +105,31 @@ describe('the startup paint does not wait for the settings parse', () => {
     // nothing has gone out yet — this is the assertion that goes red if the effect
     // is ever changed back to a direct call.
     expect(tap.settings).toBe(0);
+    expect(tap.savedChannels).toBe(0);
 
     // The strip, which needs no settings, still reaches the screen and still asks
     // for its own data: the deferral must not have serialized the start view.
     expect(await screen.findByTestId('live-now-strip')).toBeTruthy();
     expect(tap.liveStatus).toBeGreaterThanOrEqual(1);
 
-    // And the deferred load MUST happen, or the app would never receive its saved
-    // channels — the complement that stops "delete the call" from passing.
+    // The deferred load MUST happen, or the app would never receive its
+    // settings values — the complement that stops "delete the call".
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
     expect(tap.settings).toBeGreaterThanOrEqual(1);
+    expect(tap.savedChannels).toBe(0);  // pickers only, never boot
+  });
+
+  it('fetches saved channels when a channel picker opens, never at boot', async () => {
+    const tap = installTap();
+    render(<App />);
+    expect(tap.savedChannels).toBe(0);
+
+    const channelsTab = await screen.findByRole('button', { name: /channels/i });
+    await act(async () => {
+      channelsTab.click();
+    });
+    await vi.waitFor(() => expect(tap.savedChannels).toBeGreaterThanOrEqual(1));
   });
 });
