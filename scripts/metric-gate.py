@@ -76,12 +76,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--driver", default=str(DEFAULT_DRIVER))
     ap.add_argument("--journeys", default=str(HERE / "metric-journeys.tsv"))
     ap.add_argument("--ramp", default="1", help="user levels, e.g. 1 or 1,10,40")
-    ap.add_argument("--level-seconds", type=int, default=60,
-                    help="seconds per user level; must be long enough for one user to walk every journey, "
-                         "or the gate refuses with CANNOT-MEASURE instead of passing on missing rows")
+    ap.add_argument("--level-seconds", type=int, default=240,
+                    help="seconds per user level; must be long enough for one user to walk every journey "
+                         "AND to give every row --min-samples samples, or the gate refuses with "
+                         "CANNOT-MEASURE instead of passing on missing rows. Measured 2026-11-25: 60 s "
+                         "yields ~7 samples per row, where p95 IS the maximum (settings p95 1 028 ms at "
+                         "n=8 vs 311 ms at n=27 on the same server). Smoke mode: --level-seconds 60 "
+                         "--min-samples 5.")
     ap.add_argument("--think", type=float, default=1.0)
-    ap.add_argument("--min-samples", type=int, default=5,
-                    help="per-row sample floor; a p95 over fewer samples is a coin toss, not a budget")
+    ap.add_argument("--min-samples", type=int, default=20,
+                    help="per-row sample floor; a p95 over fewer samples is a coin toss, not a budget "
+                         "(20 is the smallest n where p95 is a percentile rather than the max)")
     ap.add_argument("--out", default=str(HERE.parent / "runs" / "metric-scorecard.tsv"))
     args = ap.parse_args(argv)
 

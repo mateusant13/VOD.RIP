@@ -57,9 +57,13 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   job with no ceiling named in the command is a stutter in advance.
 - **Correctness is `suite-gate`; budget is `metric-gate`.** `scripts/metric-gate.py --base-url <running app>`
   replays `scripts/metric-journeys.tsv` (every step carries a p95 ceiling and, where it matters, a `max_bytes`
-  cap) and exits 2 on any breach, 3 when a declared step produced no sample or the server is unreachable —
-  so a missing row refuses instead of greening. A perf claim is a row in that file plus the printed number,
-  because prose ceilings have been re-negotiated away every time the product got slower.
+  cap) and exits `0` only when every row is at or above the sample floor and under every ceiling, `2` on any
+  breach, `3` when a declared step produced no sample, a row is under the floor, or the server is unreachable —
+  so a missing row refuses instead of greening. The default window is 240 s because 20 samples per row is the
+  smallest `n` where p95 is a percentile: measured 2026-11-25, the same settings read measured 1 028 ms at
+  `n = 8` and 311 ms at `n = 27`. `--level-seconds 60 --min-samples 5` is smoke mode and its verdict is not a
+  budget claim. A perf claim is a row in that file plus the printed number, because prose ceilings have been
+  re-negotiated away every time the product got slower.
 - **A pass on a surface the owner does not use is not a pass.** Measured 2026-11-08, three owner turns in nine
   minutes: *"tu e incapaz de testar e fazer essa porra funcionar? EU ACABEI DE ATUALIZAR O LOCALHOST (F5), FUI NUM
   CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR MUITOS SEGUNDOS"* (05:59) · *"ME FALA COMO QUE ESSE BUG
