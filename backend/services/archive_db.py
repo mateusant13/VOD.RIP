@@ -7774,6 +7774,37 @@ def _titles_fold_map() -> tuple[
     return folded, by_len
 
 
+def warm_titles_fold_map() -> int:
+    """Build + cache the folded-title map off the request path.
+
+    ``_titles_fold_map`` still owns the build, the generation stamp and the
+    cache invalidation; only a bounded re-call lives here. It returns the row
+    count so a caller can prove the map is populated without issuing a search.
+
+    Safe from a background thread by construction: it reads only ``videos``
+    on a per-thread read connection, holds ``_titles_fold_lock`` just for the
+    cache get/store, and stamps the entry with the generation sampled at
+    build start — a videos write mid-build makes the next search rebuild
+    instead of serving a stale map.
+
+    MEASURED 2026-11-25: a boot-time videos write bumped the generation while
+    the prewarm was building, so its map was stamped with the OLD generation
+    and the first HTTP search rebuilt it in-request (1 130 ms). Re-calling
+    while the stamp lags the live generation closes that window without
+    duplicating the fold. Three attempts are enough for a boot burst; a
+    constantly moving generation still fails safe (the search rebuilds).
+    """
+    for _attempt in range(3):
+        folded, _ = _titles_fold_map()
+        with _titles_fold_lock:
+            hit = _titles_fold_cache.get(_TITLES_FOLD_KEY)
+        if hit is not None and hit[0] == (
+            str(_db_path()), _search_gen_now(("videos",))[0]
+        ):
+            break
+    return len(folded)
+
+
 def _titles_search(
     q: str,
     fetch: int,
