@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react';
  *
  * getSnapshot MUST be the stable module fn below: `useSyncExternalStore` with a
  * snapshot that allocates a fresh object per call is an infinite-render
- * landmine (mirrors the useFeature finding). A bare number snapshot is stable.
+ * landmine (a bare number snapshot is stable; object snapshots are not).
  */
 let current = 0;
 const listeners = new Set<() => void>();

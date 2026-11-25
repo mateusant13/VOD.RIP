@@ -11,7 +11,7 @@ import {
   usePlugins,
   type PluginState,
 } from '../lib/plugins';
-import { hasCompletedOnboarding, markOnboardingDone } from '../lib/featureFlags';
+import { hasCompletedOnboarding, markOnboardingDone } from '../lib/onboarding';
 import { MODAL_Z } from '../layoutUtils';
 import { useI18n } from '../i18n';
 
