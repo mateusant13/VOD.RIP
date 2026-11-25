@@ -79,6 +79,12 @@ SLICES = {
         "test_preview*.py", "test_instant*.py",
     ],
     "search": ["test_archive_search*.py", "test_*search*.py", "test_semantic*.py"],
+    # The settings surface: the boot payload (2.44 MB until it was split), the
+    # saved-channels endpoint, the save path's lock behaviour and its liveness
+    # contract. Added 2026-11-25 because a change to the settings payload broke
+    # `test_settings_no_loop_block.py` and NO slice matched it — the gate could
+    # not have caught the regression it caused.
+    "settings": ["test_settings*.py", "test_*settings*.py"],
     # The chat/dedupe surface: what a stutter episode on this lane actually
     # edits (sinks, the watchdog, the dedupe key, the ingest path). Added
     # 2026-11-19 after SIX accepted fixes on it were re-checked with hand-typed
