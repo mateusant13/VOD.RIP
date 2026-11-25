@@ -68,10 +68,6 @@ _chat_dedupe_done = False
 # One "warm skipped" announcement per process, not one per warm entry point.
 _warm_skip_announced = False
 
-# At-most-once-per-process guard for the folded-title prewarm: the lifespan
-# re-enters under TestClient, and a second build is harmless but pointless.
-_titles_fold_prewarm_done = False
-
 
 def _no_daemons_warm_skip() -> bool:
     """One gate for every boot-time network warm under VODRIP_NO_DAEMONS=1.
@@ -1279,45 +1275,6 @@ async def _app_lifespan(_app: FastAPI):
         logger.debug("walled mirror plan warm skipped", exc_info=True)
 
     _lifespan_ready.set()
-
-    # Folded-title prewarm: the first archive search in a fresh process used
-    # to build the 41k-entry fold map INSIDE the request (measured 999-1363 ms
-    # in-process on the merged tree). Build it once on a daemon thread AFTER
-    # readiness, then run one real search with the acceptance's shape so the
-    # FTS/vocab pages are resident before the first HTTP request.
-    #
-    # VODRIP_NO_DAEMONS=1 deliberately does NOT gate this. That flag now means
-    # "no network warm": it stops the yt-dlp/node/deno/bun children that got
-    # orphaned on the owner's box. A local read of the archive DB spawns no
-    # child and leaves no daemon behind, and the quiet/daemon-free boot is
-    # exactly the surface where the cold first search was measured.
-    def _warm_titles_fold() -> None:
-        global _titles_fold_prewarm_done
-        if _titles_fold_prewarm_done:
-            return
-        _titles_fold_prewarm_done = True
-        try:
-            from services import archive_db as _adb
-
-            _t0 = time.perf_counter()
-            _rows = _adb.warm_titles_fold_map()
-            _build_ms = (time.perf_counter() - _t0) * 1000.0
-            # The fold map alone leaves the FTS/vocab pages cold: the first
-            # HTTP search then pays their first touch inside the request.
-            # One real search with the acceptance's shape makes those pages
-            # resident and memoises the exact first query.
-            _adb.search("lubu", limit=5)
-            _total_ms = (time.perf_counter() - _t0) * 1000.0
-            logger.info(
-                "titles-fold prewarm: %d rows built in %.0f ms, search warm %.0f ms",
-                _rows, _build_ms, _total_ms - _build_ms,
-            )
-        except Exception:
-            logger.debug("titles-fold prewarm skipped", exc_info=True)
-
-    threading.Thread(
-        target=_warm_titles_fold, daemon=True, name="titles-fold-prewarm"
-    ).start()
 
     # Archive chat watchdog — captures live chat into the local archive
     # while saved channels are live (polls the same live-status source as
