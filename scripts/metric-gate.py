@@ -9,8 +9,13 @@ skill's driver (one instrument, no second probe) and the project's own journey f
     py -3 scripts/metric-gate.py --base-url http://127.0.0.1:8012 --ramp 1,10,40
 
 Exit codes: 0 every row passes; 2 a ceiling was breached (message names the row, the
-measured value and the ceiling); 3 cannot measure — the driver is missing or the server
-refused, which is never a pass.
+measured value and the ceiling); 3 cannot measure — the driver is missing, the server
+refused, or the box was too busy to attribute a latency, which is never a pass.
+
+A latency row measured on a box that another project is already using describes the
+queue, not the product: MEASURED 2026-11-25, the same server read `search` p95 1 041 ms
+at 55 % ambient CPU and 3 642 ms at 77 %. So the gate samples the box load before it
+starts and refuses above `--max-load` CPU percent unless you say `--allow-load`.
 
 The verdict is printed before the exit code exists, because a refusal that only reaches
 a redirected file teaches the next reader to ignore it.
@@ -39,6 +44,20 @@ def reachable(base_url: str) -> bool:
         return True
     except (urllib.error.URLError, OSError):
         return False
+
+
+def box_load() -> float:
+    """CPU percent over a 1 s window; 0.0 when psutil is unavailable.
+
+    A missing reading must not block the gate (psutil ships with the backend, but
+    this gate is also run from a bare shell), so the failure mode is "measure and
+    report", not "refuse for the wrong reason".
+    """
+    try:
+        import psutil
+    except ImportError:
+        return 0.0
+    return float(psutil.cpu_percent(interval=1.0))
 
 
 def _journey_rows(journeys: Path) -> list[dict[str, str]]:
@@ -88,6 +107,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="per-row sample floor; a p95 over fewer samples is a coin toss, not a budget "
                          "(20 is the smallest n where p95 is a percentile rather than the max)")
     ap.add_argument("--out", default=str(HERE.parent / "runs" / "metric-scorecard.tsv"))
+    ap.add_argument("--max-load", type=float, default=25.0,
+                    help="refuse when the box's CPU is above this percent before the run (default 25): "
+                         "a latency measured while another project owns the machine describes its "
+                         "queue, not this product")
+    ap.add_argument("--allow-load", action="store_true",
+                    help="measure anyway on a busy box; the printed load is then part of the claim")
     args = ap.parse_args(argv)
 
     driver, journeys, out = Path(args.driver), Path(args.journeys), Path(args.out)
@@ -96,6 +121,13 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     if not reachable(args.base_url):
         print(f"metric-gate: CANNOT-MEASURE — no server at {args.base_url}; a refused connection is not a pass", flush=True)
+        return 3
+    load = box_load()
+    if load > args.max_load and not args.allow_load:
+        print(f"metric-gate: CANNOT-MEASURE — the box is at {load:.0f}% CPU (limit "
+              f"{args.max_load:.0f}%); a latency row read now describes the queue, not the "
+              f"product. Wait for a quiet window, or pass --allow-load to measure anyway "
+              f"and carry the load in the claim.", flush=True)
         return 3
 
     out.parent.mkdir(parents=True, exist_ok=True)
