@@ -1655,6 +1655,17 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     delete (window as unknown as { __livePopupHls?: unknown }).__livePopupHls;
   });
 
+  /** The probe hook has no Window declaration; typed once, here, by name. */
+  const probeWindow = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+  /** The hook is set at mount and never cleared, so `toBeTruthy()` is already
+   *  true BEFORE the debounced switch replaces the instance; waiting on
+   *  truthiness therefore races and can hand back the pre-switch instance with
+   *  its stale startLoad. Wait for the REPLACEMENT instead. */
+  const waitForNewHls = async (prev: InstanceType<typeof FakeHls> | undefined) => {
+    await waitFor(() => expect(probeWindow.__livePopupHls).not.toBe(prev));
+    return probeWindow.__livePopupHls!;
+  };
+
   it('wheel on the rail zooms min/max around the cursor; full zoom-out restores 0..railMax', async () => {
     mockFetchWithArchive();
     renderPopup();
@@ -1805,11 +1816,11 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     video.currentTime = 42;
     fireEvent(video, new Event('timeupdate'));
 
+    const beforeArrowLeft = probeWindow.__livePopupHls;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
 
     // 250 ms debounce → switchToReplay(max(0, 42 − 5)) = switchToReplay(37).
-    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
-    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    const hls = await waitForNewHls(beforeArrowLeft);
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     expect(hls.startLoad).toHaveBeenCalledWith(37);
     // Mode switched: the rail is now a replay seek bar.
@@ -1828,10 +1839,10 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     video.currentTime = 42;
     fireEvent(video, new Event('timeupdate'));
 
+    const beforeArrowRight = probeWindow.__livePopupHls;
     fireEvent.keyDown(window, { key: 'ArrowRight' });
 
-    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
-    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    const hls = await waitForNewHls(beforeArrowRight);
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     expect(hls.startLoad).toHaveBeenCalledWith(47);
     expect(screen.getByRole('slider', { name: 'Seek within replay' })).toBeTruthy();
@@ -1847,9 +1858,9 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     const video = document.querySelector('video') as HTMLVideoElement;
 
     // Enter replay first: ArrowRight from live (railTime 0 → 5).
+    const beforeEnterReplay = probeWindow.__livePopupHls;
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
-    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    const hls = await waitForNewHls(beforeEnterReplay);
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
     await screen.findByRole('slider', { name: 'Seek within replay' });
 
@@ -1881,7 +1892,7 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     fireEvent(video, new Event('timeupdate'));
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await waitFor(() => expect(hls.destroy).toHaveBeenCalled()); // parked instance replaced
-    const hls2 = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!;
+    const hls2 = await waitForNewHls(hls);
     await act(async () => { hls2.trigger(FakeHls.Events.MANIFEST_PARSED); });
     expect(hls2.startLoad).toHaveBeenCalledWith(100);
   });

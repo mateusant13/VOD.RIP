@@ -1,7 +1,7 @@
 """Plugin registry — single source of truth for the app's optional plugins.
 
 Mirrored in src/lib/plugins.tsx (keep in sync; same contract shape as
-services/feature_registry.py <-> src/lib/featureManifest.ts).
+services/feature_registry.py, which derives its feature ids from this module).
 
 A plugin is an optional slice of the app the user can turn on/off (Settings →
 Plugins, or the first-run wizard). The two CORE plugins — link download and the

@@ -249,7 +249,9 @@ async def test_caption_gate_refusal_is_a_frame_not_a_dead_page(mux, monkeypatch)
     frames = await _frames(session, 1)
     assert frames[0][0] == "sub-error"
     assert frames[0][1]["channel"] == "alanzoka"
-    assert "live-captions" in frames[0][1]["detail"]
+    # The detail names the gate that refused; it is a diagnostic, not copy —
+    # do not pin the plugin id (live-captions is now the alias of live-subtitles).
+    assert "disabled" in frames[0][1]["detail"]
 
     # Chat is unaffected by the caption refusal.
     _FakeSink.last.emit([{"username": "a", "text": "still here"}])

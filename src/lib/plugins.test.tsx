@@ -355,12 +355,8 @@ describe('persistence', () => {
     ]);
   });
 
-  it('keeps the legacy feature flag in sync for aliased plugins', async () => {
-    stubApi();
-    await act(async () => { await setPluginEnabled('transcribe', true); });
-    const feats = JSON.parse(localStorage.getItem('vodrip.features') ?? '{}');
-    expect(feats['transcribe-vod']).toBe(true);
-  });
+  // The vodrip.features mirror is gone: the plugin key is the only state the
+  // backend reads, so there is no second map to keep in sync.
 });
 
 describe('syncPluginsFromBackend', () => {
