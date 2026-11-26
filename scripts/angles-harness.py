@@ -156,9 +156,10 @@ def selfcheck() -> int:
             ("ok", "A3", "", "rc=0", bad, "empty cmd"),
             ("ok", "A4", good, "rc=0", good, "passing neg arm"),
             ("ok", "A5", good, "BOGUS", bad, "unknown syntax"),
-            ("ok", "A6", good, "CANNOT-MEASURE", bad, "declared cannot"),
+            ("ok", "A6", 'py -3 -c "print(EXECUTED-CANNOT)"', "CANNOT-MEASURE", bad, "declared cannot"),
             ("ok", "A7", good, "rc=0;out~=NOPE", bad, "regex mismatch"),
             ("ok", "A8", good, "rc=0", bad, "bad tier", "bogus"),
+            ("ok", "A9", 'py -3 -c "print(\'CANNOT-MEASURE no server at http://127.0.0.1:1\');raise SystemExit(4)"', "rc=0", bad, "probe cannot measure"),
         ]
         path.write_text(
             "\n".join("\t".join(row) for row in rows) + "\n", encoding="utf-8"
@@ -170,9 +171,10 @@ def selfcheck() -> int:
     assert by_angle["A3"]["verdict"] == "CANNOT-MEASURE", by_angle["A3"]
     assert by_angle["A4"]["verdict"] == "FAIL" and "FALSE-GREEN" in by_angle["A4"]["detail"], by_angle["A4"]
     assert by_angle["A5"]["verdict"] == "CANNOT-MEASURE", by_angle["A5"]
-    assert by_angle["A6"]["verdict"] == "CANNOT-MEASURE", by_angle["A6"]
+    assert by_angle["A6"]["verdict"] == "CANNOT-MEASURE" and "EXECUTED-CANNOT" not in by_angle["A6"]["detail"], by_angle["A6"]
     assert by_angle["A7"]["verdict"] == "FAIL", by_angle["A7"]
     assert by_angle["A8"]["verdict"] == "CANNOT-MEASURE", by_angle["A8"]
+    assert by_angle["A9"]["verdict"] == "CANNOT-MEASURE" and "no server" in by_angle["A9"]["detail"], by_angle["A9"]
     assert result["rc"] == 2, result["counts"]
 
     # No combination maps to PASS unless cmd satisfied AND neg did not.
