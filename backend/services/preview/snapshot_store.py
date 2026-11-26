@@ -42,6 +42,13 @@ from services.preview._state import preview_root
 logger = logging.getLogger(__name__)
 
 _SUBDIR = "snapshots"
+# One index file per video, in a SUBDIR so `prune`'s top-level `*.json` glob
+# (shells) can never mistake an index for a shell — and so `_dir().glob(...)`
+# in the legacy scan stays a glob over shells only.
+_INDEX_SUBDIR = "index"
+# The same margin `signature_expired` applies: a URL that dies within 20 s must
+# not be handed to a session that will use it a second later.
+_SIGNATURE_MARGIN_SEC = 20.0
 _MAX_FILES = 800  # ~8 per (platform, channel) on this box, with headroom
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
 # `_MAX_FILES` was the policy and nothing enforced it: `prune` had no production
@@ -59,6 +66,98 @@ def _dir() -> Path:
 
 def _path(vid: str, height: int) -> Path:
     return _dir() / f"{_SAFE_ID.sub('_', vid)}_{int(height or 0)}.json"
+
+
+def _safe(vid: str) -> str:
+    return _SAFE_ID.sub("_", vid)
+
+
+def _index_path(vid: str) -> Path:
+    return _dir() / _INDEX_SUBDIR / f"{_safe(vid)}.json"
+
+
+def _expires_at(snapshot: dict) -> float:
+    """Earliest signature deadline in the shell, or 0.0 when unsigned."""
+    urls = [snapshot.get("master_url"), snapshot.get("entry_url")]
+    urls += [u for _h, u in (snapshot.get("variant_entries") or [])]
+    deadline = 0.0
+    for url in urls:
+        if not url:
+            continue
+        for match in _EXPIRE_RE.finditer(str(url)):
+            try:
+                value = float(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            if value and (deadline == 0.0 or value < deadline):
+                deadline = value
+    return deadline
+
+
+def _read_index(vid: str) -> Optional[dict]:
+    """Return the parsed index, or None when absent/unreadable."""
+    try:
+        target = _index_path(vid)
+        if not target.is_file():
+            return None
+        body = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(body, dict) or not isinstance(body.get("entries"), dict):
+        return None
+    return body
+
+
+def _write_index(vid: str, entries: dict, *, drop_if_empty: bool = False) -> None:
+    """Atomically write the index (tmp + os.replace). Best-effort like `save`."""
+    try:
+        target = _index_path(vid)
+        if not entries and drop_if_empty:
+            target.unlink(missing_ok=True)
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        body = {"vid": vid, "entries": entries}
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(body), encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception:  # noqa: BLE001 — the index must never fail a preview
+        logger.debug("snapshot_store: index write failed vid=%s", vid, exc_info=True)
+
+
+def _build_index_from_shells(vid: str) -> dict:
+    """Construct the index by scanning the top-level shells ONCE.
+
+    Files written by the previous version have no index; the first
+    `load_closest` after an upgrade pays one scandir and every later call is
+    O(1). This is index construction, not a compatibility branch: the scan
+    reads the shells it is indexing and nothing else.
+    """
+    entries: dict[str, dict] = {}
+    try:
+        shells = list(_dir().glob(f"{_safe(vid)}_*.json"))
+    except Exception:  # noqa: BLE001
+        return entries
+    for path in shells:
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        snapshot = body.get("snapshot")
+        if not isinstance(snapshot, dict):
+            continue
+        try:
+            height = int(body.get("height") or 0)
+            saved_at = float(body.get("saved_at") or 0)
+        except (TypeError, ValueError):
+            continue
+        entries[str(height)] = {
+            "saved_at": saved_at,
+            "file": path.name,
+            "expires_at": _expires_at(snapshot),
+        }
+    if entries:
+        _write_index(vid, entries)
+    return entries
 
 
 def _encode(snapshot: dict) -> dict:
@@ -147,7 +246,8 @@ def save(vid: str, height: int, snapshot: dict) -> None:
     try:
         target = _path(vid, height)
         target.parent.mkdir(parents=True, exist_ok=True)
-        body = {"saved_at": time.time(), "vid": vid, "height": int(height or 0),
+        now = time.time()
+        body = {"saved_at": now, "vid": vid, "height": int(height or 0),
                 "snapshot": _encode(snapshot)}
         tmp = target.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(body), encoding="utf-8")
@@ -155,6 +255,18 @@ def save(vid: str, height: int, snapshot: dict) -> None:
     except Exception:  # noqa: BLE001 — a cache write must never fail a preview
         logger.debug("snapshot_store: save failed vid=%s h=%s", vid, height, exc_info=True)
     else:
+        index = _read_index(vid)
+        if index is None:
+            # No index yet (files written by the previous version): build it
+            # from the shells that already exist, this one included.
+            _build_index_from_shells(vid)
+        else:
+            index["entries"][str(int(height or 0))] = {
+                "saved_at": now,
+                "file": target.name,
+                "expires_at": _expires_at(snapshot),
+            }
+            _write_index(vid, index["entries"])
         _prune_amortised()
 
 
@@ -177,6 +289,41 @@ def load(vid: str, height: int, ttl_sec: float) -> Optional[dict]:
         return None
 
 
+def _serveable(entry: dict, now: float, ttl_sec: float) -> Optional[str]:
+    """Why an index entry cannot be served, or None when it can."""
+    try:
+        saved_at = float(entry.get("saved_at") or 0)
+        expires_at = float(entry.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        return "unreadable"
+    if (now - saved_at) >= ttl_sec:
+        return "ttl"
+    if expires_at and (now + _SIGNATURE_MARGIN_SEC) >= expires_at:
+        return "signature"
+    return None
+
+
+def _ranked_entries(entries: dict, want: int) -> list[tuple[tuple[int, int], int, str, dict]]:
+    """Score every index entry exactly like the brute-force scan did.
+
+    TWO keys are enough, and the second one IS the tie-break: an equal
+    distance can only be produced by one height below ``want`` and one above
+    it, so ``stored <= want`` decides every tie toward the LOWER height.
+    """
+    ranked = []
+    for key, entry in entries.items():
+        if not isinstance(entry, dict) or not entry.get("file"):
+            continue
+        try:
+            stored = int(key)
+        except (TypeError, ValueError):
+            continue
+        score = (abs(stored - want), 0 if stored <= want else 1)
+        ranked.append((score, stored, str(entry["file"]), entry))
+    ranked.sort(key=lambda item: item[0])
+    return ranked
+
+
 def load_closest(vid: str, want_height: int, ttl_sec: float) -> Optional[tuple[int, dict]]:
     """Disk tier for ``_get_session_snapshot_closest``.
 
@@ -186,42 +333,60 @@ def load_closest(vid: str, want_height: int, ttl_sec: float) -> Optional[tuple[i
     A candidate this store cannot actually SERVE is skipped while scoring, not
     after the winner is chosen: the closer height dying (its googlevideo
     signature expired) must not hide the live shell one rung away - that turns
-    an instant session into a full cold resolve."""
+    an instant session into a full cold resolve.
+
+    The lookup reads ONE index per video plus the winning shell, instead of
+    parsing every ``{safeid}_*.json`` in the directory (up to ``_MAX_FILES``
+    candidates, measured on the click path). Entries the index says can no
+    longer be served are unlinked and dropped; a winner whose file vanished or
+    goes corrupt is dropped and the next-best rung is tried once.
+    """
     if not vid:
         return None
-    try:
-        candidates = list(_dir().glob(f"{_SAFE_ID.sub('_', vid)}_*.json"))
-    except Exception:  # noqa: BLE001
+    index = _read_index(vid)
+    if index is None:
+        entries = _build_index_from_shells(vid)
+    else:
+        entries = index["entries"]
+    if not entries:
         return None
     want = int(want_height or 0)
-    best: Optional[tuple[tuple[int, int], int, dict]] = None
-    for path in candidates:
-        try:
-            body = json.loads(path.read_text(encoding="utf-8"))
-            if (time.time() - float(body.get("saved_at") or 0)) >= ttl_sec:
-                path.unlink(missing_ok=True)
-                continue
-            stored = int(body.get("height") or 0)
-            snapshot = body.get("snapshot")
-            if not isinstance(snapshot, dict):
-                continue
-            if signature_expired(snapshot):
-                path.unlink(missing_ok=True)
-                continue
-        except Exception:  # noqa: BLE001
+    now = time.time()
+    dropped = False
+    live: dict[str, dict] = {}
+    for key, entry in entries.items():
+        dead = _serveable(entry, now, ttl_sec) if isinstance(entry, dict) else "unreadable"
+        if dead:
+            dropped = True
+            try:
+                (_dir() / str(entry.get("file"))).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
             continue
-        # TWO keys are enough, and the second one IS the tie-break: an equal
-        # distance can only be produced by one height below `want` and one
-        # above it, so `stored <= want` decides every tie toward the LOWER
-        # height. A third `-stored` key can never be reached (it would need
-        # two DIFFERENT heights at the same distance on the same side of
-        # `want`) and was removed rather than left looking load-bearing.
-        score = (abs(stored - want), 0 if stored <= want else 1)
-        if best is None or score < best[0]:
-            best = (score, stored, _decode(snapshot))
-    if best is None:
-        return None
-    return best[1], best[2]
+        live[key] = entry
+    ranked = _ranked_entries(live, want)
+    winner: Optional[tuple[int, dict]] = None
+    for score, stored, name, entry in ranked:
+        try:
+            body = json.loads((_dir() / name).read_text(encoding="utf-8"))
+            snapshot = body.get("snapshot")
+            if (not isinstance(snapshot, dict)
+                    or int(body.get("height") or 0) != stored):
+                raise ValueError("height mismatch or non-dict snapshot")
+        except Exception:  # noqa: BLE001
+            # A closer height dying must not hide a live shell one rung away.
+            dropped = True
+            live.pop(str(stored), None)
+            try:
+                (_dir() / name).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            continue
+        winner = (stored, _decode(snapshot))
+        break
+    if dropped:
+        _write_index(vid, live, drop_if_empty=True)
+    return winner
 
 
 def delete(vid: str, height: Optional[int] = None) -> None:
@@ -229,12 +394,16 @@ def delete(vid: str, height: Optional[int] = None) -> None:
     if not vid:
         return
     try:
-        targets = (
-            [_path(vid, height)] if height is not None
-            else list(_dir().glob(f"{_SAFE_ID.sub('_', vid)}_*.json"))
-        )
-        for target in targets:
-            target.unlink(missing_ok=True)
+        if height is not None:
+            _path(vid, height).unlink(missing_ok=True)
+            index = _read_index(vid)
+            if index is not None:
+                index["entries"].pop(str(int(height or 0)), None)
+                _write_index(vid, index["entries"], drop_if_empty=True)
+        else:
+            for target in _dir().glob(f"{_safe(vid)}_*.json") if _dir().is_dir() else []:
+                target.unlink(missing_ok=True)
+            _index_path(vid).unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         logger.debug("snapshot_store: delete failed vid=%s", vid, exc_info=True)
 
@@ -289,6 +458,35 @@ def prune(keep_vids: set[str], ttl_sec: float) -> int:
                     path.unlink()
                     removed += 1
             except OSError:
+                logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
+    except Exception:  # noqa: BLE001
+        logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
+    # Index files follow their shells: an index whose shells were all removed
+    # above is dead weight (and a stale index must MISS, never serve), so keep
+    # only the entries whose shell file still exists.
+    try:
+        index_dir = _dir() / _INDEX_SUBDIR
+        for path in index_dir.glob("*.json"):
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+                entries = body.get("entries") if isinstance(body, dict) else None
+                if not isinstance(entries, dict):
+                    entries = {}
+                live = {}
+                for key, entry in entries.items():
+                    name = entry.get("file") if isinstance(entry, dict) else None
+                    if name and (_dir() / str(name)).is_file():
+                        live[key] = entry
+                if live == entries:
+                    continue
+                if live:
+                    tmp = path.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps({"vid": body.get("vid", ""), "entries": live}),
+                                   encoding="utf-8")
+                    os.replace(tmp, path)
+                else:
+                    path.unlink()
+            except Exception:  # noqa: BLE001
                 logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
     except Exception:  # noqa: BLE001
         logger.debug("snapshot_store: swallowed in a best-effort path", exc_info=True)
