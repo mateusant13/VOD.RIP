@@ -13,6 +13,53 @@ Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background 
 - A run that cannot be backgrounded is not run; report `CANNOT-MEASURE: needs a foreground window`
   instead of opening one on his desktop.
 
+## Assume this box is 10× weaker than it looks: declare the ceiling BEFORE the heavy step (owner order 2026-11-24)
+
+Owner, verbatim: *"meu pc ja ta dando stutter nessa porra"*, followed by the order to assume a 10x weaker
+machine and to write the code that way. Measured on this box in the six hours before the order
+(`G:/watcher-state/status/events.jsonl`, 3 445 records, `perf_verdict` rules):
+
+- `stutter.machine` 22×, `stall.window` 22× with `total_ms=119 252` and `peak_gap_ms=32 628` while
+  `peak_disk_ms=0.03` — the stalls were **scheduler + DPC + process creation**, not disk latency.
+- `disk.saturated` 20× on volume **I**:, `queue_avg=2.44` (threshold 2) — I: is the bottleneck volume.
+- `creation.storm` from `msedge.exe` **170 creations/s**, `omp.exe` **6-7/s**, `pythonw.exe` 6-13/s — a
+  fan-out of short-lived children is itself the stutter, even when each child is cheap.
+
+Rules that follow, and that outrank any "fast enough" judgement:
+
+1. **Declare the budget before the work**: CPU (% of one core), threads, private commit (GiB), I/O (MB/s),
+   worker count, and the time window, printed in the command or its receipt. A limit never measured is not
+   a limit; a ceiling raised to hide a defect is the defect.
+2. **One heavy step at a time.** Never two probes, builds, model loads, or fan-outs concurrently. Queue
+   behind the owner's game/stream; do not cancel declared work because he is playing.
+3. **Prefer doing less over doing it faster**: drop duplicate work, batch, cache by the content of every
+   answer-changing input, resume incrementally, reuse one process instead of spawning per item. A cap comes
+   only after the work itself got cheaper.
+4. **No unbounded loop, fan-out, or in-memory accumulation.** Every walk has a row/byte ceiling and a refusal
+   path (`_SPAN_MAX_POOL`, `_CHAT_DEDUPE_WINDOW_MAX_ROWS`, `heavy_ticket.py --why-long` are the models).
+5. **Batch tool calls and children.** K spawns of a one-shot process is a creation storm by construction;
+   loop inside one process, or ask the index once.
+6. **Never move stored data off I:** — the I: cost is reads/writes, so delete, batch, cache or make the I/O
+   async. Relocating a store is forbidden even when it looks like the fix.
+7. **Rerunning unchanged work is prohibited**: a retry replays the first attempt's completed steps, and a tool
+   that recomputes from zero after an unrelated edit is defective, not slow.
+
+## Private commit above 6.0 GiB is a card, and the lever is cooperative release (owner order 2026-11-24)
+
+Governor order: *any process above 6.0 GiB PRIVATE commit gets a COMMIT CEILING card.* The number is
+`psutil memory_info().private` (PrivateUsage), never RSS; `watcher/sampler.py` records it as `commit_b`
+and `commit_forecast.py` already calls a holder "idle" at `private >= 0.5 GiB` with `rss/private < 0.20`.
+That is the shape of this project's own risk: a transcribe pass that loads torch + panns + parakeet, a
+warm embed ONNX session, and an 18 GB mmapped archive can all reserve far more than they touch.
+
+- **NO kill, NO suspend, NO JOB_OBJECT cap for this — the levers are cooperative**: `Bun.gc`/`gc.collect`,
+  drop rebuildable caches, `PRAGMA wal_checkpoint(TRUNCATE)` on an idle archive connection, close idle
+  preview sessions and model sessions, release buffers after a batch instead of holding them for the next.
+- **An app process over 6 GiB is a defect in what it retains**, not a reason to cap it: bound the batch size,
+  stream instead of accumulating, and let the OS reclaim pages by actually freeing them.
+- The harness side already answers release requests from `G:/Temp/omp-release` (perma extension); a lane that
+  wants its own footprint down asks there instead of restarting anything.
+
 ## A scratch ASR script that imports numpy first is a 3 GB reservation (measured 2026-11-20)
 
 The watcher filed `dm-1f4287993cab1cb78073`: `python.exe(36980)` — a THROWAWAY probe at
@@ -34,6 +81,36 @@ zero CPU progress, at 98.5 % commit charge**, and the owner was in a game (`dead
 - **The queue stands down while the owner plays.** With `deadlock.exe` up and commit at 99.4 %, the 40-min
   ASR run is deferred, not squeezed in; the transcribe lane keeps its ceiling (one process, 2 BLAS threads,
   `--cpu 40`) for when the machine is quiet.
+
+## A ceiling only holds on a CURRENT generation: the supervisor is the spec (measured 2026-11-26)
+
+The watcher filed a commit-pressure card on `python.exe(87596)` — 1.55 GiB private against 0.07 GiB resident.
+Re-measured here: **4 992.9 MiB private / 92.1 MiB resident / peak ws 1 106.1 MiB / 21 threads**, drift
+**0.0 MiB per 60 s** (a reservation, not a leak), owning a live `transcribe-kick-92bab897` at progress 0.872.
+
+- **The child was correct for the code that spawned it.** `worker_server.py` had already landed the
+  arena pin, but that supervisor's own process (uptime 12 029 s) predated it, and the supervisor is what
+  builds the child's env. `setdefault` made the pin advisory anyway: an inherited `OMP_NUM_THREADS=20`
+  wins. 21 threads = one untouched arena per logical core.
+- **Nothing restarts a healthy supervisor**, so a spawn-contract fix is unreachable for the life of the
+  generation — that, not the 4.9 GiB, is the defect. `_child_env` now **assigns** the five arena vars, and
+  `_newer_code` + `_supersede_self` make a generation older than `worker_server.py`/`asr_worker.py`/
+  `services/archive_transcribe.py` `os.execv` itself at the first clean child exit (the only boundary where
+  the row is committed or released). `os.execv`, not "exit and let the app respawn": this supervisor's own
+  parent was already gone and the app boots a worker only on a takeover tick.
+- **Never kill live work to collect a card.** The replacement happened by itself at the job boundary —
+  the transcribe row reached `done`/1.0 and the supervisor spawned a new child. Measured after:
+  **1 403.2 MiB peak private (1 378.6-1 383.2 current), ws 166-198 MiB, peak ws 809.7 MiB, drift -4.5 MiB
+  / 40 s**, 2 045 jobs done and the last one finished at 1.0 progress. **4 876 -> 1 370 MiB, -72 %.**
+- **The pin bounds COMMIT, not the thread count.** The new child still opens 28-32 threads (torch/ORT
+  pools); what collapsed by 3.5 GiB is the reserved arena. A ceiling written in threads would have missed
+  the defect; write it in GiB private (peak_pagefile, not just current).
+- **Re-read the pid before acting on any card**: `87596` was recycled to `chrome.exe` within the hour. A
+  card's pid is a snapshot; identity is pid + creation time + argv, re-read immediately before any action.
+- **A foreign daemon can own this tree's worker slot.** `BACKGROUND_SERVER_MUTEX` here was held by
+  `I:\vod-rip-wt\wip\mla-settingsloop\backend\background_server.py` (pid 79216), so this tree's API skipped
+  its own daemon and that foreign tick's `_maybe_spawn_worker()` would boot `worker_server.py` from *that*
+  worktree against the same archive DB. Name it, do not act on another worktree's daemon.
 
 ## A probe of `archive.db` is a 14.4 GB read: cage it and ask the index (measured 2026-11-15)
 
