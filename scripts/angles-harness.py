@@ -118,6 +118,16 @@ def satisfied(out: str, rc: int, want_rc: int, regex: re.Pattern[str] | None) ->
     return rc == want_rc and (regex is None or bool(regex.search(out)))
 
 
+#: A console-less parent (an agent session, a scheduled task) that spawns a
+#: child WITHOUT these paints a window on the owner's desktop -- measured
+#: 2026-11-07, and the impl-gate rule SUBPROCESS-NO-CONSOLE exists for it.
+CONSOLE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CONSOLE_INFO = None
+if os.name == "nt":  # also hide the console the child would allocate
+    CONSOLE_INFO = subprocess.STARTUPINFO()
+    CONSOLE_INFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    CONSOLE_INFO.wShowWindow = 0  # SW_HIDE
+
 def run(command: str, timeout: float) -> tuple[str, int, float]:
     """Capture to FILES, never to pipes: a killed shell leaves its child holding a
     pipe open, so `communicate()` would then wait for the grandchild's exit and the
@@ -129,8 +139,13 @@ def run(command: str, timeout: float) -> tuple[str, int, float]:
         out_path, err_path = os.path.join(tmp, "out"), os.path.join(tmp, "err")
         try:
             with open(out_path, "wb") as out, open(err_path, "wb") as err:
+                # CONSOLE-SUPPRESSED (owner order: nothing paints on his screen).
+                # `hidden-py.py` carries the same rule for probes; a row is a
+                # pytest/node child exactly like a probe, so it takes the flags.
                 proc = subprocess.run(command, shell=True, cwd=REPO, stdout=out,
-                                      stderr=err, timeout=timeout)
+                                      stderr=err, timeout=timeout,
+                                      creationflags=CONSOLE_FLAGS,
+                                      startupinfo=CONSOLE_INFO)
                 code = proc.returncode
         except subprocess.TimeoutExpired:
             return "", 124, time.monotonic() - started
@@ -179,11 +194,16 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
         return result("CANNOT-MEASURE", f"heavy-lock refused/queued, no measurement: "
                                         f"{out.strip().splitlines()[-1][:110]}", elapsed)
     if rc == 124:
-        # A row the total budget cut short never got its own ceiling: that is a
-        # named absence, not a product failure. Only a row judged inside its own
-        # ceiling may go red on a timeout.
+        # A row cut by the TOTAL budget ran and did not finish: the instrument was
+        # starved, which is not the same claim as "this capability has no row".
+        # MEASURED 2026-11-26: `ui-narrow-width/A1-happy-path` reported HOLE twice at
+        # a 240 s budget while a Chrome launch starved behind concurrent lanes was
+        # still inside its own 15 s gate. HOLE marks a row that does not exist;
+        # CANNOT-MEASURE marks a row the box never answered. Only a row judged
+        # inside its own ceiling may go red on a timeout.
         if budget_cut:
-            return result("HOLE", f"budget cut this row at {timeout:g}s; raise --budget", elapsed)
+            tail = out.strip().splitlines()[-1][:100] if out.strip() else "no output"
+            return result("CANNOT-MEASURE", f"budget cut a row still running at {timeout:g}s: {tail}", elapsed)
         return result("FAIL", f"TIMEOUT after {timeout:g}s", elapsed)
     if rc == NO_SERVER and "CANNOT-MEASURE" in out:
         return result("HOLE", out.splitlines()[0][:180], elapsed)
@@ -194,7 +214,7 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     elapsed += neg_elapsed
     if neg_rc == 124:
         if budget_cut:
-            return result("HOLE", f"budget cut the neg arm at {timeout:g}s; raise --budget", elapsed)
+            return result("CANNOT-MEASURE", f"budget cut the neg arm still running at {timeout:g}s", elapsed)
         return result("FAIL", f"neg TIMEOUT after {timeout:g}s", elapsed)
     if satisfied(neg_out, neg_rc, want_rc, regex):
         return result("FAIL", f"FALSE-GREEN: neg satisfied {spec}; rc={neg_rc}", elapsed)
@@ -251,6 +271,22 @@ def selfcheck() -> int:
         ("A9", 'py -3 -c "import urllib.request as u;u.urlopen(\'http://127.0.0.1:9/\',timeout=3)"',
          "out~=200", bad, "CANNOT-MEASURE"),   # a dead port is not a product failure
     ]
+    # THE BUDGET ARMS. A row that EXISTS and is cut mid-run is a starved
+    # instrument, not a missing capability: it must read CANNOT-MEASURE. A row the
+    # budget never reached is genuinely absent: HOLE. Both directions are pinned
+    # below, so re-widening the first back into HOLE fails this selfcheck.
+    slow = 'py -3 -c "import time;time.sleep(20)"'
+    budget_cases = [("B1", slow, "rc=0;out~=42", bad), ("B2", slow, "rc=0;out~=42", bad)]
+    with tempfile.TemporaryDirectory(prefix="angles-budget-") as tmpb:
+        pathb = Path(tmpb) / "angles.tsv"
+        rowsb = ["\t".join(COLS)] + ["\t".join([f"f{c}", c, cmd, spec, neg, "arm"])
+                                     for c, cmd, spec, neg in budget_cases]
+        pathb.write_text("\n".join(rowsb) + "\n", encoding="utf-8", newline="\n")
+        tableb = judge_rows(read_rows(pathb), 2.0, budget=1.2)
+    gotb = {i["angle"]: i["verdict"] for i in tableb["rows"]}
+    assert gotb == {"B1": "CANNOT-MEASURE", "B2": "HOLE"}, (gotb, tableb["rows"])
+    assert tableb["rc"] == 3, tableb
+
     with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:
         path = Path(tmp) / "angles.tsv"
         rows = ["\t".join(COLS)] + ["\t".join([f"f{code}", code, cmd, spec, neg, "arm"])
@@ -264,7 +300,7 @@ def selfcheck() -> int:
         table["counts"]
     assert table["rc"] == 2 and table["failures"] and table["holes"], table
     assert table["unreachable"] == ["fA9/A9"], table["unreachable"]
-    print(f"angles-harness selfcheck: ok ({len(cases)} arms, "
+    print(f"angles-harness selfcheck: ok ({len(cases) + 2} arms (2 of them the budget pair), "
           f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
           f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
           f"CANNOT-MEASURE)")
