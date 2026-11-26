@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "7028d5ce",
-  "generated_at": "2026-11-26T21:58:34Z",
-  "total_tracked_files": 1731,
+  "git_head": "c529c085",
+  "generated_at": "2026-11-26T23:07:36Z",
+  "total_tracked_files": 1733,
   "feature_count": 15,
   "features": [
     {
@@ -195,6 +195,7 @@
         "backend/tests/test_age_park_survives_restart.py",
         "backend/tests/test_ai_ask.py",
         "backend/tests/test_allowed_hosts_dynamic_e2e.py",
+        "backend/tests/test_angles_gate.py",
         "backend/tests/test_api_integration.py",
         "backend/tests/test_api_pid_claim.py",
         "backend/tests/test_app_lifespan_dispose.py",
@@ -769,13 +770,14 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 757,
-      "recent_commit_touches": 500,
+      "file_count": 758,
+      "recent_commit_touches": 501,
       "recent_commit_subjects": [
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "persist title fold map in a bounded npy sidecar",
+        "fix(live): a server sentence is not a dead picture, and a 5xx now says why",
         "Cut four live-poll costs and stop a loaded box from reading as a red"
       ],
       "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -981,6 +983,7 @@
         "scripts/agent-kill.ps1",
         "scripts/angles-harness.py",
         "scripts/angles-probe.py",
+        "scripts/angles_gate.py",
         "scripts/archive-author-index.py",
         "scripts/archive-census.py",
         "scripts/archive-ingest-yt.py",
@@ -1105,14 +1108,15 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 135,
-      "recent_commit_touches": 51,
+      "file_count": 136,
+      "recent_commit_touches": 54,
       "recent_commit_subjects": [
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
-        "feat(gates): tier the metric journeys and pin ceilings to measured p95"
+        "feat(gates): tier the metric journeys and pin ceilings to measured p95",
+        "Replace the angles fiction with a 336-row matrix that can go red"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1277,7 +1281,7 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 143,
+      "recent_commit_touches": 140,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
@@ -1404,12 +1408,12 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 91,
-      "recent_commit_touches": 126,
+      "recent_commit_touches": 128,
       "recent_commit_subjects": [
+        "fix(live): a server sentence is not a dead picture, and a 5xx now says why",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
-        "fix(live): platform icons, no transport in chat-only, compact watch chrome",
         "panelGeometry: break the primitive/consumer import cycle",
         "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly"
       ],
