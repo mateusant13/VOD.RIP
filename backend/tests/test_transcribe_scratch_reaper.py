@@ -249,3 +249,96 @@ def test_the_prefix_match_does_not_swallow_a_longer_video_id(tmp_path, monkeypat
         "a dir for video 'abc' was kept alive by a queued row for 'abcdef' - the "
         "prefix match must require the dash delimiter"
     )
+
+
+def test_a_second_sweep_within_the_ttl_stats_nothing(tmp_path, monkeypatch):
+    """The cache is a counting-arm fact, not a sleep: call twice, stat once.
+
+    MEASURED 2026-11-26: one `glob("vodrip-transcribe-*")` over this box's
+    13 532-entry G:\\Temp root is 498 metadata I/O ops; the worker respawns
+    the child on every pass, so a second sweep of the same root in the same
+    minute is pure waste. The first call here MUST scan (otherwise the arm is
+    vacuous) and the second MUST NOT glob or stat the scratch root at all.
+    """
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    d = _dir(tmp_path, "vodrip-transcribe-ttl-probe")
+    (d / ".owner").write_text("999999", encoding="ascii")  # dead owner
+    part = d / "part-0001.flac"
+    part.write_bytes(b"\x00" * 4096)
+    old = time.time() - 7 * 3600.0
+    os.utime(part, (old, old))
+
+    real_stat, real_glob = Path.stat, Path.glob
+    stats: list[str] = []
+    globs: list[str] = []
+
+    def counted_stat(self, *a, **k):
+        if str(tmp_path) in str(self):
+            stats.append(str(self))
+        return real_stat(self, *a, **k)
+
+    def counted_glob(self, *a, **k):
+        if str(tmp_path) in str(self):
+            globs.append(str(self))
+        return real_glob(self, *a, **k)
+
+    monkeypatch.setattr(Path, "stat", counted_stat)
+    monkeypatch.setattr(Path, "glob", counted_glob)
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+    assert globs and stats, "the first sweep must really scan — else this arm is vacuous"
+    stats.clear()
+    globs.clear()
+
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert not globs and not stats, (
+        "the second sweep re-listed/re-stat'ed the shared TEMP root inside the "
+        "TTL — that is the measured 498-op metadata storm per job"
+    )
+
+
+def test_a_fresh_process_uses_the_marker_not_a_new_walk(tmp_path, monkeypatch):
+    """The worker child is respawned per job: an in-memory TTL alone leaks ops."""
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+    marker = tmp_path / (at._SCRATCH_SWEEP_MARKER + "vodrip-transcribe-")
+    assert marker.exists(), "the cross-process TTL must be stamped"
+
+    # Simulate the next process: wipe the in-memory TTL only.
+    at._scratch_sweep_seen.clear()
+    real_glob = Path.glob
+    globs: list[str] = []
+
+    def counted_glob(self, *a, **k):
+        if str(tmp_path) in str(self):
+            globs.append(str(self))
+        return real_glob(self, *a, **k)
+
+    monkeypatch.setattr(Path, "glob", counted_glob)
+    at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+    assert not globs, "a respawned child re-listed the shared TEMP root"
+
+
+def test_the_sweep_budget_reports_cannot_measure(tmp_path, monkeypatch, caplog):
+    """A shared root with more dirs than the cap must log, never silently skip."""
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    at._scratch_sweep_seen.clear()
+    monkeypatch.setattr(at, "_SCRATCH_SWEEP_MAX_DIRS", 2)
+    for i in range(4):
+        (tmp_path / f"vodrip-shards-budget-{i}").mkdir()
+    marker = tmp_path / (at._SCRATCH_SWEEP_MARKER + "vodrip-shards-")
+    if marker.exists():
+        marker.unlink()
+    with caplog.at_level("WARNING", logger="services.archive_transcribe"):
+        at._reap_stale_shard_dirs()
+    assert any(
+        "CANNOT-MEASURE" in r.message and "of 4" in r.message
+        for r in caplog.records
+    ), "the bounded sweep must say what it could not examine"

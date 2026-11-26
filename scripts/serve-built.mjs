@@ -41,13 +41,26 @@ const MAX_RESTARTS = 5;
 const BUDGET_MS = 10 * 60 * 1000;
 
 mkdirSync(dirname(LOG), { recursive: true });
+// A supervisor that dies from its own log line is not supervising anything
+// (measured 2026-11-26): the harness's pipe reader went away, the child exited,
+// the write to the dead stdout emitted an unhandled 'error' (EPIPE), node exited
+// 1 and never respawned — the surface sat dead for five minutes until someone
+// probed /api/health. The durable log is the record; stdout is a convenience and
+// may not be able to fail. The stream handlers stop the uncaught 'error'; the
+// try/catch covers a synchronous throw (closed in a different way).
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 const say = (line) => {
   const stamped = `${new Date().toISOString()} [serve-built] ${line}`;
-  console.log(stamped);
   try {
     appendFileSync(LOG, stamped + '\n');
   } catch {
     /* the log is a convenience; never fail the supervisor over it */
+  }
+  try {
+    console.log(stamped);
+  } catch {
+    /* nobody is reading this pipe; the file above already has the line */
   }
 };
 

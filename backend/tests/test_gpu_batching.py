@@ -188,9 +188,15 @@ def _stub_governor(monkeypatch, *, vram_free: int = 0, headroom: int = 0) -> Non
 
 
 def test_batch_size_respects_free_vram_minus_reservation(monkeypatch):
-    """batch = (free - caption reservation - model - safety) // per-window,
-    clamped [1, 32]; unknown free VRAM stays sequential."""
+    """batch = min(VRAM budget, private-commit budget), clamped [1, 32];
+    unknown free VRAM stays sequential.
+
+    The commit budget is pinned here (a nearly-empty process) so the arm
+    asserts the VRAM arithmetic instead of whatever this machine's live
+    private commit happens to be; the commit arm itself is
+    test_batch_size_is_capped_by_private_commit."""
     monkeypatch.setattr(at, "_parakeet_provider", lambda: "cuda")
+    monkeypatch.setattr(at, "_private_commit_mb", lambda: 100.0)
     monkeypatch.delenv(at.PARAKEET_BATCH_ENV, raising=False)
     # Governor agrees with nothing (free 0) -> its headroom term stays out of
     # the arithmetic, which is what the expectations below describe.
@@ -201,13 +207,17 @@ def test_batch_size_respects_free_vram_minus_reservation(monkeypatch):
         expected = (
             8 * GIB - at._PARAKEET_GPU_VRAM_EST - at._PARAAKEET_BATCH_VRAM_SAFETY
         ) // at._PARAAKEET_WINDOW_VRAM_EST
-        assert at._parakeet_batch_size() == max(1, min(expected, at._PARAAKEET_BATCH_MAX))
+        assert at._parakeet_batch_size() == max(
+            1, min(expected, at._parakeet_host_batch_cap(), at._PARAAKEET_BATCH_MAX)
+        )
         # caption reservation shrinks the budget (the seam reads their hook)
         monkeypatch.setattr(at, "caption_reserved_vram_bytes", lambda: 4 * GIB, raising=False)
         expected = (
             8 * GIB - 4 * GIB - at._PARAKEET_GPU_VRAM_EST - at._PARAAKEET_BATCH_VRAM_SAFETY
         ) // at._PARAAKEET_WINDOW_VRAM_EST
-        assert at._parakeet_batch_size() == max(1, min(expected, at._PARAAKEET_BATCH_MAX))
+        assert at._parakeet_batch_size() == max(
+            1, min(expected, at._parakeet_host_batch_cap(), at._PARAAKEET_BATCH_MAX)
+        )
         assert at._caption_reserved_vram_bytes() == 4 * GIB, (
             "the seam must surface the caption worker's reservation"
         )
@@ -233,9 +243,39 @@ def test_batch_size_respects_free_vram_minus_reservation(monkeypatch):
             16 * GIB - at._PARAKEET_GPU_VRAM_EST - at._PARAAKEET_BATCH_VRAM_SAFETY
             - (6 * GIB - at._GPU_VRAM_HEADROOM)
         ) // at._PARAAKEET_WINDOW_VRAM_EST
-        assert at._parakeet_batch_size() == max(1, min(expected, at._PARAAKEET_BATCH_MAX)), (
+        assert at._parakeet_batch_size() == max(
+            1, min(expected, at._parakeet_host_batch_cap(), at._PARAAKEET_BATCH_MAX)
+        ), (
             "the governor headroom term must still shrink the batch"
         )
+    finally:
+        at._vram_free_bytes, at._vram_free_at = saved
+
+
+def test_batch_size_is_capped_by_private_commit(monkeypatch):
+    """The VRAM budget alone over-commits pagefile on this box: MEASURED
+    2026-11-26, one in-flight 60 s window costs ~1 200 MB of PRIVATE COMMIT
+    (the WDDM mirror of every CUDA allocation), so a VRAM-derived batch of 32
+    reserved 40 GB and tripped the child's own ceiling. The batch must be the
+    smaller of the two budgets, never the VRAM one alone."""
+    monkeypatch.setattr(at, "_parakeet_provider", lambda: "cuda")
+    monkeypatch.delenv(at.PARAKEET_BATCH_ENV, raising=False)
+    _stub_governor(monkeypatch)
+    saved = (at._vram_free_bytes, at._vram_free_at)
+    try:
+        _fresh_vram(16 * GIB)  # VRAM alone would allow a large batch
+        monkeypatch.setattr(at, "_private_commit_mb", lambda: 4500.0)
+        assert at._parakeet_host_batch_cap() == 2
+        assert at._parakeet_batch_size() == 2, (
+            "the commit budget must win over a VRAM budget that would "
+            "commit gigabytes of pagefile"
+        )
+        # the measured floor with the batch pool already warm: one window
+        monkeypatch.setattr(at, "_private_commit_mb", lambda: 7600.0)
+        assert at._parakeet_batch_size() == 1
+        # an unreadable commit must not be read as "plenty of room"
+        monkeypatch.setattr(at, "_private_commit_mb", lambda: None)
+        assert at._parakeet_batch_size() == 1
     finally:
         at._vram_free_bytes, at._vram_free_at = saved
 

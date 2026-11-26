@@ -410,6 +410,21 @@ class PreviewBatchWarmRequest(BaseModel):
     wave: bool = False
 
 
+class PreviewBatchWarmStatusRequest(BaseModel):
+    """Many rows, one `warm/status` answer each — the batched probe.
+
+    Per-row polling is what put 2 628 GETs on the wire in 32 s on 2026-11-26
+    (measured) and preceded a 160.9 s event-loop stall. `extra="forbid"` for the
+    same reason as `PreviewBatchWarmRequest`: a typo must be a 422, not a silent
+    empty batch that reads as "everything is cold".
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    urls: list[str]
+    prefer_height: int = 0
+
+
 class PreviewVodWarmRequest(BaseModel):
     """Hover warm for a non-YouTube VOD (Twitch/Kick).
 

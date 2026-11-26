@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Captions, Disc, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquare, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
+import { Captions, Disc, ExternalLink, Languages, Loader2, Maximize2, Minimize2, MessageSquareText, Pause, Play, Search, Type, Volume2, VolumeX, RefreshCw, X } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { archiveVideoIdFromUrl } from '../archiveScope';
 import { livePrefetchKey, livePrefetchUsable, type LivePrefetchMap } from '../livePrefetch';
@@ -38,7 +38,12 @@ import {
   zoomWindowFromView,
 } from '../trimUtils';
 import { platformPreviewCtrlBtn, type PlatformStyleKey } from '../platformStyles';
-import { createTwitchAdRotationHandler, twitchAdBlockHlsConfig } from '../twitchAdBlock';
+import { createTwitchAdRotationHandler } from '../twitchAdBlock';
+import { LIVE_BACK_BUFFER_SEC, buildLiveHlsConfig } from '../liveHlsConfig';
+import {
+  attachLiveStallRecovery,
+  type LiveStallMedia,
+} from '../liveStallRecovery';
 import {
   filterLiveLevels,
   isSmallPreview,
@@ -49,13 +54,13 @@ import {
   liveDelayCorrection,
   liveStartPlacement,
   liveStartReady,
+  liveStartSnap,
   liveDelayLabel,
   liveDelayHudSec,
   LIVE_DELAY_HUD_WINDOW,
   forwardBufferAheadSec,
   LIVE_DELAY_CEILING_SEC,
   LIVE_DELAY_HUD_MS,
-  LIVE_DELAY_MAX_LATENCY_SEC,
   livePanelSizeFromAspect,
   liveChatDockFits,
   liveWatchPanelSizeFromChatOnly,
@@ -338,9 +343,6 @@ const LIVE_SESSION_MAX_RETRIES = 2;
  *  App fullscreen pattern is 200ms; the live popup watches at 2500ms so a
  *  paused read of the rail/menus never flickers. */
 const LIVE_CONTROLS_HIDE_MS = 2_500;
-/** Retained live back-buffer (hls.js backBufferLength) — ArrowLeft/Right seek
- *  inside the ~20s retained window when the live has NO DVR archive. */
-const LIVE_BACK_BUFFER_SEC = 20;
 /** The rail's painted bands, by kind (see `liveRailSegments`). `plain` is the
  *  no-VOD rail: ONE neutral band, no red/green/cyan split. */
 const RAIL_SEGMENT_CLASS: Record<LiveRailKind, string> = {
@@ -2137,101 +2139,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // index 0 is the smallest fragment → fastest first frame. MANIFEST_PARSED
     // then pins currentLevel to the quality policy (SOURCE alone, ≤480p ladder
     // with multiple open players) — see applyQualityPolicy.
-    const hls = new Hls({
-      ...twitchAdBlockHlsConfig({ live: true, onAdRotation }),
-      enableWorker: true,
-      startLevel: 0,
-      lowLatencyMode: false, // proxy + LL-HLS stalls — disabled for stable playback
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      // Retained back-buffer = the arrow-seek window: LIVE without a DVR
-      // archive still lets ArrowLeft/Right rewind ~30s into the stream (the
-      // rail stays disabled — see the keydown listener below).
-      backBufferLength: LIVE_BACK_BUFFER_SEC,
-      startFragPrefetch: true,
-      // hls.js 1.6 deprecated fragLoadingTimeOut/manifestLoadingTimeOut in
-      // favor of fragLoadPolicy/playlistLoadPolicy with granular control.
-      // Fast-fail: TTFB 8s (detect dead CDN fast), total load 15s, 2 retries
-      // with 0/1s delay. Live segments must arrive quickly — a 30s timeout
-      // means a dead request holds the buffer while it drains.
-      fragLoadPolicy: {
-        default: {
-          maxTimeToFirstByteMs: 8000,
-          maxLoadTimeMs: 15000,
-          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
-          errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-        },
-      },
-      playlistLoadPolicy: {
-        default: {
-          // 2 500, not 5 000 (2026-10-30). The LIVE arm's cost is two serial
-          // upstream round-trips — master then the lowest rung's media playlist
-          // — measured at 459 ms + 639 ms on a healthy click (probe
-          // tmp/probe-live-click.mjs, session 1194109c). A STALLED first byte on
-          // either one used to hold the arm for 5 s before the retry, which is
-          // where `live:hover 3 307 ms` and `live#1 4 204 ms` came from: the
-          // retry on a fresh socket is immediate, so waiting is strictly worse
-          // than re-asking inside a 3 s budget.
-          maxTimeToFirstByteMs: 2500,
-          maxLoadTimeMs: 5000,
-          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
-          errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
-        },
-      },
-      testBandwidth: false,
-      // THE LIVE DELAY CEILING IS A DURATION, NOT A SEGMENT COUNT.
-      //
-      // Measured 2026-11-15 (tmp/probe-live-latency.mjs, 60 s per platform):
-      // `liveSyncDurationCount: 3` multiplied each playlist's own
-      // TARGETDURATION — 6 s on Twitch and Kick — for an 18 s target and a
-      // measured true delay of 19.17 s / 20.10 s. That is the owner's "20
-      // seconds or more behind". A count can only land on 6/12/18 s there, so
-      // it cannot express the 5 s ceiling he asked for; the duration form can,
-      // and it means the same thing on every platform.
-      //
-      // 5 s is reachable: the newest published segment on Kick was 0.70 s old
-      // when fetched straight from the CDN, and `hls.liveSyncPosition` already
-      // clamps itself to `edge - targetduration`, so the knob only has to
-      // describe the ceiling — the closed-loop correction in
-      // `correctLiveDelay` does the rest.
-      //
-      // AND IT IS THE FLOOR, NOT THE AIM: it is deliberately left at the 5 s
-      // ceiling while `LIVE_DELAY_BUFFER_RESERVE_SEC` is 6 s, because this knob
-      // only weights hls.js's `liveSyncPosition` (its own force-seek target),
-      // and everything below `edge - targetduration` is clamped away anyway.
-      // Raising it would make hls.js's force-seek land 6 s back from the edge
-      // as a VISIBLE backward jump; the reserve belongs to the governor's aim
-      // (`liveDelayAimSec`) and to the buffer gate, not to this knob.
-      liveSyncDuration: LIVE_DELAY_CEILING_SEC,
-      // hls.js's own force-seek threshold. MEASURED 2026-11-19: at 2x (10 s) it
-      // fired `synchronizeToLiveEdge` mid-playback, and its target is
-      // `edge - targetduration` (~6 s back on Twitch/Kick) — a backward jump the
-      // viewer sees as a time skip. Held well above the governor's own seek band
-      // so the smooth rate catch-up is the only thing closing steady-state drift.
-      liveMaxLatencyDuration: LIVE_DELAY_MAX_LATENCY_SEC,
-      // twitchAdBlockHlsConfig injects the COUNT variants for the mini preview;
-      // hls.js throws on mixing count + duration variants, so null them — the
-      // duration knobs above are the popup's only live-sync geometry.
-      liveSyncDurationCount: undefined,
-      liveMaxLatencyDurationCount: undefined,
-      // hls.js raises its own target latency by `liveSyncOnStallIncrease` per
-      // BUFFER_STALLED_ERROR. Measured 2026-11-15: six corrections pushed
-      // targetLatency 5 → 11 s, i.e. the recovery itself widened the delay the
-      // owner is complaining about. The ceiling is the ceiling.
-      liveSyncOnStallIncrease: 0,
-      // liveDurationInfinity false → the browser sees a FINITE live timeline
-      // (duration = buffered end) instead of Infinity, so setting currentTime
-      // can seek back into the retained back-buffer above.
-      liveDurationInfinity: false,
-      // hls.js's OWN playbackRate catch-up only runs when `lowLatencyMode` is
-      // true (`LatencyController.onTimeupdate` returns early otherwise), and
-      // parts stall behind this proxy, so this cap is inert here — kept as the
-      // ceiling for the catch-up LivePlayerPopup drives itself in
-      // `correctLiveDelay`, which is the one that actually runs.
-      maxLiveSyncPlaybackRate: 1.15,
-      startPosition: -1,
-      autoStartLoad: !replay,
-    });
+    const hls = new Hls(buildLiveHlsConfig({ replay, onAdRotation }) as any);
     hlsRef.current = hls;
     // e2e probe hook (same convention as window.__vodripAdSegmentsStripped).
     (window as unknown as { __livePopupHls?: Hls }).__livePopupHls = hls;
@@ -2239,6 +2147,33 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     hls.attachMedia(video);
     let networkRetries = 0;
     let mediaRetries = 0;
+    // STALL RECOVERY, REGISTERED BEFORE ANY BUFFER EXISTS. hls.js raises
+    // `bufferStalledError` NON-fatal once per stall period (BufferController
+    // ._reportStall, after `detectStallWithCurrentTimeMs` 1 250 ms of an
+    // unmoving clock) and only escalates to `fatal` after its own nudge ladder
+    // (3 x 0.1 s) fails — seconds of frozen picture later. The popup's ERROR
+    // switch below returns early on every non-fatal event, so that first,
+    // cheap signal had NO recovery on this path; the only reaction was the
+    // fatal, which sought to `hls.liveSyncPosition` = `edge - targetduration`
+    // ≈ 6 s BACKWARDS. This handle reacts to the stall when hls.js names it
+    // and lands FORWARD, keeping the cushion the next fetch needs.
+    const stallRecovery = attachLiveStallRecovery(hls as unknown as {
+      on(e: string, l: (e: string, d: { fatal?: boolean; details?: string }) => void): void;
+      off(e: string, l: (e: string, d: { fatal?: boolean; details?: string }) => void): void;
+    }, {
+      getMedia: () => videoRef.current as unknown as LiveStallMedia | null,
+      isUserPaused: () => userPausedRef.current,
+      onRecovered: (info) => {
+        // The recovery owns the clock now: stamp the governor's seek spacing so
+        // its next tick cannot immediately seek again, and clear the fatal
+        // escalation window (a recovery IS the successful recovery).
+        lastSeekMsRef.current = Date.now();
+        stallGuardRef.current = { at: 0, count: 0 };
+        noteDiag('note', `stall_recovery ${info.detail} fatal=${info.fatal}`
+          + ` ${info.fromSec.toFixed(2)}->${info.toSec.toFixed(2)} (+${info.gainedSec.toFixed(2)}s)`);
+        console.info('[live] stall-recovery', info.detail, info.fromSec.toFixed(2), '->', info.toSec.toFixed(2));
+      },
+    });
     // One-shot live-start edge placement (see liveStartPlacement): hls.js
     // starts at `edge - TARGETDURATION`, and these playlists advertise 6 s
     // while their segments are 2 s.
@@ -2504,35 +2439,35 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // nudges and retries first), then fatal if the nudges fail. A
       // transient <1s jitter must NOT advance to the next entry (that
       // deletes the session, kills the player, and restarts a different
-      // channel at its live edge). First fatal stalls nudge to
-      // liveSyncPosition; only a second fatal within 2s advances.
+      // channel at its live edge).
+      //
+      // THE FORWARD RECOVERY IS THE FIRST MOVE, AND IT RUNS ON THE NON-FATAL
+      // SIGNAL TOO (see the attachLiveStallRecovery wiring above). This branch
+      // therefore no longer seeks to `hls.liveSyncPosition`: that value is
+      // `edge - targetduration` ≈ 6 s BEHIND the playhead, i.e. into the very
+      // region that just stalled, and the seek itself drops whatever buffer was
+      // left. `recover()` is idempotent inside its own minimum gap, so a fatal
+      // that arrives right after the non-fatal recovery is a no-op here rather
+      // than a second, backward jump. Only a stall that CANNOT be moved out of
+      // (no buffered hole, no seekable runway — the stream really is dead)
+      // escalates, and only on the repeat inside the window.
       if (modeRef.current === 'live' && data?.fatal === true
         && data?.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
         const now = Date.now();
-        // A user pause is not a stall: never seek to the live edge and never
-        // hop entry while the picture is deliberately frozen. A stall while
-        // PLAYING still takes the recovery path below.
+        // A user pause is not a stall: never move the clock under a frozen
+        // picture and never hop entry while it is deliberately frozen.
         if (videoRef.current?.paused && userPausedRef.current) return;
         const g = stallGuardRef.current;
         const withinWindow = now - g.at < 2000;
+        if (stallRecovery.recover(String(data?.details || 'bufferStalledError'), true)) return;
         if (withinWindow && g.count >= 1) {
           if (tryAdvanceEntry()) return;
+        } else if (withinWindow) {
+          stallGuardRef.current = { at: now, count: g.count + 1 };
+          if (tryAdvanceEntry()) return;
         } else {
-          // Nudge to liveSyncPosition instead of hopping channel.
-          const v = videoRef.current;
-          const pos: any = (hls as any).liveSyncPosition;
-          if (v && typeof pos === 'number' && Number.isFinite(pos)) {
-            v.currentTime = pos;
-            stallGuardRef.current = { at: now, count: g.count + (withinWindow ? 1 : 0) + 1 };
-            return;
-          }
-          if (withinWindow) {
-            stallGuardRef.current = { at: now, count: g.count + 1 };
-            if (tryAdvanceEntry()) return;
-          } else {
-            stallGuardRef.current = { at: now, count: 1 };
-            return;
-          }
+          stallGuardRef.current = { at: now, count: 1 };
+          return;
         }
       }
       const liveStallNetwork = modeRef.current === 'live' && data?.fatal === true
@@ -2913,6 +2848,36 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         const ahead = forwardBufferSec(video);
         if (liveStartReady({ forwardSec: ahead, msSinceStart: performance.now() - playFrom })) {
           if (userPausedRef.current) return;
+          video.play().catch(() => {});
+          return;
+        }
+        // DATA IS HERE, THE PLAYHEAD IS IN A HOLE — WAITING BUYS NOTHING.
+        // MEASURED 2026-11-26 (`live_no_frame_5s`): `rs=1 net=2 paused=false
+        // buf=4-8s`, i.e. seconds of media appended while
+        // `forwardBufferAheadSec` reads 0 because the playhead sits in the gap
+        // BEFORE the first buffered range. The old code polled this to the 4 s
+        // ceiling. A snap onto the range start is free (already appended) and
+        // starts the clock, which is what makes the element decode a frame.
+        const snap = !userPausedRef.current ? liveStartSnap({
+          currentTime: video.currentTime,
+          buffered: (() => {
+            try {
+              const b = video.buffered;
+              const ranges: { start: number; end: number }[] = [];
+              for (let i = 0; i < b.length; i += 1) ranges.push({ start: b.start(i), end: b.end(i) });
+              return ranges;
+            } catch { return []; }
+          })(),
+        }) : null;
+        if (snap != null) {
+          noteDiag('note', `live_start_snap ${video.currentTime.toFixed(2)}->${snap.toFixed(2)}`
+            + ` rs=${video.readyState} buf=${(() => {
+              try {
+                const b = video.buffered;
+                return b && b.length ? `${b.start(0).toFixed(1)}-${b.end(b.length - 1).toFixed(1)}` : '-';
+              } catch { return '-'; }
+            })()}`);
+          video.currentTime = snap;
           video.play().catch(() => {});
           return;
         }
@@ -4231,25 +4196,25 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               )}
             </button>
           )}
-          {/* Live chat dock toggle — same chrome language as SEARCH ARCHIVE.
-              live-chat OFF removes this button AND the docked panel it opens
-              (the panel below carries the same gate). */}
+          {/* ICON-ONLY live chat toggle (owner 2026-11-26: "é pra ter icone,
+              e só"). MessageSquareText carries the mid-line inside the bubble
+              that bare MessageSquare lacked. Same toggleChat/chatOpen state
+              as the docked panel — no second state, no player remount. */}
           {liveChatOn && armed && (
             <button
               type="button"
+              data-live-chat-toggle=""
               onClick={toggleChat}
               aria-pressed={chatOpen}
-              className={`live-popup-chat flex max-w-full min-w-0 items-center gap-1 overflow-hidden border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
-                chatOpen
-                  ? 'bg-white text-black border-white'
-                  : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
-              }`}
+              aria-label={chatOpen ? t('Close live chat') : t('Live chat')}
               title={chatOpen ? t('Close live chat') : t('Live chat')}
+              className={`live-popup-chat p-1 shrink-0 transition-colors ${
+                chatOpen
+                  ? 'text-white hover:text-zinc-200'
+                  : 'text-zinc-500 hover:text-white'
+              }`}
             >
-              <MessageSquare size={10} className="shrink-0" />
-              {!compactChrome && (
-                <span className="truncate">{chatOpen ? t('Close live chat') : t('Live chat')}</span>
-              )}
+              <MessageSquareText size={13} className="shrink-0" />
             </button>
           )}
         </div>

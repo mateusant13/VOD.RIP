@@ -614,6 +614,12 @@ const ptBR: Record<string, string> = {
   'Failed to load the player module — reload the page': 'Falha ao carregar o módulo do player — recarregue a página',
   'Live playback failed — try again': 'Falha na reprodução ao vivo — tente novamente',
   'No response from server': 'Sem resposta do servidor',
+  'This VOD is unavailable on Twitch — removed, expired, subscriber-only, or region-locked':
+    'Este VOD não está disponível no Twitch — removido, expirado, só para assinantes ou bloqueado por região',
+  'This VOD is unavailable on Kick — it does not exist or was removed':
+    'Este VOD não está disponível no Kick — ele não existe ou foi removido',
+  'The server could not resolve this video — check the link and try again':
+    'O servidor não conseguiu resolver este vídeo — confira o link e tente novamente',
   'Live session is taking too long to start': 'A sessão ao vivo está demorando muito para iniciar',
   'Failed to start live stream': 'Falha ao iniciar a transmissão ao vivo',
   'Channel login missing — cannot open the Twitch editor': 'Login do canal ausente — não é possível abrir o editor do Twitch',
@@ -1619,6 +1625,12 @@ const es: Record<string, string> = {
   'Failed to load the player module — reload the page': 'Error al cargar el módulo del reproductor — recarga la página',
   'Live playback failed — try again': 'Error de reproducción en vivo — inténtalo de nuevo',
   'No response from server': 'Sin respuesta del servidor',
+  'This VOD is unavailable on Twitch — removed, expired, subscriber-only, or region-locked':
+    'Este VOD no está disponible en Twitch — eliminado, caducado, solo para suscriptores o bloqueado por región',
+  'This VOD is unavailable on Kick — it does not exist or was removed':
+    'Este VOD no está disponible en Kick — no existe o fue eliminado',
+  'The server could not resolve this video — check the link and try again':
+    'El servidor no pudo resolver este vídeo — revisa el enlace e inténtalo de nuevo',
   'Live session is taking too long to start': 'La sesión en vivo está tardando demasiado en iniciarse',
   'Failed to start live stream': 'Error al iniciar la transmisión en vivo',
   'Channel login missing — cannot open the Twitch editor': 'Falta el usuario del canal — no se puede abrir el editor de Twitch',

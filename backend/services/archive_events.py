@@ -272,7 +272,7 @@ def _sed_model_unlocked() -> Any:
 
 
 def _release_sed_on_idle() -> None:
-    """Drop the SED singleton from a CPU-pinned lane ONLY under real memory pressure.
+    """Drop the SED singleton under real memory pressure, on any lane.
 
     MEASURED 2026-11-15 (audit D3): this used to drop the singleton on EVERY
     `finally` of a CPU-lane job, so the next job paid a fresh
@@ -283,28 +283,51 @@ def _release_sed_on_idle() -> None:
     worth dropping when the box is genuinely short of it.
 
     So the release is now DEMAND-DRIVEN: `system_pressure.free_vram_mb()` below
-    its floor, or the process RSS above a declared ceiling, drops it; a quiet box
-    keeps it and the next job loads zero bytes. Getting it back is one load, so
-    the failure mode of keeping it too long is bounded by the same pressure the
-    guard already measures.
+    its floor, or the process's RSS/private commit above a declared ceiling,
+    drops it; a quiet box keeps it and the next job loads zero bytes. Getting it
+    back is one load, so the failure mode of keeping it too long is bounded by
+    the same pressure the guard already measures.
+
+    The release applies to EVERY lane. It used to return early unless the
+    calling thread was CPU-pinned, which meant the GPU lane — the one whose
+    private commit reached 9 900 MB — could never drop its copy. Under the
+    commit gate that early return is backwards: the 418 MB measured to
+    disappear when the singleton drops is exactly what a lane over its ceiling
+    needs to give back.
     """
     global _sed, _sed_device
     with _sed_lock:
         if _sed is None:
             return
-        try:
-            from services.archive_transcribe import _thread_pin
-            if _thread_pin() != ("cpu", "int8"):
-                return
-        except Exception:
-            logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
-            return
         reason = _sed_release_pressure()
         if reason is None:
             return
+        try:
+            from services.archive_transcribe import _thread_pin
+
+            lane = str(_thread_pin())
+        except Exception:
+            logger.debug("archive_events: swallowed in a best-effort path", exc_info=True)
+            lane = "unknown"
         _sed = None
         _sed_device = None
-        logger.info("PANNs SED released on idle (CPU lane): %s", reason)
+        # Dropping the reference is not a release on a CUDA lane: the weights
+        # and the ORT arena are cached by torch until gc + empty_cache run.
+        # MEASURED 2026-11-26: `_sed = None` alone left the commit in place,
+        # while gc.collect() + torch.cuda.empty_cache() returned 418.2 MB
+        # (4 484.5 -> 4 066.4 private). The commit the ceiling measures only
+        # moves after this block.
+        try:
+            import gc
+
+            gc.collect()
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001 - a release must never fail a job
+            logger.debug("archive_events: SED release sweep failed", exc_info=True)
+        logger.info("PANNs SED released on idle (lane %s): %s", lane, reason)
 
 
 # Process RSS above this is the ceiling at which the SED copy stops being free.
@@ -313,6 +336,16 @@ def _release_sed_on_idle() -> None:
 _SED_RELEASE_RSS_MB = float(os.environ.get("VODRIP_SED_RELEASE_RSS_MB", "12000"))
 # Free VRAM below this mirrors `system_pressure`'s own transcription floor.
 _SED_RELEASE_VRAM_MB = float(os.environ.get("VODRIP_SED_RELEASE_VRAM_MB", "900"))
+# And the number that actually fires: PRIVATE COMMIT. MEASURED 2026-11-26, the
+# RSS gate above could never trip in the process it was written for — the
+# transcribe child runs at rss ~1 000 MB while its private commit reaches
+# 9 900 MB, so `rss >= 12 000` was dead code and the SED copy (418 MB of
+# commit, measured drop: 4 484.5 -> 4 066.4) stayed resident through every
+# job. Commit is what the ceiling in archive_transcribe.py measures, so the
+# release must read the same counter.
+_SED_RELEASE_COMMIT_MB = float(
+    os.environ.get("VODRIP_SED_RELEASE_COMMIT_MB", "4200")
+)
 
 
 def _sed_release_pressure() -> Optional[str]:
@@ -328,9 +361,16 @@ def _sed_release_pressure() -> Optional[str]:
     try:
         import psutil
 
-        rss_mb = psutil.Process().memory_info().rss / (1024.0 * 1024.0)
+        info = psutil.Process().memory_info()
+        rss_mb = info.rss / (1024.0 * 1024.0)
         if rss_mb >= _SED_RELEASE_RSS_MB:
             return f"process rss={rss_mb:.0f} MB >= {_SED_RELEASE_RSS_MB:.0f} MB"
+        commit_mb = info.private / (1024.0 * 1024.0)
+        if commit_mb >= _SED_RELEASE_COMMIT_MB:
+            return (
+                f"process private commit={commit_mb:.0f} MB >= "
+                f"{_SED_RELEASE_COMMIT_MB:.0f} MB"
+            )
     except Exception:
         logger.debug("archive_events: rss probe unavailable", exc_info=True)
     return None

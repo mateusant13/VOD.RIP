@@ -23,6 +23,9 @@ import {
 } from '../previewPlayerUtils';
 import type { ContextJoinPlan, ContextJoinSegment } from '../archiveSearchUtils';
 import { formatHmsFull } from '../utils';
+import { t } from '../i18n';
+import { previewResolveErrorKey } from '../previewResolveError';
+import { previewDeadlineVerdict } from '../previewRetry';
 
 interface Row {
   seg: ContextJoinSegment;
@@ -110,7 +113,12 @@ export default function ContextJoinPopup({
           const resolved = await waitForPreviewSessionReady(res.session_id, apiGet);
           if (cancelled) return;
           if (!resolved.ok || !resolved.session) {
-            throw new Error(resolved.error || 'Preview failed');
+            // An ANSWER is not silence — map the server reason; only a poll
+            // that received nothing keeps the deadline wording.
+            setError(t(resolved.outcome === 'answered' && resolved.error
+              ? previewResolveErrorKey(resolved.error, activeSeg.url)
+              : previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false }).messageKey));
+            return;
           }
           res = resolved.session;
         }

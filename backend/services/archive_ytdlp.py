@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from services import capacity_budget, archive_db, transcript_fix, ytdlp_guard
 from services.audio_format import AUDIO_ONLY_FORMAT_SPEC
@@ -69,6 +69,17 @@ from services.youtube_diag import is_age_gate_error
 logger = logging.getLogger(__name__)
 
 PLATFORM = "youtube"
+
+# Live-chat replay ingest bounds. A replay is one NDJSON action per line; the
+# file can be tens of MB and its decoded row batch several times larger.
+# _LIVE_CHAT_PAGE is how many rows are held before one insert_messages call
+# (insert_messages' spam collapse works within a page and across pages via its
+# cross-flush dedupe, so a smaller page does not lose collapsing).
+# _LIVE_CHAT_MAX_ROWS mirrors the Twitch backfill ceiling in
+# services/archive_scheduler.py (BACKFILL_MAX_MESSAGES) so both chat paths
+# declare the same total bound.
+_LIVE_CHAT_PAGE = 2000
+_LIVE_CHAT_MAX_ROWS = 100_000
 
 
 # --- adaptive rate governor (the yt-dlp egress seam) -------------------------
@@ -487,7 +498,16 @@ def _text_or_empty(value: Any) -> str:
 
 
 def _parse_live_chat(text: str, base_usec: Optional[float] = None) -> list[dict]:
-    """NDJSON from yt-dlp's .live_chat.json -> archive message rows.
+    """NDJSON text -> archive message rows (thin wrapper over the iterator).
+
+    Kept for callers that already hold the text (the module self-check arms);
+    production reads the file through `_iter_live_chat` so a multi-hundred-MB
+    replay never becomes one string plus one list."""
+    return list(_iter_live_chat(text.splitlines(), base_usec=base_usec))
+
+
+def _iter_live_chat(lines: Iterable[str], base_usec: Optional[float] = None) -> Iterator[dict]:
+    """NDJSON lines -> archive message rows, one row at a time.
 
     Rows: {offset_sec, user_id, username, text, badges, emotes, ts, color}.
     offset_sec = replay fragment videoOffsetTimeMsec/1000 (stream-relative);
@@ -496,9 +516,12 @@ def _parse_live_chat(text: str, base_usec: Optional[float] = None) -> list[dict]
     neither anchor are skipped — a raw wall-clock epoch is never a
     VOD-relative offset (it would land a 1.7e9-second row in the middle of
     the chat timeline and break the panel's time mapping).
+
+    Streaming, not `list(...)`: a live-chat replay is one NDJSON line per
+    action, and the caller flushes in bounded pages, so peak memory is one
+    page instead of the whole file's rows.
     """
-    rows: list[dict] = []
-    for line in text.splitlines():
+    for line in lines:
         if not line.strip():
             continue
         try:
@@ -568,7 +591,7 @@ def _parse_live_chat(text: str, base_usec: Optional[float] = None) -> list[dict]
             color = _text_or_empty(renderer.get("authorNameTextColor"))
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
                 color = None
-            rows.append({
+            yield {
                 "offset_sec": round(offset, 3),
                 "user_id": user_id,
                 "username": author,
@@ -577,8 +600,7 @@ def _parse_live_chat(text: str, base_usec: Optional[float] = None) -> list[dict]
                 "emotes": emotes,
                 "ts": _iso_from_usec(usec),
                 "color": color,
-            })
-    return rows
+            }
 
 
 # --- extraction -------------------------------------------------------------
@@ -882,7 +904,17 @@ def _fetch_live_chat(ydl: Any, info: dict, video_id: str) -> tuple[int, str, Opt
     """Best-effort live-chat replay fetch -> (count, status, error).
 
     status: 'replay' | 'none' | 'error'. Never raises; failures are
-    reported so callers can log and continue (chat is best-effort)."""
+    reported so callers can log and continue (chat is best-effort).
+
+    The replay file is read LINE BY LINE and inserted in bounded pages. It
+    used to be `chat_file.read_text()` into `_parse_live_chat`'s single list,
+    which held the whole file as one string AND every parsed row at once —
+    a multi-hour stream's replay is tens of MB of JSON whose decoded rows are
+    several times larger, all of it private commit in a process with a
+    declared ceiling. `_LIVE_CHAT_PAGE` bounds the live set; the total is
+    bounded by `_LIVE_CHAT_MAX_ROWS` so one pathological file cannot ingest
+    forever.
+    """
     try:
         chat_file = None
         sub_base = ydl.prepare_filename(info, "subtitle")
@@ -892,13 +924,30 @@ def _fetch_live_chat(ydl: Any, info: dict, video_id: str) -> tuple[int, str, Opt
                 chat_file = Path(sub)
                 break
         if chat_file and chat_file.is_file():
-            rows = _parse_live_chat(
-                chat_file.read_text(encoding="utf-8"),
-                base_usec=_base_usec_from_info(info),
-            )
-            if rows:
-                _db_write(archive_db.insert_messages, PLATFORM, video_id, rows)
-                return len(rows), "replay", None
+            base_usec = _base_usec_from_info(info)
+            total = 0
+            page: list[dict] = []
+            with chat_file.open("r", encoding="utf-8", errors="replace") as fh:
+                for row in _iter_live_chat(fh, base_usec=base_usec):
+                    page.append(row)
+                    if len(page) >= _LIVE_CHAT_PAGE:
+                        total += _db_write(
+                            archive_db.insert_messages, PLATFORM, video_id, page
+                        ) or 0
+                        page = []
+                        if total >= _LIVE_CHAT_MAX_ROWS:
+                            logger.warning(
+                                "live chat for %s hit the %d row cap - rest of "
+                                "the replay skipped",
+                                video_id, _LIVE_CHAT_MAX_ROWS,
+                            )
+                            break
+            if page:
+                total += _db_write(
+                    archive_db.insert_messages, PLATFORM, video_id, page
+                ) or 0
+            if total:
+                return total, "replay", None
             return 0, "none", None  # replay exists but is empty
         return 0, "none", None
     except Exception as exc:
@@ -1521,9 +1570,15 @@ def _clear_video_data(video_id: str) -> None:
     that re-pays the whole replay fetch each re-ingest. A video with no
     chat rows loses nothing (DELETE on an empty set is a no-op). FTS5
     index entries cascade via the AFTER DELETE triggers on the content
-    tables (external-content FTS owns no row data)."""
-    conn = archive_db.get_conn()
-    with conn:
+    tables (external-content FTS owns no row data).
+
+    Runs through archive_db.write_transaction(): the wipe is several statements
+    and used to take the shared write connection OUTSIDE archive_db._lock
+    (`get_conn()` + `with conn:`), so it raced the module's own execute() and
+    its first statement could be upgraded from a stale snapshot (instant
+    SQLITE_BUSY). BEGIN IMMEDIATE takes the write lock up front, and _lock
+    makes the hold visible to every other writer in this process."""
+    with archive_db.write_transaction() as conn:
         if not archive_db.has_chat(PLATFORM, video_id):
             conn.execute(
                 "DELETE FROM messages WHERE platform=? AND video_id=?", (PLATFORM, video_id)

@@ -150,7 +150,14 @@ def _add(video_id: str, count: int, embed: bool) -> list[int]:
 
 def _ticks(fn) -> tuple[int, list]:
     """Run fn and count SQLite steps (deterministic work, box-speed free)."""
-    conn = archive_db._get_read_conn()
+    # An independent read-only connection: set_progress_handler must not be
+    # installed on the shared write connection (it would count every writer's
+    # SQL steps too), and query_only=1 keeps a progress probe from ever taking
+    # the write lock.
+    conn = sqlite3.connect(
+        f"{archive_db._db_path().as_uri()}?mode=ro", uri=True, timeout=15.0
+    )
+    conn.row_factory = sqlite3.Row
     seen = {"n": 0}
 
     def _tick() -> int:
@@ -162,6 +169,7 @@ def _ticks(fn) -> tuple[int, list]:
         out = fn()
     finally:
         conn.set_progress_handler(None, 0)
+    conn.close()
     return seen["n"], out
 
 
@@ -225,18 +233,27 @@ def test_the_semantic_pass_survives_a_new_ingest_after_a_completed_cycle(monkeyp
             np.ones(2, dtype=np.float32),
         ),
     )
-    monkeypatch.setattr(archive_db, "_SEMANTIC_TIME_BUDGET_S", max(walk_s * 0.5, 0.02))
+    # COUNT SQLITE STEPS, NOT MILLISECONDS. This arm used to set the semantic
+    # budget to `walk_s / 2`; on a six-lane box the pass itself measured 145 ms
+    # against a 72 ms budget and went red without the queue having re-walked
+    # anything (measured 2026-11-26), i.e. the arm encoded machine speed. The
+    # progress handler counts the same defect deterministically: a from-1 walk
+    # fires ~22 000 ticks for the 200k prefix, a frontier read a few hundred.
+    monkeypatch.setattr(archive_db, "_SEMANTIC_TIME_BUDGET_S", 60.0)
 
     status: dict = {}
-    archive_db._semantic_search(
-        "segment", 5, platforms=[], video_id=None, channel=None, kinds=[],
-        date_from=None, date_to=None, lang=None, status_out=status,
+    ticks, _out = _ticks(
+        lambda: archive_db._semantic_search(
+            "segment", 5, platforms=[], video_id=None, channel=None, kinds=[],
+            date_from=None, date_to=None, lang=None, status_out=status,
+        )
     )
 
     assert status.get("reason") != archive_db.SEMANTIC_TIME_BUDGET, (
-        f"the queue read ate the budget: walk={walk_s * 1000:.0f} ms"
+        f"the pass spent its whole budget (walk={walk_s * 1000:.0f} ms, {ticks} ticks)"
     )
     assert status.get("served") is True
+    assert ticks < 2_000, f"the semantic pass re-walked the prefix: {ticks} ticks"
     # The inline backfill still runs (backlog = 4 < the 5 000 gate) and the
     # frontier moved past what it wrote.
     embedded = int(

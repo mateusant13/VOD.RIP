@@ -617,15 +617,43 @@ export const LIVE_DELAY_BUFFER_RESERVE_SEC = 6;
  * never eats a buffer thinner than that. Only the TARGET moved, because the
  * probe above falsified the old invariant ("at the aim, forward buffer =
  * reserve") — 8.6 s behind with 11.3 s buffered.
+ *
+ * RESTORED 2 → 6 on 2026-11-26. The 2 s target assumed hls.js always prefetches
+ * far past the aim; the owner's own rebuffer ledger on the built bundle
+ * (`scripts/verify-live-preview-3s.mjs`, guest surface, 30 s from first frame)
+ * falsified it — the playhead sat ON the buffered end at every stall:
+ *
+ *   #1 waiting at +820 ms  lasted 1438 ms  ct 24.95->25  buffered 25.0->25.1
+ *   #3 waiting at +4328 ms lasted 4418 ms ct 29.13->29.19 buffered 29.17->29.48
+ *
+ * 0.05 s and 0.04 s of runway: the aim was being MET while the runway the next
+ * fetch needs was absent, so every append latency (reload→append measured
+ * 2 715-5 421 ms on this proxy) became a visible freeze. This is the number the
+ * falsified arm in `LIVE_DELAY_BUFFER_RESERVE_SEC` already named (4 s → 6 dry
+ * `waiting` / 26.6 s overlay per 100 s), and the aim reserve cannot be smaller
+ * than the gate it is supposed to satisfy: at steady state the playhead sits
+ * `reserve` seconds under the published edge, so the runway IS this number.
+ *
+ * 6 s = one advertised `TARGETDURATION` = three 2 s segments, the same depth
+ * hls.js clamps its own sync to. A bigger aim reserve is not free (delay grows
+ * with it), so this is the measured minimum that covers the worst append.
  */
-export const LIVE_DELAY_AIM_RESERVE_SEC = 2;
+export const LIVE_DELAY_AIM_RESERVE_SEC = 6;
 
 /** Forward buffer a fresh live start must already hold before its one-shot
- *  edge placement runs, so the seek never lands on a dry playhead. */
-export const LIVE_START_PLACE_MIN_BUFFER_SEC = 4;
+ *  edge placement runs, so the seek never lands on a dry playhead: the reserve
+ *  it keeps plus the minimum gain that makes the seek worth its dropped buffer. */
+export const LIVE_START_PLACE_MIN_BUFFER_SEC = 8;
 
-/** Runway kept AHEAD of the playhead by that placement — one real segment. */
-export const LIVE_START_PLACE_RESERVE_SEC = 2;
+/** Runway kept AHEAD of the playhead by that placement.
+ *
+ *  MEASURED 2026-11-26 (rebuffer ledger above): a placement that left 2 s of
+ *  runway produced `waiting` at +820 / +4328 ms with 0.04 s of buffer ahead by
+ *  the time playback reached it — the proxy's reload→append span is 2 715-5 421
+ *  ms, so 2 s of media cannot cover one append. hls.js's own start (`edge -
+ *  TARGETDURATION` = 6 s) is the depth that works; this placement may trim
+ *  excess prefetch (a 13.8 s-behind start) but must never go below that depth. */
+export const LIVE_START_PLACE_RESERVE_SEC = 6;
 
 /** A placement smaller than this is not worth the seek. */
 export const LIVE_START_PLACE_MIN_GAIN_SEC = 1.5;
@@ -722,6 +750,45 @@ export function liveStartReady(opts: {
  *  on the same session, so 4 s is ~4.8x that budget and still well inside the
  *  owner's 3 s preview requirement once the manifest is up. */
 export const LIVE_START_MAX_WAIT_MS = 4_000;
+
+/**
+ * WHERE A STUCK LIVE START SHOULD SNAP, OR `null` TO KEEP WAITING.
+ *
+ * The other startup failure shape — MEASURED 2026-11-26 (`live_no_frame_5s`):
+ * `rs=1 net=2 paused=false buf=4-8s`. There are four to eight seconds of media
+ * appended, the element has metadata, and it has no frame: the playhead is
+ * parked in the gap BEFORE the first buffered range (the same geometry as every
+ * row of the rebuffer ledger, `ct 24.95 / buffered 25.0->25.1`). `waiting` for
+ * a cushion it already HAS is the 4 s idle; the media is there, one seek away,
+ * and appends cost nothing.
+ *
+ * So: the start of the first buffered range that begins after the playhead.
+ * Bounded by `maxAheadSec` so a stale range minutes ahead is not a "start"
+ * (that is a dead session, not a playhead in a hole).
+ */
+export function liveStartSnap(opts: {
+  currentTime: number;
+  buffered?: readonly { start: number; end: number }[] | null;
+  maxAheadSec?: number;
+}): number | null {
+  const ct = opts.currentTime;
+  if (!Number.isFinite(ct) || ct < 0) return null;
+  const maxAhead = isFiniteNum(opts.maxAheadSec) ? opts.maxAheadSec : LIVE_START_SNAP_MAX_AHEAD_SEC;
+  let best: number | null = null;
+  for (const r of opts.buffered ?? []) {
+    if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
+    if (r.start <= ct + 0.001) continue;
+    if (r.start - ct > maxAhead) continue;
+    if (best === null || r.start < best) best = r.start;
+  }
+  return best;
+}
+
+/** How far ahead of a stuck playhead a buffered range may start and still be a
+ *  start snap: three 2 s segments, well inside one playlist window. Past it the
+ *  ranges belong to a session the element is not playing, and snapping there
+ *  would skip real content. */
+export const LIVE_START_SNAP_MAX_AHEAD_SEC = 6;
 
 /** HUD refresh cadence — the owner asked to SEE how far behind he is. */
 export const LIVE_DELAY_HUD_MS = 1_000;
@@ -960,9 +1027,19 @@ export function liveDelayCorrection(opts: {
     : LIVE_DELAY_SEEK_MIN_GAP_MS;
   if (msSinceLastSeek < minGap) return { rate, seekTo: null };
   // Land `headroom` INSIDE the aim (delay = aim - headroom) so the next tick
-  // does not immediately re-arm, and never past the last playable second.
+  // does not immediately re-arm, and never inside the cushion the next fetch
+  // needs.
+  //
+  // MEASURED 2026-11-26 (owner's rebuffer ledger): the clamp used to be
+  // `seekableEnd - 0.1`, which lands the playhead a tenth of a second under the
+  // last published second — a DRY playhead produced by the correction itself:
+  //   #3 waiting at +4328 ms lasted 4418 ms ct 29.13->29.19 buffered 29.17->29.48
+  // The governor then stamped `lastSeekMsRef` and refused the next correction for
+  // LIVE_DELAY_SEEK_MIN_GAP_MS, so the self-inflicted stall had no way out. A
+  // catch-up seek must not consume the runway the gate below protects: it lands
+  // at most `LIVE_DELAY_AIM_RESERVE_SEC` inside the seekable end.
   let target = currentTime + miss + LIVE_DELAY_SEEK_HEADROOM_SEC;
-  if (isFiniteNum(seekableEnd)) target = Math.min(target, seekableEnd - 0.1);
+  if (isFiniteNum(seekableEnd)) target = Math.min(target, seekableEnd - LIVE_DELAY_AIM_RESERVE_SEC);
   if (target - currentTime < LIVE_DELAY_SEEK_MIN_GAIN_SEC) return { rate, seekTo: null };
   return { rate, seekTo: Math.max(0, target) };
 }

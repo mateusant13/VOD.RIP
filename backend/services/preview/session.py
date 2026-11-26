@@ -260,33 +260,43 @@ LIVE_MEDIA_PLAYLIST_TTL_SEC = 2.0
 # authenticated-URL recovery + the popup's one invisible recreate on a fatal
 # network error), and a restart is rare compared with a re-open.
 LIVE_MASTER_PLAYLIST_TTL_SEC = 60.0
-# How long past its TTL a LIVE RUNG playlist may still be SERVED (from cache,
-# instantly) while a background refresh replaces it.
+# The ABSOLUTE ceiling on how old a live rung body may be and still be SERVED
+# from cache (instantly, with a refresh already in flight behind it).
 #
-# Why this exists at all: the rung fetch is a full upstream round trip and it
-# sits dead centre of the first-frame path — measured on this box at 156-1740 ms
-# on the good runs and multi-second on the bad ones (the same upstream GET
-# distribution that makes a 1080p fragment cost 7 s). A player that opens with a
-# slightly old rung does NOT wait: hls.js computes its start position from that
-# playlist's edge, so it opens a couple of segments further behind live, and the
-# next scheduled rung reload (1-2 s later) brings it to the edge. The user sees a
-# frame sooner and a preview popup that is 2-8 s behind live is invisible.
-# The master is deliberately NOT covered by this grace: a stale rung LIST can
-# point at variants that were retired (403), which is a dead preview, not a slow
-# one.
-LIVE_PLAYLIST_STALE_GRACE_SEC = 8.0
-# How long after the player asks for the master the stale-rung shortcut stays
-# available — i.e. the OPEN window, not the whole session.
+# This replaces the old "open window" gate (10 s after the master request), and
+# the difference is what the box actually measured on 2026-11-26: hls.js reloads
+# the rung every second, and past the 2 s playlist TTL every reload whose open
+# window had lapsed blocked SYNCHRONOUSLY on the CDN — reload latencies were
+# bimodal, `6, 149, 5, 106, 7, 100, 40, 120, 5, 123, 7, 94` ms, because the media
+# playlist request is served from the API's own loop and a slow CDN read stalls
+# the player's next segment fetch. The gate was not protecting the player from a
+# frozen session: the background refresh is what advances the ladder, so serving
+# stale plus refreshing always moves forward.
 #
-# This bound is the difference between a shortcut and a stall. Serving an old
-# rung is exactly what makes the first frame fast (its segment URLs are the ones
-# the create-time warm already holds, and Kick rotates the CDN edge host on every
-# fresh fetch, so a fresh rung INVALIDATES every cached fragment). But a player
-# kept on that same rung for the whole session never learns about new segments
-# and stops ~one buffer in. hls.js reloads the rung every segment duration, so
-# after this window every request takes the normal path and the player advances
-# again; the window only covers the seconds where the first frame is at stake.
-LIVE_OPEN_WINDOW_SEC = 10.0
+# 12 s is the narrowest live window this product meets: Twitch media playlists
+# carry ~6 segments of 2 s. A body older than one whole window names segments the
+# CDN has already dropped, so it is a guaranteed 404 — past this the reader waits
+# for the real fetch again (the recovery path, not the common path; with the
+# refresh running on every reload, ordinary staleness is 2-3 s, not 12).
+LIVE_RUNG_SERVED_STALE_MAX_SEC = 12.0
+# ...AND THE OPERATIVE BOUND IS THE BODY'S OWN WINDOW, not that absolute ceiling.
+# Measured (both lanes, 2026-11-26): the stale arm is entered only AFTER the
+# fresh-TTL probe misses, so every body reaching it is already >= TTL old; an
+# `age <= target` rule would refuse 164/164 serves instead of trimming the tail.
+# The measured tail was p50 2 772 / p90 3 859 / max 8 817 ms. Twitch's media
+# playlist declares TARGETDURATION 6 and normalizes to 2 (15 x EXTINF:2.0), so a
+# body window is 2 s: `ttl(2) + 3 windows(6) = 8 s` serves every measured serve
+# but the extreme, and past it the reader waits for the real fetch. Three windows
+# rather than one because the serve is now BRIDGED to the refresh it kicks
+# (`LIVE_STALE_HEDGE_SEC`): a 5 s-old body whose refresh lands 107 ms later hands
+# the player the CURRENT generation, so refusing it would pay a CDN round trip
+# for a body the player can use. Bodies declaring a longer target scale with it,
+# still capped by the ceiling above.
+LIVE_RUNG_STALE_MAX_TARGETS = 3.0
+# How many distinct playlist refreshes may run at once. This is the declared
+# ceiling on background CDN work: `_PLAYLIST_REFRESH_POOL` uses it verbatim, and
+# one pending refresh per `(session, url)` is the only further bound needed.
+LIVE_PLAYLIST_REFRESH_MAX_CONCURRENT = 4
 # Warmed tail fragments: init + the ONE the player opens on (edge-3).
 # Measured 2026-10-30: warming five 4-11 MB googlevideo fragments put 25-50 MB
 # of background GETs on the same link the click's fragment needs, and the click
@@ -6641,7 +6651,14 @@ def _apply_growing_vod_duration(session: PreviewSession) -> None:
             return
         text = data.decode("utf-8", errors="replace")
     total = _playlist_total_duration(text)
-    session.growing_vod = "#EXT-X-ENDLIST" not in text
+    # Only the RAW upstream branch can answer "is this still recording": a body
+    # served from the head was stored by a resolve that already called the row a
+    # VOD (`_store_playlist(..., allow_open=True)`), and Twitch ships a COMPLETED
+    # VOD's media playlist in DVR shape (no ENDLIST). Re-deriving growth from the
+    # text there would flip every finished Twitch VOD to `growing_vod=True` ->
+    # `playlist_ttl_sec = 2.0` and the frontend's live knobs
+    # (`liveSyncDuration: 3`, `previewIsLiveRef`) on a video that is not live.
+    session.growing_vod = False if not entry_is_playlist else "#EXT-X-ENDLIST" not in text
     # Seed the proxy's rewritten-playlist cache from this probe — the browser's
     # first media-playlist request then hits the cache instead of re-fetching
     # the same upstream playlist through the proxy (the create-time probe was
@@ -7217,6 +7234,99 @@ def _live_prewarm_targets(
     return list(dict.fromkeys(inits)), list(dict.fromkeys(ordered))
 
 
+def _lowest_master_rung(text: str, resolve: Callable[[str], str]) -> str:
+    """Upstream URL of the variant hls.js OPENS ON, read from a master body.
+
+    hls.js 1.6.2 sorts its levels ascending by BANDWIDTH and starts on index 0
+    (`sortLevels`, pinned by `tests/test_master_lowest_first.py`), so the first
+    fragment comes from the CHEAPEST variant line whatever order the body lists
+    them in. A body whose lines declare no BANDWIDTH falls back to the lowest
+    RESOLUTION height, then to listing order; a line that does not resolve to a
+    playlist is skipped, never warmed.
+
+    `resolve` maps one variant URI to its upstream URL — the two masters a live
+    session can serve need different answers (relative CDN path vs our own
+    `/resource?id=` proxy line), which is exactly what the old
+    `_pick_preview_variant(text, master_url, 0)` got wrong.
+    """
+    lines = [ln.strip() for ln in text.splitlines()]
+    rungs: List[Tuple[int, int, int, str]] = []  # (bandwidth, height, order, uri)
+    for i, line in enumerate(lines):
+        if not line.startswith("#EXT-X-STREAM-INF"):
+            continue
+        if i + 1 >= len(lines):
+            break
+        uri = lines[i + 1]
+        if not uri or uri.startswith("#"):
+            continue
+        bw_m = _BANDWIDTH_RE.search(line)
+        res_m = _RESOLUTION_RE.search(line)
+        rungs.append(
+            (
+                int(bw_m.group(1)) if bw_m else 0,
+                int(res_m.group(2)) if res_m else 0,
+                len(rungs),
+                uri,
+            )
+        )
+    if not rungs:
+        return ""
+    if any(bw for bw, _h, _o, _u in rungs):
+        rungs.sort(key=lambda r: (r[0] or float("inf"), r[2]))
+    else:
+        rungs.sort(key=lambda r: (r[1] or float("inf"), r[2]))
+    for _bw, _height, _order, uri in rungs:
+        resolved = resolve(uri)
+        if resolved and _is_playlist_url(resolved):
+            return resolved
+    return ""
+
+
+def _resolve_master_variant_uri(session: PreviewSession, uri: str) -> str:
+    """Upstream URL behind one master variant line, for either master shape.
+
+    A synthetic master's variant lines are our own `/resource?id=<sha>` proxies,
+    so the upstream comes from `resource_map` (rebuilt first when a rehydrated
+    session lost it). A CDN master's lines are paths relative to `master_url`.
+    """
+    m = _RESOURCE_ID_RE.search(uri)
+    if not m:
+        return urljoin(session.master_url or "", uri)
+    rid = m.group(1)
+    upstream = session.resource_map.get(rid)
+    if not upstream and session.custom_master:
+        _rebuild_synthetic_resource_map(session)
+        upstream = session.resource_map.get(rid)
+    return upstream or ""
+
+
+def _prewarm_open_rung(session: PreviewSession, master_text: str) -> str:
+    """The upstream URL of the rung the LIVE player opens on; "" when unknown.
+
+    Read from the body the player is SERVED, not from the CDN master:
+
+    * a session with a `custom_master` is served that synthetic body
+      (`hls.proxy_master` returns it verbatim), and its variant lines name the
+      LADDER's signed URLs. `master_text` is the CDN master fetched at create —
+      the SAME renditions under DIFFERENT signatures, i.e. cache keys the
+      player never asks for. Measured 2026-11-26 on cold live opens: the
+      prewarmed playlist answered in 6.3 ms, the rung the player opened read in
+      109.7 ms, and the two segment sets shared 0 of 15 ids;
+    * a session without one is served `master_url` itself, so its own text is
+      the right body to read.
+
+    The variant table is the fallback for a body that does not parse.
+    """
+    body = session.custom_master if session.custom_master else master_text
+    if body and "#EXT-X-STREAM-INF" in body:
+        rung = _lowest_master_rung(
+            body, lambda uri: _resolve_master_variant_uri(session, uri)
+        )
+        if rung:
+            return rung
+    return _prewarm_open_rung_url(session)
+
+
 def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT) -> None:
     """Background: cache the playlist + segments a live click blocks on.
 
@@ -7255,25 +7365,20 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
                 return
             text = raw.decode("utf-8", errors="replace")
             session.master_text = text
-        # prefer_height=0 has no exact match and nothing at-or-below it, so
-        # _pick_preview_variant falls through to its lowest-height branch —
-        # exactly the rung hls.js opens on. (prefer 720 would warm a rung the
-        # first frame never asks for.)
-        rung = master
-        if "#EXT-X-STREAM-INF" in text:
-            rung = _pick_preview_variant(text, master, 0) or master
-        elif session.custom_master and len(session.variant_entries) >= 2:
-            # A SESSION WITH A SYNTHETIC MASTER SERVES ITS OWN MASTER: the body
-            # in hand is then the `prefer_height` rung, but the player opens the
-            # LOWEST one hls.js can render (§`_prewarm_open_rung_url`), so
-            # warming the entry rung holds a fragment nobody asks for first.
-            # The live resolve from 2026-11-07 lands here (review finding).
-            rung = _prewarm_open_rung_url(session) or master
+        # The rung the player OPENS ON, from the body it is actually SERVED
+        # (`_prewarm_open_rung`): the synthetic ladder master when the session
+        # has one, the CDN master otherwise. Warming the CDN master's cheapest
+        # variant looked identical on paper and was a different cache key on
+        # the wire — measured 2026-11-26, 0 of 15 segment ids shared with the
+        # rung hls.js opened, 6.3 ms for the warmed playlist vs 109.7 ms for the
+        # one the player paid.
+        rung = _prewarm_open_rung(session, text) or master
         if rung == master:
             # A YouTube live entry IS its own media playlist: the master body is
             # already the rung body, and fetching it a second time here was a
             # third duplicate of the same ~9 KB playlist per create.
             media_text = text
+            media = text.encode("utf-8")
         else:
             # THROUGH THE RAW-PLAYLIST CACHE, not `_http_get_bytes`. The warm that
             # hands off here (`_prewarm_session`) has just fetched this very body
@@ -7304,7 +7409,6 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
             )
         except Exception:  # noqa: BLE001 - a seed that fails is just a cache miss
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
-        stored = 0
         # PARALLEL (2026-10-27): this loop used to fetch the targets ONE BY ONE,
         # and that serialisation was being paid by the PLAYER, not just by the
         # warm. proxy_segment is single-flight per upstream URL, so the first
@@ -7318,7 +7422,8 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         # join now costs one fetch instead of the queue.
         targets = list(dict.fromkeys(list(inits) + list(segments)))
         t0 = time.monotonic()
-        per_fetch: List[str] = []
+        stored = 0
+        warm_bytes = 0
         if targets:
             # The head of `targets` is the init + the ONE fragment the player
             # blocks on. It is fetched with no competitor, because a fetch that
@@ -7328,9 +7433,9 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
             head, rest = targets[: head_len], targets[head_len:]
             for upstream in head:
                 try:
-                    proxy_segment(session_id, upstream, allow_refresh=False)
+                    body = proxy_segment(session_id, upstream, allow_refresh=False)[0]
                     stored += 1
-                    per_fetch.append(f"ok={int((time.monotonic() - t0) * 1000)}ms")
+                    warm_bytes += len(body or b"")
                 except Exception as exc:  # noqa: BLE001 - one bad fragment skips itself
                     logger.debug("live edge prewarm skipped %s: %s", upstream[:80], exc)
             if rest:
@@ -7352,29 +7457,38 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
                     ]
                     for upstream, fut in futures:
                         try:
-                            fut.result()
+                            body = fut.result()[0]
                             stored += 1
-                            per_fetch.append(
-                                f"ok={int((time.monotonic() - t0) * 1000)}ms"
-                            )
+                            warm_bytes += len(body or b"")
                         except Exception as exc:  # noqa: BLE001
                             logger.debug(
                                 "live edge prewarm skipped %s: %s", upstream[:80], exc
                             )
+        # THE COST OF A LIVE OPEN, DECLARED: the body of the warmed rung playlist
+        # plus every fragment stored above. `key=` is the playlist cache key the
+        # player's first rung request must hit (`_cache_playlist` keys on the
+        # upstream URL, so the fingerprint and the served `fp=` are comparable);
+        # `rid=` is that URL's resource id, i.e. the exact `/resource?id=` the
+        # synthetic master hands the player. Together they make "the warm hit
+        # the rung the player opens" provable from the log instead of inferred.
         logger.info(
             "live edge prewarm session=%s rung=%s segments=%d/%d wall=%dms "
-            "sync_fp=%s first_fp=%s",
+            "bytes=%d playlist_bytes=%d sync_fp=%s first_fp=%s key=%s rid=%s",
             session_id[:8],
             rung.rsplit("/", 1)[-1][:40],
             stored,
             len(targets),
             int((time.monotonic() - t0) * 1000),
+            warm_bytes,
+            len(media),
             # WHICH fragment was warmed is the whole question when the player
             # still pays a full CDN fetch after a "5/5 stored" warm: the
             # fingerprint of the sync-point fragment lets the serve log's
             # `fp=` be compared instead of reasoned about.
             _segment_url_fp(targets[head_len - 1]) if len(targets) >= head_len else "-",
             _segment_url_fp(targets[0]) if targets else "-",
+            _playlist_url_fp(rung),
+            _resource_id(session, rung),
         )
     except Exception as exc:  # noqa: BLE001 - background warm never raises
         logger.debug("live edge prewarm failed session=%s: %s", session_id[:8], exc)
@@ -7972,6 +8086,16 @@ def _resolve_pending_session(
         # session that resolved straight to progressive (the card's path).
         if (getattr(shell, "kind", "") or "") == "progressive":
             _kick_upstream_connection_warm(shell)
+        # THE OWNER OPENED THIS ROW. Recorded here because this is the ONE
+        # place every resolve lands (inline and deferred alike), and the note
+        # both warms the head now and keeps it exempt from the rank prune. The
+        # click path used to call `kickoff_vod_head_warm` ZERO times, so an
+        # opened row with no head on disk stayed cold on every later open.
+        from services.preview.warm_refresher import note_preview_resolve
+
+        note_preview_resolve(
+            url, getattr(shell, "platform", "") or ""
+        )
         from services.preview_timing import log_preview_timing
 
         log_preview_timing(

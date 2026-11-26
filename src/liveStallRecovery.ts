@@ -1,0 +1,299 @@
+/**
+ * LIVE REBUFFER RECOVERY — the playhead is moved FORWARD, on the event hls.js
+ * actually reports, instead of waiting for the fatal that only arrives after the
+ * library's own recovery ladder has already failed.
+ *
+ * MEASURED DEFECT this exists for (owner, 2026-11-26): "e a livestream ta
+ * buffering. nao é pra existir isso".
+ *
+ * `BufferController._reportStall()` raises `BUFFER_STALLED_ERROR` **non-fatal,
+ * once per stall period**, and only after `detectStallWithCurrentTimeMs` (1 250
+ * ms, hls.js 1.6.2 default) says the clock is not moving. The popup's ERROR
+ * handler returned early on every non-fatal event (`if (data?.fatal === false)
+ * return;`), so on the popup's own live path that signal had NO recovery at all:
+ * the only reaction was hls.js's internal nudge ladder (`nudgeOffset 0.1` ×
+ * `nudgeMaxRetry 3` = 0.3 s of movement against a 2 s segment) and, once that
+ * was spent, the FATAL — whose handler sought to `hls.liveSyncPosition`, i.e.
+ * `edge - targetduration` ≈ 6 s **backwards**, onto a part of the timeline
+ * hls.js had already given up on. A second fatal within 2 s then called
+ * `tryAdvanceEntry()`, which deletes the preview session and rebuilds a player
+ * on another entry: the viewer sees a long freeze and then a channel hop.
+ *
+ * So the mechanism removed here is: react only after the fatal, and recover by
+ * seeking BACKWARD into the region that just stalled. The mechanism added is:
+ * react on the stall the moment hls.js names it, and land the playhead on the
+ * nearest playable position FORWARD of it (a buffered range past a hole, or
+ * `LIVE_STALL_RECOVERY_CUSHION_SEC` inside the newest seekable second), which
+ * keeps a runway ahead so the next fragment fetch cannot re-stall on an empty
+ * buffer.
+ *
+ * INVARIANTS (deliberate, see the popup's Hls config):
+ *  - no `loadSource()`, no `recoverMediaError()`, no new Hls instance: a stall
+ *    is a clock/buffer position problem, and every teardown here costs seconds
+ *    of black picture;
+ *  - no `lowLatencyMode` / parts: this proxy stalls on LL-HLS parts;
+ *  - the recovery never INCREASES the delay the governor is holding below the
+ *    documented aim window — it lands inside `[LIVE_DELAY_AIM_RESERVE_SEC,
+ *    LIVE_DELAY_CEILING_SEC]` seconds from the edge, and the assert below makes
+ *    that window a build-time fact rather than a comment.
+ */
+import { LIVE_DELAY_AIM_RESERVE_SEC, LIVE_DELAY_MAX_LATENCY_SEC } from './livePlayerLevels';
+
+/**
+ * How far INSIDE the newest seekable second a recovery lands, in seconds.
+ *
+ * SIX seconds is `LIVE_DELAY_AIM_RESERVE_SEC` — the depth the live governor
+ * already aims at (`liveDelayAimSec` = `max(5, edgeAge + 6)`) — so a recovery
+ * lands exactly where steady state is supposed to sit instead of fighting the
+ * next governor tick. It is also the measured reload→append span (2 715-5 421
+ * ms on this proxy, see that constant's receipt): landing shallower re-stalls.
+ * Landing ON the edge (the old `seekableEnd - 0.1`) is a guaranteed second
+ * stall — the platform is mid-publish, so the last tenth of a second is not a
+ * playable cushion.
+ *
+ * The UPPER bound is `LIVE_DELAY_MAX_LATENCY_SEC`, not the 5 s ceiling: the
+ * ceiling is a FLOOR of the aim (the aim is `max(ceiling, edgeAge + reserve)`),
+ * so once the reserve is 6 the aim legitimately sits above 5 and a window ending
+ * at the ceiling would throw at module load. Above `liveMaxLatencyDuration`
+ * hls.js would force-seek on its own, so a recovery landing deeper than that is
+ * strictly worse than leaving it to the library.
+ */
+export const LIVE_STALL_RECOVERY_CUSHION_SEC = LIVE_DELAY_AIM_RESERVE_SEC;
+
+/**
+ * Minimum spacing between recoveries, so a buffer that keeps reporting stalls
+ * cannot turn this into a seek loop (the shape the governor's own seek spacing
+ * exists to prevent — see LIVE_DELAY_SEEK_MIN_GAP_MS). One recovery per stall
+ * period is what hls.js itself promises; this is the belt for the case where
+ * two stall periods overlap a seek.
+ */
+export const LIVE_STALL_RECOVERY_MIN_GAP_MS = 3_000;
+
+/** A move smaller than this is not worth dropping the buffer for: hls.js's own
+ *  nudge (0.1 s steps) is the cheaper tool at that size. */
+export const LIVE_STALL_RECOVERY_MIN_GAIN_SEC = 1;
+
+/** hls.js 1.6.2 `ErrorDetails` values that mean "the playhead is stuck on the
+ *  buffer". Strings, not the enum, so this module stays import-free and
+ *  testable without the hls.js runtime. */
+export const LIVE_STALL_RECOVERY_DETAILS = [
+  'bufferStalledError',
+  'bufferSeekOverHole',
+  'bufferNudgeOnStall',
+] as const;
+
+/** `Hls.Events.ERROR` in hls.js 1.6.2. */
+export const LIVE_STALL_ERROR_EVENT = 'hlsError';
+
+/** A thousandth of a second of slack between the playhead and a range start:
+ *  after a seek `currentTime` lands a hair outside its own range.
+ *
+ *  THIS IS NOT A MINIMUM GAIN. MEASURED 2026-11-26 (owner's rebuffer ledger):
+ *  every stalled playhead sat 0.03-0.05 s BEFORE the newest buffered range
+ *  (`ct 24.95 / buffered 25.0->25.1`, `ct 29.13 / buffered 29.17->29.48`,
+ *  `ct 33.3 / buffered 33.33->37.5`) — a fragment boundary, not a drained
+ *  range. Snapping INTO that range is free (already appended, no fetch) and
+ *  must never be refused for being "only 0.04 s": the previous 1 s minimum
+ *  gain rejected exactly the move that ends these stalls, so the hole had to
+ *  drain into a multi-second freeze first. */
+const HOLE_EPS_SEC = 0.001;
+
+// THE CUSHION MUST LIVE INSIDE THE DOCUMENTED WINDOW. Loud at import time: a
+// number that drifts out of it either re-stalls (below the aim reserve) or
+// re-creates the owner's "seconds behind" complaint (above the library's own
+// force-seek threshold). The upper bound is `LIVE_DELAY_MAX_LATENCY_SEC` — see
+// LIVE_STALL_RECOVERY_CUSHION_SEC for why the 5 s ceiling cannot be the bound.
+if (LIVE_STALL_RECOVERY_CUSHION_SEC < LIVE_DELAY_AIM_RESERVE_SEC
+  || LIVE_STALL_RECOVERY_CUSHION_SEC > LIVE_DELAY_MAX_LATENCY_SEC) {
+  throw new Error(
+    `live stall recovery cushion ${LIVE_STALL_RECOVERY_CUSHION_SEC}s outside the live aim window `
+    + `[${LIVE_DELAY_AIM_RESERVE_SEC}, ${LIVE_DELAY_MAX_LATENCY_SEC}]`,
+  );
+}
+
+export interface LiveRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * WHERE A STALLED LIVE PLAYHEAD SHOULD GO — pure, so the decision is testable
+ * without a media element.
+ *
+ * Two candidate kinds, both FORWARD of the playhead, and the NEAREST wins:
+ *  1. SNAP (free): a buffered range that starts past the playhead. That media
+ *     is already appended, so landing on it costs no fetch and no buffer — a
+ *     0.04 s snap into the next fragment is the correct answer to a playhead
+ *     parked 0.04 s before it, which is the shape every row of the owner's
+ *     ledger has. NO minimum gain applies here: refusing a free snap is what
+ *     left the stall to drain into a 4.4 s freeze.
+ *  2. EDGE (`seekableEnd - cushionSec`): recovers a dry playhead at the end of
+ *     the buffered range, but it costs a buffer drop, so it keeps a real
+ *     minimum gain — a 0.4 s edge hop is not worth losing the runway.
+ * `null` means "no move worth making": stay put and let hls.js's own nudge and
+ * the next fragment land.
+ */
+export function liveStallRecoveryTarget(opts: {
+  currentTime: number;
+  buffered?: readonly LiveRange[] | null;
+  seekableEnd?: number | null;
+  cushionSec?: number;
+  minGainSec?: number;
+}): number | null {
+  const ct = opts.currentTime;
+  if (!Number.isFinite(ct) || ct < 0) return null;
+  const cushion = Number.isFinite(opts.cushionSec)
+    ? (opts.cushionSec as number)
+    : LIVE_STALL_RECOVERY_CUSHION_SEC;
+  const minGain = Number.isFinite(opts.minGainSec)
+    ? (opts.minGainSec as number)
+    : LIVE_STALL_RECOVERY_MIN_GAIN_SEC;
+  let best: number | null = null;
+  const take = (pos: number) => {
+    if (pos <= ct) return;
+    if (best === null || pos < best) best = pos;
+  };
+  // 1. FREE SNAPS — any buffered range starting past the playhead.
+  for (const r of opts.buffered ?? []) {
+    if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
+    if (r.start > ct + HOLE_EPS_SEC) take(r.start);
+  }
+  // 2. THE EDGE — only when it is a real move, not a sideways hop.
+  const end = opts.seekableEnd;
+  if (typeof end === 'number' && Number.isFinite(end)) {
+    const edgeTarget = Math.max(0, end - cushion);
+    if (edgeTarget - ct >= minGain) take(edgeTarget);
+  }
+  return best;
+}
+
+/** What a media element must offer for a recovery; `HTMLVideoElement` satisfies
+ *  it. Kept structural so the arm can drive a plain object. */
+export interface LiveStallMedia {
+  currentTime: number;
+  paused: boolean;
+  readonly seekable: { readonly length: number; end(index: number): number } | null;
+  readonly buffered: { readonly length: number; start(index: number): number; end(index: number): number } | null;
+  play(): Promise<void> | void;
+}
+
+/** The slice of hls.js this module needs. */
+export interface LiveStallEmitter {
+  on(event: string, listener: (event: string, data: LiveStallErrorData) => void): void;
+  off(event: string, listener: (event: string, data: LiveStallErrorData) => void): void;
+}
+
+export interface LiveStallErrorData {
+  fatal?: boolean;
+  details?: string;
+}
+
+/** One recovery, handed to the caller for logging/observability. */
+export interface LiveStallRecovery {
+  detail: string;
+  fatal: boolean;
+  fromSec: number;
+  toSec: number;
+  gainedSec: number;
+}
+
+/** The registered recovery. `recover` is public because the FATAL escalation
+ *  path (hls.js gave up after its own nudge ladder) must land on the SAME
+ *  forward target, not seek backwards into the region that stalled. */
+export interface LiveStallRecoveryHandle {
+  /** Attempt one recovery now; true when the playhead actually moved. */
+  recover(detail: string, fatal?: boolean): boolean;
+  detach(): void;
+}
+
+export interface LiveStallRecoveryDeps {
+  getMedia: () => LiveStallMedia | null;
+  /** Clock, injectable for tests. */
+  now?: () => number;
+  cushionSec?: number;
+  minGapMs?: number;
+  minGainSec?: number;
+  /** A user pause is not a stall (the popup owns that state). */
+  isUserPaused?: () => boolean;
+  onRecovered?: (info: LiveStallRecovery) => void;
+}
+
+/**
+ * Register the recovery on a live hls.js instance. Returns the detach.
+ *
+ * Recovery fires on the NON-fatal stall signal too: that is the whole point —
+ * waiting for `fatal === true` means waiting for hls.js to give up, which is
+ * several seconds of frozen picture (and, in this popup, a session hop).
+ */
+export function attachLiveStallRecovery(
+  hls: LiveStallEmitter,
+  deps: LiveStallRecoveryDeps,
+): LiveStallRecoveryHandle {
+  const now = deps.now ?? (() => Date.now());
+  const minGap = Number.isFinite(deps.minGapMs)
+    ? (deps.minGapMs as number)
+    : LIVE_STALL_RECOVERY_MIN_GAP_MS;
+  let lastRecoveryAt = Number.NEGATIVE_INFINITY;
+
+  const recover = (detail: string, fatal = false): boolean => {
+    const media = deps.getMedia();
+    if (!media) return false;
+    // A user pause is not a stall: never move the clock under a frozen picture.
+    if (media.paused && deps.isUserPaused?.()) return false;
+    const at = now();
+    if (at - lastRecoveryAt < minGap) return false;
+    let seekableEnd: number | null = null;
+    try {
+      const s = media.seekable;
+      seekableEnd = s && s.length ? s.end(s.length - 1) : null;
+    } catch {
+      seekableEnd = null;
+    }
+    const buffered: LiveRange[] = [];
+    try {
+      const b = media.buffered;
+      if (b) for (let i = 0; i < b.length; i += 1) buffered.push({ start: b.start(i), end: b.end(i) });
+    } catch {
+      /* a detached element reports nothing — the edge candidate still applies */
+    }
+    const target = liveStallRecoveryTarget({
+      currentTime: media.currentTime,
+      buffered,
+      seekableEnd,
+      cushionSec: deps.cushionSec,
+      minGainSec: deps.minGainSec,
+    });
+    if (target == null) return false;
+    const fromSec = media.currentTime;
+    lastRecoveryAt = at;
+    media.currentTime = target;
+    // A seek on a live element can leave it paused (autoplay promise aborted by
+    // the seek); the recovery is only done when the clock is allowed to move.
+    try {
+      const p = media.play();
+      if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(() => {});
+    } catch {
+      /* play() on a detached element throws synchronously */
+    }
+    deps.onRecovered?.({
+      detail,
+      fatal,
+      fromSec,
+      toSec: target,
+      gainedSec: target - fromSec,
+    });
+    return true;
+  };
+
+  const onError = (_event: string, data: LiveStallErrorData) => {
+    const detail = data?.details;
+    if (!detail || !(LIVE_STALL_RECOVERY_DETAILS as readonly string[]).includes(detail)) return;
+    recover(detail, data?.fatal === true);
+  };
+
+  hls.on(LIVE_STALL_ERROR_EVENT, onError);
+  return {
+    recover,
+    detach: () => hls.off(LIVE_STALL_ERROR_EVENT, onError),
+  };
+}

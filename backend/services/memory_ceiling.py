@@ -25,6 +25,9 @@ import time
 logger = logging.getLogger(__name__)
 
 DEFAULT_CEILING_MB = 900
+# Who this module's sampler belongs to when the caller does not say. The child
+# passes its own name and ceiling (see services/archive_transcribe.py).
+_OWNER = "backend/run.py (dev API)"
 _SAMPLE_INTERVAL_S = 60.0
 _lock = threading.Lock()
 _started = False
@@ -40,39 +43,46 @@ def _private_mb() -> float | None:
         return None
 
 
-def sample(ceiling_mb: float = DEFAULT_CEILING_MB) -> dict:
-    """Read the current private commit and record it against *ceiling_mb*."""
+def sample(ceiling_mb: float = DEFAULT_CEILING_MB, *, owner: str = "") -> dict:
+    """Read the current private commit and record it against *ceiling_mb*.
+
+    *owner* names the process the ceiling belongs to in the warning — the
+    dev API and the transcribe child share this module, and a warning that
+    does not say WHICH process tripped sends the reader to `backend/run.py`
+    for a 9.9 GB number that belongs to a child of the worker."""
     global _last
     mb = _private_mb()
     out = {
         "private_mb": None if mb is None else round(mb, 1),
         "ceiling_mb": float(ceiling_mb),
         "over": (mb is not None and mb > ceiling_mb),
+        "owner": owner or _OWNER,
         "at": time.time(),
     }
     with _lock:
         _last = out
     if out["over"]:
         logger.warning(
-            "private commit %.0f MB is over the declared %.0f MB ceiling - "
-            "this is a leak, not a pool (see backend/run.py)",
-            mb, ceiling_mb,
+            "private commit %.0f MB is over the declared %.0f MB ceiling for %s - "
+            "this is a leak, not a pool",
+            mb, ceiling_mb, out["owner"],
         )
     return out
 
 
-def start(ceiling_mb: float = DEFAULT_CEILING_MB) -> None:
+def start(ceiling_mb: float = DEFAULT_CEILING_MB, *, owner: str = "") -> None:
     """Start the 60 s sampler once. Safe to call from any import order."""
     global _started
     with _lock:
         if _started:
             return
         _started = True
+    who = owner or _OWNER
 
     def _run() -> None:
         while True:
             try:
-                sample(ceiling_mb)
+                sample(ceiling_mb, owner=who)
             except Exception:  # noqa: BLE001 - the sampler dies only with the process
                 logger.debug("memory ceiling sample failed", exc_info=True)
             time.sleep(_SAMPLE_INTERVAL_S)

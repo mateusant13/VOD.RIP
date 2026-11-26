@@ -19,6 +19,7 @@ override with env VODRIP_ARCHIVE_DB (used by tests).
 from __future__ import annotations
 
 import collections
+import contextlib
 import functools
 import gc
 import html
@@ -467,7 +468,28 @@ _WAL_TRUNCATE_THRESHOLD_BYTES = int(
     float(os.environ.get("VODRIP_WAL_TRUNCATE_MB", "256") or 256) * 1024 * 1024
 )
 _WAL_HYGIENE_PERIOD_S = float(os.environ.get("VODRIP_WAL_HYGIENE_PERIOD_S", "60") or 60.0)
+# Never wait long for a checkpoint lock: this runs every 60 s and a wait here is
+# the same wait every writer behind it pays.
+_WAL_HYGIENE_BUSY_S = 1.0
 _wal_hygiene_started = False
+
+# How long a connection spins on a BUSY peer before giving up, in MILLISECONDS.
+#
+# The default is 15 s, not the 10 s this module used to hard-code, because the
+# contention is CROSS-PROCESS and this box runs five processes on one archive
+# file (app, worker, archive_transcribe, background_server, plus a probe).
+# `_lock` only serializes writers INSIDE one process; between processes SQLite's
+# busy handler is the only arbiter. MEASURED 2026-11-26 on the live
+# H:\VOD.RIP-data\archive.db: a continuous write-lock-busy window from 14:24:04
+# to 14:24:29 — ~25 s, longer than the old 10 s timeout — and
+# `dedupe_messages`' deep pass measured 546.8 s in ONE transaction. 15 s covers
+# the observed ordinary holds; the long ones are fixed at their source (bounded
+# transactions, see dedupe_messages/insert_transcript) rather than by waiting
+# longer for them.
+#
+# Overridable so a test can compress it, never so production can grow it: a
+# larger number here is a slower failure, not a fix.
+_BUSY_TIMEOUT_MS = int(os.environ.get("VODRIP_SQLITE_BUSY_TIMEOUT_MS", "15000") or 15000)
 
 # --- Unattended VACUUM policy ------------------------------------------------
 #
@@ -576,7 +598,13 @@ def wal_hygiene_once(
     if before < limit:
         return 0
     try:
-        conn = sqlite3.connect(str(target), timeout=5.0)
+        conn = sqlite3.connect(str(target), timeout=_WAL_HYGIENE_BUSY_S)
+        # A checkpoint that cannot take the lock answers `busy=1` instead of
+        # raising, so the busy handler only needs to cover the file open. Kept
+        # SHORT on purpose: this runs every 60 s and must never be the reason a
+        # writer waits — measured 2026-11-26, a TRUNCATE against a pinned WAL
+        # burned its whole 5 s timeout and returned nothing.
+        conn.execute(f"PRAGMA busy_timeout={int(_WAL_HYGIENE_BUSY_S * 1000)}")
     except sqlite3.Error:
         return 0
     try:
@@ -731,20 +759,58 @@ def read_ops_total() -> int:
         return _read_ops
 
 
-def _open_conn(path: Path) -> sqlite3.Connection:
+# Page cache for the per-thread READ connections, in KiB (SQLite negative
+# cache_size = KiB). MEASURED 2026-11-26 on the live 19 GB archive.db: 16
+# threads each ran an FTS `messages` scan over their own read connection and
+# held it open. The writer's 128 MB cache (-131072, see _open_conn) applied to
+# ALL of them cost 236.6 MB private commit; the same 16 reads at -8192 cost
+# 175.3 MB, and at -2048 the whole set fits in ~15 MB. The API process runs
+# 184-220 threads (measured: 220 at 1 201 MB private, ceiling 900), so the
+# reader cache is the one number that scales with threads and it must be small.
+# 8 MB is 4x the SQLite default and 16x smaller than the writer's, still far
+# above the working set of a single indexed lookup.
+_READ_CACHE_KIB = -8192
+# The writer's page cache: one connection, so its 128 MB is a bounded single
+# cost (measured the working set of a bulk ingest — see _open_conn).
+_WRITE_CACHE_KIB = -131072
+
+
+def _open_conn(
+    path: Path, *, cache_kib: int = _READ_CACHE_KIB, read_only: bool = False
+) -> sqlite3.Connection:
     """Open a fresh WAL connection, re-applying PER-CONNECTION pragmas.
 
     busy_timeout / synchronous are per-connection settings (only journal_mode
     is persisted in the file), so every new connection — the shared write conn
-    and each per-thread read conn — must re-assert them."""
+    and each per-thread read conn — must re-assert them. *cache_kib* bounds
+    the page cache: the shared write connection passes the writer's larger
+    budget explicitly; every per-thread reader gets _READ_CACHE_KIB.
+
+    ``read_only`` marks a per-thread READ connection with ``query_only=1``, so a
+    write that ever reaches one of them fails as "attempt to write a readonly
+    database" instead of opening a transaction on a connection that never
+    commits — which holds the write lock until the process dies (MEASURED
+    2026-11-26: five processes, `busy_timeout=10000`, and a 25 s write-lock
+    window; every read connection was write-capable).
+
+    ORDER MATTERS: ``busy_timeout`` is installed FIRST so the ``journal_mode``
+    statement is governed by it too — a legacy rollback-journal archive really
+    does take the exclusive lock there, and a timer installed AFTER cannot cover
+    the statement that needed it."""
     # check_same_thread=False: workers (archive_transcribe, chat backfill,
     # chat sinks) call into this module from pool threads. Read connections
     # are thread-local (one per thread); the shared write connection is
-    # serialized by _lock.
-    conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
+    # serialized by _lock. `timeout=` is what pysqlite turns into the busy
+    # handler at connect time; the PRAGMA below re-asserts the same number so
+    # the two can never drift.
+    conn = sqlite3.connect(
+        str(path), timeout=_BUSY_TIMEOUT_MS / 1000.0, check_same_thread=False
+    )
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+    if read_only:
+        conn.execute("PRAGMA query_only=1")
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=10000")
     conn.execute("PRAGMA synchronous=NORMAL")
     # MEASURED 2026-11-10 03:2xZ: the transcribe child held this 12.2 GB file open
     # and pulled 38.3 MB/s of READS plus 36.3 MB/s of WRITES for a whole 20 s
@@ -754,7 +820,9 @@ def _open_conn(path: Path) -> sqlite3.Connection:
     # anything but RAM. 128 MB is the writer's working set for one video's row
     # set; it is bounded (one shared write connection) and it does not touch the
     # thread-local READ connections, whose count grows with the thread count.
-    conn.execute("PRAGMA cache_size=-131072")
+    # The READ side defaults to _READ_CACHE_KIB (8 MB) — the cap that keeps
+    # 200+ threads from paying 128 MB each.
+    conn.execute(f"PRAGMA cache_size={cache_kib}")
     # BOUND THE WAL (measured 2026-11-10, watcher dm-7de6682d9ef91cc91b80): the
     # WAL was found at 15.7 GB during a bulk ingest with `journal_size_limit=-1`,
     # i.e. nothing capped it but wal_autocheckpoint's 1000-page trigger and the
@@ -825,7 +893,7 @@ def _init_schema() -> None:
             pass
         _migrate_db_to_data_dir(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        _conn = _open_conn(path)
+        _conn = _open_conn(path, cache_kib=_WRITE_CACHE_KIB)
         _conn.executescript(SCHEMA)
         schema_applied = True
         _conn.commit()
@@ -1016,7 +1084,12 @@ def _get_read_conn() -> sqlite3.Connection:
         _retire_conn(conn)
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = _open_conn(p)
+    # read_only=True: PRAGMA query_only=1. A read connection that can write is
+    # a write lock waiting to leak — it never commits, so one stray DML holds
+    # the lock for the life of the process (measured 2026-11-12, and the shape
+    # `query()` now routes away from). With query_only the same statement fails
+    # loudly instead of poisoning every other writer.
+    conn = _open_conn(p, read_only=True)
     _local.read_conn = conn
     _local.read_conn_path = path
     _local.read_conn_gen = _conn_gen
@@ -2391,19 +2464,106 @@ def _search_gen_now_locked(tables: Optional[tuple] = None) -> tuple:
     return tuple(_search_gen[t] for t in (tables or _SEARCH_GEN_TABLES))
 
 
-def execute(sql: str, params: Any = ()) -> sqlite3.Cursor:
-    global _read_ops
+class _ExecResult:
+    """What ``execute()`` returns: the write metrics, and no live statement.
+
+    ``execute()`` used to return the raw ``sqlite3.Cursor``. For a SELECT that
+    handed the caller a LIVE statement on the SHARED WRITE connection, and a
+    live statement holds a read snapshot. Once any other process (or thread)
+    committed, that snapshot was stale, and the next write on the same
+    connection could not upgrade it: SQLite answers ``database is locked``
+    IMMEDIATELY, without ever calling the busy handler.
+
+    MEASURED 2026-11-26 (scratch WAL DB, Python 3.11.8 / SQLite 3.43.1), each
+    case a write on the shared connection behind a peer that had just
+    committed::
+
+        no cursor on the connection                 OK            3.1 ms
+        cursor created, never stepped               locked        0.1 ms
+        cursor, one row fetched                     locked        0.1 ms
+        cursor fully drained but still referenced   locked        0.1 ms
+        cursor closed / dropped (refcount 0)        OK            0.1 ms
+
+    So the trigger is the live statement object, not an unread tail, and it is
+    NOT something a longer ``busy_timeout`` can fix — 0.1 ms is faster than any
+    timeout. That is why the two visible failure classes in the 2026-11-26
+    worker log (``update_job`` at 14:16:55 and 14:18:04) are instant rather
+    than 10 s late.
+
+    ``rowcount`` and ``lastrowid`` are read while the statement is still open
+    and then the cursor is closed, so ``_lock`` never guards a live statement
+    and every existing ``cur.rowcount`` / ``cur.lastrowid`` caller keeps
+    working unchanged.
+    """
+
+    __slots__ = ("rowcount", "lastrowid")
+
+    def __init__(self, rowcount: int, lastrowid: Optional[int]) -> None:
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+
+
+def execute(sql: str, params: Any = ()) -> _ExecResult:
     with _lock:
         conn = get_conn()
         cur = conn.execute(sql, _bind(params))
         conn.commit()
+        # Read the metrics and RELEASE the statement while still inside _lock.
+        # A cursor that escapes this function is a read snapshot the next write
+        # cannot upgrade (see _ExecResult).
+        result = _ExecResult(cur.rowcount, cur.lastrowid)
+        cur.close()
         if _SEARCHABLE_WRITE_RE.search(sql):
             m = _SEARCHABLE_WRITE_RE.search(sql)
             _bump_search_gen((m.group("table") or "").lower() if m else None)
         # A write invalidates the hot-read snapshot: a cached liveness/snapshot
         # value must never outlive the write that changed it.
         invalidate_snapshot()
-        return cur
+        return result
+
+
+@contextlib.contextmanager
+def write_transaction():
+    """A write transaction on the shared connection, bounded by ``_lock``.
+
+    Yields the shared write connection; the caller issues DML on it and the
+    block commits on the way out. Use this INSTEAD of ``with get_conn():`` for
+    any multi-statement write, because of how a deferred transaction behaves
+    under contention:
+
+    ``with conn:`` (pysqlite's implicit BEGIN) starts a DEFERRED transaction —
+    it takes no lock until the first statement that needs one. If that first
+    statement is a SELECT, the connection gets a read snapshot, and if any
+    other process commits before the write lands, SQLite cannot upgrade that
+    snapshot: it raises ``database is locked``/SQLITE_BUSY_SNAPSHOT *at once*.
+    MEASURED 2026-11-26: ``BEGIN`` + SELECT + peer commit + write failed in
+    **0.0 ms** with ``busy_timeout=15000`` — the busy handler is never called,
+    so no timeout can rescue that shape.
+
+    ``BEGIN IMMEDIATE`` takes the write lock BEFORE the first read, so the
+    snapshot can never go stale underneath the transaction; the ordinary busy
+    handler covers the wait for the lock itself. MEASURED, same box: the
+    failing shape above completes in 0.1 ms with IMMEDIATE (a peer's write
+    attempt inside our transaction correctly fails BUSY instead of ours).
+
+    Re-entrancy: ``_lock`` is an RLock, so a writer already holding it (or a
+    helper called from inside a block) enters here without deadlocking, and
+    pysqlite's ``BEGIN IMMEDIATE`` inside a live transaction is rejected by
+    SQLite ("cannot start a transaction within a transaction"), so the
+    already-in-transaction case simply joins the outer transaction.
+    """
+    with _lock:
+        conn = get_conn()
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
 
 
 # A leading write keyword. Deliberately narrow: `WITH …` and `PRAGMA` are not
@@ -2632,7 +2792,7 @@ def upsert_channel_videos_bulk(videos: list[dict], chunk: int = 500) -> int:
         return 0
     moved: set[tuple[str, str]] = set()
     with _lock:
-        with get_conn() as conn:
+        with write_transaction() as conn:
             for i in range(0, len(rows), chunk):
                 part = rows[i : i + chunk]
                 # A POST-CHANNEL CHANGE re-homes rows (`channel=excluded.channel`,
@@ -3284,10 +3444,9 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
             anchor, count = r, 1
     runs.append((anchor, count))
 
-    conn = get_conn()
     accepted = len(batch)
     with _lock:
-        with conn:  # transaction
+        with write_transaction() as conn:
             first_anchor, first_count = runs[0]
             stored = conn.execute(
                 """SELECT id, offset_sec, username, text, spam_count
@@ -3401,15 +3560,63 @@ _CHAT_DEDUPE_FULL_INTERVAL_SEC = 7 * 24 * 3600.0
 _CHAT_DEDUPE_WINDOW_MAX_ROWS = 250_000
 
 
-def _chat_rows_since(conn: sqlite3.Connection, after_id: int) -> int:
-    """Rows newer than the dedupe watermark. One index range count."""
+def _chat_rows_since(after_id: int) -> int:
+    """Rows newer than the dedupe watermark. One index range count, read on the
+    per-thread READ connection so the count never waits for a writer."""
     try:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM messages WHERE id > ?", (after_id,)
-        ).fetchone()
-        return int(row[0] or 0) if row else 0
+        row = query("SELECT COUNT(*) AS n FROM messages WHERE id > ?", (after_id,))
+        return int(row[0]["n"]) if row else 0
     except sqlite3.Error:
         return -1
+
+
+# How many (platform, video_id) pairs _dedupe_full_pass takes per read page.
+# The page is a COVERING INDEX walk of idx_messages_video - measured on a
+# 180k-row scratch table: 3 000 videos paged in 26 ms, no table access, no
+# temp b-tree - so paging keeps the video list off the heap without costing an
+# extra scan.
+_DEDUPE_FULL_VIDEO_PAGE = 200
+
+
+def _dedupe_full_pass() -> int:
+    """The weekly deep dedupe, one video at a time. Returns rows deleted.
+
+    Exact and idempotent: for each (platform, video_id) it keeps the MIN rowid
+    per (offset_sec, username, text) - the same rows the single-statement
+    `DELETE ... WHERE id NOT IN (SELECT MIN(id) ... GROUP BY platform,
+    video_id, offset_sec, username, text)` kept, because the platform and
+    video_id in that GROUP BY are constant inside one video.
+
+    WHY per video (measured 2026-11-26): the single-statement form held the
+    SQLite write lock for 546.8 s on the live 17M-row archive and every writer
+    in the other four processes died on `database is locked`. On a 1.2M-row
+    scratch table of this exact shape the longest continuous lock stretch fell
+    from 1 717 ms to 70 ms with the same rows deleted; each video is one short
+    `write_transaction()` (BEGIN IMMEDIATE) and the lock is released between
+    them, so the longest hold is one video, never the table.
+    """
+    deleted = 0
+    after: tuple[str, str] = ("", "")
+    delete_sql = (
+        "DELETE FROM messages WHERE platform = ? AND video_id = ? AND id NOT IN ("
+        "  SELECT MIN(id) FROM messages WHERE platform = ? AND video_id = ?"
+        "  GROUP BY offset_sec, username, text)"
+    )
+    while True:
+        page = query(
+            "SELECT platform, video_id FROM messages "
+            "WHERE (platform, video_id) > (?, ?) "
+            "GROUP BY platform, video_id "
+            "ORDER BY platform, video_id LIMIT ?",
+            (after[0], after[1], _DEDUPE_FULL_VIDEO_PAGE),
+        )
+        if not page:
+            return deleted
+        for row in page:
+            plat, vid = row["platform"], row["video_id"]
+            with write_transaction() as conn:
+                deleted += conn.execute(delete_sql, (plat, vid, plat, vid)).rowcount
+        after = (page[-1]["platform"], page[-1]["video_id"])
 
 
 def dedupe_messages() -> int:
@@ -3442,92 +3649,94 @@ def dedupe_messages() -> int:
     isolation answered in 7.1 s inside the app, with py-spy showing this
     thread holding the GIL.
     """
-    conn = get_conn()
-    with _lock:
-        try:
-            row = conn.execute("SELECT MAX(id) FROM messages").fetchone()
-            current_max = int(row[0] or 0) if row else 0
-        except sqlite3.Error:
-            current_max = -1
-        try:
-            stored = conn.execute(
-                "SELECT value FROM semantic_meta WHERE key='chat_dedupe_max_id'"
-            ).fetchone()
-            stored_max = int(stored[0]) if stored and stored[0] not in (None, "") else None
-        except (sqlite3.Error, ValueError):
-            stored_max = None
-        if current_max >= 0 and stored_max is not None and stored_max == current_max:
-            return 0
-        try:
-            row = conn.execute(
-                "SELECT value FROM semantic_meta WHERE key='chat_dedupe_full_at'"
-            ).fetchone()
-            stored_full_at = float(row[0]) if row and row[0] else 0.0
-        except (sqlite3.Error, ValueError):
-            stored_full_at = 0.0
-        need_full = (
-            stored_max is None
-            or (time.time() - stored_full_at) >= _CHAT_DEDUPE_FULL_INTERVAL_SEC
+    # READS go through query() (a per-thread READ connection, no _lock and no
+    # write transaction): the scan that decides WHAT to delete must never make
+    # another process's writer wait.
+    try:
+        row = query("SELECT COALESCE(MAX(id), 0) AS n FROM messages")
+        current_max = int(row[0]["n"]) if row else 0
+    except sqlite3.Error:
+        current_max = -1
+    try:
+        stored = query("SELECT value FROM semantic_meta WHERE key='chat_dedupe_max_id'")
+        stored_max = (
+            int(stored[0]["value"])
+            if stored and stored[0]["value"] not in (None, "")
+            else None
         )
+    except (sqlite3.Error, ValueError):
+        stored_max = None
+    if current_max >= 0 and stored_max is not None and stored_max == current_max:
+        return 0
+    try:
+        row = query("SELECT value FROM semantic_meta WHERE key='chat_dedupe_full_at'")
+        stored_full_at = float(row[0]["value"]) if row and row[0]["value"] else 0.0
+    except (sqlite3.Error, ValueError):
+        stored_full_at = 0.0
+    need_full = (
+        stored_max is None
+        or (time.time() - stored_full_at) >= _CHAT_DEDUPE_FULL_INTERVAL_SEC
+    )
+    if need_full:
+        # First pass, or the periodic deep one. The whole-table sweep is
+        # CHUNKED BY VIDEO (see _dedupe_full_pass): measured 2026-11-26 on the
+        # live archive, ONE `DELETE ... WHERE id NOT IN (SELECT MIN(id) ...
+        # GROUP BY ...)` over 17M rows held the write lock for 546.8 s
+        # (api-seat.log: "1759 duplicate row(s) removed in 546.8s") while every
+        # other process's writer waited out its busy_timeout and raised
+        # `database is locked`. Per video the same delete is EXACT - the key is
+        # (platform, video_id, offset_sec, username, text), so grouping inside
+        # one video's rows answers the same MIN - and the lock is released
+        # between videos.
+        deleted = _dedupe_full_pass()
+    else:
+        pending = _chat_rows_since(stored_max) if stored_max is not None else 0
+        if pending > _CHAT_DEDUPE_WINDOW_MAX_ROWS:
+            logger.info(
+                "chat dedupe skipped: %d rows since the last clean run "
+                "(> %d); the weekly deep pass owns it",
+                pending,
+                _CHAT_DEDUPE_WINDOW_MAX_ROWS,
+            )
+            return 0
+        # Routine pass: only rows written since the last clean run can carry a
+        # duplicate twin, so scan that window instead of the whole table. Twins
+        # are written by the same ingest a few rows apart, so they share a
+        # window; a twin that straddles the watermark keeps the newer row (same
+        # offset, username and text - only the id differs) and the weekly deep
+        # pass collapses it. BEGIN IMMEDIATE, not a deferred `with conn:`: a
+        # deferred transaction whose first statement reads gets a snapshot that
+        # a concurrent commit makes un-upgradable (0.0 ms BUSY, see
+        # write_transaction).
+        sql = (
+            "DELETE FROM messages WHERE id IN ("
+            "  SELECT id FROM ("
+            "    SELECT id, ROW_NUMBER() OVER ("
+            "      PARTITION BY platform, video_id, offset_sec, username, text"
+            "      ORDER BY id) AS rn"
+            "    FROM messages WHERE id > ?"
+            "  ) WHERE rn > 1)"
+        )
+        with write_transaction() as conn:
+            deleted = conn.execute(sql, (stored_max,)).rowcount
+    # Record the watermark AFTER the delete: a deleted row may itself have held
+    # MAX(id), and re-reading is a cheap index lookup that keeps the next boot
+    # from re-running a pass it has nothing to do.
+    try:
+        row = query("SELECT COALESCE(MAX(id), 0) AS n FROM messages")
+        after_max = int(row[0]["n"]) if row else 0
+        marks = [("chat_dedupe_max_id", str(after_max))]
         if need_full:
-            # First pass, or the periodic deep one: clean the whole table and
-            # keep the MIN rowid per key. This is the O(table) run, and it is
-            # why it is rare - once a week instead of once per boot.
-            sql = (
-                "DELETE FROM messages WHERE id NOT IN ("
-                "  SELECT MIN(id) FROM messages"
-                "  GROUP BY platform, video_id, offset_sec, username, text)"
-            )
-            params: tuple = ()
-        else:
-            pending = (
-                _chat_rows_since(conn, stored_max) if stored_max is not None else 0
-            )
-            if pending > _CHAT_DEDUPE_WINDOW_MAX_ROWS:
-                logger.info(
-                    "chat dedupe skipped: %d rows since the last clean run "
-                    "(> %d); the weekly deep pass owns it",
-                    pending,
-                    _CHAT_DEDUPE_WINDOW_MAX_ROWS,
+            marks.append(("chat_dedupe_full_at", str(time.time())))
+        with write_transaction() as conn:
+            for key, value in marks:
+                conn.execute(
+                    "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
                 )
-                return 0
-            # Routine pass: only rows written since the last clean run can carry
-            # a duplicate twin, so scan that window instead of the whole table.
-            # Twins are written by the same ingest a few rows apart, so they
-            # share a window; a twin that straddles the watermark keeps the
-            # newer row (same offset, username and text - only the id differs)
-            # and the weekly deep pass collapses it.
-            sql = (
-                "DELETE FROM messages WHERE id IN ("
-                "  SELECT id FROM ("
-                "    SELECT id, ROW_NUMBER() OVER ("
-                "      PARTITION BY platform, video_id, offset_sec, username, text"
-                "      ORDER BY id) AS rn"
-                "    FROM messages WHERE id > ?"
-                "  ) WHERE rn > 1)"
-            )
-            params = (stored_max,)
-        with conn:  # transaction
-            cur = conn.execute(sql, params)
-            deleted = cur.rowcount
-        # Record the watermark AFTER the delete: a deleted row may itself have
-        # held MAX(id), and re-reading is a cheap index lookup that keeps the
-        # next boot from re-running a pass it has nothing to do.
-        try:
-            row = conn.execute("SELECT MAX(id) FROM messages").fetchone()
-            after_max = int(row[0] or 0) if row else 0
-            marks = [("chat_dedupe_max_id", str(after_max))]
-            if need_full:
-                marks.append(("chat_dedupe_full_at", str(time.time())))
-            with conn:
-                for key, value in marks:
-                    conn.execute(
-                        "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                        (key, value),
-                    )
-        except sqlite3.Error:
-            logger.debug("chat dedupe watermark not stored", exc_info=True)
+    except sqlite3.Error:
+        logger.debug("chat dedupe watermark not stored", exc_info=True)
     if deleted:
         # Bulk delete leaves the FTS index fragmented — merge it like the
         # post-backfill path does so searches stay fast.
@@ -3729,24 +3938,43 @@ def youtube_chat_user_ids_without_display_name(limit: int = 20) -> list[str]:
     return [r["user_id"] for r in rows]
 
 
+# Rowid span one set_message_display_name transaction may touch. There is NO
+# index on (platform, user_id), so the statement is a full scan of `messages`;
+# bounding it by the INTEGER PRIMARY KEY turns that one unbounded write
+# transaction (17M rows on the live archive) into ~70 short ones, each holding
+# the write lock for a single id window. Same rows updated, same result.
+_DISPLAY_NAME_ID_CHUNK = 250_000
+
+
 def set_message_display_name(platform: str, user_id: str, display_name: str) -> int:
     """Cache one author's display name on every stored row (messages table).
 
     The user filter matches COALESCE(display_name, username), so a resolved
     name takes effect immediately for all videos the author appears in."""
-    with _lock:
-        with get_conn() as conn:
-            cur = conn.execute(
-                "UPDATE messages SET display_name = ? WHERE platform = ? AND user_id = ?",
-                (display_name, platform, user_id),
-            )
-            if cur.rowcount:
-                # display_name feeds the author filter and rides on every hit
-                # for that user; the raw-connection write bypasses execute().
-                # _bump_content_ref also retires the search generation, so it
-                # subsumes a bare _bump_search_gen() here.
-                _bump_content_ref("messages")
-            return cur.rowcount
+    try:
+        row = query("SELECT MIN(id) AS lo, MAX(id) AS hi FROM messages")
+        lo = int(row[0]["lo"] or 0) if row else 0
+        hi = int(row[0]["hi"] or 0) if row else 0
+    except sqlite3.Error:
+        return 0
+    updated = 0
+    sql = (
+        "UPDATE messages SET display_name = ? "
+        "WHERE id BETWEEN ? AND ? AND platform = ? AND user_id = ?"
+    )
+    for start in range(lo, hi + 1, _DISPLAY_NAME_ID_CHUNK):
+        stop = start + _DISPLAY_NAME_ID_CHUNK - 1
+        with write_transaction() as conn:
+            updated += conn.execute(
+                sql, (display_name, start, stop, platform, user_id)
+            ).rowcount
+    if updated:
+        # display_name feeds the author filter and rides on every hit for that
+        # user; these raw-connection writes bypass execute(). _bump_content_ref
+        # also retires the search generation, so it subsumes a bare
+        # _bump_search_gen() here.
+        _bump_content_ref("messages")
+    return updated
 
 
 def chat_row_id(platform: str, video_id: str) -> str:
@@ -4123,59 +4351,70 @@ def insert_transcript(
     (platform, video_id, start_sec) answers it with one index probe per row;
     `round(start_sec, 3) = round(?, 3)` would scan the video's whole row set
     on every insert."""
-    conn = get_conn()
     count = 0
     lang_norm = _normalize_lang(lang)
-    with _lock:
-        with conn:
-            # The dedupe window is judged from ONE read of this video's stored
-            # starts, not one index probe per segment. Measured 2026-11-11: a
-            # transcribe of a 9.1 h row hands this writer ~30 k segments, and
-            # the old `WHERE NOT EXISTS (...)` ran a seek per segment on a
-            # 6.7 M-row table — the worker's disk profile at the owner's
-            # stutter was 1 KB per operation at tens of thousands of
-            # operations per second, i.e. small random index reads, which is
-            # exactly this shape. One bounded SELECT (the video's own rows)
-            # plus a bisect in Python answers the same predicate.
-            stored = sorted(
-                r[0]
-                for r in conn.execute(
-                    "SELECT start_sec FROM transcripts WHERE platform = ? AND video_id = ?",
-                    (platform, video_id),
-                )
+    # The dedupe window is judged from ONE read of this video's stored starts,
+    # not one index probe per segment. Measured 2026-11-11: a transcribe of a
+    # 9.1 h row hands this writer ~30 k segments, and the old
+    # `WHERE NOT EXISTS (...)` ran a seek per segment on a 6.7 M-row table —
+    # the worker's disk profile at the owner's stutter was 1 KB per operation
+    # at tens of thousands of operations per second, i.e. small random index
+    # reads, which is exactly this shape. One bounded SELECT (the video's own
+    # rows) plus a bisect in Python answers the same predicate.
+    #
+    # The read runs on the per-thread READ connection: a read inside the write
+    # transaction is what made this shape fail instantly under contention
+    # (deferred BEGIN + SELECT + peer commit + write = 0.0 ms BUSY).
+    stored = sorted(
+        r["start_sec"]
+        for r in query(
+            "SELECT start_sec FROM transcripts WHERE platform = ? AND video_id = ?",
+            (platform, video_id),
+        )
+    )
+    rows: list[tuple] = []
+    for seg in segments:
+        start = float(seg["start_sec"])
+        # |stored - start| < eps, answered by one bisect instead of a seek. A
+        # row accepted here is added to `stored` so two segments of the SAME
+        # batch at one position still collapse, exactly as they did when the
+        # guard ran per insert.
+        lo = bisect.bisect_left(stored, start - _SEGMENT_START_EPS)
+        if lo < len(stored) and stored[lo] < start + _SEGMENT_START_EPS:
+            continue
+        stored.insert(lo, start)
+        rows.append(
+            (
+                platform,
+                video_id,
+                int(seg["seg_idx"]),
+                start,
+                float(seg["end_sec"]),
+                seg["text"],
+                json.dumps(seg.get("words", []), ensure_ascii=False),
+                lang_norm,
             )
-            rows: list[tuple] = []
-            for seg in segments:
-                start = float(seg["start_sec"])
-                # |stored - start| < eps, answered by one bisect instead of a
-                # seek. A row accepted here is added to `stored` so two
-                # segments of the SAME batch at one position still collapse,
-                # exactly as they did when the guard ran per insert.
-                lo = bisect.bisect_left(stored, start - _SEGMENT_START_EPS)
-                if lo < len(stored) and stored[lo] < start + _SEGMENT_START_EPS:
-                    continue
-                stored.insert(lo, start)
-                rows.append(
-                    (
-                        platform,
-                        video_id,
-                        int(seg["seg_idx"]),
-                        start,
-                        float(seg["end_sec"]),
-                        seg["text"],
-                        json.dumps(seg.get("words", []), ensure_ascii=False),
-                        lang_norm,
-                    )
-                )
-            if rows:
-                # FTS index entries are written by the transcripts_ai trigger.
-                cur = conn.executemany(
-                    """INSERT INTO transcripts (platform, video_id, seg_idx,
-                       start_sec, end_sec, text, words_json, lang)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    rows,
-                )
-                count = cur.rowcount if cur.rowcount is not None else len(rows)
+        )
+    # Chunked commits, like insert_messages: one executemany of 30 k segments
+    # held the write lock for 3 541 ms (measured 2026-11-26 on this schema),
+    # longer than a peer's whole busy wait can be useful. The chunks are
+    # disjoint slices of `rows`, so no row is written twice and a mid-batch
+    # failure leaves the earlier chunks committed (same contract as
+    # _MESSAGES_COMMIT_CHUNK). FTS entries come from the transcripts_ai
+    # trigger.
+    for i in range(0, len(rows), _MESSAGES_COMMIT_CHUNK):
+        part = rows[i : i + _MESSAGES_COMMIT_CHUNK]
+        with write_transaction() as conn:
+            cur = conn.executemany(
+                """INSERT INTO transcripts (platform, video_id, seg_idx,
+                   start_sec, end_sec, text, words_json, lang)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                part,
+            )
+            if cur.rowcount is not None:
+                count += cur.rowcount
+            else:
+                count += len(part)
     if count:
         _bump_content_ref("transcripts")
         _bump_content_ref("transcripts_fts")
@@ -4342,9 +4581,8 @@ def insert_audio_events(platform: str, video_id: str, events: Iterable[dict]) ->
     events = list(events)
     if not events:
         return 0
-    conn = get_conn()
     with _lock:
-        with conn:
+        with write_transaction() as conn:
             conn.executemany(
                 """INSERT INTO audio_events (platform, video_id, start_sec, end_sec, event, score)
                    VALUES (?, ?, ?, ?, ?, ?)""",
@@ -5965,8 +6203,7 @@ def record_entity_hits(hits: list[dict]) -> None:
     key refreshes last_seen/seen_count instead of duplicating."""
     now = _now_iso()
     with _lock:
-        conn = get_conn()
-        with conn:
+        with write_transaction() as conn:
             for h in hits:
                 conn.execute(
                     """INSERT INTO entity_hits
@@ -9201,26 +9438,24 @@ def _stamp_embed_fingerprint() -> None:
         fp = archive_embed.embed_fingerprint()
         if fp is None:
             return
-        with _lock:
-            with get_conn():
-                get_conn().execute(
-                    "INSERT INTO semantic_meta (key, value) VALUES ('embed_fingerprint', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (fp,),
-                )
+        with write_transaction() as conn:
+            conn.execute(
+                "INSERT INTO semantic_meta (key, value) VALUES ('embed_fingerprint', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (fp,),
+        )
     except Exception:
         logger.debug("archive_db: swallowed in a best-effort path", exc_info=True)  # stamping is best-effort; a missing stamp just re-embeds once
 
 
 def set_transcript_embedding(transcript_id: int, vec: bytes) -> None:
     """Upsert one segment's embedding blob (float32, 384 dims)."""
-    with _lock:
-        with get_conn():
-            get_conn().execute(
-                "INSERT INTO transcript_embeddings (transcript_id, vec) VALUES (?, ?) "
-                "ON CONFLICT(transcript_id) DO UPDATE SET vec = excluded.vec",
-                (transcript_id, vec),
-            )
+    with write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO transcript_embeddings (transcript_id, vec) VALUES (?, ?) "
+            "ON CONFLICT(transcript_id) DO UPDATE SET vec = excluded.vec",
+            (transcript_id, vec),
+        )
     _stamp_embed_fingerprint()
 
 
@@ -9228,13 +9463,12 @@ def set_transcript_embeddings(pairs: list[tuple[int, bytes]]) -> None:
     """Upsert many segment embedding blobs in one transaction (backfill)."""
     if not pairs:
         return
-    with _lock:
-        with get_conn():
-            get_conn().executemany(
-                "INSERT INTO transcript_embeddings (transcript_id, vec) VALUES (?, ?) "
-                "ON CONFLICT(transcript_id) DO UPDATE SET vec = excluded.vec",
-                pairs,
-            )
+    with write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO transcript_embeddings (transcript_id, vec) VALUES (?, ?) "
+            "ON CONFLICT(transcript_id) DO UPDATE SET vec = excluded.vec",
+            pairs,
+        )
     _stamp_embed_fingerprint()
 
 
@@ -9268,13 +9502,12 @@ def _meta_get(key: str) -> Optional[str]:
 
 
 def _meta_set(key: str, value: str) -> None:
-    with _lock:
-        with get_conn():
-            get_conn().execute(
-                "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )
+    with write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
 
 
 def advance_embed_cursor(transcript_id: int) -> None:
@@ -11181,10 +11414,20 @@ def _load_vocab_uncached(
             table,
         )
         return None
-    get_conn().execute(
-        f"CREATE VIRTUAL TABLE IF NOT EXISTS {table}_vocab "
-        f"USING fts5vocab({table}_fts, 'row')"
-    )
+    # This DDL lives on the shared WRITE connection, so it must run under
+    # _lock like every other write, and it must COMMIT: pysqlite's legacy
+    # isolation does not open a transaction for DDL, but the statement still
+    # takes SQLite's write lock while it runs, and running it outside _lock
+    # raced the writer lock with execute()'s hold. Lock order is safe: nothing
+    # that holds _vocab_lock calls this (see _rebuild_vocab, which drops
+    # _vocab_lock before the body), so _lock -> no _vocab_lock edge is added
+    # from inside a _vocab_lock hold.
+    with _lock:
+        get_conn().execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS {table}_vocab "
+            f"USING fts5vocab({table}_fts, 'row')"
+        )
+        get_conn().commit()
     # Probe the watermark BEFORE the GROUP BY: a row landing between the two
     # then makes the stored mark look older than the vocab, which costs one
     # redundant rebuild later — the other order would hide real growth.

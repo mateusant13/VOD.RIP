@@ -352,6 +352,7 @@ describe('waitForPreviewSessionReady (instant-create resolve poll)', () => {
     await expect(waitForPreviewSessionReady('s1', apiGet)).resolves.toEqual({
       ok: false,
       error: 'video unavailable',
+      outcome: 'answered',
     });
     expect(apiGet).toHaveBeenCalledTimes(1);
   });
@@ -360,7 +361,11 @@ describe('waitForPreviewSessionReady (instant-create resolve poll)', () => {
     const apiGet = vi.fn().mockResolvedValue({ ...resolvedBody, resolving: true });
     const done = waitForPreviewSessionReady('s1', apiGet, 100);
     await vi.advanceTimersByTimeAsync(200);
-    await expect(done).resolves.toEqual({ ok: false, error: 'preview resolve did not finish' });
+    await expect(done).resolves.toEqual({
+      ok: false,
+      error: 'preview resolve did not finish',
+      outcome: 'silent',
+    });
   });
 });
 
@@ -829,7 +834,7 @@ describe('attachPreviewBufferingListeners paint threshold', () => {
     return { video, fire };
   };
 
-  it('a VOD gap paints after 180 ms, a live nudge does not paint at all', () => {
+  it('a VOD gap paints after 180 ms, and a live START uses the same budget', () => {
     // The shield is module state keyed to wall clock; an earlier case that
     // seeked armed one and would make this `waiting` paint nothing.
     __resetBufferingShieldForTests();
@@ -845,25 +850,40 @@ describe('attachPreviewBufferingListeners paint threshold', () => {
       vi.advanceTimersByTime(2);
       expect(vodStates).toEqual([true]);
 
-      // LIVE: the same 180 ms is the edge's own churn — must stay silent.
+      // LIVE, BEFORE ITS FIRST `playing`: this is the start, not edge churn —
+      // MEASURED 2026-11-26, the live open painted `painted_after=1200ms` on a
+      // start already at `open_ms=7093`. It must paint on the VOD budget.
       const live = makeVideo();
       const liveStates: boolean[] = [];
       attachPreviewBufferingListeners(live.video, (b) => liveStates.push(b), LIVE_BUFFERING_PAINT_MS);
       live.fire('waiting');
-      vi.advanceTimersByTime(200);
+      vi.advanceTimersByTime(179);
       expect(liveStates).toEqual([]);
-      // A real freeze still paints, one segment later.
-      vi.advanceTimersByTime(LIVE_BUFFERING_PAINT_MS);
+      vi.advanceTimersByTime(2);
       expect(liveStates).toEqual([true]);
-      // And recovery clears it.
       live.fire('playing');
       expect(liveStates).toEqual([true, false]);
+
+      // ... AND AFTER IT IS PLAYING the same 180 ms is the edge's own churn:
+      // silent until the live budget elapses.
+      const churnStates: boolean[] = [];
+      const churn = makeVideo();
+      attachPreviewBufferingListeners(churn.video, (b) => churnStates.push(b), LIVE_BUFFERING_PAINT_MS);
+      churn.fire('playing');
+      // `playing` legitimately emits one `false` (clear any pending spinner).
+      churnStates.length = 0;
+      churn.fire('waiting');
+      vi.advanceTimersByTime(DEFAULT_BUFFERING_PAINT_MS + 1);
+      expect(churnStates).toEqual([]);
+      // A real freeze still paints, one segment later.
+      vi.advanceTimersByTime(LIVE_BUFFERING_PAINT_MS);
+      expect(churnStates).toEqual([true]);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('the live threshold is strictly larger than the VOD one and under the 8 s watchdog', () => {
+  it('the live threshold is larger than the VOD one and under the 8 s watchdog', () => {
     expect(LIVE_BUFFERING_PAINT_MS).toBeGreaterThan(DEFAULT_BUFFERING_PAINT_MS);
     expect(LIVE_BUFFERING_PAINT_MS).toBeLessThan(8000);
   });

@@ -11,6 +11,7 @@ import {
 } from './lib/backgroundBudget';
 import { directApiUrl } from './lib/directApi';
 import { noteChannelRowVodWarmMiss } from './previewTiming';
+import { requestWarmStatus } from './previewWarmStatus';
 import { noteDiag } from './previewDiag';
 
 /** Warm response cache — skip recently-warmed URLs to avoid redundant POSTs. */
@@ -25,13 +26,11 @@ const _warmCache = new Map<string, number>();
  * background channel wave holds up to six sockets to `/api`, and at click time
  * three of them were measured holding requests that had been outstanding for
  * 8-28 s, which is why the click's own request sat `q=292-629 ms` while the
- * server answered in 12-42 ms. `previewOpen` yields the wave, but it only
- * becomes true when the popup mounts - too late for that request.
+ * server answered in 12-42 ms. The listener holds the channel wave from this
+ * gesture until the preview's first painted frame (see `lib/channelWave.ts`);
+ * the popup's own mount is too late for that request.
  */
 export const PREVIEW_INTENT_EVENT = 'vodrip:preview-intent';
-
-/** How long a gesture may keep the background wave yielded without a popup. */
-export const PREVIEW_INTENT_YIELD_MS = 1_500;
 // 10 min (was 2 min): the 120s TTL re-fired the channel-rail warm every
 // ~2 min (observed `extract ok` storm), and the backend extract cache
 // (now 128 slots) keeps those entries alive — 2-min re-warm was pure churn.
@@ -214,18 +213,13 @@ async function fetchWarmPreviewSession(
   url: string,
   preferHeight: number,
 ): Promise<PreviewSessionResponse | null> {
-  try {
-    const res = await fetch(
-      `/api/preview/warm/status?url=${encodeURIComponent(url)}&session=1`
-      + `&prefer_height=${Math.round(preferHeight) || 0}`,
-    );
-    if (!res.ok) return null;
-    const body = (await res.json()) as { session?: PreviewSessionResponse };
-    const session = body?.session;
-    return session && session.session_id && session.master_url ? session : null;
-  } catch {
-    return null;
-  }
+  // ONE guarded transport for this route (`previewWarmStatus`): a single
+  // in-flight request per row, a declared ceiling, and a backoff — a bare
+  // `fetch` here let pointer events mint sockets faster than the disk could
+  // answer, and the disk read runs on the API's own event loop.
+  const body = await requestWarmStatus(url, preferHeight);
+  const session = body?.session;
+  return session && session.session_id && session.master_url ? session : null;
 }
 
 /**
@@ -447,6 +441,26 @@ const _warmSessionAvailable = new Map<string, boolean>();
 /** The disk-lane fact the hover warm already paid for, or undefined. */
 export function warmSessionAvailable(url: string): boolean | undefined {
   return _warmSessionAvailable.get(url.trim());
+}
+
+/**
+ * Record the disk-lane answers from ONE batched probe for a whole channel.
+ *
+ * The per-row probe (`startEarlyPreviewSession`) is only free when the hint is
+ * already known; unknown rows pay a GET at pointerdown. The channel wave now
+ * asks `POST /api/preview/warm/status/batch` once for the rows it rendered and
+ * seeds every answer here, so those clicks read the hint instead of probing.
+ * Only a boolean is stored — a row the batch did not answer stays unknown.
+ */
+export function seedWarmSessionAvailable(answers: ReadonlyMap<string, { session_available?: boolean }>): void {
+  answers.forEach((status, url) => {
+    const trimmed = url.trim();
+    if (!trimmed || typeof status?.session_available !== 'boolean') return;
+    if (_warmSessionAvailable.size >= 2000 && !_warmSessionAvailable.has(trimmed)) {
+      _warmSessionAvailable.clear();
+    }
+    _warmSessionAvailable.set(trimmed, status.session_available);
+  });
 }
 
 /**
@@ -2586,16 +2600,21 @@ export type PreviewBufferingHandle = {
  * 180 ms is right for a VOD segment gap: the next fragment is on a socket and
  * lands in tens of milliseconds.
  *
- * A LIVE stream is different in kind. Its `waiting` events come from the
- * live-edge cadence itself — a playlist refresh, a level switch, a live-sync
- * nudge — and hls.js recovers from those on its own well inside a segment
- * duration. Painting the overlay at 180 ms is what the owner sees as
- * "buffering" on a stream that is not in trouble: measured 2026-11-12, a live
- * arm could register several `waiting` events per minute while the picture
- * never actually stopped for a viewer. The live threshold is therefore one
- * full segment plus a margin: shorter than a real stall, longer than the
- * edge's own churn. A genuine freeze still paints (and the stall watchdog in
- * playbackStallWatchdog reloads at 8 s regardless of this number).
+ * A LIVE stream is different in kind — but ONLY once it is playing. Its
+ * `waiting` events come from the live-edge cadence itself (a playlist refresh,
+ * a level switch, a live-sync nudge) and hls.js recovers from those on its own
+ * well inside a segment duration, so after playback starts this number is one
+ * full segment plus a margin: measured 2026-11-12, a live arm could register
+ * several `waiting` events per minute while the picture never stopped for a
+ * viewer.
+ *
+ * BEFORE THE FIRST FRAME IT IS A TAX, NOT A FILTER. MEASURED 2026-11-26 in the
+ * owner's rebuffer ledger (`scripts/verify-live-preview-3s.mjs`, guest surface):
+ * the live open painted its overlay `painted_after=1200ms` on a start already
+ * measured at `open_ms=7093`, i.e. it made the start look stuck for 1.2 s before
+ * saying anything. At startup there is no edge churn to filter — nothing is
+ * playing yet — so the effective budget is the VOD one until the element fires
+ * its first `playing` (see `attachPreviewBufferingListeners`).
  */
 export const DEFAULT_BUFFERING_PAINT_MS = 180;
 export const LIVE_BUFFERING_PAINT_MS = 1200;
@@ -2621,12 +2640,18 @@ export function bufferingPaintMsFor(isLive: boolean): number {
 export function attachPreviewBufferingListeners(
   video: HTMLVideoElement,
   onBuffering: (buffering: boolean) => void,
-  /** Silence before the spinner paints. See DEFAULT_BUFFERING_PAINT_MS. */
+  /** Silence before the spinner paints ONCE PLAYING. See
+   *  DEFAULT_BUFFERING_PAINT_MS — before the first `playing` the VOD budget
+   *  applies regardless, because there is no edge churn to filter on a stream
+   *  that has not started. */
   paintAfterMs: number = DEFAULT_BUFFERING_PAINT_MS,
 ): PreviewBufferingHandle {
   let stallTimer: number | undefined;
   let stallStartedAt = 0;
   let waits = 0;
+  // Has this element ever played? A `waiting` before the first `playing` is the
+  // start itself, not live-edge churn, so it gets the VOD budget.
+  let started = false;
   const clearStallTimer = () => {
     if (stallTimer !== undefined) {
       window.clearTimeout(stallTimer);
@@ -2648,16 +2673,21 @@ export function attachPreviewBufferingListeners(
     }
     waits += 1;
     clearStallTimer();
+    const budget = started ? paintAfterMs : Math.min(paintAfterMs, DEFAULT_BUFFERING_PAINT_MS);
     stallTimer = window.setTimeout(() => {
       stallStartedAt = performance.now();
       noteDiag(
         'buffering',
-        `rs=${video.readyState} nets=${video.networkState} buf=${bufferedAheadSec(video).toFixed(2)}s t=${video.currentTime.toFixed(2)} painted_after=${paintAfterMs}ms`,
+        `rs=${video.readyState} nets=${video.networkState} buf=${bufferedAheadSec(video).toFixed(2)}s t=${video.currentTime.toFixed(2)} painted_after=${budget}ms`,
       );
       onBuffering(true);
-    }, paintAfterMs);
+    }, budget);
   };
   const onResume = () => {
+    clearStall();
+  };
+  const onPlaying = () => {
+    started = true;
     clearStall();
   };
   /** The player has a frame: the socket it won at create is its own now. */
@@ -2678,7 +2708,7 @@ export function attachPreviewBufferingListeners(
     );
   };
   video.addEventListener('waiting', onWaiting);
-  video.addEventListener('playing', onResume);
+  video.addEventListener('playing', onPlaying);
   video.addEventListener('canplay', onResume);
   video.addEventListener('canplay', onFirstFrame, { once: true });
   video.addEventListener('seeked', onResume);
@@ -2687,7 +2717,7 @@ export function attachPreviewBufferingListeners(
   const detach = () => {
     clearStallTimer();
     video.removeEventListener('waiting', onWaiting);
-    video.removeEventListener('playing', onResume);
+    video.removeEventListener('playing', onPlaying);
     video.removeEventListener('canplay', onResume);
     video.removeEventListener('canplay', onFirstFrame);
     video.removeEventListener('seeked', onResume);
@@ -2743,7 +2773,18 @@ export async function waitForPreviewSessionReady(
   sessionId: string,
   apiGet: <T>(path: string) => Promise<T>,
   maxMs = previewResolvePollMaxMs(),
-): Promise<{ ok: boolean; error?: string; session?: PreviewSessionResponse }> {
+): Promise<{
+  ok: boolean;
+  /** The server's own reason when it ANSWERED with a failure. */
+  error?: string;
+  /**
+   * `'answered'` (the server delivered `resolve_error`) vs `'silent'` (nothing
+   * came back inside the poll budget). Callers MUST branch on this, not on
+   * `error`: only `'silent'` may be rendered as "No response from server".
+   */
+  outcome?: 'answered' | 'silent';
+  session?: PreviewSessionResponse;
+}> {
   const deadline = Date.now() + maxMs;
   // TIGHT FIRST, THEN LOOSE. The resolve lands 300 ms-1.2 s after the create,
   // and every tick of this cadence is dead time between "the server knows" and
@@ -2759,7 +2800,8 @@ export async function waitForPreviewSessionReady(
       const snap = await apiGet<PreviewSessionResponse>(
         `/api/preview/session/${sessionId}`,
       );
-      if (snap.resolve_error) return { ok: false, error: snap.resolve_error };
+      if (snap.resolve_error)
+        return { ok: false, error: snap.resolve_error, outcome: 'answered' };
       if (snap.resolving !== true) return { ok: true, session: snap };
     } catch {
       /* keep polling until the deadline */
@@ -2768,7 +2810,8 @@ export async function waitForPreviewSessionReady(
     const pollMs = tick <= fastTicks ? fastPollMs : slowPollMs;
     await new Promise<void>((resolve) => { window.setTimeout(resolve, pollMs); });
   }
-  return { ok: false, error: 'preview resolve did not finish' };
+  // NOTHING came back — this is the one outcome 'No response from server' names.
+  return { ok: false, error: 'preview resolve did not finish', outcome: 'silent' };
 }
 
 /**

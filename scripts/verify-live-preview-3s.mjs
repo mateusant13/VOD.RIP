@@ -27,7 +27,12 @@
  *
  * Exit 0 only when every MEASURED arm is under 3000 ms.
  */
-import { chromium } from '@playwright/test';
+// PLAYWRIGHT IS LOADED ONLY WHEN A BROWSER IS ACTUALLY LAUNCHED (see the
+// top-level `await import` just above the launch). `--no-browser` is a REVIEW
+// path, and a review happens in a fresh worktree, a CI box or a machine whose
+// `node_modules` is not installed - requiring the browser package to print a
+// plan would make the plan unreadable exactly where it is needed. Nothing above
+// the launch touches `chromium`, so the static import bought nothing.
 
 /**
  * Is the pinned channel LIVE according to the app's own status feed?
@@ -90,8 +95,347 @@ const ATTACH = (process.env.VODRIP_ATTACH || '').trim();
 // timeout), while the same call through the `playwright` package returns
 // `contexts 1 / pages 15` in under a second on the SAME endpoint. Launch mode is
 // untouched: it keeps the pinned build it was validated with.
-const LIMIT_MS = Number(process.env.VODRIP_PREVIEW_LIMIT_MS || 3000);
+/* FLAGS: THE PLAN AND THE RED ARM ARE FIRST-CLASS.
+ *
+ * Two of this file's own lessons are encoded here. (1) A harness whose plan can
+ * only be read by launching Chrome costs a browser tree and a live click, and
+ * this box allows one heavy job at a time — `--no-browser` prints every
+ * threshold the run WILL assert, generated from the same constants the arms
+ * use, so the plan cannot drift from the run. (2) A counter nobody has seen fire
+ * is not a counter: `--break-buffer` forces one real rebuffer and requires the
+ * ledger to count it, which is the only admissible proof that a green
+ * `rebuffers 0` means "none happened" rather than "the probe was blind".
+ *
+ * An unknown flag is a usage error (exit 2), not a silent no-op — a typo'd
+ * `--break-burf` that arms nothing is the green that cannot turn red.
+ */
+function usage(why, code = 2) {
+  if (why) console.error(`usage: ${why}`);
+  console.error(`usage: node scripts/verify-live-preview-3s.mjs [flags]
+  --no-browser | --dry-run   print the plan + assertion table and exit 0 (never launches Chrome)
+  --break-buffer             RED ARM: force one real rebuffer (seek outside the retained
+                             back-buffer; guest mode also cuts the network and forces a
+                             live-edge flush) and require the ledger to count it
+  --self-test                exercise the probe and the ledger against a fake <video>
+                             in this process (no browser, no network) and exit 0/1
+  --watch-ms <ms>            rebuffer ledger window after the first frame (default 30000)
+  --first-frame-limit <ms>   start -> first frame budget (default 3000)
+  --stall-ms <ms>            a stall longer than this fails with its timeline (default 250)
+  --help                     this text`);
+  process.exit(code);
+}
+
+function parseArgv(argv) {
+  const out = {
+    dryRun: false,
+    breakBuffer: false,
+    selfTest: false,
+    help: false,
+    watchMs: Number(process.env.VODRIP_LIVE_WATCH_MS || 30000),
+    firstFrameLimit: Number(process.env.VODRIP_PREVIEW_LIMIT_MS || 3000),
+    stallMs: Number(process.env.VODRIP_STALL_FAIL_MS || 250),
+    unknown: [],
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    const take = () => {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) usage(`flag ${a} needs a value`);
+      i += 1;
+      return Number(v);
+    };
+    if (a === '--no-browser' || a === '--dry-run') out.dryRun = true;
+    else if (a === '--break-buffer') out.breakBuffer = true;
+    else if (a === '--self-test') out.selfTest = true;
+    else if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--watch-ms') out.watchMs = take();
+    else if (a === '--first-frame-limit') out.firstFrameLimit = take();
+    else if (a === '--stall-ms') out.stallMs = take();
+    else out.unknown.push(a);
+  }
+  return out;
+}
+
+const CLI = parseArgv(process.argv.slice(2));
+if (CLI.unknown.length) {
+  usage(`unknown ${CLI.unknown.length === 1 ? 'argument' : 'arguments'}: ${CLI.unknown.join(' ')} (see --help)`);
+}
+if (!(CLI.watchMs > 0) || !(CLI.firstFrameLimit > 0) || !(CLI.stallMs > 0)) {
+  usage('--watch-ms, --first-frame-limit and --stall-ms must all be > 0');
+}
+
+const LIMIT_MS = CLI.firstFrameLimit;
 const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
+/** The rebuffer ledger window, measured from the FIRST PRESENTED FRAME. */
+const WATCH_MS = CLI.watchMs;
+/** A stall longer than this fails the run and is printed with its timeline. */
+const STALL_FAIL_MS = CLI.stallMs;
+/** How long a live player gets to present a frame before the arm is CANNOT-MEASURE. */
+const REACH_MS = Number(process.env.VODRIP_REACH_MS || 20000);
+
+/**
+ * THE PLAN, PRINTED WITHOUT A BROWSER.
+ *
+ * `--no-browser` exists because this box allows ONE heavy job at a time
+ * (AGENTS.md), so reviewing a harness must not cost a Chrome tree and a live
+ * click. Every number below is interpolated from the same constant the arm
+ * asserts on, so the plan cannot drift from the run — a plan written out by hand
+ * is a plan that goes stale the first time a default changes.
+ */
+function printPlan() {
+  console.log('PLAN — scripts/verify-live-preview-3s.mjs (dry run, no browser launched)');
+  console.log(`  surface that WOULD be measured: ${BASE}`);
+  console.log(`  browser: ${ATTACH ? `attach to the owner's Chrome over CDP (${ATTACH})` : 'headless guest Chrome (channel: chrome, H.264/AAC)'}`);
+  console.log('  exits: 0 measured and inside every line | 1 measured and breached a line | 2 could not reach the app | 3 no verdict / CANNOT-MEASURE');
+  console.log('');
+  console.log('  FLAGS');
+  const flags = [
+    ['--no-browser / --dry-run', 'print this plan and exit 0; never launches Chrome'],
+    ['--self-test', 'drive the probe + ledger against a fake <video> in-process (no browser)'],
+    ['--break-buffer', 'RED ARM: force one real rebuffer and require the ledger to count it'],
+    ['--watch-ms <ms>', `rebuffer ledger window after the first frame (${WATCH_MS})`],
+    ['--first-frame-limit <ms>', `start -> first frame budget (${LIMIT_MS})`],
+    ['--stall-ms <ms>', `a stall longer than this fails with its timeline (${STALL_FAIL_MS})`],
+    ['--help', 'usage'],
+  ];
+  for (const [f, d] of flags) console.log(`    ${f.padEnd(26)} ${d}`);
+  console.log('    env: VODRIP_UI, VODRIP_ATTACH, VODRIP_PIN_LIVE, VODRIP_URL_PIN, VODRIP_PREVIEW_REPS,');
+  console.log('         VODRIP_REACH_MS, VODRIP_LIVE_WATCH_MS, VODRIP_STALL_FAIL_MS, VODRIP_PREVIEW_LIMIT_MS');
+  console.log('');
+  console.log('  ASSERTIONS (bulletproof lines, no averaging, no best-of-N)');
+  const rows = [
+    ['start(click) -> first presented frame', `<= ${LIMIT_MS} ms`, 'FAIL rc=1', 'requestVideoFrameCallback, NOT readyState>=2'],
+    ['rebuffer count in the watch window', '== 0', 'FAIL rc=1', 'a `waiting` that stops the picture; a lone `stalled` that keeps playing is reported, not failed'],
+    ['longest single stall (any kind)', `<= ${STALL_FAIL_MS} ms`, 'FAIL rc=1', 'independent of the count; a longer stall prints its own timeline'],
+    ['ledger window', `${WATCH_MS} ms`, 'reported', 'measured from the first presented frame, not from the click'],
+    ['a live player that can be reached', `<= ${REACH_MS} ms`, 'CANNOT-MEASURE rc=3', 'no PASS is printed without a playing player'],
+    ['--break-buffer: ledger counts the forced stall', '>= 1 rebuffer', 'FAIL rc=1', 'proves the counter can fire at all'],
+    ['what counts as a rebuffer', 'a `waiting`, or a `stalled` whose clock froze', 'counted, not averaged', 'the initial fill closes on the first frame and is not counted'],
+    ['arms this file pushes', 'live#1, live#1:waterfall, live#1:hold, live#1:buffer(+:red)', 'all must pass', 'rc=0 needs every arm attempted and green'],
+  ];
+  // Column widths are DERIVED from the rows: a hand-picked width is a plan that
+  // renders wrong the first time a row grows, and a ragged table reads as a bug.
+  const w = [0, 1, 2].map((i) => Math.max(...rows.map((r) => r[i].length)));
+  for (const r of rows) {
+    console.log(`    ${r[0].padEnd(w[0])}  ${r[1].padEnd(w[1])}  ${r[2].padEnd(w[2])}  ${r[3]}`);
+  }
+  console.log('');
+  console.log('  WATERFALL STAGES (all epoch ms from the page and the driver on the same clock)');
+  const stages = [
+    ['navigation', 'driver start of page.goto -> the live strip is painted (page-side stamp)'],
+    ['session POST', 'click -> POST /api/preview/session response, with the body\'s playlist_ready flag'],
+    ['playlist ready', 'click -> master.m3u8 answered 200 (the bytes the player must bind)'],
+    ['first frame', 'click -> first frame the compositor actually presented'],
+    ['first 1 s', 'click -> currentTime crossed 1.0 s'],
+    ['total', 'navigation start -> first frame (reported, not gated: the startup arm already budgets the strip separately)'],
+  ];
+  for (const [s, d] of stages) console.log(`    ${s.padEnd(16)} ${d}`);
+  console.log('');
+  console.log('  LEDGER (what a 30 s watch prints)');
+  for (const l of [
+    'rebuffers  N     episodes after the first frame where the PICTURE stopped (a `waiting`)',
+    'waiting/stalled the raw event counts, so a missed pair is visible as a mismatch',
+    'slow-network     a `stalled` that never stopped the clock: reported on its own line, not a failure',
+    'byte gaps  M     stalls during which zero `progress` events fired (the starved shape)',
+    'stalls     a table: kind, start offset, duration, bytes arrived, ct/buffered at stall start',
+    'timeline   for any stall over the line: the ticks around it (ct, buffered, readyState)',
+  ]) console.log(`    ${l}`);
+  console.log('');
+  console.log('  RED ARM (--break-buffer), in order');
+  for (const l of [
+    '1. reach the live player and confirm the ledger reads 0 rebuffers',
+    '2. seek the element 45 s behind the live edge — outside the 20 s retained back-buffer,',
+    '   so the player must fetch segments that are no longer buffered (a real stall)',
+    '3. guest mode only: if no stall appears within 6 s, cut the network for 3 s and seek',
+    '   back to the live edge, which forces hls.js to flush and re-fetch a fragment',
+    '4. PASS only when ledgerStats() itself returns >= 1 forced rebuffer, duration printed',
+  ]) console.log(`    ${l}`);
+  console.log('');
+  console.log('  CANNOT-MEASURE (exit 3, never PASS) when any of these holds');
+  for (const l of [
+    'the app is unreachable, or /api/health refuses 3 bounded attempts',
+    'the live strip never paints 45 s after navigation',
+    'the live-preview plugin is disabled on the profile (no strip, no popup)',
+    `no frame is presented within ${REACH_MS} ms of the click`,
+    'the popup paints its error overlay instead of a frame',
+    'the buffer probe could not be injected into the page at all (harness fault)',
+  ]) console.log(`    ${l}`);
+  console.log('');
+  console.log("  SELF-TEST is the instrument's own falsifier: `--self-test` drives the probe, the");
+  console.log('  ledger, the waterfall and the red arm against a fake <video> with no browser, so a');
+  console.log('  `rebuffers 0` that could never have been non-zero is caught before any live run.');
+  console.log('');
+  console.log('  NOT CLAIMED: this plan says nothing about whether the product is fast. Only a real run does.');
+}
+
+if (CLI.help) usage('', 0);
+if (CLI.dryRun) {
+  printPlan();
+  process.exit(0);
+}
+
+/**
+ * THE INSTRUMENT'S OWN FALSIFIER — `--self-test`, in this process, no browser.
+ *
+ * The ledger is the thing that decides "the livestream was buffering", and a
+ * ledger that cannot be driven to a known answer is a sensor that always reports
+ * zero. Playwright is not needed to prove it: the probe is a plain function over
+ * a `<video>`, so a fake element with real event dispatch exercises every branch —
+ * the initial fill closing on the first frame, a `waiting` freezing the clock, a
+ * lone `stalled` that must NOT be called a rebuffer, a byte gap, the 250 ms
+ * timeline line, and the red arm's forced tag.
+ */
+async function selfTest() {
+  const fail = [];
+  const ok = (cond, name) => {
+    console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${name}`);
+    if (!cond) fail.push(name);
+  };
+  // ---- fake page clock and DOM ----
+  let clock = 0;
+  const listeners = new Map();
+  const video = {
+    readyState: 0,
+    paused: true,
+    currentTime: 0,
+    buffered: { length: 1, start: () => 0, end: () => 0 },
+    seekable: { length: 1, start: () => 0, end: () => 0 },
+    addEventListener: (n, cb) => listeners.set(n, [...(listeners.get(n) || []), cb]),
+    requestVideoFrameCallback: (cb) => { video._frame = cb; return 1; },
+  };
+  const fire = (n) => (listeners.get(n) || []).forEach((cb) => cb());
+  let mounted = false;
+  const g = globalThis;
+  const saved = { window: g.window, document: g.document, performance: g.performance, MutationObserver: g.MutationObserver, setInterval: g.setInterval };
+  g.window = g;
+  g.performance = { timeOrigin: 1_000_000, now: () => clock };
+  g.document = {
+    documentElement: {},
+    addEventListener: () => {},
+    querySelector: (sel) =>
+      sel === '[data-live-popup]' && mounted ? { querySelector: () => video } : null,
+  };
+  g.MutationObserver = class { observe() {} };
+  const timers = [];
+  g.setInterval = (fn) => { timers.push(fn); return { unref() {} }; };
+  try {
+    liveBufferProbeInit();
+    const P = g.window.__vodripLiveProbe;
+    ok(P && P.hooked === 0, 'the probe installs and hooks nothing before a player exists');
+    mounted = true;
+    timers[0]();
+    ok(P.videoAt === 0 && P.hooked === 1, 'the first <video> in the popup is hooked by the tick loop');
+
+    clock = 100; fire('waiting');
+    clock = 600; video.requestVideoFrameCallback; video._frame(600, { mediaTime: 0 });
+    ok(P.frameAt === 600, 'frameAt is stamped by requestVideoFrameCallback, not readyState');
+    ok(P.stalls[0].endReason === 'first-frame', 'the initial fill closes on the first frame');
+
+    clock = 2000; fire('waiting');
+    clock = 2600; fire('stalled');
+    clock = 3400; video.readyState = 3; video.paused = false; fire('playing');
+    const ep = P.stalls[1];
+    ok(P.stalls.length === 2, 'a stalled inside an open waiting is ONE episode, not two');
+    ok(ep.kinds.length === 2 && Math.round(ep.endAt - ep.at) === 1400, 'the episode carries both kinds and its duration');
+    ok(ep.progress === 0, 'no progress during the episode is the byte-gap shape');
+    ok(P.waiting === 2 && P.stalled === 1, 'the raw event counters stay honest');
+
+    const stats = ledgerStats({
+      timeOrigin: P.timeOrigin, frameAt: P.frameAt, frameMediaTime: P.frameMediaTime, first1sAt: null,
+      waiting: P.waiting, stalled: P.stalled, progress: P.progress, seeking: 0, rebinds: P.rebinds,
+      stalls: P.stalls.map((s) => ({ ...s })), ticks: [],
+    }, 30000);
+    ok(stats.rebuffers === 1, 'exactly the one post-frame episode is a rebuffer');
+    ok(stats.byteGaps === 1, 'it is reported as a byte gap');
+    ok(stats.longestMs === 1400, 'its duration is measured inside the window');
+
+    const lone = ledgerStats({
+      timeOrigin: 0, frameAt: 500, frameMediaTime: 0, first1sAt: null, waiting: 0, stalled: 1,
+      progress: 2, rebinds: 0, ticks: [],
+      stalls: [{ i: 1, kind: 'stalled', kinds: ['stalled'], at: 1000, endAt: 1300, progress: 2,
+        ct0: 10, endCt: 10.3, buf0: 20, endBuf: 24, rs0: 4, endRs: 4, stopped: false, rsDropped: false, ctMoved: true }],
+    }, 30000);
+    ok(lone.rebuffers === 0 && lone.otherStalls.length === 1, 'a stalled that never froze the clock is NOT a rebuffer');
+    ok(lone.longestMs === 300, 'but its duration still counts against the 250 ms line');
+
+    const open = ledgerStats({
+      timeOrigin: 0, frameAt: 500, frameMediaTime: 0, first1sAt: null, waiting: 1, stalled: 0,
+      progress: 0, rebinds: 0, ticks: [],
+      stalls: [{ i: 1, kind: 'waiting', kinds: ['waiting'], at: 1000, endAt: null, progress: 0,
+        ct0: 10, endCt: null, buf0: 4, endBuf: null, rs0: 2, endRs: null, stopped: true }],
+    }, 30000);
+    ok(open.open === 1 && open.longestMs === 30000, 'an episode still open charges the whole window');
+
+    P.forcedNext = true;
+    clock = 5000; fire('waiting'); clock = 5100; video.readyState = 3; fire('playing');
+    ok(P.stalls[2].forced === true, 'forcedNext tags exactly the next stall');
+    clock = 6000; fire('waiting'); clock = 6100; fire('playing');
+    ok(P.stalls[3].forced === false, 'and the stall after it is not tagged');
+
+    // ---- the printed forms ----
+    const printed = [];
+    const printedConsole = [];
+    const sinkConsole = console.log;
+    console.log = (...a) => printedConsole.push(a.join(' '));
+    try {
+      printLedger('live#1:buffer', { ...stats, stalls: [stats.stalls[0]] });
+    } finally {
+      console.log = sinkConsole;
+    }
+    printed.push(...printedConsole);
+    ok(printed.join('\n').includes('BYTE GAP'), 'the stall table labels a byte gap');
+    ok(printed.join('\n').includes('timeline:'), 'a stall over the 250 ms line prints its timeline');
+    ok(printed.join('\n').includes('FAIL'), 'a rebuffer is a FAIL, never a pass');
+
+    // `line()` writes to the console; capture it so the verdict text is asserted.
+    const captureLine = (name, L, opts) => {
+      const buf = [];
+      const sink = console.log;
+      console.log = (...a) => buf.push(a.join(' '));
+      try {
+        printLedger(name, L, opts);
+      } finally {
+        console.log = sink;
+      }
+      return { line: buf[0] || '', rows: buf.slice(1) };
+    };
+    const cleanWindow = captureLine('live#1:buffer', { ...stats, rebuffers: 0, byteGaps: 0, longestMs: 0, stalls: [] });
+    ok(/PASS/.test(cleanWindow.line), 'zero rebuffers in the window is a PASS');
+    ok(cleanWindow.rows.length === 0, 'a clean window prints no table rows');
+
+    const redWin = captureLine('live#1:red', stats, { forced: true });
+    ok(/RED-ARM PROVEN/.test(redWin.line), 'the red arm proves itself on >= 1 counted stall');
+    const redMiss = captureLine('live#1:red', { ...stats, rebuffers: 0, longestMs: 0, stalls: [] }, { forced: true });
+    ok(/RED-ARM FAILED/.test(redMiss.line), 'and fails loudly when the counter did not fire');
+
+    const wline = waterfallLine('live#1', {
+      clickAt: 10_000, sessionPost: 10_050,
+      sessionBody: { kind: 'live', is_live: true, playlist_ready: true },
+      playlistReady: 10_400, playlistRetries: 1,
+    }, { t0: 9000, stripMs: 900, frameEpoch: 12_100, first1sEpoch: 13_250 });
+    ok(/nav->strip 900 ms/.test(wline), 'the waterfall renders the navigation stage');
+    ok(/POST \+50 ms \(kind=live live=true playlist_ready=true\)/.test(wline), 'and the session POST with its body');
+    ok(/master \+400 ms \(\+1 retry\)/.test(wline), 'and the master playlist with its retry count');
+    ok(/first frame \+2100 ms/.test(wline) && /first 1 s \+3250 ms/.test(wline), 'and both playback stages');
+    ok(/total nav->frame 3100 ms/.test(wline), 'and the total from navigation');
+    const never = waterfallLine('live#1', { clickAt: 10_000 }, { t0: 9000, stripMs: null, frameEpoch: null, first1sEpoch: null });
+    ok(/first frame NEVER/.test(never) && /total nav->frame NEVER/.test(never), 'a player that never painted renders NEVER, not a number');
+  } finally {
+    g.window = saved.window;
+    g.document = saved.document;
+    g.performance = saved.performance;
+    g.MutationObserver = saved.MutationObserver;
+    g.setInterval = saved.setInterval;
+  }
+  if (fail.length) {
+    console.error(`\nSELF-TEST FAILED: ${fail.length} check(s) - the ledger cannot certify a stream it cannot count.`);
+    process.exit(1);
+  }
+  console.log('\nself-test: PASS - the probe, the ledger, the waterfall and the red arm all answer correctly.');
+  process.exit(0);
+}
+
+if (CLI.selfTest) await selfTest();
 /** The central performance gate — see hostSnapshot(). Best-effort, never gating. */
 const GATE_STATUS_SCRIPT = process.env.VODRIP_GATE_TOOL || 'I:/!manager/tools/performance-gate.py';
 
@@ -815,6 +1159,600 @@ async function livePlaybackSoak(page, windowMs, rootSel = '[data-live-popup]') {
   return { ok: true, why: '', notes };
 }
 
+/* ────────────────────── LIVE BUFFER PROBE (page side) ──────────────────────
+ *
+ * WHY THIS EXISTS, IN THE OWNER'S WORDS: "e a livestream ta buffering. nao e pra
+ * existir isso" — a livestream must never show the spinner, and a freeze of a
+ * quarter second is already the defect. Nothing in this file could say that:
+ * `livePlaybackSoak` proves the clock advanced SOMEWHERE in a 20 s window, and
+ * `mediaReady` stops at the first frame, so a stream that plays 4 s, stalls
+ * 1.8 s, and plays again is green in both.
+ *
+ * WHAT IT RECORDS, all with `performance.now()` (the same clock as
+ * `performance.timeOrigin`, so every stamp converts to epoch exactly):
+ *   - `frameAt`: the first frame the COMPOSITOR PRESENTED, from
+ *     `requestVideoFrameCallback`. NOT `readyState >= 2`, which is satisfied by
+ *     a decoded-but-unshown buffer — the difference is the whole 3 s budget;
+ *   - every `waiting` / `stalled` as an OPEN/CLOSE record with the duration, the
+ *     `progress` events inside it, and the buffer/currentTime/readyState at both
+ *     ends. A `waiting` with no `progress` and no buffer growth is a BYTE GAP
+ *     (starved); one with data in hand is the player refusing to play;
+ *   - a 100 ms tick timeline, so a stall over the line prints what the element
+ *     was doing instead of a bare number.
+ *
+ * It is PASSIVE: listeners plus one 100 ms interval, no DOM mutation, so it is
+ * safe to inject into the owner's own tab (attach mode) and it costs nothing
+ * against the arm it measures.
+ */
+function liveBufferProbeInit() {
+  if (window.__vodripLiveProbe) return;
+  const MAX_TICKS = 4000;
+  const P = {
+    timeOrigin: performance.timeOrigin,
+    installedAt: performance.now(),
+    videoAt: null,
+    frameAt: null,
+    frameMediaTime: null,
+    first1sAt: null,
+    hooked: 0,
+    rebinds: 0,
+    waiting: 0,
+    stalled: 0,
+    progress: 0,
+    seeking: 0,
+    stalls: [],
+    ticks: [],
+    forcedNext: false,
+    open: null,
+  };
+  window.__vodripLiveProbe = P;
+
+  const pick = () => {
+    const popup = document.querySelector('[data-live-popup]');
+    return popup ? popup.querySelector('video') : null;
+  };
+  const round2 = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 100) / 100 : -1);
+  const rsOf = (v) => (v ? v.readyState : -1);
+  const bufEnd = (v) => {
+    try {
+      return v && v.buffered && v.buffered.length ? round2(v.buffered.end(v.buffered.length - 1)) : -1;
+    } catch {
+      return -1;
+    }
+  };
+
+  function closeStall(why, v) {
+    const s = P.open;
+    if (!s) return;
+    s.endAt = performance.now();
+    // Did the PICTURE stop? readyState below HAVE_FUTURE_DATA at any sample, or a
+    // currentTime that never advanced, means the viewer watched a frozen frame.
+    s.rsDropped = s.rs0 < 3 || rsOf(v) < 3;
+    s.ctMoved = v ? Math.abs(round2(v.currentTime) - s.ct0) > 0.05 : false;
+    s.endReason = why;
+    s.endCt = v ? round2(v.currentTime) : null;
+    s.endBuf = v ? bufEnd(v) : null;
+    s.endRs = v ? rsOf(v) : null;
+    P.open = null;
+  }
+
+  function onEv(name, v) {
+    if (name === 'waiting' || name === 'stalled') {
+      if (name === 'waiting') P.waiting += 1;
+      else P.stalled += 1;
+      if (P.open) {
+        // A `stalled` during an open `waiting` is the same episode, not a second
+        // rebuffer: counting both is how a ledger inflates itself.
+        if (!P.open.kinds.includes(name)) P.open.kinds.push(name);
+        if (name === 'waiting') P.open.stopped = true;
+        return;
+      }
+      P.open = {
+        i: P.stalls.length + 1,
+        kind: name,
+        kinds: [name],
+        at: performance.now(),
+        endAt: null,
+        progress: 0,
+        forced: P.forcedNext,
+        ct0: round2(v.currentTime),
+        buf0: bufEnd(v),
+        rs0: rsOf(v),
+        // `waiting` is the browser SAYING playback stopped; a lone `stalled` is
+        // the network being slow while the buffer still feeds the picture. Only
+        // the second kind needs evidence before it is called a rebuffer.
+        stopped: name === 'waiting',
+      };
+      P.forcedNext = false;
+      P.stalls.push(P.open);
+      return;
+    }
+    if (name === 'progress') {
+      P.progress += 1;
+      if (P.open) P.open.progress += 1;
+      return;
+    }
+    if (name === 'seeking') {
+      P.seeking += 1;
+      return;
+    }
+    if (name === 'playing' || name === 'canplay') {
+      // HAVE_FUTURE_DATA is the element saying it can play again; a `canplay`
+      // while it still has only the current frame (rs=2) is not a recovery.
+      if (P.open && rsOf(v) >= 3) closeStall(name, v);
+      return;
+    }
+    if (name === 'error' || name === 'emptied') {
+      closeStall(name, v);
+    }
+  }
+
+  const seen = new WeakSet();
+  function attach(v) {
+    if (!v || seen.has(v)) return;
+    seen.add(v);
+    P.hooked += 1; // the popup replaces its <video> on a quality/session change
+    if (P.videoAt === null) P.videoAt = performance.now();
+    if (P.hooked > 1) P.rebinds += 1;
+    for (const n of ['waiting', 'stalled', 'playing', 'progress', 'seeking', 'seeked', 'canplay', 'error', 'emptied']) {
+      v.addEventListener(n, () => onEv(n, v), true);
+    }
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const onFrame = (now, md) => {
+        if (P.frameAt === null) {
+          P.frameAt = now;
+          P.frameMediaTime = round2(md.mediaTime);
+          // The initial buffer fill ends HERE by definition: the viewer has a
+          // picture. A `waiting` still open past this instant is the first
+          // rebuffer, and the ledger window opens on it.
+          closeStall('first-frame', v);
+        } else if (P.first1sAt === null && P.frameMediaTime != null && md.mediaTime >= P.frameMediaTime + 1) {
+          P.first1sAt = now;
+        }
+        if (P.first1sAt === null) v.requestVideoFrameCallback(onFrame);
+      };
+      v.requestVideoFrameCallback(onFrame);
+    } else {
+      // Chromium always has rVFC; this keeps the probe honest elsewhere.
+      v.addEventListener(
+        'loadeddata',
+        () => {
+          if (P.frameAt === null) {
+            P.frameAt = performance.now();
+            P.frameMediaTime = round2(v.currentTime);
+          }
+        },
+        { once: true },
+      );
+    }
+  }
+
+  const mo = new MutationObserver(() => {
+    const v = pick();
+    if (v) attach(v);
+  });
+  const arm = () => {
+    try {
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    } catch {
+      /* nothing to observe: the tick loop below still hooks a late video */
+    }
+    const v = pick();
+    if (v) attach(v);
+  };
+  if (document.documentElement) arm();
+  else document.addEventListener('DOMContentLoaded', arm, { once: true });
+
+  const timer = setInterval(() => {
+    const v = pick();
+    if (!v) return;
+    attach(v);
+    if (P.ticks.length < MAX_TICKS) {
+      P.ticks.push({ t: Math.round(performance.now()), ct: round2(v.currentTime), buf: bufEnd(v), rs: rsOf(v) });
+    }
+    // A stall that ends without `playing`/`canplay` (the element can silently
+    // resume from `waiting` to `timeupdate`) would otherwise stay open forever
+    // and read as a 30 s freeze. HAVE_FUTURE_DATA + not paused is recovery.
+    if (P.open && !v.paused && rsOf(v) >= 3) closeStall('tick', v);
+  }, 100);
+  // Never keep a closed page alive.
+  if (timer && typeof timer.unref === 'function') timer.unref();
+}
+
+/**
+ * Install the probe in the page that is about to be clicked.
+ *
+ * `page.evaluate` and not `addInitScript`: attach mode borrows the owner's
+ * already-loaded tab, where an init script would only run on the NEXT
+ * navigation and the popup would be created unmeasured.
+ */
+async function installLiveProbe(page) {
+  await page.evaluate(liveBufferProbeInit).catch(() => null);
+}
+
+/** Read the probe's raw state. Returns null when the probe is not installed. */
+function readProbe(page) {
+  return page
+    .evaluate(() => {
+      const p = window.__vodripLiveProbe;
+      if (!p) return null;
+      return {
+        timeOrigin: p.timeOrigin,
+        videoAt: p.videoAt,
+        frameAt: p.frameAt,
+        frameMediaTime: p.frameMediaTime,
+        first1sAt: p.first1sAt,
+        hooked: p.hooked,
+        rebinds: p.rebinds,
+        waiting: p.waiting,
+        stalled: p.stalled,
+        progress: p.progress,
+        seeking: p.seeking,
+        // An episode still open at read time is closed AT READ TIME, so its
+        // duration is "how long it has lasted", never a lie about having ended.
+        stalls: p.stalls.map((s) => ({ ...s })),
+        ticks: p.ticks.slice(),
+      };
+    })
+    .catch(() => null);
+}
+
+/** Stamp the epoch of the first presented frame, from the page's own clock. */
+function probeFrameEpoch(page, timeout = REACH_MS) {
+  return page
+    .waitForFunction(
+      () => {
+        const p = window.__vodripLiveProbe;
+        return p && typeof p.frameAt === 'number' ? Math.round(p.timeOrigin + p.frameAt) : false;
+      },
+      { timeout, polling: 100 },
+    )
+    .then((h) => h.jsonValue())
+    .catch(() => null);
+}
+
+/**
+ * THE REBUFFER LEDGER — one window, one verdict.
+ *
+ * `windowMs` is measured FROM THE FIRST PRESENTED FRAME, not from the click: the
+ * initial fill is the 3 s budget's business, and charging it to the ledger would
+ * count the app's own startup as a rebuffer.
+ *
+ * The answer is a count, not an average: `rebuffers == 0` is the only pass, and
+ * a single episode over `STALL_FAIL_MS` prints its timeline.
+ */
+function ledgerStats(raw, windowMs) {
+  const f = raw && raw.frameAt;
+  if (!raw || f == null) return null;
+  const stalls = raw.stalls
+    .map((s) => {
+      const endAt = s.endAt == null ? null : s.endAt;
+      // A stall that ENDED before the first frame is the initial fill, not a
+      // rebuffer. One that overlaps the frame is in the window by definition.
+      const overlaps = endAt == null ? true : endAt > f;
+      const durMs = endAt == null ? null : Math.round(endAt - s.at);
+      const durInWindow = endAt == null ? null : Math.round(Math.max(0, endAt - Math.max(s.at, f)));
+      const byteGap =
+        s.progress === 0 && (s.endBuf == null || s.buf0 == null || s.endBuf - s.buf0 <= 0.05);
+      // A REBUFFER is something the viewer SAW: the picture stopped. `waiting` says
+      // it stopped; a lone `stalled` is the network being slow while the buffer
+      // still feeds frames, and calling that a rebuffer is how a ledger turns a
+      // healthy stream red. It still counts as `stalledEvents` and as a byte gap
+      // if nothing arrived, so the raw numbers stay honest.
+      const playbackStopped =
+        s.endAt == null
+          ? s.stopped === true || s.rs0 < 3
+          : s.stopped === true || s.rsDropped === true || s.ctMoved === false;
+      return { ...s, overlaps, durMs, durInWindow, byteGap, playbackStopped, relAt: Math.round(s.at - f) };
+    })
+    .filter((s) => s.overlaps);
+  const rebuffers = stalls.filter((s) => s.playbackStopped);
+  const open = rebuffers.filter((s) => s.endAt == null);
+  // TWO INDEPENDENT LINES, as ordered: the rebuffer COUNT must be zero, and ANY
+  // episode longer than the fail line is a failure — including a slow-network one
+  // whose picture happened to keep moving, because a quarter second of starving
+  // is the defect whether or not the buffer covered it this time.
+  const longest = stalls.reduce(
+    (m, s) => Math.max(m, s.durInWindow == null ? windowMs : s.durInWindow),
+    0,
+  );
+  return {
+    frameAt: f,
+    frameEpoch: raw.timeOrigin + f,
+    frameMediaTime: raw.frameMediaTime,
+    first1sEpoch: raw.first1sAt == null ? null : raw.timeOrigin + raw.first1sAt,
+    windowMs,
+    rebuffers: rebuffers.length,
+    waiting: raw.waiting,
+    stalledEvents: raw.stalled,
+    byteGaps: stalls.filter((s) => s.byteGap).length,
+    slowNetwork: stalls.length - rebuffers.length,
+    longestMs: longest,
+    rebinds: raw.rebinds,
+    open: open.length,
+    stalls: rebuffers,
+    otherStalls: stalls.filter((s) => !s.playbackStopped),
+    ticks: raw.ticks,
+  };
+}
+
+/**
+ * Wait out the window, then read the ledger. Returns `{reached:false, reason}`
+ * when no frame is ever presented — that is CANNOT-MEASURE, never a pass.
+ */
+async function watchBufferLedger(page, windowMs, reachMs = REACH_MS) {
+  const frameEpoch = await probeFrameEpoch(page, reachMs);
+  if (frameEpoch === null) {
+    const raw = await readProbe(page);
+    return {
+      reached: false,
+      // A popup that never mounted (`videoAt == null`) is the harness failing to
+      // reach a live player at all — CANNOT-MEASURE. A <video> that existed and
+      // never painted is the product failing — FAIL, and the caller decides.
+      reason: raw == null
+        ? 'the buffer probe is not installed in this page (injection failed)'
+        : raw.videoAt == null
+          ? `the live popup never mounted a <video> within ${reachMs} ms of the click`
+          : `no frame was presented within ${reachMs} ms of the click`,
+      raw,
+    };
+  }
+  const remaining = windowMs - (Date.now() - frameEpoch);
+  if (remaining > 0) await page.waitForTimeout(remaining);
+  const raw = await readProbe(page);
+  const stats = ledgerStats(raw, windowMs);
+  if (!stats) {
+    return {
+      reached: false,
+      reason: raw
+        ? 'the popup never presented a frame inside the reach window'
+        : 'the buffer probe is not installed in this page',
+      raw,
+    };
+  }
+  return { reached: true, ...stats };
+}
+
+/** The one-line verdict plus the per-stall table and, over the line, its timeline. */
+function printLedger(name, L, { forced } = {}) {
+  const bad = L.longestMs > STALL_FAIL_MS;
+  const verdict = forced
+    ? L.rebuffers >= 1
+      ? 'RED-ARM PROVEN'
+      : 'RED-ARM FAILED (the counter did not fire)'
+    : L.rebuffers === 0 && !bad
+      ? 'PASS'
+      : 'FAIL';
+  line(
+    name,
+    `${L.windowMs} ms window  rebuffers ${L.rebuffers}  waiting ${L.waiting}  stalled ${L.stalledEvents}` +
+      `  byte-gaps ${L.byteGaps}  longest ${L.longestMs} ms  ${verdict}` +
+      (L.slowNetwork ? `  (+${L.slowNetwork} slow-network stall(s) with the picture still moving)` : '') +
+      (L.rebinds ? `  (${L.rebinds} video rebind(s) inside the window)` : ''),
+  );
+  // Slow-network stalls are not rebuffers, but hiding them would make a `stalled`
+  // count with no rebuffer look like a lost record — and one over the line still
+  // prints its timeline, because it is still a stall.
+  for (const s of L.otherStalls || []) {
+    console.log(
+      `    ${name} #${s.i} ${s.kinds.join('+')} (slow network, picture kept moving) at +${s.relAt} ms` +
+        `  ${s.durInWindow == null ? `open ${L.windowMs} ms` : `${s.durInWindow} ms`}` +
+        `${s.progress === 0 ? '  no progress' : `  progress ${s.progress}`}` +
+        `${s.byteGap ? '  (BYTE GAP)' : ''}`,
+    );
+    if (s.durInWindow == null || s.durInWindow > STALL_FAIL_MS) {
+      const near = L.ticks.filter((t) => t.t >= s.at - 500 && t.t <= (s.endAt == null ? s.at + 500 : s.endAt + 500));
+      const step = Math.max(1, Math.ceil(near.length / 12));
+      console.log(
+        `      timeline: ${near.filter((_, i) => i % step === 0).map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} rs ${t.rs}`).join(' | ') || 'no ticks sampled around this stall'}`,
+      );
+    }
+  }
+  for (const s of L.stalls) {
+    const dur = s.durInWindow == null ? `open ${L.windowMs} ms` : `${s.durInWindow} ms`;
+    console.log(
+      `    ${name} #${s.i} ${s.kind}${s.kinds.length > 1 ? `+${s.kinds.filter((k) => k !== s.kind).join('+')}` : ''}` +
+        `${s.forced ? ' FORCED' : ''} at +${s.relAt} ms  lasted ${dur}` +
+        `  progress ${s.progress}${s.byteGap ? ' (BYTE GAP)' : ''}` +
+        `  ct ${s.ct0}->${s.endCt ?? '?'}  buffered ${s.buf0}->${s.endBuf ?? '?'}  rs ${s.rs0}->${s.endRs ?? '?'}`,
+    );
+    // Only a stall that broke the line gets the timeline: printing 12 ticks for
+    // every 40 ms blip makes the table unreadable exactly when it matters.
+    if (s.durInWindow == null || s.durInWindow > STALL_FAIL_MS) {
+      const from = s.at - 500;
+      const to = (s.endAt == null ? s.at + 500 : s.endAt + 500);
+      const near = L.ticks.filter((t) => t.t >= from && t.t <= to);
+      const step = Math.max(1, Math.ceil(near.length / 12));
+      const shown = near.filter((_, i) => i % step === 0);
+      console.log(
+        `      timeline: ${shown.length ? shown.map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} rs ${t.rs}`).join(' | ') : 'no ticks sampled around this stall'}`,
+      );
+    }
+  }
+}
+
+/**
+ * THE STAGE WATERFALL for one live click.
+ *
+ * Attached BEFORE the click, because the media requests that carry the first
+ * frame start within milliseconds of it. Every stage is an epoch stamp from one
+ * clock (the page's `performance.timeOrigin` for the page-side stamps, `Date.now()`
+ * on the driver for the network ones, which share the machine's clock), so the
+ * table adds up and a regression names its own stage instead of showing a total.
+ */
+function startStageRecorder(page, clickAt) {
+  const m = {
+    clickAt,
+    sessionPost: null,
+    sessionStatus: null,
+    sessionBody: null,
+    playlistReady: null,
+    playlistStatus: null,
+    playlistRetries: 0,
+  };
+  const onResponse = (r) => {
+    try {
+      const u = r.url();
+      if (m.sessionPost === null && r.request().method() === 'POST' && /\/api\/preview\/session(\?|$|\/)/.test(u)) {
+        m.sessionPost = Date.now();
+        m.sessionStatus = r.status();
+        // The body is the only place `playlist_ready` is stated at create time.
+        // Best-effort: a body that cannot be read must never break the arm.
+        r.json()
+          .then((b) => {
+            m.sessionBody = b && {
+              kind: b.kind,
+              is_live: b.is_live,
+              playlist_ready: b.playlist_ready,
+              session_id: b.session_id,
+            };
+          })
+          .catch(() => null);
+        return;
+      }
+      if (/master\.m3u8(\?|$)/.test(u)) {
+        if (m.playlistReady === null && r.status() === 200) {
+          m.playlistReady = Date.now();
+          m.playlistStatus = r.status();
+        } else if (m.playlistReady !== null) {
+          m.playlistRetries += 1;
+        }
+      }
+    } catch {
+      /* a listener must never break the arm */
+    }
+  };
+  page.on('response', onResponse);
+  return {
+    stop() {
+      page.off('response', onResponse);
+      return m;
+    },
+  };
+}
+
+/** The waterfall line. Pure given its inputs, so the dry-run plan's stages match. */
+function waterfallLine(name, m, { t0, stripMs, frameEpoch, first1sEpoch }) {
+  const rel = (at) => (at == null ? null : Math.max(0, at - m.clickAt));
+  const strip = stripMs == null ? null : stripMs;
+  const body = m.sessionBody;
+  const stages = [
+    `nav->strip ${strip == null ? '?' : `${strip} ms`}`,
+    `POST ${rel(m.sessionPost) == null ? 'never' : `+${rel(m.sessionPost)} ms`}${
+      body ? ` (kind=${body.kind} live=${body.is_live} playlist_ready=${body.playlist_ready})` : ''
+    }`,
+    `master ${rel(m.playlistReady) == null ? 'never' : `+${rel(m.playlistReady)} ms`}${
+      m.playlistRetries ? ` (+${m.playlistRetries} retry)` : ''
+    }`,
+    `first frame ${frameEpoch == null ? 'NEVER' : `+${Math.max(0, frameEpoch - m.clickAt)} ms`}`,
+    `first 1 s ${first1sEpoch == null ? 'NEVER' : `+${Math.max(0, first1sEpoch - m.clickAt)} ms`}`,
+  ];
+  const total = frameEpoch == null ? null : Math.max(0, frameEpoch - t0);
+  return (
+    `${name} waterfall: ${stages.join(' -> ')}` +
+    ` | total nav->frame ${total == null ? 'NEVER' : `${total} ms`}`
+  );
+}
+
+/**
+ * THE RED ARM: force one real rebuffer so the ledger is proven able to fire.
+ *
+ * A counter at zero is indistinguishable from a counter that is blind, and this
+ * file has been bitten by exactly that class before (a debug list that filtered
+ * on the wrong URL field and always printed nothing). So the instrument must
+ * demonstrate a KNOWN stall:
+ *
+ *   1. seek 45 s behind the live edge — outside the 20 s retained back-buffer
+ *      (`LIVE_BACK_BUFFER_SEC = 20`), so the element has no data there and must
+ *      fetch it. The `waiting` that follows is a real stall the viewer's player
+ *      also shows;
+ *   2. if the platform serves that position instantly (DVR, warm proxy cache) and
+ *      no stall appears within 6 s, drop the network in GUEST mode for 1.2 s.
+ *      Never in attach mode: the owner's browser is not ours to take offline.
+ *
+ * Every stall this produces is tagged `forced`, so a red-arm run can never be
+ * read as a product claim.
+ */
+async function forceRebuffer(page, ctx, log) {
+  const seekTo = (pick) =>
+    page
+      .evaluate((which) => {
+        const v = (document.querySelector('[data-live-popup]') || document).querySelector('video');
+        if (!v) return { ok: false, why: 'no <video> in the live popup' };
+        const rangeStart = (r) => (r && r.length ? r.start(0) : 0);
+        const rangeEnd = (r) => (r && r.length ? r.end(r.length - 1) : 0);
+        const edge = rangeEnd(v.seekable) || rangeEnd(v.buffered) || v.currentTime;
+        const floor = rangeStart(v.seekable);
+        // Below the seekable floor the element CLAMPS, which is still a real
+        // discontinuity: hls.js flushes the buffer and re-fetches.
+        const target = which === 'edge' ? edge : Math.max(floor, edge - 45);
+        const from = v.currentTime;
+        if (window.__vodripLiveProbe) window.__vodripLiveProbe.forcedNext = true;
+        try {
+          v.currentTime = target;
+        } catch (e) {
+          return { ok: false, why: String(e && e.message) };
+        }
+        const r2 = (x) => Math.round(x * 100) / 100;
+        return { ok: true, from: r2(from), edge: r2(edge), floor: r2(floor), target: r2(target) };
+      }, pick)
+      .catch((e) => ({ ok: false, why: String((e && e.message) || e) }));
+
+  const countStalls = async () => ((await readProbe(page))?.stalls.length ?? 0);
+  const waitForStall = async (before, budgetMs) => {
+    const deadline = Date.now() + budgetMs;
+    let now = before;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(250);
+      now = await countStalls();
+      if (now > before) return now;
+    }
+    return now;
+  };
+
+  const before = await countStalls();
+
+  // STEP 1 — seek outside the retained back-buffer. The element must fetch the
+  // position, and the `waiting` that follows is the stall a viewer would see.
+  const s1 = await seekTo('behind');
+  if (s1.ok) log(`seek ${s1.from}s -> ${s1.target}s (live edge ${s1.edge}s, seekable floor ${s1.floor}s, 45 s behind)`);
+  else log(`the seek did not run: ${s1.why}`);
+  if ((await waitForStall(before, 6000)) > before) {
+    return { ok: true, forced: (await countStalls()) - before, seek: s1 };
+  }
+
+  // STEP 2 — guest only: cut the network, then force a flush by seeking back to
+  // the live edge. The flush must re-fetch a fragment while the link is down.
+  // NEVER in attach mode: the owner's browser is not ours to take offline.
+  if (!ATTACH && ctx && typeof ctx.setOffline === 'function') {
+    log('the seek alone was served instantly - dropping the network for 3 s and forcing a live-edge flush');
+    await ctx.setOffline(true).catch(() => null);
+    const s2 = await seekTo('edge');
+    await page.waitForTimeout(3000);
+    await ctx.setOffline(false).catch(() => null);
+    if (s2.ok) log(`flush seek ${s2.from}s -> ${s2.target}s with the link cut`);
+    if ((await waitForStall(before, 6000)) > before) {
+      return { ok: true, forced: (await countStalls()) - before, seek: s2 };
+    }
+    return { ok: false, forced: 0, why: 'no stall was counted for the forced seek or the offline flush', seek: s2 };
+  }
+  // A `forcedNext` left armed would tag the NEXT unrelated stall as ours and turn
+  // an honest red arm into a mislabelled one.
+  await page
+    .evaluate(() => {
+      if (window.__vodripLiveProbe) window.__vodripLiveProbe.forcedNext = false;
+    })
+    .catch(() => null);
+  return {
+    ok: false,
+    forced: 0,
+    why: ATTACH
+      ? 'no stall followed the seek and attach mode may not cut the owner\'s network'
+      : 'no stall followed the seek and this context cannot go offline',
+    seek: s1,
+  };
+}
+
 /**
  * THE WARM WINDOW, MEASURED — the owner's own contract:
  *
@@ -1169,6 +2107,12 @@ function ensureBrowserTemp() {
 if (!ATTACH) ensureBrowserTemp();
 let browser;
 try {
+  // ONE dynamic import serves both modes: attach already needed its own
+  // (`playwright` is the package that completes the CDP handshake on this box,
+  // see the comment above), and launch mode keeps the `@playwright/test` build it
+  // was validated with. Loading here, not at module top, is what makes
+  // `--no-browser` runnable with no `node_modules` at all.
+  const { chromium } = await import('@playwright/test');
   browser = ATTACH
     // THE HANDSHAKE IS 20 s ON A QUIET BOX AND LONGER WHEN IT IS BUSY. Measured
     // 2026-11-15: `connectOverCDP` returned `Timeout 20000ms exceeded` while
@@ -1379,6 +2323,11 @@ try {
       line(`live#${rep + 1}`, `PIN '${PIN_LIVE}' is not live - measuring '${label}' instead${pinNote}`);
     }
     const clickAt = Date.now();
+    // THE PROBE GOES IN BEFORE THE CLICK. The popup's <video> is created by the
+    // click itself, so a probe injected afterwards would miss the exact frames
+    // the budget is about; it hooks the element through a MutationObserver on
+    // documentElement and records from the first tick.
+    await installLiveProbe(page);
     // The warm-window measurement must be attached BEFORE the click: the media
     // requests that carry the handover start within milliseconds of it, which is
     // the whole reason the recorder exists (see measureWarmWindow).
@@ -1391,6 +2340,10 @@ try {
       ? measureWarmWindow(page, liveRec, liveHoldMs, '[data-live-popup]')
       : Promise.resolve(null)).catch(() => null);
     const trace = debugLiveMarks(page, clickAt);
+    // The waterfall listens for the session POST and the master playlist, both of
+    // which answer within the first second of the click: attached BEFORE it, and
+    // only for the rep that prints one.
+    const stage = rep === 0 ? startStageRecorder(page, clickAt) : null;
     // A click that never becomes actionable must be REPORTED, not thrown:
     // measured 2026-11-01, a run died here with a raw Playwright TimeoutError
     // ("waiting for element to be visible, enabled and stable") and lost every
@@ -1403,6 +2356,10 @@ try {
       await ctx.close();
       continue;
     }
+    // The ledger watches from the FIRST PRESENTED FRAME, so starting it here (in
+    // parallel with the first-frame race) costs no wall time and cannot miss a
+    // stall that begins 200 ms after the picture appears.
+    const ledgerP = rep === 0 ? watchBufferLedger(page, WATCH_MS) : null;
     let ms = null;
     let shownError = null;
     try {
@@ -1432,6 +2389,17 @@ try {
           ? `${ms} ms  ${label}  BROKEN PLAYBACK: ${holdMiss}${pinNote}`
           : `${ms} ms  ${label}${pinNote}`,
     );
+    // ------------------------------------------------------- rep 0 verdicts --
+    // The waterfall is stamped HERE, while its stages are still fresh. The ledger
+    // is awaited FURTHER DOWN: its window is `WATCH_MS` from the first frame and
+    // its promise is already running, so awaiting it up front would leave the 20 s
+    // soak starting after it and charge the run two serial windows.
+    // The stage listener is DETACHED here so it only ever counts the startup
+    // window: left attached for the soak it would charge every segment retry to
+    // `master +N retry`. The waterfall itself is printed after the ledger, which
+    // is what knows the frame epoch — printing it here would say NEVER for a
+    // player whose frame merely arrived after the 4 s bound below.
+    const waterfallStages = rep === 0 ? stage.stop() : null;
     // LONG HOLD (rep 0 only): the 8 s predicate above cannot see a freeze at
     // +25 s or an overlay painted at +6.8 s. This one watches the whole window.
     if (rep === 0 && ms !== null) {
@@ -1450,6 +2418,117 @@ try {
       // The soak says "it kept playing". This says WHERE the warm body ended and
       // what the swap cost - the owner's 5-8 s contract, in numbers.
       console.log(`  ${handoverLine('live#1:warm', liveWarmP ? await liveWarmP : null)}`);
+    }
+    // ------------------------------------------------------ rebuffer ledger --
+    // The ledger's own window started at the FIRST PRESENTED FRAME and has been
+    // running in parallel with the soak above, so this await usually returns at
+    // once. Zero rebuffers is the only pass; one stall over the line prints its
+    // timeline inside printLedger.
+    if (rep === 0) {
+      const ledger = await ledgerP;
+      if (!ledger || !ledger.reached) {
+        const why = (ledger && ledger.reason) || 'the buffer probe produced no ledger';
+        // THREE causes, and only one of them is the product's buffering:
+        //   - the probe was never installed, or no <video> ever mounted: the
+        //     harness could not reach a live player. CANNOT-MEASURE, exit 3.
+        //   - the app painted its error overlay: there is no stream to watch, and
+        //     `live#1` already carries that FAIL. Measuring nothing is not a
+        //     stalling claim either, so it is CANNOT-MEASURE here, not a second
+        //     FAIL for the same defect.
+        //   - the element existed, was playing, and the compositor never painted:
+        //     that IS a product failure, and it must not hide behind rc=3.
+        const noElement = !(ledger && ledger.raw && ledger.raw.videoAt != null);
+        const unmeasurable = noElement || Boolean(shownError);
+        if (unmeasurable) {
+          const reason = shownError ? `the app painted its error overlay instead of a frame: ${shownError}` : why;
+          console.log(`  live#1:buffer CANNOT-MEASURE ${reason}`);
+          pushResult({ arm: 'live#1:buffer', attempted: true, ok: false, cannotMeasure: true, value: null, note: reason });
+        } else {
+          line('live#1:buffer', `${why} - FAIL (the element mounted and never presented a picture)`);
+          pushResult({ arm: 'live#1:buffer', attempted: true, ok: false, value: null, note: why });
+        }
+      } else {
+        printLedger('live#1:buffer', ledger);
+        const ledgerOk = ledger.rebuffers === 0 && ledger.longestMs <= STALL_FAIL_MS;
+        pushResult({
+          arm: 'live#1:buffer',
+          attempted: true,
+          ok: ledgerOk,
+          value: ledger.rebuffers,
+          note:
+            `${label} - ${ledger.windowMs} ms from first frame: rebuffers ${ledger.rebuffers}, ` +
+            `byte-gaps ${ledger.byteGaps}, longest ${ledger.longestMs} ms (line ${STALL_FAIL_MS} ms)`,
+        });
+      }
+    }
+    // --------------------------------------------------------- the waterfall --
+    // Printed once the ledger knows the frame epoch: every stage then has a real
+    // stamp or an explicit NEVER, and the arm is PUSHED either way — a player that
+    // needs 9 s must FAIL this arm, not vanish from the table.
+    if (rep === 0) {
+      const pr = await readProbe(page);
+      const frameEpoch = pr && pr.frameAt != null ? Math.round(pr.timeOrigin + pr.frameAt) : null;
+      const first1sEpoch = pr && pr.first1sAt != null ? Math.round(pr.timeOrigin + pr.first1sAt) : null;
+      console.log(`  ${waterfallLine('live#1', waterfallStages, { t0, stripMs, frameEpoch, first1sEpoch })}`);
+      const frameMs = frameEpoch === null ? null : Math.max(0, frameEpoch - clickAt);
+      const ok = frameMs !== null && frameMs <= LIMIT_MS;
+      if (frameMs !== null) {
+        line(
+          'live#1:waterfall',
+          `${frameMs} ms  click -> first COMPOSITED frame (rVFC)` +
+            (first1sEpoch === null ? '  first 1 s NEVER' : `  first 1 s at +${Math.max(0, first1sEpoch - clickAt)} ms`) +
+            `  ${ok ? 'PASS' : `FAIL over the ${LIMIT_MS} ms line`}`,
+        );
+      } else {
+        line('live#1:waterfall', `NEVER presented a frame - FAIL (the compositor painted nothing)`);
+      }
+      pushResult({
+        arm: 'live#1:waterfall',
+        attempted: true,
+        ok,
+        value: frameMs,
+        note: `${label} - click -> first COMPOSITED frame via requestVideoFrameCallback (live#1 gates readyState>=2 instead)`,
+      });
+    }
+    // ------------------------------------------------------------ red arm ---
+    // AFTER the clean ledger, by construction: the plan's step 1 is "confirm 0
+    // rebuffers", so a forced stall can never be read as a product stall.
+    if (rep === 0 && CLI.breakBuffer && ms !== null) {
+      const before = await readProbe(page);
+      const beforeN = before ? before.stalls.length : 0;
+      const forced = await forceRebuffer(page, ctx, (m) => console.log(`    live#1:red ${m}`));
+      const after = await readProbe(page);
+      // THE LEDGER, not the probe, is what must fire: `ledgerStats` is the same
+      // function the green arm used one line above, so a stall it refuses to call
+      // a rebuffer cannot certify the counter here either.
+      const forcedLedger = after ? ledgerStats(after, WATCH_MS) : null;
+      const countedForced = ((forcedLedger && forcedLedger.stalls) || []).filter((s) => s.forced);
+      const forcedStalls = ((after && after.stalls) || []).slice(beforeN).filter((s) => s.forced);
+      for (const s of forcedStalls) {
+        const dur = s.endAt == null ? 'still open' : `${Math.round(s.endAt - s.at)} ms`;
+        console.log(
+          `    live#1:red counted #${s.i} ${s.kinds.join('+')} at ct ${s.ct0} -> buffered ${s.buf0}, ` +
+            `lasted ${dur}, progress ${s.progress}${s.progress === 0 ? ' (BYTE GAP)' : ''}`,
+        );
+      }
+      const redOk = countedForced.length >= 1;
+      line(
+        'live#1:red',
+        redOk
+          ? `${countedForced.length} forced rebuffer(s) COUNTED by the same ledger - the counter can fire`
+          : forcedStalls.length > 0
+            ? `the probe saw ${forcedStalls.length} forced stall(s) but the ledger refused to count any as a rebuffer - the counter is blind`
+            : `the ledger counted NOTHING for a forced 45 s seek (${forced.why || 'no stall observed'}) - the counter is blind`,
+      );
+      pushResult({
+        arm: 'live#1:red',
+        attempted: true,
+        ok: redOk,
+        value: countedForced.length,
+        note: redOk
+          ? `${label} - forced rebuffer(s) ${countedForced.map((s) => (s.durInWindow == null ? 'open' : `${s.durInWindow} ms`)).join(', ')} counted by ledgerStats`
+          : `${label} - forced seek produced no counted rebuffer (${JSON.stringify(forced.seek || forced.why)})`,
+      });
     }
     await ctx.close();
   }
@@ -2542,21 +3621,25 @@ function uiIdentity() {
 }
 
 const attempted = results.filter((r) => r.attempted);
+// A CANNOT-MEASURE arm is the harness saying it could not reach a live player at
+// all. It is neither PASS nor FAIL and it blocks with exit 3 - a run that never
+// saw a playing player must never be readable as a green one.
+const cannotMeasure = attempted.filter((r) => r.cannotMeasure === true);
 // A NO-VERDICT is neither PASS nor FAIL: the app could not be reached, so the
 // run has no product claim to make. It blocks the gate (rc=2) and is reported
 // separately from `failed`, because "we could not look" and "it was too slow"
 // are different facts and collapsing them is how a dead UI gets recorded as a
 // slow product.
 const unobservable = attempted.filter((r) => r.unobservable === true);
-const failed = attempted.filter((r) => !r.ok && r.unobservable !== true);
+const failed = attempted.filter((r) => !r.ok && r.unobservable !== true && r.cannotMeasure !== true);
 const skipped = results.filter((r) => !r.attempted);
 // A rep that straddled a supervisor restart is not evidence about the product:
 // the API was replaced under it, so the number it produced belongs to a cold
 // boot. It is neither PASS nor FAIL - it is INVALID, and it blocks the gate the
 // same way a skip does. `supervisor_restarts: null` means the supervisor log
 // could not be read, which is also uncertifiable (unknown is not zero).
-const invalid = attempted.filter((r) => r.valid === false && r.unobservable !== true);
-const unknown = attempted.filter((r) => r.valid === null && r.unobservable !== true);
+const invalid = attempted.filter((r) => r.valid === false && r.unobservable !== true && r.cannotMeasure !== true);
+const unknown = attempted.filter((r) => r.valid === null && r.unobservable !== true && r.cannotMeasure !== true);
 
 // THE SURFACE IS PART OF THE CLAIM (owner, 2026-11-08T05:59: "EU ACABEI DE ATUALIZAR O
 // LOCALHOST (F5), FUI NUM CANAL, CLIQUEI NO PREVIEW, E ESSA PORRA TA CARREGANDO POR
@@ -2571,12 +3654,17 @@ console.log('');
 console.log(`SURFACE: ${SURFACE}`);
 console.log(
   `limit ${LIMIT_MS} ms | attempted ${attempted.length} | failed ${failed.length} | skipped ${skipped.length}` +
-    ` | invalid ${invalid.length} | restarts-unknown ${unknown.length} | no-verdict ${unobservable.length}`,
+    ` | invalid ${invalid.length} | restarts-unknown ${unknown.length} | no-verdict ${unobservable.length}` +
+    ` | cannot-measure ${cannotMeasure.length}`,
 );
 for (const r of results) {
   if (!r.attempted) continue;
   if (r.unobservable === true) {
     console.log(`  ${r.arm.padEnd(9)} NO-VERDICT (app unreachable - no measurement exists)`);
+    continue;
+  }
+  if (r.cannotMeasure === true) {
+    console.log(`  ${r.arm.padEnd(9)} CANNOT-MEASURE (no live player reached - no claim exists)`);
     continue;
   }
   console.log(
@@ -2601,6 +3689,7 @@ for (const u of unknown) {
   );
 }
 for (const n of unobservable) console.log(`  NO-VERDICT ${n.arm}: ${n.note}`);
+for (const c of cannotMeasure) console.log(`  CANNOT-MEASURE ${c.arm}: ${c.note}`);
 
 // Diagnostic only: it never changes the exit code. See hostSnapshot().
 const stalls = Object.values(armStalls).filter((v) => typeof v === 'number');
@@ -2666,7 +3755,9 @@ const overBudget = failed.length > 0;
 const measuredArms = attempted.filter((r) => r.unobservable !== true && r.value !== null).length;
 console.log(
   `measurement class: ${
-    measuredArms === 0
+    cannotMeasure.length > 0
+      ? `CANNOT-MEASURE (${cannotMeasure.map((c) => c.arm).join(', ')}: no live player was reached, so there is no product claim)`
+      : measuredArms === 0
       ? 'NO-MEASUREMENT (no arm produced a number: the stall lines above are context, not a verdict)'
       : !stalledWindow
         ? overBudget
@@ -2677,6 +3768,17 @@ console.log(
           : `passed-in-stalled-window (${stallWhy}; the budget held, product latency at this load unproven)`
   }`,
 );
+
+// CANNOT-MEASURE gates FIRST and exits 3: no live player was reached, so there is
+// no product claim at all. It outranks the app-unreachable path because its cause
+// is already narrowed (the app answered; the player did not play).
+if (cannotMeasure.length > 0) {
+  console.log('');
+  console.log(
+    'CANNOT-MEASURE: no live player was reached for the buffer ledger - this run makes NO claim about stalling.',
+  );
+  process.exit(3);
+}
 
 // Could-not-observe exits 2, not 1. Measured 2026-10-26: two runs died as a raw
 // `page.goto: Timeout 60000ms exceeded` trace while the UI was refusing every

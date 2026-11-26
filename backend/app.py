@@ -510,9 +510,14 @@ async def _app_lifespan(_app: FastAPI):
         # fragmented FTS index b-tree pages and refreshes stats. Cheap no-op
         # when nothing is pending; no exclusive lock (safe with live readers).
         try:
-            from services.archive_db import query as _adb_query
+            from services.archive_db import execute as _adb_execute
 
-            _adb_query("PRAGMA optimize")
+            # PRAGMA optimize may run ANALYZE (a WRITE on sqlite_stat1). Route
+            # it through execute() so it uses the shared write connection and
+            # the write lock, not a per-thread READ connection that never
+            # commits. query() silently routes leading write keywords to
+            # execute(), but `PRAGMA` is deliberately NOT in that pattern.
+            _adb_execute("PRAGMA optimize")
         except Exception:
             logger.debug("startup fts optimize skipped", exc_info=True)
 
@@ -1651,10 +1656,38 @@ async def _app_lifespan(_app: FastAPI):
     # makes the loop tens of milliseconds slower per callback is measuring
     # itself, so this file must never enable it.
     _loop_beat.install_stall_dump()
+    # A SILENT LOOP NOW NAMES ITSELF. install_stall_dump only fires from the
+    # loop's own timer callback, so a callback blocked for 160.9 s emits nothing
+    # (MEASURED 2026-11-26: `POST /api/preview/session` answered 200 sixty
+    # seconds after the client aborted, and the log holds a 160.917 s hole with
+    # no Python frame). The watchdog is a plain thread: it samples the loop every
+    # 250 ms and, past 1 000 ms, logs the lag and the loop thread's stack —
+    # `sys._current_frames()` reaches MainThread where faulthandler's 100-thread
+    # cap dropped it at 204 threads.
+    _loop_beat.install_lag_watchdog()
+
+    # One `heartbeat` row a minute in `state/preview-timing.jsonl`. The ledger
+    # is the product's own evidence for every latency claim; without a stamp, a
+    # writer that stopped dead is indistinguishable from a product nobody
+    # clicked. See services/preview_timing.py for the measured failure it
+    # answers (a live reader holding the file blocked `os.replace` and every
+    # row after it was lost in silence).
+    try:
+        from services import preview_timing as _preview_timing
+
+        _preview_timing.start_heartbeat()
+    except Exception:
+        logger.debug("preview timing heartbeat skipped", exc_info=True)
 
     yield
     _warm_shutdown.set()
     _beat_task.cancel()
+    try:
+        from services import preview_timing as _preview_timing
+
+        _preview_timing.stop_heartbeat()
+    except Exception:
+        logger.debug("preview timing heartbeat stop failed", exc_info=True)
     try:
         from services.preview.warm_refresher import stop as _stop_warm_refresher
 

@@ -81,6 +81,18 @@ _VOD_HEAD_MAX_SEGMENTS = 8
 _VOD_HEAD_MAX_PLAYLIST_BYTES = 4 * 1024 * 1024
 # Same lifetime as the head it belongs to (one convention: `_VOD_HEAD_TTL_SEC`).
 _VOD_HEAD_PLAYLIST_TTL_SEC = _VOD_HEAD_TTL_SEC
+# An OPEN media playlist (no `#EXT-X-ENDLIST`) is served only inside this
+# window, and only because the WRITE side stored it for a row whose resolve
+# said "VOD" (`_warm_hls` passes `allow_open=True`; Twitch serves completed
+# VODs in DVR shape). The risk the old wholesale ENDLIST refusal covered is a
+# body captured while the row was still RECORDING: its window is frozen at
+# capture time, so serving it later hides the seconds added since. That hazard
+# is bounded here instead of refused: 6 h is exactly
+# `warm_refresher.HEAD_REFRESH_AFTER_SEC`, the age at which the freshness pass
+# re-captures the row anyway - so any open body this rule refuses is one the
+# refresher is already replacing, and no open body outlives the capture it came
+# from by more than the refresher's own re-capture window.
+_VOD_HEAD_OPEN_PLAYLIST_MAX_AGE_SEC = 6 * 3600.0
 # Global sanity bound (owner decision 2026-11-08): a head may never cache more
 # than 30 s of media, so a mis-derived target cannot turn a warm into "download
 # half the VOD". Whole segments may overshoot the 5-8 s window (Twitch/Kick are
@@ -719,12 +731,35 @@ def _media_playlist(
 # playlist URL is stable across resolves, the same fact `prefetch_cache` relies
 # on) and served through the same per-session rewrite as the normal path.
 #
-# VOD-only by construction: a body without `#EXT-X-ENDLIST` is live or a growing
-# VOD, whose window moves - those keep their existing freshness rules and are
-# never stored here.
+# VOD-only by construction at the DEFAULT path: a body without
+# `#EXT-X-ENDLIST` is live or a growing VOD, whose window moves. `allow_open`
+# is the write-side decision that the body belongs to a finished VOD anyway
+# (Twitch serves completed VODs in DVR shape), and `_playlist_servable` is the
+# ONE rule both sides ask, so the reader can never accept a body the writer
+# would have refused.
 def _playlist_path(platform: str, vid: str, url: str) -> Path:
     digest = hashlib.sha1((url or "").encode("utf-8")).hexdigest()[:20]
     return _vod_head_dir() / f"{platform.lower()}_{vid}_pl_{digest}.m3u8"
+
+
+def _playlist_servable(text: str, age_sec: float, *, open_certified: bool) -> bool:
+    """Is this stored playlist body still the truth for its row?
+
+    One rule, two callers, so write and read cannot drift:
+    - A COMPLETE body (`#EXT-X-ENDLIST`) is served until the head TTL.
+    - An OPEN body is served only when the writer certified it
+      (`open_certified`) AND it is inside
+      `_VOD_HEAD_OPEN_PLAYLIST_MAX_AGE_SEC`. Past that bound the frozen
+      window may hide minutes added after capture, so the caller must go
+      upstream instead - the freshness pass is re-capturing the row by then.
+
+    `age_sec` is the body's own write stamp: `_store_playlist` publishes with
+    `os.replace`, so mtime IS the capture time and no second provenance record
+    exists (or is needed) on disk.
+    """
+    if "#EXT-X-ENDLIST" in text:
+        return 0.0 <= age_sec <= _VOD_HEAD_PLAYLIST_TTL_SEC
+    return open_certified and 0.0 <= age_sec <= _VOD_HEAD_OPEN_PLAYLIST_MAX_AGE_SEC
 
 
 def _store_playlist(
@@ -745,10 +780,14 @@ def _store_playlist(
     A still-recording VOD never reaches here (`in_progress` keeps it off the
     plan), and the head itself only keeps the FIRST seconds, which a growing
     playlist also contains.
+
+    The refusal rule is `_playlist_servable`, not a local ENDLIST test: a body
+    stored here is by definition brand new (`age_sec=0.0`), and `allow_open` is
+    the certification the reader later re-checks.
     """
     if not url or not text:
         return False
-    if not allow_open and "#EXT-X-ENDLIST" not in text:
+    if not _playlist_servable(text, 0.0, open_certified=allow_open):
         return False
     body = text.encode("utf-8")
     if len(body) > _VOD_HEAD_MAX_PLAYLIST_BYTES:
@@ -843,8 +882,17 @@ def lookup_playlist(session: "PreviewSession", upstream_url: str) -> Optional[by
 
     Same contract as `prefetch_cache.lookup_prefetched_playlist`: the stored text
     is the UPSTREAM body, so it is rewritten for *this* session (local resource
-    ids) exactly like a fresh fetch. Freshness is the head TTL; a body that lost
-    its ENDLIST is not served.
+    ids) exactly like a fresh fetch. Freshness is `_playlist_servable`, the same
+    rule the writer applied, so an open (DVR-shaped) Twitch body the writer
+    deliberately kept is served instead of paying the CDN round trip again:
+    MEASURED 2026-11-26 on `twitch_2941449673` (2 498 B, no ENDLIST), upstream
+    fetch p50 390 ms / max 562 ms against `_rewrite_playlist` 0.40 ms on the
+    stored text - this refusal was ~82 % of the warm row's 282 ms p50.
+
+    The certification `open_certified=True` is not an assumption: `_playlist_path`
+    is only ever written by `_store_playlist`, whose default path refuses open
+    bodies, so an open body at this path can only come from the `allow_open=True`
+    caller that had already resolved the row as a VOD.
     """
     if not upstream_url:
         return None
@@ -859,12 +907,16 @@ def lookup_playlist(session: "PreviewSession", upstream_url: str) -> Optional[by
     try:
         if not path.is_file():
             return None
-        if time.time() - path.stat().st_mtime > _VOD_HEAD_PLAYLIST_TTL_SEC:
+        # One stat for both the gate and the TTL: mtime IS the capture stamp
+        # (`os.replace` publishes the body), so this is the writer's own
+        # provenance read back, not a second freshness clock.
+        age_sec = time.time() - path.stat().st_mtime
+        if age_sec > _VOD_HEAD_PLAYLIST_TTL_SEC:
             return None
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if "#EXT-X-ENDLIST" not in text:
+    if not _playlist_servable(text, age_sec, open_certified=True):
         return None
     from services.preview.session import _rewrite_playlist
 

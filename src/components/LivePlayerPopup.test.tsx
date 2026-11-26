@@ -3288,6 +3288,7 @@ describe('LivePlayerPopup chat → watch re-fit', () => {
     await waitFor(() => expect(document.querySelector('[data-live-transport]')).toBeTruthy());
   });
 
+
   it('re-fits the chat-only box again once the stream reports its aspect', async () => {
     render(
       <LivePlayerPopup
@@ -3354,6 +3355,44 @@ describe('LivePlayerPopup chat → watch re-fit', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: wide });
     }
+  });
+});
+describe('LivePlayerPopup header chat toggle (icon-only)', () => {
+  it('renders in the top header and flips the real chat-open state on click', async () => {
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+
+    const header = document.querySelector('[data-live-header]') as HTMLElement;
+    const toggle = header.querySelector('[data-live-chat-toggle]') as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.tagName).toBe('BUTTON');
+    expect(toggle.getAttribute('type')).toBe('button');
+    expect(toggle.getAttribute('aria-label')).toBe('Live chat');
+    expect(toggle.title).toBe('Live chat');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    // Icon only: the accessible name lives in aria-label/title, never in a
+    // visible text node ("é pra ter icone, e só").
+    expect(toggle.textContent).toBe('');
+    expect(toggle.querySelector('svg')).toBeTruthy();
+    const chatWrap = () => document.querySelector('[data-live-chat-panel]')?.parentElement as HTMLElement | null;
+    expect(chatWrap()?.getAttribute('aria-hidden')).toBe('true');
+    expect(chatWrap()?.className).toContain('hidden');
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('true'));
+    expect(toggle.title).toBe('Close live chat');
+    expect(toggle.getAttribute('aria-label')).toBe('Close live chat');
+    // The real docked panel — driven by toggleChat, not a stub — is now shown.
+    expect(chatWrap()?.getAttribute('aria-hidden')).toBe('false');
+    expect(chatWrap()?.classList.contains('flex')).toBe(true);
+    expect(chatWrap()?.classList.contains('hidden')).toBe(false);
+    // No player remount: the transport and header are the same nodes.
+    expect(header.isConnected).toBe(true);
+    expect(document.querySelector('[data-live-transport]')).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('false'));
+    expect(document.querySelector('[data-live-chat-float]')).toBeNull();
   });
 });
 

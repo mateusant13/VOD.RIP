@@ -28,8 +28,12 @@ the zombie it was written to catch.
 
 from __future__ import annotations
 
+import logging
+import sys
 import threading
 import time
+import traceback
+from typing import Optional
 
 # Module-level on purpose: the watchdog thread and the event loop are in the
 # same process, and this must be readable without awaiting anything (a loop that
@@ -38,11 +42,97 @@ _LOCK = threading.Lock()
 _BEAT_AT = 0.0
 _BEAT_COUNT = 0
 _STALL_DUMP_STARTED = False
+# `beat()` runs on the loop thread; recording its ident there lets a plain
+# thread resolve THAT frame with sys._current_frames().  faulthandler's
+# all_threads dump is capped at 100 threads and walks newest-first, so in a
+# process with >=100 threads the loop (created first) is silently dropped —
+# measured 2026-11-26 on the 152.08 s stall: 204 threads, 100 blocks, no
+# MainThread.  sys._current_frames() has no such cap.
+_LOOP_THREAD_IDENT: Optional[int] = None
+_LAG_WATCHDOG_STARTED = False
+_LAG_STOP: Optional[threading.Event] = None
+
+
+def loop_thread_stack() -> str:
+    """The loop thread's Python stack, or a reason it was not observable."""
+    ident = _LOOP_THREAD_IDENT
+    if ident is None:
+        return "  <loop thread has not beaten yet; no ident recorded>"
+    frame = sys._current_frames().get(ident)
+    if frame is None:
+        return f"  <loop thread 0x{ident:08x} not in sys._current_frames()>"
+    return "".join(traceback.format_stack(frame))
+
+
+def install_lag_watchdog(
+    *, threshold_ms: float = 1000.0, log: Optional[logging.Logger] = None
+) -> None:
+    """Log a WARNING naming what holds the loop when a beat is >threshold late.
+
+    Permanent diagnostic, installed beside `install_stall_dump()` at boot.
+    Sampling is 250 ms; the beat itself is 1 Hz, so a lag over 1 s is visible
+    on the first sample after it happens.  The record goes to the LOGGER (not
+    only to a file) with the lag in milliseconds and the *loop thread's*
+    frame stack, so the line that froze the server is greppable in the same
+    log as the request that timed out.
+
+    Dedup: one WARNING per episode, then at most one every 5 s, capped at 5
+    per episode (the same cap as the file dump).  A long stall must not turn
+    into thousands of lines on a volume the stalled work is waiting behind.
+    """
+    global _LAG_WATCHDOG_STARTED, _LAG_STOP
+    with _LOCK:
+        if _LAG_WATCHDOG_STARTED:
+            return
+        _LAG_WATCHDOG_STARTED = True
+        _LAG_STOP = threading.Event()
+    stop = _LAG_STOP
+    logger = log or logging.getLogger("VOD.RIP")
+    limit_s = threshold_ms / 1000.0
+    redump_s = 5.0
+    max_per_episode = 5
+
+    def _watch() -> None:
+        peak = 0.0
+        last_warn = 0.0
+        warns = 0
+        while not stop.is_set():
+            stalled = age()
+            if stalled is None or stalled <= limit_s:
+                if peak > limit_s:
+                    logger.warning(
+                        "event loop recovered after %.0f ms stall (beats=%d)",
+                        peak * 1000.0, snapshot()[1],
+                    )
+                peak = 0.0
+                last_warn = 0.0
+                warns = 0
+                stop.wait(0.25)
+                continue
+            peak = max(peak, stalled)
+            now = time.monotonic()
+            if warns >= max_per_episode or (last_warn and now - last_warn < redump_s):
+                stop.wait(0.25)
+                continue
+            last_warn = now
+            warns += 1
+            try:
+                logger.warning(
+                    "EVENT LOOP LAG %.0f ms (threshold %.0f ms, beats=%d) — loop thread stack:\n%s",
+                    stalled * 1000.0, threshold_ms, snapshot()[1], loop_thread_stack(),
+                )
+            except Exception:  # noqa: BLE001 - a diagnostic must never fail the loop
+                pass
+            stop.wait(0.25)
+
+    threading.Thread(target=_watch, name="loop-lag-watchdog", daemon=True).start()
 
 
 def beat() -> None:
     """Stamp one loop tick. Called from an asyncio task on the app's own loop."""
-    global _BEAT_AT, _BEAT_COUNT
+    global _BEAT_AT, _BEAT_COUNT, _LOOP_THREAD_IDENT
+    if _LOOP_THREAD_IDENT is None:
+        _LOOP_THREAD_IDENT = threading.get_ident()
     with _LOCK:
         _BEAT_AT = time.monotonic()
         _BEAT_COUNT += 1
@@ -174,6 +264,14 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                     + ", ".join(f"0x{ident:08x}={name}" for ident, name in names.items())
                     + "\n"
                 )
+                sink.write(
+                    "\n--- LOOP THREAD (sys._current_frames, NOT faulthandler: "
+                    "the all_threads dump is capped at 100 and walks "
+                    "newest-first, so it drops the loop thread in a busy "
+                    "process; measured 2026-11-26 at 204 threads) ---\n"
+                )
+                _stack = loop_thread_stack()
+                sink.write(_stack if _stack.endswith("\n") else _stack + "\n")
                 faulthandler.dump_traceback(file=sink, all_threads=True)
                 sink.flush()
                 sink = _rotate_if_big()

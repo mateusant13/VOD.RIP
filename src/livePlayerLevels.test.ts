@@ -29,6 +29,7 @@ import {
   liveWatchPanelSizeFromChatOnly,
   liveStartPlacement,
   liveStartReady,
+  liveStartSnap,
   parsePlaylistTotalSec,
   qualityLevelForPolicy,
   replaySeekTarget,
@@ -623,8 +624,15 @@ describe('liveDelayCorrection — the governor decision', () => {
   it('clamps the seek into what is actually seekable', () => {
     // A target past the seekable end stalls immediately — that clamp is what
     // turns an endless correction loop back into one landing.
+    //
+    // AND THE CLAMP IS THE CUSHION, NOT `- 0.1`. MEASURED 2026-11-26 (owner's
+    // rebuffer ledger): `seekableEnd - 0.1` landed the playhead a tenth of a
+    // second under the newest published second, `buffered` ahead 0.04 s, and the
+    // governor then refused every correction for
+    // LIVE_DELAY_SEEK_MIN_GAP_MS — a stall the correction itself created:
+    //   #3 waiting at +4328 ms lasted 4418 ms ct 29.13->29.19 buffered 29.17->29.48
     const c = liveDelayCorrection({ ...base, trueDelaySec: 40, seekableEnd: 108 });
-    expect(c.seekTo).toBeCloseTo(108 - 0.1, 6);
+    expect(c.seekTo).toBeCloseTo(108 - LIVE_DELAY_AIM_RESERVE_SEC, 6);
     // Nothing to gain -> no seek at all, not a sideways jump.
     const near = liveDelayCorrection({ ...base, trueDelaySec: 40, seekableEnd: 100.5 });
     expect(near.seekTo).toBeNull();
@@ -686,15 +694,17 @@ describe('liveDelayCorrection — the governor decision', () => {
   // 6.61 YouTube. A flat-5 s governor chased that and bought 20 s of stalls in
   // 45 s on Twitch. These two cases are that measurement as a rule.
   it('a stale playlist raises the aim instead of chasing an unreachable 5 s', () => {
-    // MEASURED 2026-11-24 (owner's "16 seconds behind instead of 5"): the aim
-    // carries the playlist's own staleness plus a ONE-SEGMENT runway (2 s; the
-    // playlists advertise TARGETDURATION 6 but publish 2 s segments). The 6 s
-    // GATE still applies before any catch-up — see the split in
+    // MEASURED 2026-11-24, RE-RULED 2026-11-26: the aim carries the playlist's
+    // own staleness plus the runway the next fetch needs. That runway was 2 s
+    // until the owner's rebuffer ledger falsified it (`ct 24.95 / buffered
+    // 25.0->25.1` — 0.05 s of runway, the aim MET while the runway was absent),
+    // so it is now the SAME 6 s the buffer gate protects. The 6 s GATE still
+    // applies before any catch-up — see the split in
     // LIVE_DELAY_AIM_RESERVE_SEC vs LIVE_DELAY_BUFFER_RESERVE_SEC.
-    // edgeAge 8 -> aim 8 + 2 = 10, so a 14.4 s delay is 4.4 s of miss.
-    expect(LIVE_DELAY_AIM_RESERVE_SEC).toBe(2);
+    expect(LIVE_DELAY_AIM_RESERVE_SEC).toBe(6);
     expect(LIVE_DELAY_BUFFER_RESERVE_SEC).toBe(6);
-    expect(liveDelayCorrection({ ...base, trueDelaySec: 14.4, edgeAgeSec: 8 }))
+    // edgeAge 8 -> aim 8 + 6 = 14, so a 20 s delay is 6 s of miss.
+    expect(liveDelayCorrection({ ...base, trueDelaySec: 20, edgeAgeSec: 8 }))
       .toEqual({ rate: LIVE_DELAY_CATCHUP_RATE_MAX, seekTo: null });
     // ... and 24 s (past the seek band over that aim) is a discontinuity.
     expect(liveDelayCorrection({ ...base, trueDelaySec: 24, edgeAgeSec: 8 }).seekTo).not.toBeNull();
@@ -749,7 +759,8 @@ describe('liveDelayLabel — what the HUD prints', () => {
 
   it('past the reachable aim names the aim, so the owner knows what we hold to', () => {
     expect(liveDelayLabel(7.94, LIVE_DELAY_CEILING_SEC)).toBe('7.9s behind (aim 5s)');
-    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 7s)');
+    // edgeAge 4.66 + the 6 s runway = 10.66 s, printed rounded.
+    expect(liveDelayLabel(30.0, LIVE_DELAY_CEILING_SEC, 4.66)).toBe('30.0s behind (aim 11s)');
   });
 
   it('no measurement prints nothing', () => {
@@ -759,9 +770,9 @@ describe('liveDelayLabel — what the HUD prints', () => {
   it('the aim is the ceiling raised to the playlist floor plus the runway', () => {
     expect(liveDelayAimSec(5, null)).toBe(5);
     expect(liveDelayAimSec(5, 4.66)).toBeCloseTo(4.66 + LIVE_DELAY_AIM_RESERVE_SEC, 2);
-    // A small playlist floor cannot beat the 5 s ceiling, however small the
-    // runway is — the ceiling is the product's promise.
-    expect(liveDelayAimSec(5, 0.4)).toBe(5);
+    // With a 6 s runway the floor wins even for a 0.4 s playlist age:
+    // max(5, 0.4 + 6) = 6.4. The 5 s ceiling is a FLOOR of the aim, not a cap.
+    expect(liveDelayAimSec(5, 0.4)).toBeCloseTo(0.4 + LIVE_DELAY_AIM_RESERVE_SEC, 2);
     expect(liveDelayAimSec(5, 3.5)).toBeCloseTo(3.5 + LIVE_DELAY_AIM_RESERVE_SEC, 2);
     // ... and with no edgeAge measured at all the plain ceiling applies.
     expect(liveDelayAimSec(5, null, 2)).toBe(5);
@@ -769,10 +780,12 @@ describe('liveDelayLabel — what the HUD prints', () => {
 });
 
 describe('liveStartPlacement — where a fresh live start puts the playhead', () => {
-  it('leaves 2 s of REAL buffered media ahead, not the advertised 6 s', () => {
-    // hls.js started at the playlist edge minus TARGETDURATION (6 s) while
-    // the buffer only had to reach the edge (2 s segments).
-    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 6, seekableEnd: 28 })).toBe(26);
+  it('leaves 6 s of REAL buffered media ahead, the depth hls.js itself starts at', () => {
+    // hls.js started at the playlist edge minus TARGETDURATION (6 s) while the
+    // buffer only had to reach the edge (2 s segments). MEASURED 2026-11-26:
+    // the proxy's reload→append span is 2 715-5 421 ms, so a 2 s placement (the
+    // old reserve) handed playback 0.04 s of runway by the time it arrived.
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 10, seekableEnd: 32 })).toBe(26);
     // Not enough buffered media yet: leave the clock alone.
     expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 2, seekableEnd: 24 })).toBeNull();
     // Unknown buffer is not permission to seek.
@@ -780,11 +793,12 @@ describe('liveStartPlacement — where a fresh live start puts the playhead', ()
   });
 
   it('never seeks past the seekable end and skips a pointless jump', () => {
-    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 9, seekableEnd: 26.4 })).toBe(26.15);
+    // 22 + 9 - 6 = 25, inside the seekable end (26.4 - 0.25 = 26.15).
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 9, seekableEnd: 26.4 })).toBe(25);
     // A thin buffer is not enough runway to spend on a seek.
     expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 3.5, seekableEnd: 30 })).toBeNull();
     // A sub-minimum gain is not worth the seek either, whatever the runway.
-    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 4, seekableEnd: 30, minGainSec: 3 })).toBeNull();
+    expect(liveStartPlacement({ currentTime: 22, forwardBufferSec: 10, seekableEnd: 30, minGainSec: 5 })).toBeNull();
     // A replay-style position (0) is not a live start.
     expect(liveStartPlacement({ currentTime: 0, forwardBufferSec: 10 })).toBeNull();
   });
@@ -836,5 +850,22 @@ describe('liveStartReady — the startup cushion', () => {
   it('an unmeasured buffer keeps sampling rather than playing or blocking', () => {
     expect(liveStartReady({ forwardSec: null, msSinceStart: 500 })).toBe(false);
     expect(liveStartReady({ forwardSec: null, msSinceStart: LIVE_START_MAX_WAIT_MS })).toBe(true);
+  });
+});
+
+describe('liveStartSnap — data buffered but no frame', () => {
+  it('snaps into the nearest buffered range instead of idling to the 4 s ceiling', () => {
+    // MEASURED 2026-11-26 (`live_no_frame_5s`): rs=1 net=2 paused=false
+    // buf=4-8s — media is appended while the playhead sits BEFORE it.
+    expect(liveStartSnap({ currentTime: 24.95, buffered: [{ start: 25, end: 25.1 }] })).toBe(25);
+    // The nearest range wins, not the biggest one.
+    expect(liveStartSnap({ currentTime: 10, buffered: [{ start: 16, end: 18 }, { start: 12, end: 14 }] })).toBe(12);
+  });
+
+  it('never snaps backward, into a hole, or into another session', () => {
+    expect(liveStartSnap({ currentTime: 25, buffered: [{ start: 25, end: 30 }] })).toBeNull();
+    expect(liveStartSnap({ currentTime: 25, buffered: [{ start: 25.0005, end: 30 }] })).toBeNull();
+    expect(liveStartSnap({ currentTime: 25, buffered: [{ start: 60, end: 80 }] })).toBeNull();
+    expect(liveStartSnap({ currentTime: Number.NaN, buffered: [{ start: 30, end: 40 }] })).toBeNull();
   });
 });

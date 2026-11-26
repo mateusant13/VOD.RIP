@@ -1,5 +1,25 @@
 """Preview timing log helper."""
+import pytest
+
+from services import preview_timing as PT
 from services.preview_timing import log_preview_timing, _platform_label
+
+
+@pytest.fixture(autouse=True)
+def _scratch_ledger(tmp_path, monkeypatch):
+    """Never write probe rows into the product's real ledger.
+
+    Measured 2026-11-26: `test_log_preview_timing_smoke` had put 4 rows with
+    `"detail": "test"` and `sid=abcd1234` into `state/preview-timing.jsonl`.
+    The ledger is the product's evidence, so a test that appends to it corrupts
+    the next census taken from it (and the fixture here is the reason a test
+    file about the ledger's health can trust its own tail).
+    """
+    q = PT.queue.Queue(maxsize=64)
+    monkeypatch.setattr(PT, "_TIMING_LEDGER", tmp_path / "preview-timing.jsonl")
+    monkeypatch.setattr(PT, "_EMIT_QUEUE", q)
+    monkeypatch.setattr(PT, "_EMIT_DRAINER_STARTED", False)
+    yield
 
 
 def test_platform_label():
@@ -30,4 +50,3 @@ def test_safe_stdout_write_handles_non_encodable_chars():
     # Should not raise even though '→' is unencodable on a cp1252 stdout.
     _safe_stdout_write("PREVIEW_TIMING event=seek_ms=12 → arrow")
     _safe_stdout_write("plain line")
-

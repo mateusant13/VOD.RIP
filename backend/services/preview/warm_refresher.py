@@ -194,14 +194,19 @@ YOUTUBE_LIST_REFRESH_MAX_PER_PASS = 4
 # Rows asked from the platform: the plan wants PLAN_PER_PLATFORM per platform,
 # and the extra headroom absorbs shorts/dedupe drops without a second fetch.
 LIST_REFRESH_FETCH_LIMIT = PLAN_PER_PLATFORM * 2
-# An IN-PROGRESS VOD — the row the channel is still recording — can never be
-# warm: `vod_head._store_playlist` refuses a body without `#EXT-X-ENDLIST` by
-# design (vod_head.py:523-528), so `head_is_fresh` stays False while the stream
-# runs and the row is re-captured on every tick. Measured 2026-11-09: 4 of the 8
-# newest Twitch rows on one channel were such rows (`2923631744`, title == the
-# channel's live title), and a click on one paid `session_resolved` 1328 ms /
-# `canplay` 2161 ms. They get this cooldown instead of the dead map's hour, and
-# they do NOT hold a slot among the planned 8.
+# An IN-PROGRESS VOD — the row the channel is still recording — is what the
+# playlist half of the freshness test cannot vouch for: `_store_playlist`
+# stores a body without `#EXT-X-ENDLIST` only when the caller certified the row
+# as a VOD (`allow_open=True`, which is how a COMPLETED Twitch VOD lands — the
+# platform serves it in DVR shape), and `vod_head._playlist_servable` serves
+# such a body for at most `_VOD_HEAD_OPEN_PLAYLIST_MAX_AGE_SEC`. A row captured
+# while still recording therefore has a FINITE serve window instead of an
+# infinite one; the branch at the end of the pass catches the rows whose
+# playlist still did not land. Measured 2026-11-09: 4 of the 8 newest Twitch
+# rows on one channel were such rows (`2923631744`, title == the channel's live
+# title), and a click on one paid `session_resolved` 1328 ms / `canplay`
+# 2161 ms. They get this cooldown instead of the dead map's hour, and they do
+# NOT hold a slot among the planned 8.
 IN_PROGRESS_COOLDOWN_SEC = 1800.0
 # Retention each platform applies to its own VODs. Twitch: 60 d for partners,
 # less for affiliates/non-partners. Kick: 90 d (its list is the authority, so
@@ -280,6 +285,21 @@ _WARMABLE_KINDS = frozenset({"vod", "stream", "video", "clip"})
 _CLIP_WARM_HEIGHT = 360
 
 _STATE_NAME = "vod_warm_refresher.json"
+
+# --- rows the owner OPENED ---------------------------------------------------
+# A "recente" is a row the owner already clicked. It is warm BY DEFINITION: the
+# click paid the resolve, so the only remaining cost is bytes on disk, and the
+# disk half is what a later prune or a rotated top-8 can take away again.
+# MEASURED 2026-11-26: the newest Kick VOD of a saved channel opened in
+# 3 000 ms cold (resolve 109 ms, master 687 ms, media 625 ms, first segment
+# 1 578 ms) while the same row with its head on disk answers create=30-110 ms /
+# total 171-250 ms; and 680 of 831 heads a pass had captured were GONE from the
+# tier hours later, so "opened" cannot be inferred from disk.
+# The map is bounded on BOTH axes so it is a cache, not a leak: 24 h of memory
+# and 96 keys (~7 KB of JSON). Beyond that the OLDEST entry leaves; the row is
+# still warmable by rank, so nothing is lost that the plan did not already own.
+OPENED_TTL_SEC = 24 * 3600.0
+OPENED_MAX = 96
 
 _thread: Optional[threading.Thread] = None
 _resolve_phase = True
@@ -1217,6 +1237,7 @@ def build_plan(
     *,
     now: Optional[float] = None,
     skip_keys: Optional[Sequence[str]] = None,
+    opened: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """Rows to keep warm: newest `PLAN_PER_PLATFORM` per (channel, platform).
 
@@ -1242,6 +1263,12 @@ def build_plan(
     """
     now_s = time.time() if now is None else float(now)
     skip = set(skip_keys or ())
+    # ROWS THE OWNER ALREADY OPENED. Sorted out of the rank budgets below and
+    # emitted first, so a pass spends its first captures on the rows that are
+    # one disk read away instead of on a queue of 432 clips above them.
+    if opened is None:
+        opened = opened_keys(now_s)
+    opened = _prune_opened(opened, now_s)
     if saved_channels is None:
         try:
             from deps import settings_mgr
@@ -1359,13 +1386,20 @@ def build_plan(
                 kind = str(row.get("content_kind") or "vod").strip().lower()
                 is_clip = kind == "clip"
                 budget = CLIP_WARM_PER_CHANNEL if is_clip else PLAN_PER_PLATFORM
-                if taken_by_kind.get(kind, 0) >= budget:
+                # AN OPENED ROW IS NEVER RANKED OUT. The owner already clicked
+                # it, so the only question is whether its bytes are on disk —
+                # `fresh_skipped` answers that in the pass, for free. Letting the
+                # rank ceiling drop it is what made a "recente" cold: measured
+                # 2026-11-26 on 889 planned rows, 432 clip rows came before the
+                # first long-form row, and a pass captures ~19.
+                if key not in opened and taken_by_kind.get(kind, 0) >= budget:
                     # Past this kind's own rank ceiling: accounted, never
                     # planned, so the identity below closes.
                     stats["beyond_rank"] += 1
                     continue
                 seen_keys.add(key)
-                taken_by_kind[kind] = taken_by_kind.get(kind, 0) + 1
+                if key not in opened:
+                    taken_by_kind[kind] = taken_by_kind.get(kind, 0) + 1
                 chosen.append(
                     {
                         "platform": ident[0],
@@ -1412,6 +1446,7 @@ def build_plan(
         (len(ranked[plat]) for _n, ranked in per_channel for plat in _PLATFORM_ORDER),
         default=0,
     )
+    ordered: List[Dict[str, Any]] = []
     for _kind in ("clip", "vod"):
         for rank in range(widest):
             for _name, ranked in per_channel:
@@ -1423,7 +1458,16 @@ def build_plan(
                             == "clip"
                         )
                         if is_clip == (_kind == "clip"):
-                            rows.append(row)
+                            ordered.append(row)
+    # OPENED ROWS GO FIRST, AHEAD OF EVERY KIND. They are the rows the owner
+    # clicked, so they are one disk read from instant — the cheapest possible
+    # capture and the only ones with a measured deadline of their own. This is
+    # the whole fix for "eu testei nos recentes, entao era pra começar deles
+    # serem warm": the plan's first slots ARE those rows now, whatever rank and
+    # kind they happen to carry.
+    rows = [row for row in ordered if row["key"] in opened]
+    rows.extend(row for row in ordered if row["key"] not in opened)
+    stats["opened"] = sum(1 for row in ordered if row["key"] in opened)
 
     stats["planned"] = len(rows)
     # EVERY ROW HAS EXACTLY ONE LABEL, so a pass can never lose one silently:
@@ -1508,7 +1552,11 @@ def load_state() -> Dict[str, Any]:
 
 # Serialises `_save_state`'s read-merge-write across the pass thread and the
 # channel-view note pool (see its docstring). Guarded only around the file I/O.
-_STATE_LOCK = threading.Lock()
+# REENTRANT because `note_preview_resolve` must hold it across ITS OWN
+# read-merge-write (two clicks landing together would otherwise lose one entry:
+# each would read the map before the other wrote it) and then call
+# `_save_state`, which takes the same lock.
+_STATE_LOCK = threading.RLock()
 
 
 def _save_state(state: Dict[str, Any]) -> None:
@@ -1589,6 +1637,61 @@ def head_is_fresh(platform: str, vid: str) -> Tuple[bool, Optional[float]]:
         # pays the 250-437 ms upstream playlist fetch without it.
         return False, age
     return True, age
+
+
+def _prune_opened(opened: Dict[str, float], now: float) -> Dict[str, float]:
+    """The opened map, aged out and capped. Both bounds are declared, not hoped."""
+    live = {
+        str(k): float(ts) for k, ts in (opened or {}).items()
+        if isinstance(ts, (int, float)) and now - float(ts) < OPENED_TTL_SEC
+    }
+    if len(live) > OPENED_MAX:
+        newest = sorted(live.items(), key=lambda kv: kv[1], reverse=True)[:OPENED_MAX]
+        live = dict(newest)
+    return live
+
+
+def opened_keys(now: Optional[float] = None) -> Dict[str, float]:
+    """The rows the owner opened, as `{key: opened_ts}`. Disk only, never raises."""
+    now_s = time.time() if now is None else float(now)
+    try:
+        return _prune_opened(load_state().get("opened") or {}, now_s)
+    except Exception:  # noqa: BLE001 - a lost map only costs the ordering
+        return {}
+
+
+def note_preview_resolve(url: str, platform: str = "") -> Optional[str]:
+    """THE OWNER OPENED THIS ROW: remember it AND warm its head. Never raises.
+
+    Called from the one place every resolve lands (`_resolve_pending_session`),
+    so it sees the click rather than a guess about it. Two effects, both needed:
+
+    * `opened` in the warm state — `build_plan` emits these rows FIRST and
+      `_prune_pass_heads` never evicts them, so the row cannot be pushed out of
+      the pass by clips (432 clip rows precede every long-form row, measured
+      2026-11-26) nor lose its head to the newest-8 prune;
+    * a head warm NOW — MEASURED 2026-11-26: the click path called
+      `kickoff_vod_head_warm` ZERO times (only the warm routes did), so an
+      opened row with no head stayed cold forever: `POST /api/preview/session`
+      resolved the URL and left nothing on disk for the next open.
+    """
+    try:
+        from services.preview.vod_head import kickoff_vod_head_warm, vod_identity
+
+        ident = vod_identity(url, platform)
+        if not ident:
+            return None  # YouTube: `prog_head`'s own leg owns that tier
+        key = f"{ident[0].lower()}_{ident[1]}"
+        with _STATE_LOCK:
+            now = time.time()
+            opened = opened_keys(now)
+            opened[key] = now
+            _save_state({"opened": _prune_opened(opened, now)})
+        kickoff_vod_head_warm(str(url or "").strip(), 720, ident[0])
+        return key
+    except Exception:  # noqa: BLE001 - a note must never break a serve
+        logger.debug("vod warm refresh: opened note failed", exc_info=True)
+        return None
 
 
 def _nap(seconds: float, stop: Optional[threading.Event]) -> bool:
@@ -1960,7 +2063,15 @@ def _archive_youtube_rows() -> List[Dict[str, Any]]:
         from services import archive_db
 
         db_path = archive_db._db_path()
-        conn = sqlite3.connect(db_path.as_posix(), timeout=5)
+        # mode=ro: this is a READ of `videos`, so it must never take or hold the
+        # write lock. A plain connect() opens a write-capable handle whose busy
+        # timeout is the sqlite3 default 5 s (NOT the archive's 15 s); in WAL
+        # mode a write-capable reader still writes -shm, so it can contend with
+        # the writers it is only reading alongside.
+        conn = sqlite3.connect(
+            f"{db_path.as_uri()}?mode=ro", uri=True, timeout=15.0
+        )
+        conn.execute("PRAGMA busy_timeout=15000")
         try:
             rows = conn.execute(
                 "select channel, video_id, title, started_at, kind from videos "
@@ -2509,7 +2620,7 @@ def warm_youtube_rows(
 
 
 
-def _prune_pass_heads(plan_keys, youtube_ids) -> Tuple[int, int]:
+def _prune_pass_heads(plan_keys, youtube_ids, extra_keys=()) -> Tuple[int, int]:
     """One plan-scoped disk prune per pass, before any capture lands. Never raises.
 
     Owner order 2026-11-23: the disk must hold the newest eight of each
@@ -2518,13 +2629,19 @@ def _prune_pass_heads(plan_keys, youtube_ids) -> Tuple[int, int]:
     rendered rows. A row past rank 8, expired or deduped out of the plan loses
     its head on the next pass; every reader of these tiers is disk-only, so a
     row planned again simply misses and is re-warmed.
+
+    `extra_keys` are the rows the owner OPENED. They are exempt from the rank
+    rule on purpose: the newest-8 promise is about which rows are warm, and a
+    row the owner clicked has already been promoted by him. MEASURED
+    2026-11-26: a head captured at 14:17 was gone by 14:50, so an open that
+    relied on the plan alone lost exactly the rows it was supposed to keep.
     """
     from services.preview import prog_head, vod_head
 
     heads = 0
     freed = 0
     for prune, keep in (
-        (vod_head.prune_vod_heads, set(plan_keys)),
+        (vod_head.prune_vod_heads, set(plan_keys) | set(extra_keys or ())),
         (prog_head.prune_prog_heads, set(youtube_ids)),
     ):
         try:
@@ -2591,10 +2708,13 @@ def run_pass(
         # members-only/removed rows and 17 Twitch subscriber-only rows were being
         # re-resolved every pass and priced as REAL MISSES by the coverage gate.
         terminal_keys = set(upstream_verdicts.unavailable_keys())
+        # ONE state read serves both: `opened` is a key of the same file.
+        opened = _prune_opened(state.get("opened") or {}, now)
         plan = build_plan(
             saved_channels,
             now=now,
             skip_keys=set(in_progress) | terminal_keys,
+            opened=opened,
         )
         rows = plan["rows"]
         done = set(state.get("done") or [])
@@ -2632,6 +2752,7 @@ def run_pass(
             # pass, re-planned on the next one (`plan_outcome` -> "defer").
             "plan_deferred": len(plan.get("deferred") or []),
             "plan_beyond_rank": plan["stats"].get("beyond_rank", 0),
+            "plan_opened": plan["stats"].get("opened", 0),
             "plan_in_progress": plan["stats"].get("in_progress", 0),
             "in_progress": 0,
             "in_progress_skipped": 0,
@@ -2683,6 +2804,7 @@ def run_pass(
         stats["pruned_heads"], stats["pruned_bytes"] = _prune_pass_heads(
             (row["key"] for row in rows),
             (row["vid"] for row in rendered["rows"]),
+            extra_keys=set(opened),
         )
         stats["youtube"] = warm_youtube_rows(
             rendered["rows"][: youtube_leg_row_cap(leg_channels)],
@@ -2790,13 +2912,15 @@ def run_pass(
             stats["network_calls"] += 1
             result = _capture(row)
             if result["ok"]:
-                # Head bytes on disk. The OTHER half of a warm is the playlist:
-                # `vod_head._store_playlist` refuses a body without
-                # `#EXT-X-ENDLIST`, which is exactly a VOD that is STILL
-                # RECORDING. Such a row can never satisfy `head_is_fresh`, so
-                # re-capturing it is a no-op forever — give it the short
-                # in-progress cooldown, do NOT mark it dead, and do NOT add it to
-                # `done` (it becomes a normal row when the stream ends).
+                # Head bytes on disk. The OTHER half of a warm is the playlist.
+                # The freshness rule (`vod_head._playlist_servable`) accepts an
+                # open DVR-shaped body only when a caller certified the row as a
+                # VOD and only inside `_VOD_HEAD_OPEN_PLAYLIST_MAX_AGE_SEC`, so
+                # a row captured while STILL RECORDING does not get an infinite
+                # warm: its playlist window stops being served once the bound
+                # passes. The rows whose playlist still did not land at all give
+                # the short in-progress cooldown, do NOT get marked dead, and do
+                # NOT enter `done` (it becomes a normal row when the stream ends).
                 #
                 # A CLIP IS NEVER "STILL RECORDING" (2026-11-15). A clip is a
                 # finished artifact: it has a signed variant URL and a fixed byte
@@ -3010,7 +3134,7 @@ def run_pass(
         logger.info(
             "vod warm refresh: %.1fs plan=%d (tw=%d kick=%d) floor=%.0fs "
             "lists=%d/%d wrote=%d list_failed=%d list_bound=%d expired=%d deferred=%d "
-            "beyond_rank=%d in_progress=%d/%d in_progress_skipped=%d fresh_skipped=%d "
+            "beyond_rank=%d opened=%d in_progress=%d/%d in_progress_skipped=%d fresh_skipped=%d "
             "captured=%d failed=%d "
             "terminal=%d yielded=%d "
             "backoff_skipped=%d budget_stopped=%d gate_closed=%d dead_skipped=%d "
@@ -3025,6 +3149,7 @@ def run_pass(
             stats["list_refresh"]["wrote_channels"], stats["list_refresh"]["failed"],
             stats["list_refresh"]["skipped_bound"], stats["plan_expired"],
             stats["plan_deferred"], stats["plan_beyond_rank"],
+            stats["plan_opened"],
             stats["plan_in_progress"], stats["in_progress"],
             stats["in_progress_skipped"],
             stats["fresh_skipped"], stats["captured"], stats["failed"],
@@ -3230,6 +3355,9 @@ def status() -> Dict[str, Any]:
             "list_refresh_max_per_pass": LIST_REFRESH_MAX_PER_PASS,
             "list_refresh_fetch_limit": LIST_REFRESH_FETCH_LIMIT,
             "vod_retention_days": dict(PLATFORM_VOD_RETENTION_DAYS),
+            # The opened map's declared caps (openings the plan must respect).
+            "opened_ttl_s": OPENED_TTL_SEC,
+            "opened_max": OPENED_MAX,
         },
     }
 

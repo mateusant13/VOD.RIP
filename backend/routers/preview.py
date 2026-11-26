@@ -16,8 +16,9 @@ from typing import List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
-from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest, PreviewVodWarmRequest
+from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest, PreviewBatchWarmStatusRequest, PreviewVodWarmRequest
 
 from deps import (
     INFO_EXECUTOR,
@@ -1572,6 +1573,11 @@ async def preview_cache_stats():
     return _manager.stats()
 
 
+# One batch probe answers a whole channel's visible rows; a caller past this is
+# walking a list, which is the client-side defect this route exists to remove.
+_WARM_STATUS_BATCH_MAX = 64
+
+
 @router.get("/api/preview/warm/status")
 async def preview_warm_status(url: str = "", session: int = 0, prefer_height: int = 0):
     """Is the head (and its playlist) for *url* on disk?
@@ -1611,22 +1617,37 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
             detail="url is required (this endpoint probes a preview URL; "
                    "platform/video_id are not parameters)",
         )
+    return await _warm_status_payload(
+        raw, session=session, prefer_height=prefer_height
+    )
+
+
+async def _warm_status_payload(raw: str, session: int, prefer_height: int) -> dict:
+    """The `warm/status` body for one URL — the ONE implementation.
+
+    Split out so the per-row GET and the batch route answer from the same code:
+    two copies would drift and the batch would report a warm state the click
+    does not act on. Disk-only, no network, and every disk read is offloaded with
+    `run_in_threadpool` (the poll storm that froze the loop was these reads on
+    the event loop). It mints a session ONLY when `session` is truthy — the
+    batch route always passes 0.
+    """
     platform = (detect_platform(raw) or "") if raw else ""
     if platform == "YouTube":
         from services.preview.prog_head import head_mode, prog_head_status
 
-        out = prog_head_status(raw)
+        out = await run_in_threadpool(prog_head_status, raw)
         out.setdefault("playlist_cached", False)
         # A ROW CLASS, not a warm state: `no_progressive` means YouTube serves this
         # video with no muxed progressive variant, so `ready` can never become true
         # for it however many times the leg runs. Measured 2026-11-09 on `gaveta`:
         # `KpkSfVkmZ7Y` and `4GqMGQx8_mk` were read as cold click costs while the
         # head warm had already concluded there was nothing to capture.
-        out["head_mode"] = head_mode(raw, prefer_height)
+        out["head_mode"] = await run_in_threadpool(head_mode, raw, prefer_height)
     elif platform in ("Twitch", "Kick"):
         from services.preview.vod_head import vod_head_status
 
-        out = vod_head_status(raw, platform)
+        out = await run_in_threadpool(vod_head_status, raw, platform)
     else:
         out = {
             "ready": False,
@@ -1653,10 +1674,13 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
     elif platform in ("Twitch", "Kick"):
         from services.preview.vod_head import vod_identity
 
-        _ident = vod_identity(raw, platform)
+        _ident = await run_in_threadpool(vod_identity, raw, platform)
+
         verdict_vid = _ident[1] if _ident else ""
     verdict = (
-        upstream_verdicts.unavailable_reason(platform, verdict_vid)
+        await run_in_threadpool(
+            upstream_verdicts.unavailable_reason, platform, verdict_vid
+        )
         if verdict_vid
         else ""
     )
@@ -1673,27 +1697,76 @@ async def preview_warm_status(url: str = "", session: int = 0, prefer_height: in
     # GET.
     from services.preview.session import warm_session_available
 
-    out["session_available"] = warm_session_available(raw, prefer_height)
+    out["session_available"] = await run_in_threadpool(
+        warm_session_available, raw, prefer_height
+    )
     if session and out.get("ready") and out["session_available"]:
         from services.preview.session import UnservableSession, create_warm_session
+        # ON THE LOOP THIS WAS THE FREEZE (2026-11-26: 2 628 polls of this
+        # route in the 32 s before 160.9 s of total API silence). The old
+        # comment claimed "blocking the loop for one disk read is the cheaper
+        # contract" — measured with ONE idle poll, not with a poll storm on a
+        # volume at 395 ms/op. `create_warm_session` takes the session-manager
+        # lock and rewrites the registry; `_preview_session_response` reads a
+        # playlist and scans segments. `run_in_threadpool` uses anyio's limiter
+        # (not the starved PREVIEW_EXECUTOR that comment was measuring), so the
+        # hop costs ~0.1 ms and the loop stays able to answer the client.
+        def _build_warm_body() -> tuple[bool, str, object]:
+            try:
+                warm = create_warm_session(raw, prefer_height)
+            except UnservableSession as exc:
+                return True, str(exc)[:200], None
+            return False, "", _preview_session_response(warm)
 
-        # INLINE, not on PREVIEW_EXECUTOR. MEASURED 2026-11-10 on this box:
-        # this route answers a warm row in 31 ms (server) and 141 ms on the first
-        # connection, while the warm gate measured `ttfb=80-206 ms` for the same
-        # request at click time (`ATTRIB: session-get(223ms)-despite-ready`).
-        # The difference is the pool hop: the executor is shared with every
-        # resolve and was measured starved whenever a warm wave or a transcribe
-        # child was live, and `create_warm_session` is a stat + a small read off
-        # disk (its own docstring: 8-15 ms), so paying a queue for it only ever
-        # costs the click. Blocking the loop for one disk read is the cheaper
-        # contract; a cold row still takes the pooled path below.
-        try:
-            warm = create_warm_session(raw, prefer_height)
-        except UnservableSession as exc:
-            out["session_error"] = str(exc)[:200]
+        has_error, error, body = await run_in_threadpool(_build_warm_body)
+        if has_error:
+            out["session_error"] = error
         else:
-            out["session"] = _preview_session_response(warm)
+            out["session"] = body
     return out
+
+
+@router.post("/api/preview/warm/status/batch")
+async def preview_warm_status_batch(req: PreviewBatchWarmStatusRequest):
+    """`warm/status` for MANY rows in one request — the batched probe.
+
+    MEASURED 2026-11-26: one client put 2 628 `GET /api/preview/warm/status`
+    requests on the wire in 32 s (~82 req/s) immediately before the API's event
+    loop went silent for 160.9 s. Each of those was a separate connection, a
+    separate route call and a separate disk read on the loop. Per-row polling
+    is the defect; this route is the shape that removes it — one request, one
+    JSON array, no session minting (the probe is a read, exactly like the GET).
+
+    `rows` is `[{url, status}]` in request order, `status` being the same body
+    the GET answers. A blank or repeated URL is dropped, so a caller that sends
+    the whole channel still pays one read per DISTINCT row. The per-row work is
+    the same disk-only predicate the GET runs — no network, every read off the
+    loop.
+    """
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in req.urls or []:
+        u = (raw or "").strip()
+        if not u or u in seen:
+            continue
+        seen.add(u)
+        urls.append(u)
+        if len(urls) >= _WARM_STATUS_BATCH_MAX:
+            break
+    if not urls:
+        raise HTTPException(status_code=400, detail="urls is required")
+    height = int(req.prefer_height or 0)
+    rows = []
+    for u in urls:
+        rows.append(
+            {
+                "url": u,
+                "status": await _warm_status_payload(
+                    u, session=0, prefer_height=height
+                ),
+            }
+        )
+    return {"rows": rows}
 
 
 @router.get("/api/preview/warm/refresh")
@@ -1875,7 +1948,10 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     if req.crop_end <= req.crop_start and req.crop_end != 0:
         raise HTTPException(status_code=400, detail="End must be after start")
     from deps import settings_mgr
-    opts = settings_mgr.get()
+    # `get()` takes settings_mgr._lock, copies the model and starts the one-shot
+    # ffmpeg probe (which stats the bundled binary on first call). Pre-fix this
+    # ran ON the loop; offloading preserves the probe side effect verbatim.
+    await run_in_threadpool(settings_mgr.get)
     preview_url = (req.url or "").strip()
     crop_start = float(req.crop_start or 0.0)
     crop_end = float(req.crop_end or 0.0)
@@ -1950,17 +2026,33 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
     # as one primary-key SELECT. Deliberately OUTSIDE the try below: an
     # HTTPException raised inside it would be re-wrapped as a 500.
     from services import vod_availability as _vodavail
+    # THIS READ IS THE EVENT-LOOP FREEZE (measured 2026-11-26: zero API log
+    # output for 160.9 s while the same process's threads kept logging every
+    # 60 s). `fresh_verdict` -> `archive_db.vod_unavailable` -> `query` ->
+    # `_get_read_conn` -> `_ensure_schema_ready`. A fresh thread's first read
+    # takes `_lock` (RLock, NO acquisition timeout); that lock is held across
+    # `_init_schema` (executescript(SCHEMA) + ~30 ALTERs + `_migrate_fts_
+    # contentless`'s full-corpus INSERT ... SELECT + `_migrate_transcript_
+    # data`'s leading-wildcard LIKE over 11.4M rows, measured 83.93 s on a
+    # smaller corpus) and across `execute()`'s commit spinning
+    # `busy_timeout=10000`. On 19 GB the wait is minutes, not milliseconds,
+    # and it happened ON the loop. Off the loop it costs a worker thread.
 
-    _gone = _vodavail.fresh_verdict(preview_url)
+    _gone = await run_in_threadpool(_vodavail.fresh_verdict, preview_url)
     if _gone:
         # A wall is not an answer when the SAME broadcast has a proved mirror.
         # The switch happens BEFORE any resolve, so the user never sees the
         # wall (or a 404) and the requested second is moved onto the mirror's
         # timeline by the same offset the join uses.
+        # `mirror_plan_for_source` runs yt-dlp `extract_info` INLINE per
+        # candidate and joins up to six source threads with a 4.5 s budget —
+        # one call can hold the loop for the whole budget plus a network
+        # extract. Its result (a dict) is all the loop needs back.
         from services import cross_platform as _cp
 
-        _ids = _vodavail.identity(preview_url) or ("", "")
-        _mirror = _cp.mirror_plan_for_source(
+        _ids = await run_in_threadpool(_vodavail.identity, preview_url) or ("", "")
+        _mirror = await run_in_threadpool(
+            _cp.mirror_plan_for_source,
             platform=str(_ids[0] or ""), video_id=str(_ids[1] or ""),
             source_url=preview_url, walled=True,
         )
@@ -2018,8 +2110,20 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             create_warm_session,
             warm_session_available,
         )
+        def _warm_click() -> Optional[object]:
+            """The whole warm click's disk + DB work, off the loop thread.
 
-        if warm_session_available(preview_url, req.prefer_height):
+            `warm_session_available` globs/reads up to 800 snapshot files and
+            `create_warm_session` rewrites the session registry; `forget` is a
+            write that waits `_lock` behind a 10 s busy_timeout. `_preview_
+            session_response` reads a playlist with `.read_text()` and scans
+            segment dirs. None of these belong on the event loop: the 160.9 s
+            freeze began with a poll of the sibling route that did the same
+            work inline. Return the built response so the body shape is
+            unchanged and the loop only ever awaits a future.
+            """
+            if not warm_session_available(preview_url, req.prefer_height):
+                return None
             try:
                 warm = create_warm_session(preview_url, req.prefer_height)
             except UnservableSession as exc:
@@ -2028,14 +2132,25 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
                     preview_url[:80],
                     exc,
                 )
-            else:
-                from services.preview_timing import log_server_session_created
+                return None
+            from services.preview_timing import log_server_session_created
 
-                warm_ms = (_time.monotonic() - t0) * 1000.0
-                log_server_session_created(warm, resolve_ms=warm_ms)
-                _vodavail.forget(preview_url)
-                _mark_mirror(warm)
-                return _preview_session_response(warm, warm_ms)
+            warm_ms = (_time.monotonic() - t0) * 1000.0
+            log_server_session_created(warm, resolve_ms=warm_ms)
+            _vodavail.forget(preview_url)
+            _mark_mirror(warm)
+            # A WARM HIT IS STILL AN OPEN: the row must be exempt from the
+            # rank prune and first in the next plan, otherwise the newly
+            # created warm is evicted behind the owner's back. The kickoff
+            # inside the note is a no-op here (its head is on disk).
+            from services.preview.warm_refresher import note_preview_resolve
+
+            note_preview_resolve(preview_url, getattr(warm, "platform", "") or "")
+            return _preview_session_response(warm, warm_ms)
+
+        warm_response = await run_in_threadpool(_warm_click)
+        if warm_response is not None:
+            return warm_response
         # INSTANT CREATE. The POST used to hold this response for the whole
         # cold YouTube resolve (10.4-13.6 s measured through the Vite proxy).
         # Every timeout tried on that wait made it worse — 4 s failed 100% of
@@ -2240,8 +2355,9 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             if _mirror is None and "youtube.com" not in (req.url or "").lower():
                 from services import cross_platform as _cp
 
-                _ids = _vodavail.identity(preview_url) or ("", "")
-                _mirror = _cp.mirror_plan_for_source(
+                _ids = await run_in_threadpool(_vodavail.identity, preview_url) or ("", "")
+                _mirror = await run_in_threadpool(
+                    _cp.mirror_plan_for_source,
                     platform=str(_ids[0] or ""), video_id=str(_ids[1] or ""),
                     source_url=preview_url, walled=False,
                 )

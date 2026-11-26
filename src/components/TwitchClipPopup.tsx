@@ -61,6 +61,8 @@ import type { PanelSize } from '../types';
 import { twitchAdBlockHlsConfig } from '../twitchAdBlock';
 import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from '../previewPlaybackBus';
 import { formatHmsFull } from '../utils';
+import { previewResolveErrorKey } from '../previewResolveError';
+import { previewDeadlineVerdict } from '../previewRetry';
 import ClipDurationAdjustButtons from './ClipDurationAdjustButtons';
 import TwitchLogoIcon from './TwitchLogoIcon';
 
@@ -376,7 +378,9 @@ function TwitchClipPopupBody({
           const resolved = await waitForPreviewSessionReady(created.session_id, apiGet);
           if (cancelled) return;
           if (!resolved.ok || !resolved.session) {
-            throw new Error(resolved.error || t('Preview failed — retry'));
+            throw new Error(t(resolved.outcome === 'answered' && resolved.error
+              ? previewResolveErrorKey(resolved.error, url)
+              : previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false }).messageKey));
           }
           res = resolved.session;
         }

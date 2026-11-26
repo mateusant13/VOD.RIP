@@ -70,6 +70,7 @@ import {
   waitForPreviewSessionReady,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable } from './previewTiming';
+import { previewResolveErrorKey } from './previewResolveError';
 import { PreviewStartTimeout } from './previewStartTimeout';
 import { PREVIEW_DEFAULT_VOLUME } from './layoutUtils';
 import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from './previewPlaybackBus';
@@ -863,7 +864,11 @@ function ChannelExplorePopupInner({
           if (cancelled) return;
           if (!resolved.ok || !resolved.session) {
             timing.mark('session_resolve_failed');
-            throw new Error(resolved.error || t('Preview failed — retry'));
+            // An ANSWER is not silence — map the server reason, keep the
+            // deadline wording for a poll that received nothing.
+            throw new Error(t(resolved.outcome === 'answered' && resolved.error
+              ? previewResolveErrorKey(resolved.error, vod.url)
+              : previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false }).messageKey));
           }
           res = resolved.session;
         }

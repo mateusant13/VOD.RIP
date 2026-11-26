@@ -83,7 +83,9 @@ _PROBE_REFUSED = "refused"
 _PROBE_SILENT = "silent"
 
 
-def _listener_socket_alive(listener: socket.socket | None) -> bool:
+def _listener_socket_alive(
+    listener: socket.socket | list[socket.socket] | None,
+) -> bool:
     """Is the listening socket THIS process bound still open?
 
     This is the fact that separates a loop stall from a dead listener. A
@@ -91,13 +93,23 @@ def _listener_socket_alive(listener: socket.socket | None) -> bool:
     makes every probe silent, but the socket we bound stays open. A process
     whose accept loop actually died has no listener: uvicorn closes the
     socket, `fileno()` goes to -1 and `getsockname()` raises.
+
+    The dual-stack boot owns TWO sockets, and ANY of them still open means this
+    process still serves an address a client can reach: a v6 half that died
+    leaves `localhost` slow, not the app dead, and killing the process over it
+    would turn a degraded preview into an outage. Only when no socket is left
+    is there nothing to accept on.
     """
     if listener is None:
         return False
-    try:
-        return listener.fileno() >= 0 and listener.getsockname() is not None
-    except OSError:
-        return False
+    sockets = listener if isinstance(listener, (list, tuple)) else [listener]
+    for sock in sockets:
+        try:
+            if sock.fileno() >= 0 and sock.getsockname() is not None:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _next_strikes(
@@ -239,6 +251,40 @@ def _boot_station(ok: bool, reason: str = "") -> None:
         )
 
 
+# MEASURED 2026-11-26 on this box, the owner's ">3 s preview in MY tab":
+#   getaddrinfo("localhost") -> ::1 first, then 127.0.0.1 (19 ms)
+#   netstat -> ONE listener, 127.0.0.1:<port>
+#   raw connect to ::1:<port> -> ConnectionRefusedError after 2004 ms
+#   curl /api/health -> 127.0.0.1 total 7.2 ms, localhost total 235.6 ms
+# So a `localhost:` origin paid a ~200 ms connect tax on EVERY request while the
+# page also polls, which is where the seconds came from. The answer is to serve
+# the address the browser actually resolves: both loopback families, one port.
+_LOOPBACK_V4 = "127.0.0.1"
+_LOOPBACK_V6 = "::1"
+# The default bind (VODRIP_BIND unset, or set to the same loopback name) is the
+# only case that becomes dual-stack. Anything else the operator names - a host,
+# 0.0.0.0, :: - keeps its exact previous meaning: one socket, that address.
+_DUAL_STACK_DEFAULT_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _is_dual_stack_default(host: str) -> bool:
+    """Is *host* the loopback default the dual-stack bind applies to?"""
+    return (host or "").strip().lower() in _DUAL_STACK_DEFAULT_HOSTS
+
+
+def _probe_address(host: str) -> str:
+    """The ONE address a liveness probe dials for a bind *host*.
+
+    Always the mandatory half. `localhost` and the wildcards answer on
+    127.0.0.1, and the dual-stack default cannot live without it: probing ::1
+    would report a healthy app as dead exactly when the v6 degrade fired, which
+    is the one moment the watchdog must NOT strike.
+    """
+    if host in ("0.0.0.0", "::", "") or _is_dual_stack_default(host):
+        return _LOOPBACK_V4
+    return host
+
+
 def _bind_listener(host: str, port: int) -> socket.socket:
     """Bind + listen, exclusively on Windows.
 
@@ -272,6 +318,16 @@ def _bind_listener(host: str, port: int) -> socket.socket:
     """
     family = socket.AF_INET6 if host and ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
+    if family == socket.AF_INET6:
+        # IPV6_V6ONLY keeps this socket serving ::1 and nothing else. Without
+        # it the family's dual-stack behaviour varies by stack and platform
+        # (a v6 wildcard can accept v4-mapped connections), so the v6 sibling
+        # could answer 127.0.0.1 too - and then the explicit v4 bind loses the
+        # race and the LAN exposure of a `::` bind comes with it. MEASURED
+        # 2026-11-26 on this box: with V6ONLY=1, ::1:port and
+        # 127.0.0.1:port bind independently on the same port; a second ::1
+        # bind raises WSAEADDRINUSE (10048).
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
     if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
     else:
@@ -304,6 +360,52 @@ def _bind_retryable(exc: OSError) -> bool:
     )
 
 
+def _bind_loopback_v6(port: int) -> tuple[socket.socket | None, str]:
+    """Bind ::1:port, or return (None, why-not) for the honest degrade log.
+
+    The BIND decides, because it is the authoritative and cheap answer: with
+    ``SO_EXCLUSIVEADDRUSE`` a listener holding ::1 makes it raise
+    WSAEADDRINUSE/ACCESS (10048/10013), and a free port binds in under a
+    millisecond. The probe is paid ONLY on failure, to say whether the holder
+    answers at all (bounded at 0.5 s, because a refused loopback connect on this
+    box takes 2004 ms - the ask is not a boot cost, it is the wording of a
+    warning that already happened).
+    """
+    try:
+        return _bind_listener(_LOOPBACK_V6, port), ""
+    except OSError as exc:
+        if _listener_present(_LOOPBACK_V6, port):
+            return None, f"{exc}; ::1:{port} is held by a listener that does not answer"
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _dual_stack_bind(port: int, attempts: int = 3) -> list[socket.socket]:
+    """Bind 127.0.0.1:port AND ::1:port, or say why the v6 half is missing.
+
+    The v4 socket is the app: if it cannot be taken this raises exactly like
+    `_boot_station_bind` did, because a process without 127.0.0.1 serves nothing
+    the browser can name. The v6 socket is pure latency relief for
+    `localhost:` origins (measured 2026-11-26: a live ::1 answers in 0.7 ms, the
+    missing listener costs 2004 ms per connect). Losing it must never abort a
+    working app, so it degrades to a single WARNING naming the reason and the
+    IPv4 listener keeps serving. `localhost` then falls back to the v4 address
+    after the same connect wait - slow, but alive, and the log says why.
+
+    Returns [v4] or [v4, v6]; never a wildcard, so nothing leaves the loopback.
+    """
+    sock = _boot_station_bind(_LOOPBACK_V4, port, attempts=attempts)
+    sock6, reason = _bind_loopback_v6(port)
+    if sock6 is None:
+        logging.getLogger("VOD.RIP").warning(
+            "IPv6 loopback listener unavailable on :%d (%s) - serving IPv4 only; "
+            "`localhost:` will pay one connect wait per request",
+            port,
+            reason,
+        )
+        return [sock]
+    return [sock, sock6]
+
+
 def _listener_present(host: str, port: int) -> bool:
     """Does ANYTHING accept a TCP connection on this port right now?
 
@@ -316,10 +418,15 @@ def _listener_present(host: str, port: int) -> bool:
     whether it is this VOD.RIP API decides exit-0 vs keep-waiting. TIME_WAIT
     sockets are not listening, so a port we may legitimately rebind still reads
     as free here.
+
+    ONE address per call, and the caller names which: the dual-stack boot asks
+    127.0.0.1 for the socket it cannot live without, and lets ::1 degrade. A
+    second VOD.RIP API is still refused, because the v4 half is mandatory in
+    every instance this repo starts - the ::1 half being taken by a stray
+    listener must cost a warning, never the whole app.
     """
-    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     try:
-        with socket.create_connection((probe_host, port), timeout=0.5):
+        with socket.create_connection((_probe_address(host), port), timeout=0.5):
             return True
     except OSError:
         return False
@@ -359,12 +466,14 @@ def _reclaim_wedged_listener(host: str, port: int) -> bool:
         return False
 
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    victims = []
+    # Deduped by pid: the dual-stack boot owns TWO LISTEN entries on this port
+    # (127.0.0.1 and ::1), and terminating one process twice is noise at best.
+    victims: dict[int, "psutil.Process"] = {}
     try:
         for conn in psutil.net_connections(kind="inet"):
             if not conn.laddr or conn.laddr.port != port or not conn.pid:
                 continue
-            if conn.pid == os.getpid():
+            if conn.pid == os.getpid() or conn.pid in victims:
                 continue
             try:
                 proc = psutil.Process(conn.pid)
@@ -379,12 +488,12 @@ def _reclaim_wedged_listener(host: str, port: int) -> bool:
                     continue
             except Exception:
                 continue
-            victims.append(proc)
+            victims[proc.pid] = proc
     except Exception:
         return False
 
     freed = False
-    for proc in victims:
+    for proc in victims.values():
         try:
             print(
                 f"Port {port} is held by a WEDGED VOD.RIP API (pid {proc.pid}, "
@@ -519,8 +628,12 @@ def _install_accept_failure_exit() -> None:
     asyncio_logger.addHandler(_AcceptFailureExit(level=logging.ERROR))
 
 
-def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event):
-    """Run uvicorn on an ALREADY-BOUND socket and mark it owned once serving.
+def _serve_bound_socket(
+    config,
+    socks: socket.socket | list[socket.socket],
+    owned: threading.Event,
+):
+    """Run uvicorn on ALREADY-BOUND socket(s) and mark owned once serving.
 
     ``Server.startup`` is where uvicorn turns that socket into an accept loop
     (``loop.create_server(sock=...)``) and sets ``started`` after the lifespan
@@ -540,16 +653,22 @@ def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event):
                 # same point in the sequence (after the lifespan, after the
                 # accept loop exists), to keep the log shape byte-comparable
                 # with a pre-change boot.
-                logging.getLogger("uvicorn.error").info(
-                    "Uvicorn running on http://%s:%d (Press CTRL+C to quit)",
-                    self.config.host,
-                    self.config.port,
-                )
+                for bound in bound_sockets:
+                    name = bound.getsockname()
+                    host = name[0]
+                    if ":" in host:
+                        host = f"[{host}]"
+                    logging.getLogger("uvicorn.error").info(
+                        "Uvicorn running on http://%s:%d (Press CTRL+C to quit)",
+                        host,
+                        name[1],
+                    )
                 owned.set()
 
+    bound_sockets = socks if isinstance(socks, (list, tuple)) else [socks]
     server = _OwnedServer(config)
     _install_accept_failure_exit()
-    server.run(sockets=[sock])
+    server.run(sockets=list(bound_sockets))
     return server
 
 
@@ -584,7 +703,10 @@ def _stop_listener_watchdogs() -> int:
 
 
 def _start_listener_watchdog(
-    host: str, port: int, owned: threading.Event, listener: socket.socket
+    host: str,
+    port: int,
+    owned: threading.Event,
+    listener: socket.socket | list[socket.socket],
 ) -> threading.Event:
     """Exit this process once it stops owning its listening socket.
 
@@ -628,7 +750,11 @@ def _start_listener_watchdog(
     if os.environ.get("VODRIP_NO_LISTENER_WATCHDOG") == "1":
         stop.set()  # already stopped: nothing was started, nothing can fire
         return stop
-    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    # The watchdog judges ONE address, and on the dual-stack default that is
+    # 127.0.0.1: the v4 listener is mandatory (it is the one the app aborts
+    # without), while ::1 is the optional latency half. Probing v6 would report
+    # a healthy app as dead exactly when the degrade path fired.
+    probe_host = _probe_address(host)
 
     def _probe() -> bool:
         return _probe_listener(probe_host, port)
@@ -1047,13 +1173,21 @@ def main():
     # backfill all begin. It runs only for the process that already OWNS the
     # listener, so a lost supervisor race costs a bind, not a boot.
     config = uvicorn.Config("app:app", host=bind_host, port=port)
-    sock = _boot_station_bind(bind_host, port)
+    # ONE address keeps the previous single-socket path; the LOOPBACK DEFAULT
+    # takes 127.0.0.1 *and* ::1 on the same port, because `localhost` resolves
+    # to ::1 first and a missing v6 listener cost ~200 ms per connect here
+    # (measured 2026-11-26: 202.8 ms vs 7.2 ms). The v6 half degrades to a
+    # WARNING and never aborts the app - see `_dual_stack_bind`.
+    if _is_dual_stack_default(bind_host):
+        socks = _dual_stack_bind(port)
+    else:
+        socks = [_boot_station_bind(bind_host, port)]
 
-    # One watchdog for the process, armed only once OUR server serves this
-    # socket (see the docstring) - never on a listener a sibling answers.
+    # One watchdog for the process, armed only once OUR server serves these
+    # sockets (see the docstring) - never on a listener a sibling answers.
     owned = threading.Event()
-    _start_listener_watchdog(bind_host, port, owned, sock)
-    _finish_serve(owned, port, _serve_bound_socket(config, sock, owned))
+    _start_listener_watchdog(bind_host, port, owned, socks)
+    _finish_serve(owned, port, _serve_bound_socket(config, socks, owned))
 
 
 def _finish_serve(owned: threading.Event, port: int, server: object | None = None) -> None:

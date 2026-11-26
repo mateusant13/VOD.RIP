@@ -36,7 +36,7 @@ import { useArchiveFocusSignal } from './archiveFocus';
 import LocalFilePopup, { type LocalFilePopupItem } from './LocalFilePopup';
 import { LivePlayerPopup } from './components/LivePlayerPopup';
 import FirstRunWizard from './components/FirstRunWizard';
-import { backgroundSignal, beginPreviewPriorityWindow } from './lib/backgroundBudget';
+import { backgroundSignal, beginPreviewPriorityWindow, PRIORITY_WINDOW_MS } from './lib/backgroundBudget';
 import { recordUserEvent, timeUserAction } from './userEvents';
 import { syncPluginsFromBackend, tabsForPlugins, usePlugin } from './lib/plugins';
 import { liveArchiveContext, appendLivePopup } from './livePlayerLevels';
@@ -75,6 +75,7 @@ import {
   planChannelsWarmUrls,
   publishWarmScope,
   postWarmBatch,
+  seedWarmSessionAvailable,
   WARM_BATCH_SIZE,
   warmBatchGapMs,
   PREVIEW_FAST_START_HEIGHT,
@@ -108,14 +109,15 @@ import {
   previewPlaylistPollMaxMs,
   type PreviewLevelOption,
   PREVIEW_INTENT_EVENT,
-  PREVIEW_INTENT_YIELD_MS,
   selectWarmTargets,
   WARM_SESSION_BUDGET,
   type WarmCandidate,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
+import { prefetchWarmStatusBatch } from './previewWarmStatus';
 import { noteDiag } from './previewDiag';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
+import { createChannelWave, holdingForPreview, waveYieldEnabled, CHANNEL_WAVE_INTENT_HOLD_MS, type ChannelWaveHandle, type ChannelWaveTask } from './lib/channelWave';
 import { claimAudioFocus, claimAudioFocusIfNewest, noteUserUnpause, ownsAudioFocus, registerPreviewPlayback } from './previewPlaybackBus';
 import DownloadConfirmDialog from './components/DownloadConfirmDialog';
 import { formatHmsFull } from './utils';
@@ -173,6 +175,7 @@ import { refreshInstantPreviews } from './instantPreview';
 import { useDirectMSEPlayer } from './hooks/useDirectMSEPlayer';
 import { youtubeIframeCommand, youtubeIframeListen } from './youtubeEmbed';
 import { previewRetryAfterError, previewRetryMode, previewDeadlineVerdict, type PreviewRetryStage, type PreviewRetryState } from './previewRetry';
+import { previewResolveErrorKey } from './previewResolveError';
 import { PreviewStartTimeout } from './previewStartTimeout';
 import FrameToggle from './components/FrameToggle';
 import FrameOverlay from './components/FrameOverlay';
@@ -311,13 +314,6 @@ function syncMaxInFlight(fallback: number = SYNC_MAX_IN_FLIGHT): number {
 }
 
 
-// Measurement seam #2: a paired A/B on the yield itself.
-// `window.__VODRIP_BG_LIMITS__ = { waveYield: false }` disables the pause so the
-// same page can be measured with the wave competing (the pre-fix behaviour).
-function waveYieldEnabled(): boolean {
-  const raw = (window as unknown as { __VODRIP_BG_LIMITS__?: { waveYield?: unknown } }).__VODRIP_BG_LIMITS__;
-  return !(raw && raw.waveYield === false);
-}
 
 // Defaults mirror backend models/schemas.py AppSettings so the Settings tab
 // renders real content before the first GET /api/settings resolves.
@@ -2299,6 +2295,15 @@ export default function App() {
         if (bailIfSuperseded()) return false;
         if (!resolved.ok || !resolved.session) {
           timing.mark('session_resolve_failed');
+          // AN ANSWER IS NOT SILENCE. The server delivered `resolve_error` for
+          // a dead VOD (Twitch/Kick said no in ~100 ms); rendering that as the
+          // deadline key claimed the server never replied and threw away the
+          // one reason anybody could act on. Only a poll that genuinely
+          // received nothing keeps the deadline key — see previewResolveError.
+          if (resolved.outcome === 'answered' && resolved.error) {
+            noteDiag('note', `resolve_error=${resolved.error}`);
+            throw new Error(t(previewResolveErrorKey(resolved.error, trimmedUrl)));
+          }
           const deadline = previewDeadlineVerdict({ stage: 'session', firstOutputArrived: false });
           throw new Error(t(deadline.messageKey));
         }
@@ -2668,12 +2673,34 @@ export default function App() {
       .map((v) => buildVodUrl(v));
     warmYoutubePreviewBatch(youtubeUrls);
 
+    // ONE batched disk-lane probe for the SAME rows this wave just warmed.
+    // The pointerdown lane is only free when the hint is already known; without
+    // this every row's first gesture paid its own `warm/status` GET, and that
+    // per-row probe is what reached ~82 req/s on 2026-11-26 immediately before
+    // the API's event loop went silent for 160.9 s. One request answers the
+    // whole wave; the delay lets the warm POST above land first, because a
+    // probe that races it would seed the row as cold.
+    // Every visible warmable row, not just the YouTube ones: a Twitch/Kick row
+    // whose hint is unknown probes per gesture too, and a synthetic archive id
+    // has no video to warm (the row is not clickable).
+    const probeUrls = visibleChannelVideos
+      .filter((v) => isPublicVideo(v) && v.content_kind !== 'clip' && !isSyntheticArchiveId(v.id))
+      .slice(0, YOUTUBE_WARM_VOD_LIMIT)
+      .map((v) => buildVodUrl(v));
+    const probeTimer = probeUrls.length
+      ? window.setTimeout(() => {
+        if (previewOpenRef.current) return;
+        void prefetchWarmStatusBatch(probeUrls, PREVIEW_FAST_START_HEIGHT).then(seedWarmSessionAvailable);
+      }, 1_200)
+      : 0;
+
     let cleanup: (() => void) | undefined;
     const raf = requestAnimationFrame(() => {
       const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-youtube-warm]'));
       cleanup = bindYoutubeChannelScrollWarm(root, rows);
     });
     return () => {
+      if (probeTimer) window.clearTimeout(probeTimer);
       cancelAnimationFrame(raf);
       cleanup?.();
     };
@@ -5731,82 +5758,45 @@ export default function App() {
   // (mergeVodLists/mergeClipLists) do incoming-wins merge, so the cached
   // data stays visible until fresh data arrives.
   const incrementalSyncDoneRef = useRef(false);
-  // The sync body is shared by the app-entry path and the Channels-tab path:
-  // one implementation, one guard, so a tab visit right after boot never
-  // doubles the traffic.
-  // Set while anything preview-shaped is starting or open. Read by the wave
-  // runner above; see its comment for the measurement that produced it.
-  const waveYieldRef = useRef(false);
-  // The RUNNING wave's next-step function, so a wave paused by the yield can
-  // continue once the preview closes instead of dying with its tasks pending.
-  const waveResumeRef = useRef<(() => void) | null>(null);
-  // The RUNNING wave's abort handle. Yielding stops new tasks; aborting is what
-  // gives the browser back the sockets the IN-FLIGHT ones are holding - a cap
-  // and a pause cannot free them, and without this the click still waited
-  // behind 6 yt-dlp extractions (3 307 ms at a 3-wide wave, 2026-11-07).
-  const waveAbortRef = useRef<AbortController | null>(null);
+  // ONE scheduler for the whole wave: a rate, a width and a single hold. It is
+  // created lazily and survives the effects below, because they only ever ask
+  // it to gate on the preview's lifecycle - they never own its tasks.
+  const channelWaveRef = useRef<ChannelWaveHandle | null>(null);
+  // Start instant of the latest preview gesture. A `pointerdown` (or Enter)
+  // begins its create in the same task, so this covers only the gap before
+  // `previewPriorityActive()` is true; after that the preview's own lifecycle
+  // (create -> first painted frame, or its failure) is what holds the wave.
+  const waveIntentUntilRef = useRef(0);
+  if (channelWaveRef.current === null) {
+    channelWaveRef.current = createChannelWave({
+      held: () => holdingForPreview(waveIntentUntilRef.current),
+      onError: (e: unknown) => { console.warn('channel wave task failed', e); },
+    });
+  }
 
   const runIncrementalChannelSync = useCallback((maxInFlight: number = syncMaxInFlight()) => {
     if (incrementalSyncDoneRef.current) return;
     incrementalSyncDoneRef.current = true;
-    if (!waveAbortRef.current) waveAbortRef.current = new AbortController();
     // Never-loaded (just-added) channels first so a newly added channel's
     // VODs/clips/streams fetch ahead of the older backlog - the same priority
-    // the archive scheduler applies to new channels.
+    // the archive scheduler applies to new channels. The scheduler dispatches
+    // the queue in this exact order.
     const channels = orderChannelsForSync(loadSavedChannels());
-    const tasks: Array<() => Promise<unknown>> = [];
+    const tasks: ChannelWaveTask[] = [];
     channels.forEach((c) => {
-      tasks.push(() => refreshChannelRef.current(c.id, c, 'vods', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
-      tasks.push(() => refreshChannelRef.current(c.id, c, 'clips', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
+      tasks.push({ channelId: c.id, run: (signal) => refreshChannelRef.current(c.id, c, 'vods', { silent: true, incremental: true, signal }) });
+      tasks.push({ channelId: c.id, run: (signal) => refreshChannelRef.current(c.id, c, 'clips', { silent: true, incremental: true, signal }) });
       // Stream VODs need the same incremental sync - without it the VODs tab
       // goes stale after the first full fetch and never shows new streams.
       if (c.youtubeSlug?.trim()) {
-        tasks.push(() => refreshChannelRef.current(c.id, c, 'streams', { silent: true, incremental: true, signal: waveAbortRef.current?.signal }));
+        tasks.push({ channelId: c.id, run: (signal) => refreshChannelRef.current(c.id, c, 'streams', { silent: true, incremental: true, signal }) });
       }
     });
-    // cap the sync's concurrency (browser limits ~6 connections per
-    // host) - firing the whole grid at once saturates the pool and starves
-    // the preview player's manifest fetch past hls.js's 10s timeout. The grid
-    // fills in the background; the preview must never wait on it.
-    //
-    // A CAP IS NOT ENOUGH ONCE THE WAVE IS ALREADY RUNNING. Measured after this
-    // cap was in place (2026-11-07): the falsifier's own card arms ran on a box
-    // whose app had the wave in flight, and the same arms that measure 2 156 ms
-    // on a quiet box answered `NO MEDIA` (no <video> ever reached
-    // HAVE_CURRENT_DATA) and 4 923 ms on the VOD click, with three
-    // `/api/channel/*` requests from THIS page still outstanding at 10 469 /
-    // 12 624 / 30 001 ms. `previewOpen` defers the wave's START but cannot stop
-    // one that has begun, so the click still loses connections it needs.
-    // `waveYieldRef` is set the moment anything preview-shaped opens; the
-    // pending tasks stay pending and the next sync (a fresh page) re-derives
-    // them from `incrementalSyncDoneRef`, so nothing is lost - the grid simply
-    // does not race the thing the owner is clicking.
-    // The width is restored on resume by COUNTING the lanes the yield swallowed:
-    // a lane that returns from `runNext` without launching its task must be
-    // relaunched, or a single preview click silently halves the wave's width
-    // for the rest of its life (117 tasks at 1-wide instead of 2).
-    let cursor = 0;
-    let paused = 0;
-    const runNext = (): void => {
-      if (cursor >= tasks.length) { waveResumeRef.current = null; return; }
-      if (waveYieldRef.current) { paused += 1; return; }
-      const task = tasks[cursor++];
-      // An aborted lane rejects on purpose; it is not an error to report.
-      void Promise.resolve(task())
-        .catch((e: unknown) => { if (!(e instanceof Error && e.name === 'AbortError')) console.warn('channel wave task failed', e); })
-        .finally(runNext);
-    };
-    // Resuming a wave that was never paused launches nothing: the counter is
-    // the only thing that can add a lane, so an effect re-run on a merely
-    // RUNNING wave cannot push it past maxInFlight.
-    waveResumeRef.current = () => {
-      const n = paused;
-      paused = 0;
-      // A fresh controller per resume: an aborted signal cannot be reused.
-      if (n > 0) waveAbortRef.current = new AbortController();
-      for (let i = 0; i < n; i += 1) runNext();
-    };
-    for (let i = 0; i < Math.min(maxInFlight, tasks.length); i += 1) runNext();
+    // The rate and the width live in `lib/channelWave.ts`: ~117 channel
+    // extractions at 2 in flight and one start per 750 ms is at most 80
+    // requests/minute, against the measured 118/minute that starved the click
+    // (see the module header). The grid fills slower; the click stops waiting.
+    channelWaveRef.current?.start(tasks, maxInFlight);
   }, []);
 
   // App entry: refresh every saved channel once, without waiting for the user
@@ -5816,91 +5806,44 @@ export default function App() {
   // snapshot - the manual refresh this exists to remove.
   //
   // The quiet is kept, not dropped: the sync starts after the first previews
-  // have had their window, runs silently, and uses a lower concurrency than the
-  // tab path so the player still wins the connection races it was winning
-  // before. Measured through the browser (2026-10-20): a click 4.2s after
-  // opening = 58ms (the wave had not started); a click mid-wave (14s) = 900ms,
-  // still well under the 2.4s cold resolve it replaces; once the wave drains,
-  // 52-76ms.
+  // have had their window. It is no longer DEFERRED while a preview is open -
+  // the wave's own hold (create -> first frame, `lib/channelWave.ts`) parks it
+  // for exactly that lifetime and lets it finish afterwards, instead of a
+  // second timer deciding when the player is done.
   useEffect(() => {
-    // A preview or a live popup owns the box while it is starting: the startup
-    // wave is ~117 yt-dlp channel extractions and it was measured starving the
-    // player (24,990 ms to first frame). Defer the wave instead of competing
-    // with the thing the owner is actually watching; the re-render when the
-    // popup closes re-arms this timer.
-    if (previewOpen || livePopups.length > 0) {
-      // The seam's control arm must behave EXACTLY like the pre-change code:
-      // suppress the yield AND skip the resume branch below, or the "no-yield"
-      // arm gets a lane the old build never issued, inside the timed window.
-      waveYieldRef.current = waveYieldEnabled();
-      if (waveYieldRef.current) waveAbortRef.current?.abort();
-      return;
-    }
-    waveYieldRef.current = false;
-    // A wave paused by the yield still has pending tasks: give the player a
-    // beat to attach, then continue filling the grid.
-    if (waveResumeRef.current) {
-      const resume = window.setTimeout(() => waveResumeRef.current?.(), 1500);
-      const id = window.setTimeout(
-        () => runIncrementalChannelSync(syncMaxInFlight(CHANNEL_STARTUP_SYNC_IN_FLIGHT)),
-        CHANNEL_STARTUP_SYNC_DELAY_MS,
-      );
-      return () => {
-        window.clearTimeout(resume);
-        window.clearTimeout(id);
-      };
-    }
     const id = window.setTimeout(
       () => runIncrementalChannelSync(syncMaxInFlight(CHANNEL_STARTUP_SYNC_IN_FLIGHT)),
       CHANNEL_STARTUP_SYNC_DELAY_MS,
     );
     return () => window.clearTimeout(id);
-  }, [runIncrementalChannelSync, previewOpen, livePopups.length]);
+  }, [runIncrementalChannelSync]);
 
   // THE CLICK MUST NOT QUEUE BEHIND THE GRID BEING FILLED.
   //
-  // `previewOpen` above yields the channel wave, but it becomes true only when
-  // the POPUP MOUNTS - long after the click's own request is already queued.
-  // Measured 2026-11-09 with the warm gate's new `held` cell (the requests in
-  // flight at click time, by name and age):
+  // `previewOpen` is too late: it becomes true only when the POPUP MOUNTS - long
+  // after the click's own request is already queued. Measured 2026-11-09 with
+  // the warm gate's `held` cell:
   //   `held 3: fetch /api/channel/videos?...content=vods&...force= (11 510 ms) ;
   //            fetch /api/channel/clips?...url=gaveta (11 507 ms) ; ...`
   // and the click's own session request sat `q=292-629 ms` in the browser while
-  // the server answered in 12-42 ms. Three sockets of the origin's six were held
-  // by channel fetches that had been outstanding for 8-28 SECONDS.
+  // the server answered in 12-42 ms.
   //
-  // So the wave yields at the earliest gesture - `pointerdown`, which
-  // `startEarlyPreviewSession` fires before `click` - and resumes after a bound
-  // (1 500 ms) whether or not a popup ever appears, so a pointer that lands and
-  // drags away cannot leave the grid half-filled for the rest of the session.
+  // So the wave drops to the earliest gesture - `pointerdown`, which
+  // `startEarlyPreviewSession` fires before `click` - and STAYS dropped until
+  // the preview's first painted frame or its failure. That lifetime is not a
+  // timer here: `holdingForPreview` reads the preview's own session state
+  // (`previewPriorityActive()`, opened by the create and released on the frame),
+  // so a slow create cannot outlive the yield and a drag-away cannot hold the
+  // grid empty. Measured 2026-11-12 (the defect this replaces): the 1 500 ms
+  // release let ~20 channel fetches start at 1 536-4 620 ms while the preview's
+  // own request landed at 4 827 ms, 5 of 6 sockets held by the grid.
   useEffect(() => {
-    // The yield is BOUNDED for a pointer that lands and drags away, and that
-    // bound is what let the wave flood the sockets while a preview was still
-    // binding: the browser's own resource timeline on a clip arm (2026-11-12)
-    // shows ~20 `/api/channel/videos` requests starting at 1 536 / 1 537 / 1 553
-    // / 1 577 / 2 041 / 2 458 / 2 942 / 3 366 / 3 636 / 3 783 / 4 103 / 4 202 /
-    // 4 620 ms - i.e. the instant PREVIEW_INTENT_YIELD_MS expired - and the
-    // preview's own request landing at 4 827 ms, 5 of 6 sockets held by the
-    // grid. So the timer keeps its bound only while NO preview is open: if the
-    // popup mounted, the `previewOpen` effect owns the release and resumes the
-    // wave the moment it closes.
     const onIntent = (): void => {
       if (!waveYieldEnabled()) return;
-      waveYieldRef.current = true;
-      waveAbortRef.current?.abort();
-      // Released after the bound UNLESS a preview is open. The two owners do
-      // not overlap: an open preview keeps the yield because its own effect
-      // (above, on `previewOpen`) resumes the wave when it closes, so nothing
-      // has to poll for it. A plain unconditional release is what lets the grid
-      // flood the sockets while the preview is still binding (measured
-      // 2026-11-12: the preview's request landed at 4 827 ms behind 20 channel
-      // fetches that all started when this timer expired).
-      window.setTimeout(() => {
-        if (previewOpenRef.current) return;
-        waveYieldRef.current = false;
-        waveAbortRef.current = new AbortController();
-        waveResumeRef.current?.();
-      }, PREVIEW_INTENT_YIELD_MS);
+      waveIntentUntilRef.current = Date.now() + CHANNEL_WAVE_INTENT_HOLD_MS;
+      // Free the sockets the wave is holding RIGHT NOW; the scheduler requeues
+      // those tasks and they run after the preview has its frame.
+      channelWaveRef.current?.abortInFlight();
     };
     window.addEventListener(PREVIEW_INTENT_EVENT, onIntent);
     return () => window.removeEventListener(PREVIEW_INTENT_EVENT, onIntent);
@@ -6469,8 +6412,14 @@ export default function App() {
     // The boot wave holds browsers sockets for the first seconds; a popup that
     // wants POST /api/preview/live + master.m3u8 + one segment queues behind
     // them. The window aborts the background requests and caps the rest at one
-    // socket until it closes on its own.
-    beginPreviewPriorityWindow();
+    // socket.
+    //
+    // A live open is the SAME lifetime as the VOD create, so it claims it the
+    // same way: `holdUntilReady` keeps the claim until the popup's own
+    // `attachPreviewBufferingListeners` sees `canplay` (the 20 s ceiling in
+    // backgroundBudget is the backstop for a popup that never paints). A chat
+    // popup has no video to paint, so it keeps the plain 2 500 ms window.
+    beginPreviewPriorityWindow(PRIORITY_WINDOW_MS, { holdUntilReady: !opts?.chatOnly });
     // A watch click is what orders the strip (owner: order by what I click to
     // WATCH). The CHAT button is a different intent and logs nothing.
     if (!opts?.chatOnly) {

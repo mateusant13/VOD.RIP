@@ -199,7 +199,24 @@ if __name__ == "__main__" and "--once" in sys.argv:
 # nothing could be wrong: the same defect `memory_ceiling` was built to fix for the
 # dev API. Sampling is that module's own daemon (60 s, reads own counters, ~0.2 ms),
 # never a walk, and `--once` children are short-lived so the thread dies with them.
-CHILD_PRIVATE_COMMIT_CEILING_MB = 2600
+#
+# REVISED 2026-11-26: 2 600 MB was set when parakeet + ONNX VAD were the only
+# GPU tenants (the 2.46 GB arm above). The events stage added a THIRD, PANNs
+# SED on CUDA, and the old number became unsatisfiable at IDLE — measured on
+# this box: imports 1 940, +parakeet-cuda 3 315, +VAD 3 361, +PANNs-SED 4 490
+# MB private before a single window is decoded. A ceiling that no idle process
+# can meet does not catch a leak, it just prints forever (the 9 904/9 914 MB
+# warnings in worker.log were real; the line they were judged against was not).
+# The declared number is now the measured tenants plus a bounded batch pool:
+#   fixed tenants           4 500 MB  (worst measured arm with SED resident)
+#   batch pool              3 500 MB  (up to 2 concurrent 60 s windows at the
+#                                     measured 1 200 MB host cost, plus margin
+#                                     — batch=2 measured 2 352 MB over floor)
+# Anything above 8 000 MB on this cmdline is a leak. The batch itself is sized
+# against this number by _parakeet_host_batch_cap(), so the ceiling BINDS the
+# decode instead of only reporting it: the VRAM-only sizing that produced
+# batch=32 and 40 277 MB of commit cannot happen while this line holds.
+CHILD_PRIVATE_COMMIT_CEILING_MB = 8000
 
 # The child's own commit ceiling, sampled — the number above is a MEASUREMENT, and
 # this is what makes it falsifiable. Started only past the two preflights: a pass
@@ -207,8 +224,10 @@ CHILD_PRIVATE_COMMIT_CEILING_MB = 2600
 # not pay a sampler thread. `memory_ceiling` owns the daemon (60 s, own counters).
 try:
     from services import memory_ceiling as _memory_ceiling
-
-    _memory_ceiling.start(CHILD_PRIVATE_COMMIT_CEILING_MB)
+    _memory_ceiling.start(
+        CHILD_PRIVATE_COMMIT_CEILING_MB,
+        owner="the transcribe child (services/archive_transcribe.py)",
+    )
 except Exception:  # noqa: BLE001 - a probe must never fail the pass
     _memory_ceiling = None
     logging.getLogger(__name__).debug(
@@ -2811,6 +2830,25 @@ def _parakeet_gpu_allowed() -> bool:
 PARAKEET_BATCH_ENV = "VODRIP_PARAAKEET_BATCH"  # optional cap (0/absent = VRAM-derived)
 _PARAAKEET_BATCH_MAX = 32  # clamp ceiling — never more windows per call
 _PARAAKEET_WINDOW_VRAM_EST = int(64 * 1024 ** 2)  # per 30 s window: features + activations (generous)
+# HOST-SIDE cost of one in-flight 60 s window, in MB of PRIVATE COMMIT. This is
+# the number the VRAM-only budget never accounted for, and on this box it is
+# 19x the VRAM estimate.
+#
+# MEASURED 2026-11-26 (8 874/16 303 MiB VRAM in use, 60 s windows, one stream
+# per slot, fresh process per arm): parakeet-cuda floor 3 315 MB private; then
+# batch=1 +1 229 MB, batch=2 +2 352 MB (1 176/stream), batch=4 +3 486 MB
+# (871/stream), batch=8 +9 008 MB total, batch=16 +22 388 MB, batch=32
+# +40 277 MB. Window length is not the driver (15/30/60 s all cost ~1 230 MB
+# per slot; 120 s costs 2 358 MB) — the driver is the CONCURRENCY of
+# decode_streams. Mechanism, proven on this WDDM box: every CUDA allocation
+# commits an equal pagefile-backed private region in 64 MiB PAGE_NOCACHE
+# blocks (`torch.zeros(6 GB, device='cuda')` -> 6 736 MB / 100 blocks; del +
+# empty_cache -> 495 MB / 7). A VRAM-derived batch of 32 therefore reserved
+# 40 GB of pagefile and tripped the child's own 2 600 MB ceiling.
+#
+# 1 200 MB/slot is the measured batch-1 cost, rounded up; the batch is the
+# largest one whose HOST commit still fits the child's declared ceiling.
+_PARAAKEET_WINDOW_HOST_MB = 1200
 # Free VRAM never committed to the batch: 2 GiB headroom (raised from 512 MiB
 # after the 2026-08-15 BFCArena AllocateRawInternal crash allocating 2.5 GiB —
 # a spike on top of the old margin crossed the card's ceiling and killed the
@@ -2914,7 +2952,47 @@ def _parakeet_batch_size() -> int:
     batch = budget // _PARAAKEET_WINDOW_VRAM_EST
     if cap > 0:
         batch = min(batch, cap)
-    return max(1, min(batch, _PARAAKEET_BATCH_MAX))
+    return max(1, min(batch, _parakeet_host_batch_cap(), _PARAAKEET_BATCH_MAX))
+
+
+def _private_commit_mb() -> Optional[float]:
+    """This process's private commit in MB, or None when it cannot be read."""
+    try:
+        import psutil
+
+        return psutil.Process().memory_info().private / 1e6
+    except Exception:  # noqa: BLE001 - a probe must never raise
+        return None
+
+
+def _parakeet_host_batch_cap() -> int:
+    """How many windows the process's PRIVATE COMMIT allows in flight at once.
+
+    The VRAM budget above says how much the card can hold; it says nothing
+    about the pagefile-backed private commit every CUDA allocation mirrors on
+    this box, and MEASURED 2026-11-26 that mirror is ~1 200 MB per concurrent
+    window — 19x the 64 MiB VRAM estimate. Sizing from VRAM alone produced
+    batch=32 and 40 GB of commit against a declared ceiling.
+
+    budget = declared ceiling - commit already spent on the fixed tenants
+    (parakeet weights, ONNX VAD, PANNs SED) - the spike ONE window costs.
+    A process that cannot read its own commit (psutil absent, probe throw)
+    gets the conservative cap of 1: an unmeasurable budget must not gamble.
+
+    The arithmetic is windows = 1 + spare // per_window, NOT spare //
+    per_window: the first window's cost is already what the process pays to
+    do the work at all, so the question is how many MORE fit. MEASURED
+    2026-11-26 at the real floor (4 500 MB of tenants, 8 000 MB ceiling):
+    spare = 8 000 - 4 500 - 1 200 = 2 300, which is one extra window — the
+    batch=2 arm measured 2 352 MB over the floor, so this is the measured
+    pair and batch=3 would cross the ceiling.
+    """
+    here = _private_commit_mb()
+    if here is None:
+        logger.debug("host batch cap: commit probe unavailable")
+        return 1
+    spare = CHILD_PRIVATE_COMMIT_CEILING_MB - here - _PARAAKEET_WINDOW_HOST_MB
+    return max(1, 1 + int(spare // _PARAAKEET_WINDOW_HOST_MB))
 
 
 def _parakeet_cache_dir() -> Path:
@@ -7830,11 +7908,14 @@ def _transcribe_audio_source(
         twin_won = hybrid_state.twin_won
     else:
         # Per-call decode batch: parakeet on GPU slots sizes decode_streams
-        # from free VRAM (one run == one batched call); CPU slots keep batch 1
-        # (the sequential decode_stream loop inside _transcribe_batch_parakeet,
-        # byte-identical to pre-batch runs).
+        # from free VRAM AND this process's private commit (one run == one
+        # batched call); CPU slots keep batch 1 (the sequential decode_stream
+        # loop inside _transcribe_batch_parakeet, byte-identical to pre-batch
+        # runs). Re-read per batch, not once per video: the first batch's ORT
+        # arena stays resident (MEASURED 2026-11-26: ~980 MB after release), so
+        # a size chosen when the video started over-commits on every batch
+        # after the first.
         engine_batch = _parakeet_batch_size()
-        engine_kwargs = {"batch_size": engine_batch}
         use_cuda = _decode_use_cuda()
         while ci < n_chunks:
             cs, ce = chunks[ci]
@@ -7845,6 +7926,7 @@ def _transcribe_audio_source(
             # Thermal ceiling: never feed the next batch while the card is
             # pinned above 90% util (driver/Windows stability, user requirement).
             _gpu_thermal_guard()
+            engine_batch = _parakeet_batch_size() if use_cuda else 1
             # Batch consecutive missing clips into one GPU call; resume gaps only
             # shrink the run, never break the per-clip insert/manifest contract.
             run: list[tuple[int, tuple[float, float]]] = []
@@ -7855,12 +7937,12 @@ def _transcribe_audio_source(
                 batch_audio, concat_clips, clip_offsets = _clips_to_audio(sharded_audio, run)
                 batch_out = _decode_batch(
                     model, batch_audio, concat_clips, language, clip_offsets=clip_offsets,
-                    use_cuda=use_cuda, **engine_kwargs,
+                    use_cuda=use_cuda, batch_size=engine_batch,
                 )
             else:
                 batch_out = _decode_batch(
                     model, audio, [c for _, c in run], language,
-                    use_cuda=use_cuda, **engine_kwargs,
+                    use_cuda=use_cuda, batch_size=engine_batch,
                 )
             for (ci2, _), (chunk_segs, detected) in zip(run, batch_out):
                 # _transcribe_batch_parakeet echoes the requested language back
@@ -10223,6 +10305,122 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             _multi_tls.active = False
 
 
+# ponytail: the marker is a plain file in TEMP; the upgrade path is a shared
+# named lock if two worker processes ever need to coordinate a sweep in the
+# same instant (today rmtree is idempotent, so a rare double-sweep costs only
+# ops, never audio).
+# ── TEMP-root sweep gate ───────────────────────────────────────────────────
+# MEASURED 2026-11-26 (one probe, every candidate in one process, on this
+# box's G:\Temp with 13 532 entries): one `glob("vodrip-transcribe-*")` costs
+# **498 metadata ("other") I/O ops / 19-153 ms**, and the reap around it 541
+# ops; the shard glob another 498. They run on EVERY worker boot, and the
+# supervisor respawns that child on each clean exit — so "once per boot" was
+# once per job for a box that boots the child dozens of times a day. The
+# answer changes only when a scratch dir appears or disappears, which is at
+# most once per job; re-listing a 13 532-entry root for it is the waste.
+#
+# The gate is two declared numbers and a cheap fingerprint:
+#   * no sweep inside `_SCRATCH_SWEEP_MIN_S` (per root+family);
+#   * outside it, ONE listing; if the entry COUNT equals the last sweep's,
+#     skip the per-dir stat/pid work entirely (a zero-byte fingerprint of
+#     "nothing new to reap"); otherwise do the bounded walk.
+# A forced walk every `_SCRATCH_SWEEP_FORCE_S` keeps age-only reaping alive;
+# a deleted dir is re-listed on the next sweep (the cached count is pre-walk).
+_SCRATCH_SWEEP_MIN_S = 15 * 60.0
+# Even when the fingerprint is unchanged, an unchanged COUNT can hide a dir
+# that aged out (mtime/pid can change while the count cannot). A forced walk
+# at this cadence keeps deletion semantics alive past `max_age_s`.
+_SCRATCH_SWEEP_FORCE_S = 30 * 60.0
+_SCRATCH_SWEEP_MAX_DIRS = 256
+# (root, family) -> (monotonic at last listing, count seen, forced-walk stamp)
+_scratch_sweep_seen: "dict[tuple[str, str], tuple[float, int, float]]" = {}
+_scratch_sweep_lock = threading.Lock()
+
+
+# Cross-process half: the child is respawned per job, so an in-memory TTL
+# alone would still re-walk a 13 532-entry root on EVERY job. One marker per
+# root+family costs one os.stat() (~1 op) instead of one glob (498 ops).
+_SCRATCH_SWEEP_MARKER = ".vodrip-scratch-sweep-"
+
+
+def _scratch_sweep_marker(root: Path, family: str) -> Path:
+    return root / f"{_SCRATCH_SWEEP_MARKER}{family}"
+
+
+def _scratch_sweep_mark(root: Path, family: str) -> None:
+    """Stamp a completed listing; a failed stamp only means one extra sweep."""
+    try:
+        _scratch_sweep_marker(root, family).write_text(
+            time.strftime("%Y-%m-%dT%H:%M:%S"), encoding="ascii"
+        )
+    except OSError:
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+
+
+def _scratch_sweep_marker_age(root: Path, family: str) -> float:
+    """Seconds since this root's family was last listed (inf when unmarked)."""
+    try:
+        return time.time() - os.stat(_scratch_sweep_marker(root, family)).st_mtime
+    except OSError:
+        return float("inf")
+
+
+def _scratch_sweep_listing(
+    root: Path, prefix: str, *, force_after_s: float,
+) -> "Optional[tuple[list[Path], int, bool]]":
+    """One bounded listing + the cached-count fingerprint, or None on TTL.
+
+    The TTL has TWO halves, because the worker child is a process that is
+    respawned per pass: the in-memory count fingerprint covers repeat calls in
+    one process, and one marker file covers the NEXT process. Both are
+    checked before any directory entry is touched. Returns
+    `(candidates, previous_count, walk_allowed)`; the caller skips all
+    stat/pid work when `walk_allowed` is false.
+    """
+    key = (str(root), prefix)
+    now = time.monotonic()
+    with _scratch_sweep_lock:
+        seen_at, previous, forced_at = _scratch_sweep_seen.get(
+            key, (0.0, -1, 0.0)
+        )
+    if now - seen_at >= _SCRATCH_SWEEP_MIN_S:
+        if _scratch_sweep_marker_age(root, prefix) >= _SCRATCH_SWEEP_MIN_S:
+            try:
+                candidates = list(root.glob(prefix + "*"))
+            except OSError:
+                logger.debug(
+                    "archive_transcribe: swallowed in a best-effort path",
+                    exc_info=True,
+                )
+                return None
+            walk = len(candidates) != previous or now - forced_at >= force_after_s
+            with _scratch_sweep_lock:
+                _scratch_sweep_seen[key] = (
+                    now, len(candidates), now if walk else forced_at,
+                )
+            _scratch_sweep_mark(root, prefix)
+            return candidates, previous, walk
+        # Fresh marker from another process: carry its TTL into this one.
+        with _scratch_sweep_lock:
+            _scratch_sweep_seen[key] = (now, previous, forced_at)
+        return None
+    return None
+
+
+
+def _scratch_sweep_reported(
+    root: Path, family: str, candidates: int, examined: int,
+) -> None:
+    """Log the bounded budget exactly when it bites, never silently."""
+    if candidates > examined:
+        logger.warning(
+            "archive transcribe: CANNOT-MEASURE %s scratch: examined %d of %d "
+            "dirs this sweep (cap %d); the unexamined remainder is left for a "
+            "later sweep — no dir is deleted without being examined",
+            family, examined, candidates, _SCRATCH_SWEEP_MAX_DIRS,
+        )
+
+
 def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
     """Delete orphaned shard scratch dirs in the system temp dir.
 
@@ -10230,16 +10428,29 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
     violently killed job (taskkill /T, crash) never reaches it and Windows
     does not collect temp dirs, so orphans accumulate (observed a 1.2 GB
     dir from one dead job). A live job touches its shards continuously, so
-    mtime older than max_age_s means the owner is gone. Runs once per
-    worker start; harmless when nothing is stale."""
+    mtime older than max_age_s means the owner is gone. Gated by
+    `_scratch_sweep_listing`: once per TTL, and no stat/pid work at all when
+    the cached entry count is unchanged. Deletion semantics are unchanged —
+    only a dir whose own mtime is older than `max_age_s` is removed.
+    """
     import shutil
     import tempfile
     import time
 
     tdir = Path(tempfile.gettempdir())
+    sweep = _scratch_sweep_listing(
+        tdir, "vodrip-shards-", force_after_s=_SCRATCH_SWEEP_FORCE_S
+    )
+    if sweep is None:
+        return
+    candidates, _previous, walk = sweep
+    if not walk:
+        return  # unchanged count: nothing new to reap, no stat on any dir
+    examined = 0
     cutoff = time.time() - max_age_s
     try:
-        for p in tdir.glob("vodrip-shards-*"):
+        for p in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:
+            examined += 1
             try:
                 if p.stat().st_mtime < cutoff:
                     shutil.rmtree(p, ignore_errors=True)
@@ -10248,6 +10459,9 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
                 continue
     except OSError:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    finally:
+        _scratch_sweep_reported(tdir, "shards", len(candidates), examined)
+
 
 
 def _scratch_newest_mtime(d: Path) -> Optional[float]:
@@ -10403,6 +10617,14 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     import time
 
     tdir = Path(tempfile.gettempdir())
+    sweep = _scratch_sweep_listing(
+        tdir, "vodrip-transcribe-", force_after_s=_SCRATCH_SWEEP_FORCE_S
+    )
+    if sweep is None:
+        return
+    candidates, _previous, walk = sweep
+    if not walk:
+        return  # unchanged count: nothing new to reap, no stat/pid work at all
     try:
         import psutil
     except Exception:  # noqa: BLE001 - no psutil means only the age rule can run
@@ -10410,12 +10632,14 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     cutoff = time.time() - max_age_s
     dead = 0
     freed = 0
+    examined = 0
     # The queued/running census, computed at most ONCE per sweep and only if an
     # audio-holding dir is actually met (see `_pending_row_keys` for the
     # measured cost of asking per dir).
     pending: "Optional[set]" = None
     try:
-        for d in tdir.glob("vodrip-transcribe-*"):
+        for d in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:
+            examined += 1
             if not d.is_dir():
                 continue
             pid = None
@@ -10495,6 +10719,7 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
                 continue
     except OSError:
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    _scratch_sweep_reported(tdir, "transcribe", len(candidates), examined)
     if dead:
         logger.info(
             "reaped %d orphan pull scratch dir(s), %.1f MB", dead, freed / 1e6
@@ -11955,8 +12180,12 @@ def _run_module_selfcheck_body() -> None:
             - _PARAKEET_GPU_VRAM_EST
             - _PARAAKEET_BATCH_VRAM_SAFETY
         ) // _PARAAKEET_WINDOW_VRAM_EST
-        assert _parakeet_batch_size() == max(1, min(_bs_exp, _PARAAKEET_BATCH_MAX)), (
-            "GPU batch must be derived from free VRAM"
+        assert _parakeet_batch_size() == max(
+            1, min(_bs_exp, _parakeet_host_batch_cap(), _PARAAKEET_BATCH_MAX)
+        ), (
+            "GPU batch must be the smaller of the free-VRAM budget and the "
+            "private-commit budget - VRAM alone commits pagefile this box "
+            "does not have"
         )
         _parakeet_provider = lambda: "cpu"
         assert _parakeet_batch_size() == 1, (
@@ -11969,7 +12198,9 @@ def _run_module_selfcheck_body() -> None:
         )
         os.environ[PARAKEET_BATCH_ENV] = "4"
         _vram_free_bytes = int(16 * 1024 ** 3)
-        assert _parakeet_batch_size() == 4, "the env cap must win over the estimate"
+        assert _parakeet_batch_size() == max(
+            1, min(4, _parakeet_host_batch_cap())
+        ), "the env cap is still bounded by the commit budget"
     finally:
         _parakeet_provider = _saved_bs_prov
         _vram_free_bytes, _vram_free_at = _saved_bs_vram
@@ -11977,6 +12208,35 @@ def _run_module_selfcheck_body() -> None:
             os.environ.pop(PARAKEET_BATCH_ENV, None)
         else:
             os.environ[PARAKEET_BATCH_ENV] = _saved_bs_env
+
+    # The private-commit cap: the arm this whole fix exists for. A process
+    # sitting on 4 500 MB of tenants (measured) must be allowed ONE window, a
+    # process far under the ceiling may run several, and an unreadable probe
+    # must never raise the batch above 1.
+    global _private_commit_mb
+    _saved_commit = _private_commit_mb
+    try:
+        _private_commit_mb = lambda: 4500.0
+        assert _parakeet_host_batch_cap() == 2, (
+            "8 000 - 4 500 - 1 200 = 2 300 MB buys 1 window plus margin; a "
+            "third would put the batch over the declared ceiling"
+        )
+        _private_commit_mb = lambda: 7600.0
+        assert _parakeet_host_batch_cap() == 1, (
+            "a process already at the ceiling still gets ONE window (never 0), "
+            "and never more"
+        )
+        _private_commit_mb = lambda: 100.0
+        assert _parakeet_host_batch_cap() == 6, (
+            "a nearly empty process may run a real batch: "
+            "1 + (8 000-100-1 200)//1 200"
+        )
+        _private_commit_mb = lambda: None
+        assert _parakeet_host_batch_cap() == 1, (
+            "an unmeasurable commit must not gamble a batch"
+        )
+    finally:
+        _private_commit_mb = _saved_commit
 
     # GPU sequential gate: one video at a time; release frees the gate.
     assert _gpu_gate_try_acquire("twitch", "v1") is True, "the first video takes the gate"

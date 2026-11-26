@@ -33,8 +33,9 @@ logger = logging.getLogger(__name__)
 
 from services.preview.session import (
     LIVE_MASTER_PLAYLIST_TTL_SEC,
-    LIVE_OPEN_WINDOW_SEC,
-    LIVE_PLAYLIST_STALE_GRACE_SEC,
+    LIVE_PLAYLIST_REFRESH_MAX_CONCURRENT,
+    LIVE_RUNG_SERVED_STALE_MAX_SEC,
+    LIVE_RUNG_STALE_MAX_TARGETS,
     PLAYLIST_REWRITE_TTL_SEC,
     PreviewSession,
     _fetch_and_rewrite_playlist_streaming,
@@ -69,6 +70,7 @@ from services.preview.proxy import (
 )
 from services.preview._state import _validate_proxy_url
 from services.preview import long_vod_window
+
 from services.http_pool import requests_session_with_pool
 # Twitch CloudFront URLs handed out at preview-start can turn 403 mid-stream
 # (token TTL elapsed, manifest URL expired, new edges promoted). Single-flight
@@ -1125,8 +1127,10 @@ def proxy_master(
     if session.kind == "progressive":
         raise ValueError("Use open_progressive_proxy for progressive streams")
     # hls.js asks for the master exactly ONCE per open, so this stamp is the
-    # honest "a person just started watching" clock for the open window that
-    # `_live_stale_rung` is bounded by (see preview.session.LIVE_OPEN_WINDOW_SEC).
+    # honest "a person just started watching" clock. It no longer GATES the
+    # stale serve (see preview.session.LIVE_RUNG_SERVED_STALE_MAX_SEC): a rung
+    # is served stale on every reload, refreshed behind the request, and only
+    # the rung's own age bounds it.
     session.live_open_at = time.time()
     if getattr(session, "is_live", False):
         # Someone is watching: keep this session's master from lapsing under the
@@ -1363,6 +1367,17 @@ _UPSTREAM_JOIN_TIMEOUT_SEC = 20.0
 # the server sat in `event.wait()`. A live first frame is a 3 s budget; 250 ms is the
 # honest price of trying to be polite.
 LIVE_UPSTREAM_JOIN_WAIT_SEC = 0.25
+# A stale live rung is a latency bridge, not an answer, so it must hedge the
+# refresh it kicks. Measured 2026-11-26 15:17:35 (owner Kick open, ledger
+# `state/preview-timing.jsonl`): the player's reload was answered
+# `playlist_serve path=stale_rung age_ms=5011` with `#EXT-X-MEDIA-SEQUENCE:1156`
+# — the generation the player already held — while the refresh that same serve
+# kicked landed `seq=1158` **107 ms later**. A player reload that comes back with
+# the body it already has does not advance the edge, which is the whole reason it
+# reloaded. 150 ms is the honest price: the refresh usually lands inside it (same
+# 100-300 ms band as `upstream_playlist`), and if it does not, the stale body is
+# still served, so no caller ever waits longer than this for nothing.
+LIVE_STALE_HEDGE_SEC = 0.15
 # Segments get more room than a playlist, but NOT 1.5 s: that was the size of the
 # cold-click tail. Measured 2026-10-30 (26 strict-cold gate runs, API reloaded and a
 # fresh browser context before every run): 25 green, one `live#1` at 3 302 ms, and
@@ -1483,10 +1498,32 @@ def _playlist_raw_bytes(session, upstream_url: str) -> bytes:
 # Refreshing a stale rung playlist must never happen on the request thread (that
 # is the latency this exists to remove) and must not pile up one thread per
 # player reload (hls.js reloads the rung every couple of seconds). One small pool
-# plus the existing single-flight key means at most one refresh per URL.
+# plus the pending-key set below means at most one SUBMITTED refresh per URL.
 _PLAYLIST_REFRESH_POOL = ThreadPoolExecutor(
-    max_workers=4, thread_name_prefix="preview-rung-refresh"
+    max_workers=LIVE_PLAYLIST_REFRESH_MAX_CONCURRENT,
+    thread_name_prefix="preview-rung-refresh",
 )
+# Exactly one queued/running refresh per (session, url). Without this the
+# in-flight dedupe below only fired INSIDE the worker, so a player reloading the
+# rung every second still posted one pool task per reload (four workers, a queue
+# that never emptied, and a receipt per refused turn). The set is cleared in the
+# worker's `finally`, so a refresh that throws does not wedge the key forever.
+_PLAYLIST_REFRESH_PENDING: Set[str] = set()
+_PLAYLIST_REFRESH_PENDING_LOCK = threading.Lock()
+
+
+def _refresh_pending_claim(key: str) -> bool:
+    """True iff this caller is the one that must submit the refresh for `key`."""
+    with _PLAYLIST_REFRESH_PENDING_LOCK:
+        if key in _PLAYLIST_REFRESH_PENDING:
+            return False
+        _PLAYLIST_REFRESH_PENDING.add(key)
+        return True
+
+
+def _refresh_pending_release(key: str) -> None:
+    with _PLAYLIST_REFRESH_PENDING_LOCK:
+        _PLAYLIST_REFRESH_PENDING.discard(key)
 
 
 def _refresh_playlist_async(
@@ -1500,6 +1537,13 @@ def _refresh_playlist_async(
     that tile into `live_sessions_for_keepwarm`'s uncapped set and make an
     abandoned session cost a fetch every 40 s forever. Found by review 2026-10-30.
     """
+
+    pending_key = f"{session_id}\x1f{upstream_url}"
+    if not _refresh_pending_claim(pending_key):
+        # A refresh for this exact URL is already queued or running. The reader
+        # was handed the cached body; this turn had nothing left to do, and
+        # posting a second task would only queue a receipt that says "inflight".
+        return
 
     def _run() -> None:
         # RECEIPT ON BOTH PATHS (2026-10-27, §36.3 of the run record). The stale-rung
@@ -1529,6 +1573,11 @@ def _refresh_playlist_async(
             result = f"failed:{type(exc).__name__}"
             logger.debug("preview rung refresh failed: %s", exc)
         finally:
+            # Released FIRST: the cache result is already written (or the attempt
+            # failed), so the next reload may schedule the next refresh now.
+            # Holding the key through the receipt below would keep a reader that
+            # polls for that receipt from ever scheduling again.
+            _refresh_pending_release(pending_key)
             try:
                 from services.preview_timing import log_preview_timing
 
@@ -1553,6 +1602,7 @@ def _refresh_playlist_async(
     try:
         _PLAYLIST_REFRESH_POOL.submit(_run)
     except Exception:  # pragma: no cover - pool shutdown at interpreter exit
+        _refresh_pending_release(pending_key)
         logger.debug("hls: swallowed in a best-effort path", exc_info=True)
 
 
@@ -1591,13 +1641,77 @@ def fetch_playlist_joining_inflight(session, upstream_url: str, wait_sec: float 
             _inflight_finished(key, event)
 
 
-def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
-    """Serve a slightly-old live playlist instantly, refreshing behind it.
+# Highest `#EXT-X-MEDIA-SEQUENCE` this process has already HANDED to a player,
+# per `(session, upstream url)`. A stale serve must never move it backwards: hls.js
+# treats a lower sequence as a discontinuity and re-seeks, which reads to the user
+# as a jump backwards in the stream — worse than the 100 ms the stale serve saves.
+# Recorded at the one chokepoint every serve arm passes through
+# (`_note_live_playlist_serve`, which is given the body that was ACTUALLY served).
+_HIGHEST_SERVED_SEQ: Dict[str, int] = {}
+_HIGHEST_SERVED_SEQ_LOCK = threading.Lock()
 
-    Strictly bounded: live sessions only, never a REAL master, and only inside
-    LIVE_PLAYLIST_STALE_GRACE_SEC past the normal TTL — beyond that the caller
-    blocks on a real fetch exactly as before, because a rung old enough to have
-    lost its fragments is not a shortcut, it is a guaranteed miss.
+
+# `playlist._MEDIA_SEQ_RE` is a STR pattern (it runs on decoded text); a serve
+# here holds BYTES and re-decoding a body just to read one integer is waste.
+_MEDIA_SEQ_BYTES_RE = re.compile(rb"#EXT-X-MEDIA-SEQUENCE:\s*(\d+)")
+
+
+def _media_sequence(body: Optional[bytes]) -> Optional[int]:
+    """`#EXT-X-MEDIA-SEQUENCE` of a served body, or None when the tag is absent."""
+    if not body:
+        return None
+    m = _MEDIA_SEQ_BYTES_RE.search(body)
+    return int(m.group(1)) if m else None
+
+
+def _record_served_sequence(session, upstream_url: str, body: Optional[bytes]) -> None:
+    """Raise the per-URL sequence floor to whatever this body carried."""
+    seq = _media_sequence(body)
+    if seq is None:
+        return
+    key = _inflight_key(session, upstream_url)
+    with _HIGHEST_SERVED_SEQ_LOCK:
+        if seq > _HIGHEST_SERVED_SEQ.get(key, -1):
+            _HIGHEST_SERVED_SEQ[key] = seq
+        # Evict ONE oldest entry, never the whole map: a busy session's rotating
+        # rung URLs used to clear every other session's floor with it (the same
+        # defect the on-serve dedupe had).
+        while len(_HIGHEST_SERVED_SEQ) > 4096:
+            _HIGHEST_SERVED_SEQ.pop(next(iter(_HIGHEST_SERVED_SEQ)))
+
+
+def _sequence_would_move_backwards(session, upstream_url: str, body: bytes) -> bool:
+    """True when serving `body` would show the player an OLDER sequence than seen."""
+    seq = _media_sequence(body)
+    if seq is None:
+        return False
+    with _HIGHEST_SERVED_SEQ_LOCK:
+        floor = _HIGHEST_SERVED_SEQ.get(_inflight_key(session, upstream_url))
+    return floor is not None and seq < floor
+
+
+def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
+    """Serve the last-good live playlist INSTANTLY, refreshing behind it.
+
+    This is the whole of the live-buffering defect, measured on this box
+    2026-11-26: hls.js reloads the rung every second and the media TTL is 2 s, so
+    every reload that found an expired entry blocked SYNCHRONOUSLY on the CDN.
+    Rung reload latencies were bimodal — median 6.9 ms in the first 10 s, then
+    `6, 149, 5, 106, 7, 100, 40, 120, 5, 123, 7, 94` ms once the old open-window
+    gate closed. The media playlist is answered from the API's own event loop, so
+    each of those 100-150 ms reads stalled the player's next segment fetch; with
+    a loaded box the same read is 500-7800 ms and the owner sees it as buffering.
+
+    Bounds, all declared here:
+      * `LIVE_RUNG_SERVED_STALE_MAX_SEC` (session.py) is the ABSOLUTE ceiling on
+        the served body's age. Past it the reader waits for the real fetch again:
+        a body older than one full live window names segments the CDN has
+        already dropped, so it is a guaranteed miss, not a shortcut.
+      * `LIVE_PLAYLIST_REFRESH_MAX_CONCURRENT` bounds the pool, and
+        `_refresh_pending_claim` makes at most one refresh per `(session, url)`
+        queued at a time, however fast the player reloads.
+      * The served body never carries a LOWER `#EXT-X-MEDIA-SEQUENCE` than one
+        this process already handed this URL — a backwards jump makes hls.js seek.
 
     A REAL MASTER IS STILL REFUSED, and for a real reason: its rung URLs are
     signed per response (Twitch usher / googlevideo), so serving a body minted a
@@ -1623,20 +1737,43 @@ def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
         if not text or "#EXT-X-STREAM-INF" in text:
             # Unknown role, or a real master: only a real fetch may answer it.
             return None
-    # The OPEN-window gate used to be the only way in, and it closed the door on
-    # exactly the sessions this exists for: a TILE session nobody has clicked yet
-    # has `live_open_at == 0`, so a rung the keeper refreshed 3 s ago was ignored
-    # and the click paid the CDN again (measured 2026-10-30: `path=fetched
-    # server_ms=735/1032/1141/1219/1469/1625` for the same two fingerprints,
-    # ~2.5 s apart, every one of them inside a 3 s arm). The cache entry is the
-    # real bound, not the click: `LIVE_PLAYLIST_STALE_GRACE_SEC` (8 s) past a
-    # 2 s TTL still names fragments well inside the CDN's live window.
-    opened_at = float(getattr(session, "live_open_at", 0.0) or 0.0)
-    if opened_at and (time.time() - opened_at) > LIVE_OPEN_WINDOW_SEC:
-        return None
-    fresh_limit = _playlist_ttl_for(session, upstream_url) + LIVE_PLAYLIST_STALE_GRACE_SEC
-    body = _playlist_cached(session, upstream_url, max_age=fresh_limit)
+    # The bound is the BODY'S AGE, never the click clock. The old gate was
+    # `live_open_at + LIVE_OPEN_WINDOW_SEC`, and that is exactly what made the
+    # player block: past 10 s every rung reload whose 2 s TTL had lapsed went
+    # synchronously to the CDN (`6, 149, 5, 106, 7, 100, …` ms, measured
+    # 2026-11-26), and the media playlist is answered from the API's loop, so a
+    # slow read stalls the next segment fetch. A session nobody clicked yet
+    # (`live_open_at == 0`) is bounded by the same age, so the keeper's work is
+    # never ignored either.
+    # `_playlist_cached` with the FRESH TTL has already answered everything
+    # younger than the role's TTL (the caller's first arm), so this arm only sees
+    # bodies at or past it. The ceiling alone was not enough: measured, 13 of 164
+    # serves sat past 4 s and every one of them carried a FROZEN
+    # `#EXT-X-MEDIA-SEQUENCE`, which is the seek-over-hole the player pays for.
+    # The body's own window is the honest bound — `ttl + 1 x TARGETDURATION`
+    # (2 + 2 = 4 s for Twitch's normalized 15 x EXTINF:2.0 body), still capped by
+    # the absolute ceiling for a body that declares a longer target.
+    _stale_entry = _playlist_cache(session).get(upstream_url)
+    _stale_limit = LIVE_RUNG_SERVED_STALE_MAX_SEC
+    if _stale_entry:
+        from services.preview.playlist import _playlist_target_duration
+
+        _target = _playlist_target_duration(
+            _stale_entry[0].decode("utf-8", "replace").splitlines()
+        )
+        if _target > 0.0:
+            _stale_limit = min(
+                _stale_limit,
+                _playlist_ttl_for(session, upstream_url)
+                + _target * LIVE_RUNG_STALE_MAX_TARGETS,
+            )
+    body = _playlist_cached(session, upstream_url, max_age=_stale_limit)
     if body is None:
+        return None
+    if _sequence_would_move_backwards(session, upstream_url, body):
+        # A refresh already landed with a higher sequence and this entry is the
+        # older one: serving it would make hls.js seek backwards. Wait for the
+        # real fetch instead of paying that.
         return None
     try:
         # Receipt: without this line a stale serve is indistinguishable from a
@@ -1662,6 +1799,36 @@ def _live_stale_rung(session, upstream_url: str) -> Optional[bytes]:
         getattr(session, "session_id", "") or "", upstream_url
     )
     return body
+
+
+def _await_fresh_live_playlist(
+    session, upstream_url: str, wait_sec: float
+) -> Optional[bytes]:
+    """Bounded bridge from a stale rung to the refresh it just kicked.
+
+    Returns a playlist younger than the live TTL, or None after at most
+    ``wait_sec``. The stale entry itself is never returned (the default
+    ``_playlist_cached`` limit is the TTL), so a None here means "the refresh did
+    not land in time, answer with the stale body you already had".
+
+    The wait is on the in-flight refresh when one has registered, otherwise on
+    10 ms slices — the pool thread that carries the refresh may not have started
+    yet when this runs, and a slice loop finds it either way without a barrier.
+    """
+    deadline = time.monotonic() + max(0.0, wait_sec)
+    key = _inflight_key(session, upstream_url)
+    while True:
+        with _UPSTREAM_INFLIGHT_LOCK:
+            event = _UPSTREAM_INFLIGHT.get(key)
+        if event is not None:
+            event.wait(max(0.0, deadline - time.monotonic()))
+        fresh = _playlist_cached(session, upstream_url)
+        if fresh is not None:
+            return fresh
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return None
+        time.sleep(min(0.01, remaining))
 
 
 # --- keep the live MASTER warm while someone is watching --------------------
@@ -1993,6 +2160,11 @@ def _note_live_playlist_serve(
     """
     if not getattr(session, "is_live", False):
         return
+    # The monotonicity floor is raised from what the PLAYER just received, and
+    # every live serve arm comes through here — that is what makes "never hand
+    # this URL a lower MEDIA-SEQUENCE" enforceable rather than aspirational.
+    if upstream_url:
+        _record_served_sequence(session, upstream_url, body)
     try:
         from services.preview_timing import log_preview_timing
 
@@ -2370,9 +2542,23 @@ def _proxy_playlist_inner(session_id: str, upstream_url: str) -> Tuple[bytes, st
         )
 
     # Stale-but-usable: a live rung playlist a few seconds past its TTL is still
-    # the fastest correct answer, and the refresh runs behind this request.
+    # the fastest correct answer, and the refresh runs behind this request. But it
+    # is a bridge, not an answer — the refresh it kicks normally lands inside
+    # LIVE_STALE_HEDGE_SEC and carries a NEWER `#EXT-X-MEDIA-SEQUENCE`. Handing the
+    # player the generation it already holds (measured 2026-11-26 15:17:35:
+    # `age_ms=5011`, seq 1156, while the CDN was on 1158 and the refresh landed
+    # 107 ms later) freezes the edge the reload was asking to advance.
     stale = _live_stale_rung(session, upstream_url)
     if stale is not None:
+        fresh = _await_fresh_live_playlist(session, upstream_url, LIVE_STALE_HEDGE_SEC)
+        if fresh is not None:
+            _note_live_playlist_serve(session, "join_hit", _started, upstream_url, fresh)
+            return (
+                fresh,
+                "application/vnd.apple.mpegurl",
+                {"Cache-Control": "no-cache"},
+                200,
+            )
         _note_live_playlist_serve(session, "stale_rung", _started, upstream_url, stale)
         return (
             stale,
@@ -2461,8 +2647,10 @@ def _proxy_playlist_fetch(session, upstream_url: str) -> Tuple[bytes, str, dict,
 
     # Twitch/Kick VOD head: the warm already paid for the master and the open
     # rung's media playlist (measured 250-437 ms upstream on this box). Serve
-    # the per-session rewrite from disk; VOD-only (a growing/live body never
-    # stores), and anything unknown still goes upstream below.
+    # the per-session rewrite from disk. The head's own gate
+    # (`vod_head._playlist_servable`) decides freshness for both the complete
+    # and the open DVR-shaped body - Twitch serves a COMPLETED VOD without
+    # `#EXT-X-ENDLIST` - and anything it refuses still goes upstream below.
     from services.preview.vod_head import lookup_playlist
 
     head_pl = lookup_playlist(session, upstream_url)

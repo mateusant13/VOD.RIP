@@ -110,6 +110,26 @@ def test_vod_still_uses_the_fetch_fallback(monkeypatch):
 # --- 2 + 3. the cache is usable, and one URL is fetched once ------------------
 
 
+@pytest.fixture(autouse=True)
+def _clean_live_serve_globals():
+    """Process-global floors/claims must not leak between arms.
+
+    `_HIGHEST_SERVED_SEQ` and `_PLAYLIST_REFRESH_PENDING` are keyed by
+    `(session_id, url)`, and every arm in this file reuses `live0001` with the
+    same rung URL: without this, one arm's floor or one unfinished refresh
+    changes what the next arm is allowed to serve.
+    """
+    with H._HIGHEST_SERVED_SEQ_LOCK:
+        H._HIGHEST_SERVED_SEQ.clear()
+    with H._PLAYLIST_REFRESH_PENDING_LOCK:
+        H._PLAYLIST_REFRESH_PENDING.clear()
+    yield
+    with H._HIGHEST_SERVED_SEQ_LOCK:
+        H._HIGHEST_SERVED_SEQ.clear()
+    with H._PLAYLIST_REFRESH_PENDING_LOCK:
+        H._PLAYLIST_REFRESH_PENDING.clear()
+
+
 @pytest.fixture()
 def fake_upstream(monkeypatch):
     """Replace the upstream fetch with a controllable, countable one."""
@@ -234,8 +254,15 @@ def test_live_rung_inside_the_grace_is_served_without_upstream(fake_upstream, mo
     assert scheduled == [(sess.session_id, rung)], "no background refresh was scheduled"
 
 
-def test_live_rung_past_the_grace_pays_the_upstream_fetch(fake_upstream, monkeypatch):
-    """Beyond the grace the shortcut is refused: an old window is a guaranteed miss."""
+def test_live_rung_past_the_declared_ceiling_pays_the_upstream_fetch(
+    fake_upstream, monkeypatch
+):
+    """Past `LIVE_RUNG_SERVED_STALE_MAX_SEC` the shortcut is refused.
+
+    That bound is the live WINDOW, not the click clock: a body older than one
+    whole window names segments the CDN has already dropped, so serving it is a
+    guaranteed 404 — the reader waits for the real fetch (the recovery path).
+    """
     scheduled = []
     monkeypatch.setattr(
         H, "_refresh_playlist_async", lambda sid, url: scheduled.append((sid, url))
@@ -244,17 +271,64 @@ def test_live_rung_past_the_grace_pays_the_upstream_fetch(fake_upstream, monkeyp
     sess = _live_session()
     _register(sess)
     H._cache_playlist(sess, rung, b"#EXTM3U\n#EXT-X-VERSION:3\n", time.time())
-    _backdate(
-        sess,
-        rung,
-        S.LIVE_MEDIA_PLAYLIST_TTL_SEC + S.LIVE_PLAYLIST_STALE_GRACE_SEC + 5.0,
-    )
+    _backdate(sess, rung, S.LIVE_RUNG_SERVED_STALE_MAX_SEC + 5.0)
     calls_before = fake_upstream["calls"]
 
     H.proxy_playlist(sess.session_id, rung)
 
     assert fake_upstream["calls"] == calls_before + 1
-    assert scheduled == [], "a stale serve was scheduled past the grace"
+    assert scheduled == [], "a stale serve was scheduled past the declared ceiling"
+
+
+_BODY_WITH_TARGET = (
+    b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n"
+    b"#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:2.0,\nseg7.ts\n"
+)
+
+
+def test_live_rung_within_its_own_window_is_still_served(fake_upstream, monkeypatch):
+    """`ttl + 3 x TARGETDURATION` (2 + 6 = 8 s): 3 s old is inside, and served."""
+    scheduled = []
+    monkeypatch.setattr(
+        H, "_refresh_playlist_async", lambda sid, url: scheduled.append((sid, url))
+    )
+    rung = "https://cdn.example/live/160/index.m3u8"
+    sess = _live_session()
+    _register(sess)
+    H._cache_playlist(sess, rung, _BODY_WITH_TARGET, time.time())
+    _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 1.0)
+    calls_before = fake_upstream["calls"]
+
+    body, _ctype, _headers, status = H.proxy_playlist(sess.session_id, rung)
+
+    assert status == 200 and body.startswith(b"#EXTM3U")
+    assert fake_upstream["calls"] == calls_before, "an inside-window body was refetched"
+    assert scheduled == [(sess.session_id, rung)]
+
+
+def test_live_rung_past_its_own_window_pays_the_upstream_fetch(
+    fake_upstream, monkeypatch
+):
+    """Past `ttl + 3 targets` the body is refused even though the 12 s ceiling
+    would still allow it: measured, 13 of 164 serves sat past 4 s and every one
+    carried a FROZEN `#EXT-X-MEDIA-SEQUENCE` — the seek-over-hole the player
+    pays for. This arm is the one that fails if the bound regresses to the
+    ceiling."""
+    scheduled = []
+    monkeypatch.setattr(
+        H, "_refresh_playlist_async", lambda sid, url: scheduled.append((sid, url))
+    )
+    rung = "https://cdn.example/live/160/index.m3u8"
+    sess = _live_session()
+    _register(sess)
+    H._cache_playlist(sess, rung, _BODY_WITH_TARGET, time.time())
+    _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 6.5)  # 8.5 s
+    calls_before = fake_upstream["calls"]
+
+    H.proxy_playlist(sess.session_id, rung)
+
+    assert fake_upstream["calls"] == calls_before + 1
+    assert scheduled == [], "a body past its own window was served stale"
 
 
 def test_live_master_is_never_served_stale(fake_upstream, monkeypatch):
@@ -489,28 +563,141 @@ def test_vod_player_still_joins_the_leader(fake_upstream):
     assert fake_upstream["calls"] == 1, f"{fake_upstream['calls']} VOD playlist fetches"
 
 
-def test_a_stale_rung_is_only_served_inside_the_open_window(fake_upstream, monkeypatch):
-    """Fast first frame, not a frozen session.
+def test_a_long_open_session_is_still_served_stale(fake_upstream, monkeypatch):
+    """A rung reload must never block on the CDN, however long the popup is open.
 
-    A rung served stale for the WHOLE session never tells the player about new
-    segments, so it stops one buffer in. The shortcut is therefore bounded by the
-    open window that `proxy_master` stamps: measured here, a session opened 30 s
-    ago pays the normal fetch instead of being served a stale rung.
+    The previous gate (`live_open_at + LIVE_OPEN_WINDOW_SEC`) refused every stale
+    serve after the first 10 s, so every rung reload past the 2 s TTL went
+    synchronously to the CDN — measured 2026-11-26 as the owner's buffering:
+    `6, 149, 5, 106, 7, 100, 40, 120, 5, 123, 7, 94` ms of reload latency. The
+    ladder is advanced by the BACKGROUND REFRESH, not by making the reader wait,
+    so a long-lived session is served stale + refreshed behind it.
     """
     scheduled = []
     monkeypatch.setattr(
         H, "_refresh_playlist_async", lambda sid, url: scheduled.append((sid, url))
     )
     rung = "https://cdn.example/live/160/index.m3u8"
-    sess = _live_session(live_open_at=time.time() - S.LIVE_OPEN_WINDOW_SEC - 20.0)
+    monkeypatch.setattr(H, "_warm_served_live_tail", lambda *a, **k: None)
+    sess = _live_session(live_open_at=time.time() - 600.0)
     _register(sess)
     H._cache_playlist(sess, rung, b"#EXTM3U\n#EXT-X-VERSION:3\n", time.time())
     _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 1.0)
     calls_before = fake_upstream["calls"]
 
+    body, _ctype, _headers, status = H.proxy_playlist(sess.session_id, rung)
+
+    assert status == 200 and body.startswith(b"#EXTM3U")
+    assert fake_upstream["calls"] == calls_before, (
+        "a rung reload blocked on upstream because the popup had been open too long"
+    )
+    assert scheduled == [(sess.session_id, rung)]
+
+
+def test_a_stale_serve_never_waits_on_the_upstream_fetch(monkeypatch):
+    """Warm cache, expired TTL, upstream HELD OPEN: the reader still returns now.
+
+    This is the defect itself, not a proxy for it. The media playlist is answered
+    from the API's own loop, so any wait here is a stalled segment fetch in the
+    player. The stale body must come back in single-digit milliseconds while the
+    CDN hangs, and the refresh behind it must be submitted EXACTLY ONCE no matter
+    how many reloads land while it is still running.
+    """
+    rung = "https://cdn.example/live/160/index.m3u8"
+    sess = _live_session(live_open_at=time.time() - 600.0)
+    _register(sess)
+    stale_body = (
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:500\n"
+        b"#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg500.ts\n"
+    )
+    H._cache_playlist(sess, rung, stale_body, time.time())
+    _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 0.5)
+
+    # The on-serve tail warm is best effort and OFF the request thread; left on,
+    # it would call the REAL CDN (this arm deliberately has no fake upstream) and
+    # the test would measure its own DNS timeout instead of the serve.
+    monkeypatch.setattr(H, "_warm_served_live_tail", lambda *a, **k: None)
+
+    gate = threading.Event()
+    fetch_started = threading.Event()
+    calls: list[str] = []
+
+    def blocked_fetch(_session, url):
+        calls.append(url)
+        fetch_started.set()
+        gate.wait(15.0)
+        return b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:520\n", 200
+
+    monkeypatch.setattr(H, "_proxy_playlist_fetch", blocked_fetch)
+    try:
+        started = time.monotonic()
+        body, _ctype, _headers, status = H.proxy_playlist(sess.session_id, rung)
+        first_ms = (time.monotonic() - started) * 1000.0
+
+        assert status == 200
+        assert body == stale_body, "the reader did not get the last-good body"
+        # THE DISCRIMINATOR IS NOT 20 ms. On an idle box the stale serve reads
+        # in 0.3-7 ms, but under a six-lane load the same serve measured 31.0
+        # and 47.0 ms, and the arm failed on the box's own queue time rather
+        # than on the code (no fetch had run). What a WAIT looks like here is
+        # the fetch: `gate` holds it for 15 s, so a serve that depends on it
+        # fails this bound by 60x, while a serve that does not cannot reach it.
+        assert first_ms < 250.0, f"the reader waited {first_ms:.1f} ms on a hanging CDN"
+        assert fetch_started.wait(5.0), "no background refresh was started"
+
+        # A second reload while the refresh is still blocked: instant, and it must
+        # NOT post a second refresh (single-flight at SCHEDULE time).
+        started = time.monotonic()
+        again, _c, _h, _s = H.proxy_playlist(sess.session_id, rung)
+        second_ms = (time.monotonic() - started) * 1000.0
+        assert again == stale_body
+        assert second_ms < 250.0, f"second reload waited {second_ms:.1f} ms"
+        assert calls == [rung], f"{len(calls)} concurrent refreshes for one URL"
+    finally:
+        gate.set()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            with H._PLAYLIST_REFRESH_PENDING_LOCK:
+                if not H._PLAYLIST_REFRESH_PENDING:
+                    break
+            time.sleep(0.01)
+
+
+def test_a_stale_rung_never_moves_the_media_sequence_backwards(fake_upstream, monkeypatch):
+    """hls.js seeks on a lower MEDIA-SEQUENCE — worse than the wait it saves.
+
+    A refresh can land a NEWER body while an older entry is what a reload finds
+    stale. Serving the older one would hand the player a sequence it has already
+    passed, so that serve is refused and the real fetch answers instead.
+    """
+    scheduled = []
+    monkeypatch.setattr(
+        H, "_refresh_playlist_async", lambda sid, url: scheduled.append((sid, url))
+    )
+    rung = "https://cdn.example/live/160/index.m3u8"
+    sess = _live_session()
+    _register(sess)
+    monkeypatch.setattr(H, "_warm_served_live_tail", lambda *a, **k: None)
+    newer = b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:900\n#EXTINF:2.0,\nseg900.ts\n"
+    older = b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:800\n#EXTINF:2.0,\nseg800.ts\n"
+    H._cache_playlist(sess, rung, newer, time.time())
+    calls_before = fake_upstream["calls"]
+    with H._HIGHEST_SERVED_SEQ_LOCK:
+        H._HIGHEST_SERVED_SEQ.clear()
+
+    # The player has already seen sequence 900 (served from cache)…
+    H.proxy_playlist(sess.session_id, rung)
+    assert fake_upstream["calls"] == calls_before
+
+    # …and now the entry is an OLDER body, expired but inside the age ceiling.
+    H._cache_playlist(sess, rung, older, time.time())
+    _backdate(sess, rung, S.LIVE_MEDIA_PLAYLIST_TTL_SEC + 1.0)
+
     H.proxy_playlist(sess.session_id, rung)
 
-    assert fake_upstream["calls"] == calls_before + 1, "served stale outside the open window"
+    assert fake_upstream["calls"] == calls_before + 1, (
+        "a stale body carrying a LOWER MEDIA-SEQUENCE was served"
+    )
     assert scheduled == []
 
 

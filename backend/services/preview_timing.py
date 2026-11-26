@@ -50,8 +50,48 @@ _TIMING_LEDGER_LOCK = threading.Lock()
 _EMIT_QUEUE: "queue.Queue[tuple[str, dict]]" = queue.Queue(maxsize=4096)
 _EMIT_DRAINER_LOCK = threading.Lock()
 _EMIT_DRAINER_STARTED = False
+_EMIT_DRAINER_THREAD: Optional[threading.Thread] = None
 _EMIT_DROPPED = 0
 _EMIT_DROP_REPORT_EVERY = 100
+
+# WRITE FAILURES ARE EVIDENCE, NOT NOISE (measured 2026-11-26). Every failure
+# used to be swallowed at DEBUG and, worse, the ROTATION was inside the same
+# `try` as the append: `os.replace` raises `PermissionError [WinError 32]` on
+# Windows whenever ANY other handle holds the ledger open (the Node labeler in
+# `scripts/verify-live-preview-3s.mjs` reads the tail on every poll, and
+# `scripts/probe-live-start.py` reads it row by row), and once the file is over
+# 2 MB every later append retried that replace and lost its row too. Measured
+# with a reader holding the file open: 0 of 10 rows landed, the file never
+# rotated, and not one line reached the log - a live product answering requests
+# with a ledger that had silently stopped. So: rotation is housekeeping and may
+# never cost a row; a failed write gets ONE rate-limited WARNING carrying the
+# exception (a counter would be a second surface nobody reads);
+# `state/preview-timing.jsonl` gets a `heartbeat` row a minute (~150 B) whose
+# absence, or whose `write_failures=` going up, is readable without the code.
+_LEDGER_WRITES_OK = 0
+_LEDGER_WRITE_FAILURES = 0
+_WRITE_WARN_EVERY_S = 60.0
+_WRITE_WARN_LAST = 0.0
+_WRITE_WARN_SUPPRESSED = 0
+_ROTATE_RETRY_S = 30.0
+_ROTATE_RETRY_AT = 0.0
+
+_HEARTBEAT_SECONDS = 60.0
+_HEARTBEAT_LOCK = threading.Lock()
+_HEARTBEAT_STOP = threading.Event()
+_HEARTBEAT_STARTED = False
+
+
+def _now_iso() -> str:
+    """UTC with a trailing `Z`, the same clock the API log prefix and every
+    consumer of this ledger uses. It used to be `time.strftime`, i.e. LOCAL
+    time with no offset, so a 14:53 row meant 17:53Z and
+    `scripts/verify-owner-browser-arms.mjs` (which compares against
+    `new Date(t0).toISOString()`) saw every fresh row as older than its window
+    and broke out of the tail scan before the first match. Measured
+    2026-11-26, UTC-3 box: the ledger minute +3 h lined up with the API's
+    `/api/preview/` per-minute counts almost exactly."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def _emit_now(line: str, record: dict) -> None:
@@ -83,12 +123,27 @@ def _flush_emits_at_exit() -> None:
 
 
 def _start_drainer_locked() -> None:
-    global _EMIT_DRAINER_STARTED
-    if _EMIT_DRAINER_STARTED:
+    global _EMIT_DRAINER_STARTED, _EMIT_DRAINER_THREAD
+    if _EMIT_DRAINER_STARTED and _EMIT_DRAINER_THREAD is not None \
+            and _EMIT_DRAINER_THREAD.is_alive():
         return
+    if _EMIT_DRAINER_STARTED:
+        # A drainer that DIED leaves every later emit queued forever and the
+        # ledger frozen with no line anywhere saying so. Restart it and say it
+        # once: a restart is evidence the writer died, which is the thing the
+        # next reader needs to know.
+        logger.warning(
+            "preview_timing: the ledger drainer thread had died - restarting it "
+            "(%d line(s) were queued and the ledger was frozen until now)",
+            _EMIT_QUEUE.qsize(),
+        )
+    else:
+        atexit.register(_flush_emits_at_exit)
     _EMIT_DRAINER_STARTED = True
-    threading.Thread(target=_drain_emits, name="preview-timing-writer", daemon=True).start()
-    atexit.register(_flush_emits_at_exit)
+    _EMIT_DRAINER_THREAD = threading.Thread(
+        target=_drain_emits, name="preview-timing-writer", daemon=True
+    )
+    _EMIT_DRAINER_THREAD.start()
 
 
 def _drain_emits() -> None:
@@ -97,7 +152,9 @@ def _drain_emits() -> None:
         try:
             _emit_now(line, record)
         except Exception:  # noqa: BLE001 - a measurement must never break a preview
-            logger.debug("preview_timing: drain swallowed", exc_info=True)
+            # A warning with the exception, not a DEBUG that nobody reads: this
+            # loop IS the ledger, and a swallowed row is a blind verdict later.
+            logger.warning("preview_timing: drain swallowed one line", exc_info=True)
         finally:
             _EMIT_QUEUE.task_done()
 
@@ -128,22 +185,161 @@ def _emit(line: str, record: dict) -> None:
             )
 
 
-def _append_ledger(record: dict) -> None:
-    """Append one line; best effort, never raises into a request path."""
+def _warn_ledger_write_failure(exc: BaseException) -> None:
+    """ONE rate-limited WARNING carrying the exception; never DEBUG, never silent.
+
+    The ledger is the product's evidence for every latency claim, so a write
+    that fails is a fact about the product, not a detail: `log_preview_timing`
+    already promises "one line per milestone", and the callers trust it. The
+    price is bounded - the first failure logs in full, later ones inside
+    `_WRITE_WARN_EVERY_S` only bump a counter printed by the next line that
+    does get out, so a dead disk does not flood the console at the rate of the
+    segments it is serving.
+    """
+    global _WRITE_WARN_LAST, _WRITE_WARN_SUPPRESSED
+    now = time.monotonic()
+    if now - _WRITE_WARN_LAST >= _WRITE_WARN_EVERY_S:
+        suppressed = _WRITE_WARN_SUPPRESSED
+        _WRITE_WARN_LAST = now
+        _WRITE_WARN_SUPPRESSED = 0
+        logger.warning(
+            "preview_timing: ledger write FAILED (%d failure(s) so far, %d "
+            "suppressed since the last warning) at %s: %s: %s",
+            _LEDGER_WRITE_FAILURES,
+            suppressed,
+            _TIMING_LEDGER,
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
+    else:
+        _WRITE_WARN_SUPPRESSED += 1
+
+
+def _rotate_ledger_once_due() -> None:
+    """Rotate strictly as housekeeping: a failure may never cost a row.
+
+    Windows refuses `os.replace` with `PermissionError [WinError 32]` while any
+    other handle holds the file open, and the ledger is read live by the Node
+    labeler in `scripts/verify-live-preview-3s.mjs` and by
+    `scripts/probe-live-start.py`. The pre-fix code ran the replace inside the
+    append's `try`, so a busy reader cost the row being written AND every row
+    after it (measured 2026-11-26: 0 of 10 rows landed, the file never
+    rotated, no log line anywhere). Rotation is retried after
+    `_ROTATE_RETRY_S` instead of on every append, so a long reader costs one
+    failed `os.replace` per interval rather than one per segment.
+    """
+    global _ROTATE_RETRY_AT
+    if time.monotonic() < _ROTATE_RETRY_AT:
+        return
+    try:
+        if _TIMING_LEDGER.stat().st_size <= _TIMING_LEDGER_MAX_BYTES:
+            return
+    except FileNotFoundError:
+        return
+    except OSError:
+        # Even the size probe failed; try again later rather than never.
+        _ROTATE_RETRY_AT = time.monotonic() + _ROTATE_RETRY_S
+        return
+    try:
+        os.replace(_TIMING_LEDGER, _TIMING_LEDGER.with_suffix(".jsonl.1"))
+        _ROTATE_RETRY_AT = 0.0
+    except OSError:
+        # Somebody holds it open (the normal case: a live reader). The file just
+        # keeps growing for a while - losing rows is the failure this guards.
+        _ROTATE_RETRY_AT = time.monotonic() + _ROTATE_RETRY_S
+
+
+def _append_ledger(record: dict) -> bool:
+    """Append one line; never raises into a request path. True when it landed."""
+    global _LEDGER_WRITES_OK, _LEDGER_WRITE_FAILURES
     try:
         with _TIMING_LEDGER_LOCK:
             _TIMING_LEDGER.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                if _TIMING_LEDGER.stat().st_size > _TIMING_LEDGER_MAX_BYTES:
-                    os.replace(_TIMING_LEDGER, _TIMING_LEDGER.with_suffix(".jsonl.1"))
-            except FileNotFoundError:
-                pass
+            _rotate_ledger_once_due()
             with _TIMING_LEDGER.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001 - a measurement must never break a preview
-        logger.debug("preview_timing: ledger append swallowed", exc_info=True)
+        _LEDGER_WRITES_OK += 1
+        return True
+    except Exception as exc:  # noqa: BLE001 - a measurement must never break a preview
+        _LEDGER_WRITE_FAILURES += 1
+        _warn_ledger_write_failure(exc)
+        return False
+
 
 logger = logging.getLogger("VOD.RIP.preview_timing")
+
+
+def _ledger_health() -> dict:
+    """Queue depth and write counters — the numbers a heartbeat row carries."""
+    return {
+        "queue_depth": _EMIT_QUEUE.qsize(),
+        "queue_max": _EMIT_QUEUE.maxsize,
+        "emit_dropped": _EMIT_DROPPED,
+        "writes_ok": _LEDGER_WRITES_OK,
+        "write_failures": _LEDGER_WRITE_FAILURES,
+        "drainer_alive": bool(
+            _EMIT_DRAINER_THREAD is not None and _EMIT_DRAINER_THREAD.is_alive()
+        ),
+    }
+
+
+def _heartbeat_tick() -> None:
+    """One `heartbeat` row: a dead ledger is then visible as an ABSENT stamp.
+
+    Without this, a ledger whose writer stopped looks exactly like a product
+    nobody clicked: the file just stops growing. A row a minute costs ~150 B
+    (~220 KB/day at the 2 MB rotation) and turns "is the measurement surface
+    alive?" into a fact anybody can read off the tail - it carries the queue
+    depth and the write-failure count, so a writer that is behind or failing
+    says so in its own last line instead of requiring the source.
+
+    It goes through `_append_ledger` directly (not `_emit`): the heartbeat must
+    be observable even when the queue is full, and it must never be dropped by
+    the queue-full path it exists to report.
+    """
+    try:
+        health = _ledger_health()
+        ok = _append_ledger({
+            "ts": _now_iso(),
+            "platform": "system",
+            "surface": "server",
+            "event": "heartbeat",
+            "open_ms": None,
+            "seek_ms": None,
+            "server_ms": None,
+            "sid": "",
+            "detail": " ".join(f"{k}={v}" for k, v in health.items()),
+        })
+        if not ok:
+            logger.debug("preview_timing: heartbeat not written (append failed)")
+    except Exception:  # noqa: BLE001 - a heartbeat must never break anything
+        logger.warning("preview_timing: heartbeat failed", exc_info=True)
+
+
+def _heartbeat_loop() -> None:
+    while not _HEARTBEAT_STOP.wait(_HEARTBEAT_SECONDS):
+        _heartbeat_tick()
+
+
+def start_heartbeat() -> None:
+    """Start the one-per-minute ledger stamp (idempotent, called from lifespan)."""
+    global _HEARTBEAT_STARTED
+    with _HEARTBEAT_LOCK:
+        if _HEARTBEAT_STARTED:
+            return
+        _HEARTBEAT_STOP.clear()
+        _HEARTBEAT_STARTED = True
+    threading.Thread(target=_heartbeat_loop, name="preview-timing-heartbeat",
+                     daemon=True).start()
+
+
+def stop_heartbeat() -> None:
+    """Stop the stamp (tests and lifespan shutdown)."""
+    global _HEARTBEAT_STARTED
+    _HEARTBEAT_STOP.set()
+    with _HEARTBEAT_LOCK:
+        _HEARTBEAT_STARTED = False
 
 
 def _safe_stdout_write(line: str) -> None:
@@ -287,7 +483,7 @@ def log_preview_timing(
     # One emit, two thread shapes: the loop gets a bounded put, the worker
     # threads keep the direct write (see the module comment above _EMIT_QUEUE).
     _emit(line, {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "ts": _now_iso(),
         "platform": platform,
         "surface": surface or "main",
         "event": event,

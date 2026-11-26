@@ -190,7 +190,8 @@ def worker_live_cheap(age_s: int = 30, tag: str = "transcribe") -> Optional[bool
         # take a write lock, or leave a -wal behind. A read-only open that
         # fails (missing -shm on a WAL DB) answers None -> the caller pays
         # the slow path, which is always correct.
-        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=15.0)
+        con.execute("PRAGMA busy_timeout=15000")
     except (sqlite3.Error, OSError, ValueError):
         return None
     try:
@@ -220,7 +221,8 @@ def has_pending_jobs_cheap() -> Optional[bool]:
     if path is None or not path.exists():
         return None
     try:
-        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=15.0)
+        con.execute("PRAGMA busy_timeout=15000")
     except (sqlite3.Error, OSError, ValueError):
         return None
     try:

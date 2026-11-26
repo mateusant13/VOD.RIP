@@ -112,6 +112,71 @@ Re-measured here: **4 992.9 MiB private / 92.1 MiB resident / peak ws 1 106.1 Mi
   its own daemon and that foreign tick's `_maybe_spawn_worker()` would boot `worker_server.py` from *that*
   worktree against the same archive DB. Name it, do not act on another worktree's daemon.
 
+## Ten lanes' checks at once is the freeze, not any single check (measured 2026-11-26)
+
+The watcher filed a stutter card on **`node.exe(42752)`, argv `node …/typescript/bin/tsc --noEmit`,
+cwd `C:\Users\Administrador\.omp\wt\ta417b3812\m`** — one lane's type check — and its own evidence
+was `tick-gap, not-scheduled`: the governor never got a tick, so the number was a queue position, not
+a rate. `watcher perf` in the same hour: **5.3 s and 3.3 s tick stalls**, top actors `System`,
+`python.exe(64844)` (the API), `explorer.exe`, `omp.exe(25784)` and two `rustc.exe` builds from a
+foreign project.
+
+- **The defect is the concurrency.** Thirteen lanes of one fleet, each running `tsc`/`vitest`/`pytest`
+  in its own worktree, plus the archive worker, plus a foreign Rust build — every individual check is
+  cheap and the sum froze the box. The card could not name a rate because there was no single culprit
+  to name: that is what a fan-out looks like from the governor's side.
+- **`node scripts/heavy-lock.mjs [--timeout SEC] -- <command>` is the mechanism.** It takes an
+  exclusive lock (`mkdir` on `%TEMP%/vodrip-heavy-check.lock`, shared by every worktree), prints
+  `queued behind pid N`, waits with a 500 ms poll and a typed refusal at the timeout (exit 3, nothing
+  ran), breaks a lock whose holder is dead after 30 s, and passes the child's exit code through.
+  Measured: two concurrent runs → the second printed `queued behind pid 52304 …` and executed only
+  after the first released (`released after 3.1s`), `exit 7` passed through as `rc=7`, and a ghost
+  lock (pid 999999, 60 s old) was broken with a named line before the child ran.
+- **Lanes run ONE narrow test file, never `tsc` and never a suite**; the seat runs the type check and
+  the batch once at merge. A lane's report names the `heavy-lock: queued behind pid N` line as the
+  proof it waited its turn.
+- **A pid in a card is a snapshot**: `42752` had already exited when the card was read (its `vitest`
+  sibling `53512` was the live one). Attribute by the worktree under `%USERPROFILE%\.omp\wt\`, then
+  by the surviving process — never by the deceased pid alone.
+- **The seat is not exempt, and a chained batch is one heavy check.** Second card, same hour,
+  `node.exe(24896)` = the seat's own `npx tsc --noEmit`, launched as `npx tsc --noEmit; node …vitest`
+  in ONE job that never took the lock. Measured with `python -m watcher profile 24896`: **41.4 % of one
+  core = 2.1 % of the machine**, 9 threads, 3.39 s CPU over 8.26 s — while `watcher perf` in the same
+  window showed `omp.exe(25784)` tick stalls of **11 456 / 9 018 / 8 612 / 3 910 ms** and
+  `ffmpeg.exe(85448)` 3 910 ms. A 2 %-of-machine process cannot hold the governor for 11 s, so the
+  card's ranking was again a queue position — but the launch was still wrong: **`tsc`, `vitest`, `pytest`
+  and a build all go through `heavy-lock.mjs`, including the seat's merge batch, and a chained
+  `a; b` is ONE lock acquisition around the chain, not two unprotected runs.**
+
+
+## A search names the directory that holds the answer, never a shared scratch root (measured 2026-11-26)
+
+The watcher filed a stutter card on **`rg.exe(5456)`, cpu 422.6 % of one core**, argv
+`rg -l --no-messages serve-built I:/!watcher/state G:/Temp` — and it was this lane's own eval kernel
+that launched it. The question was "which receipts mention `serve-built`"; the answer lived in **one**
+directory (`I:/!watcher/state/herdr-inbox`), and the scan swept two shared scratch roots instead.
+
+- **The card's number is a spike, the invariant is the argv.** Re-profiled while it was still running:
+  `watcher profile 5456` → **16.5 % of one core, 13 threads, 1.5 s attributed of 9.16 s**. Both readings
+  are true; only a thread-capped, single-directory scan is defensible at either number.
+- **`rg` defaults to every core and has no ceiling in its own argv.** `IsProcessInJob` said pid 5456 was in
+  **no Job Object**, so the governor could not demote the one thing that was the pressure; the fix belongs
+  in the invocation, not in the governor.
+- **An orphan outlives the probe that launched it.** The eval kernel died (exit 130) and the `rg` kept
+  scanning for another 54 s with nothing able to cancel it. Re-read the pid and creation time before acting
+  (`5456` was still the same `rg -l …`), then end the surplus — never leave a scan running behind a dead
+  parent.
+- **`py -3 scripts/scan.py <pattern> <root>…` is the entry point.** It refuses a shared root
+  (`G:/Temp`, `I:/!watcher/state`, `H:/VOD.RIP-data`) unless the path is a specific directory under it or
+  `--allow-shared` names the intent, walks with `--max-files` (default 4 000) and `--max-bytes`, runs
+  `rg -j 2`, and **exits 3 `CANNOT-MEASURE` when the walk hits the budget** instead of silently truncating.
+  Measured: the offending argv → **rc 2 in 0.1 s** (refusal, with the episode's DM id in the message);
+  the scoped root → 4 000 files / 27 MB in 5.1 s, then an honest rc 3 because that directory itself holds
+  more than the budget — narrow the root, do not raise the budget.
+- **In the SAME window the dominant pressure was not the `rg`**: `watcher perf` reported 12 stall windows
+  in 600 s (35 470 ms lost, worst gap **27 941 ms**) with `verdict=memory-page-in, pfault_rate=154 626/s,
+  top=omp.exe(25784) private 6 543.7 MiB`. Attribute the biggest one, and say which one you can act on.
+
 ## A probe of `archive.db` is a 14.4 GB read: cage it and ask the index (measured 2026-11-15)
 
 Verbatim owner order that day, same class as the freeze rule: a stutter DM charged `python.exe(43932)`
