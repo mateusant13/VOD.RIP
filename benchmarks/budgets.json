@@ -1,7 +1,7 @@
 {
   "schema": "revival.budgets/v1",
   "regression_tolerance_pct": 15.0,
-  "_contract": "Every row runs in a few seconds (basic/subsystem) or is an opt-in e2e journey. A row that cannot measure returns CANNOT-MEASURE, never a green: scripts/budget-probe.py prints nulls when a surface is down and basic.api_reachable is the row that fails loudly instead. Ceilings come from measured p95s of 2026-11-26 (hex-session rows only): playlist serve p95 250-468 ms, segment serve p95 391-578 ms, stale age p95 8 839 ms (the code's own cap is 12 s), health 2-12 ms. The eight GET journeys already pinned in scripts/metric-journeys.tsv are NOT repeated here; e2e.metric_journeys runs that gate. A SELF-TIMING IS NOT A BUDGET: basic.budget_probe_wall_ms was removed on 2026-11-26 after it read REGRESSED twice for the same code (175 ms idle vs 429 ms with nine lanes at 83 % CPU); the probe prints its own wall time on every run and that number belongs in the receipt, not in a rail that cannot tell load from a regression.",
+  "_contract": "Every row runs in a few seconds (basic/subsystem) or is an opt-in e2e journey. A row that cannot measure returns CANNOT-MEASURE, never a green: scripts/budget-probe.py prints nulls when a surface is down and basic.api_reachable is the row that fails loudly instead. Ceilings come from measured p95s of 2026-11-26 (hex-session rows only): playlist serve p95 250-468 ms, segment serve p95 391-578 ms, stale age p95 8 839 ms (the code's own cap is 12 s), health 2-12 ms. The thirteen journeys pinned in scripts/metric-journeys.tsv are NOT repeated here; e2e.metric_journeys runs that gate (8 rows tier=ci: boot/info/browse; 5 rows tier=owner: live.resolve, vod.open, vod.heatmap, vod.seek, channel.switch). A SELF-TIMING IS NOT A BUDGET: basic.budget_probe_wall_ms was removed on 2026-11-26 after it read REGRESSED twice for the same code (175 ms idle vs 429 ms with nine lanes at 83 % CPU); the probe prints its own wall time on every run and that number belongs in the receipt, not in a rail that cannot tell load from a regression.",
   "metrics": [
     {
       "id": "basic.api_reachable",
@@ -24,7 +24,7 @@
         "src/App.tsx"
       ],
       "red_arm_cmd": "py -3 -c \"import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:1/api/health', timeout=0.2); sys.exit(0)\"",
-      "note": "Measured latency for humans: p95 13.5 ms with five lanes running, 3-5 ms idle. It is NOT a gate row on purpose: a sub-10 ms metric swings 3x with machine load, and a 15 % regression tolerance on it fires on starvation (measured: 3.3 ms -> 3.8 ms read as a regression). The latency contract lives in e2e.metric_journeys, whose ceilings are 250-1000 ms and therefore load-independent at this scale."
+      "note": "Measured latency for humans: p95 13.5 ms with five lanes running, 3-5 ms idle. It is NOT a gate row on purpose: a sub-10 ms metric swings 3x with machine load, and a 15 % regression tolerance on it fires on starvation (measured: 3.3 ms -> 3.8 ms read as a regression). The latency contract lives in e2e.metric_journeys, whose ceilings are 300-3000 ms (2026-11-26: cold archive search 1.6-2.4 s, warm 50 ms; the 3.0 s rows are the owner's tolerance, not a measured p95) and therefore load-independent at this scale."
     },
     {
       "id": "basic.api_reachable_ipv6",

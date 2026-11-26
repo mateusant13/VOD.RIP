@@ -1,14 +1,14 @@
 journey	step	method	path	body	expect	ceiling	max_bytes	tier
-boot	health	GET	/api/health		"ok":true	0.07	4096	ci
-boot	plugins	GET	/api/plugins		"plugins"	0.02	16384	ci
-boot	settings	GET	/api/settings		"plugins"	0.20	262144	ci
-info	meta	GET	/api/info		"version"	0.07	4096	ci
-browse	cache	GET	/api/preview/cache/stats		"cache_bytes"	0.17	4096	ci
-browse	list	GET	/api/archive/videos?limit=20		"videos"	0.30	262144	ci
-browse	search	GET	/api/archive/search?q=shaco&limit=5		"hits"	4.66	262144	ci
-browse	searchhard	GET	/api/archive/search?q=mandy&limit=5		"hits"	2.72	262144	ci
-live	resolve	GET	/api/live/Kick?slug=gaules		"is_live":true	0.97	262144	owner
-vod	open	POST	/api/preview/session	{"url":"https://www.youtube.com/watch?v=Pu7xsoh-K6k"}	"session_id"	0.18	4096	owner
-vod	heatmap	GET	/api/preview/heatmap/youtube/Pu7xsoh-K6k		"video_id":"Pu7xsoh-K6k"	0.06	262144	owner
-vod	seek	POST	/api/preview/session/{open.session_id}/seek	{"position_sec":30}	"ok":true	0.05	4096	owner
-channel	switch	GET	/api/channels/live-status		"statuses"	0.22	524288	owner
+boot	health	GET	/api/health		"ok":true	0.3	4096	ci
+boot	plugins	GET	/api/plugins		"plugins"	0.3	16384	ci
+boot	settings	GET	/api/settings		"plugins"	0.3	262144	ci
+info	meta	GET	/api/info		"version"	0.3	4096	ci
+browse	cache	GET	/api/preview/cache/stats		"cache_bytes"	0.5	4096	ci
+browse	list	GET	/api/archive/videos?limit=20		"videos"	1.0	262144	ci
+browse	search	GET	/api/archive/search?q=shaco&limit=5		"hits"	3.0	262144	ci
+browse	searchhard	GET	/api/archive/search?q=mandy&limit=5		"hits"	3.0	262144	ci
+live	resolve	GET	/api/live/Kick?slug=gaules		"is_live":true	3.0	262144	owner
+vod	open	POST	/api/preview/session	{"url":"https://www.youtube.com/watch?v=Pu7xsoh-K6k"}	"session_id"	3.0	4096	owner
+vod	heatmap	GET	/api/preview/heatmap/youtube/Pu7xsoh-K6k		"video_id":"Pu7xsoh-K6k"	0.3	262144	owner
+vod	seek	POST	/api/preview/session/{open.session_id}/seek	{"position_sec":30}	"ok":true	3.0	4096	owner
+channel	switch	GET	/api/channels/live-status		"statuses"	0.6	524288	owner

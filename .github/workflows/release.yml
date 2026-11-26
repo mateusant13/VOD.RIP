@@ -30,7 +30,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
       - name: Start app on port 7897
+        # run.py imports `services.*`, so it only starts with backend/ as the
+        # working directory; launched from the repo root it dies on the first
+        # import and the readiness loop below reports a 90 s timeout instead of
+        # the real error.
         run: |
+          cd backend
           PORT=7897 nohup python run.py > api-gate.log 2>&1 &
           echo $! > api-gate.pid
           for i in $(seq 1 90); do
@@ -47,23 +52,21 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # ubuntu-latest has no Windows `py -3` launcher: map the literal local
-          # command onto python3 for this step only. No repo shim is involved.
-          py() { python3 "${@:2}"; }
+          # ubuntu-latest has no Windows `py -3` launcher; the local spelling is
+          # `py -3 scripts/...`, the runner spelling is `python3 scripts/...`.
           # Full local flip: `py -3 scripts/revival-gate.py --repo .` requires EVERY rail.
           # CI requires only offline / runner-judgeable rails:
           #   - loop_friction is structurally OPEN (friction.inner_test_loop has no evidence path);
           #   - budgets:subsystem reads state/preview-timing.jsonl, a gitignored runtime artifact;
           #   - codeintel is an external binary absent on a runner.
           # Every rail still RUNS and is printed; omitted red rails read NOT-APPLICABLE.
-          py -3 scripts/revival-gate.py --repo . --json --require budgets:basic,feature_map,angles
+          python3 scripts/revival-gate.py --repo . --json --require budgets:basic,feature_map,angles
           rc=$?; echo "rc=$rc"; if [ $rc -ne 0 ]; then echo "::error::revival-gate rc=$rc"; exit $rc; fi
       - name: Metric journeys (CI tier)
         shell: bash
         run: |
           set -o pipefail
-          py() { python3 "${@:2}"; }
-          py -3 scripts/metric-gate.py --base-url http://127.0.0.1:7897 --journeys-tier ci --level-seconds 60 --min-samples 5 --allow-load
+          python3 scripts/metric-gate.py --base-url http://127.0.0.1:7897 --journeys-tier ci --level-seconds 60 --min-samples 5 --allow-load
           rc=$?; echo "rc=$rc"; if [ $rc -ne 0 ]; then echo "::error::metric-gate rc=$rc"; exit $rc; fi
       - name: Upload metric scorecard
         uses: actions/upload-artifact@v4
