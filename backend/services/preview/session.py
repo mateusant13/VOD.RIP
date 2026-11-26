@@ -3302,28 +3302,50 @@ def _try_use_full_mux_cache(session: PreviewSession) -> Optional[Path]:
 
 
 def _enforce_full_mux_cache_budget(max_mb: int = 2000) -> None:
-    """LRU eviction for full-mux persistent cache — removes oldest files when budget exceeded."""
+    """LRU eviction for full-mux persistent cache — removes oldest files when budget exceeded.
+
+    ONE `os.scandir` pass, the same shape `window_hls._scan_segments` documents
+    (48.7 ms of `glob` + `Path.stat` against 0.45 ms of one `scandir` over 400
+    entries — 108x, measured 2026-11-15). This used to walk `glob("*.mp4")` and
+    then `Path.stat` every match THREE times: once for the size sum, once as the
+    LRU sort key, once again per eviction. Windows returns the size and the
+    mtime from the directory entry the scan already read, so the sum, the sort
+    and the eviction all run off the collected rows and a file that is already
+    under budget costs no stat at all.
+    """
     cache_dir = _full_mux_cache_dir()
     if not cache_dir.is_dir():
         return
-    files = list(cache_dir.glob("*.mp4"))
-    if not files:
+    rows: List[Tuple[float, int, str]] = []  # (mtime, size, name)
+    total = 0
+    try:
+        with os.scandir(cache_dir) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith(".mp4"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    st = entry.stat()
+                except OSError:
+                    continue
+                total += st.st_size
+                rows.append((st.st_mtime, st.st_size, entry.name))
+    except OSError:
         return
-    total = sum(f.stat().st_size for f in files if f.is_file())
     max_bytes = max_mb * 1024 * 1024
-    if total <= max_bytes:
+    if total <= max_bytes or not rows:
         return
-    files.sort(key=lambda f: f.stat().st_mtime)
-    for f in files:
+    rows.sort(key=lambda row: row[0])  # LRU by mtime, as before
+    for _mtime, sz, name in rows:
         if total <= max_bytes:
             break
         try:
-            sz = f.stat().st_size
-            f.unlink()
+            (cache_dir / name).unlink()
             total -= sz
             logger.debug(
                 "full-mux cache evicted %s (%d MB), total now %d MB",
-                f.name,
+                name,
                 sz // (1024 * 1024),
                 total // (1024 * 1024),
             )
@@ -6821,6 +6843,13 @@ def _evict_cache_if_needed(session: PreviewSession) -> None:
     ceiling is reached by any preview watched for a few minutes, so this was not
     an edge case.
 
+    The sweep itself is ONE ``os.scandir`` pass now, the shape
+    ``window_hls._scan_segments`` measured (0.45 ms against ``glob`` + ``Path.stat``
+    48.7 ms over 400 entries, 108x): the atime and the size come back from the
+    directory entry Windows already read, so a sweep costs one directory read
+    instead of an ``iterdir`` plus a ``Path.stat`` per file. WHEN it sweeps is
+    unchanged — the counters and ``_EVICT_SLACK_BYTES`` below still decide that.
+
     Same shape as ``snapshot_store._prune_amortised``: a module counter and one
     full sweep every ``_EVICT_EVERY_WRITES`` writes. A counter alone is not
     enough here — that ceiling bounds DISK, not latency, so the directory may
@@ -6834,21 +6863,25 @@ def _evict_cache_if_needed(session: PreviewSession) -> None:
     _writes_since_evict += 1
     if over < _EVICT_SLACK_BYTES and _writes_since_evict % _EVICT_EVERY_WRITES:
         return
-    files: list[tuple[float, Path, int]] = []
-    for entry in session.cache_dir.iterdir():
-        if not entry.is_file():
-            continue
-        try:
-            st = entry.stat()
-            files.append((st.st_atime, entry, st.st_size))
-        except OSError:
-            continue
-    files.sort(key=lambda t: t[0])
-    for _atime, path, size in files:
+    files: list[tuple[float, str, int]] = []
+    try:
+        with os.scandir(session.cache_dir) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_file():
+                        continue
+                    st = entry.stat()
+                except OSError:
+                    continue
+                files.append((st.st_atime, entry.name, st.st_size))
+    except OSError:
+        return
+    files.sort(key=lambda row: row[0])  # LRU by atime, as before
+    for _atime, name, size in files:
         if session.cache_bytes <= SESSION_CACHE_MAX_BYTES:
             break
         try:
-            path.unlink()
+            (session.cache_dir / name).unlink()
             session.cache_bytes = max(0, session.cache_bytes - size)
         except OSError:
             logger.debug("session: swallowed in a best-effort path", exc_info=True)
