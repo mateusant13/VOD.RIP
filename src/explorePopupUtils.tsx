@@ -3,6 +3,7 @@ import type { CSSProperties, Dispatch, MutableRefObject, PointerEvent as ReactPo
 import {
   CARD_BORDER_PX,
   panelResizeHandleInset,
+  popupViewportMaxWidth,
   VIEWPORT_EDGE_LOCK,
   viewportContentBox,
   applyExplorePopupWindowPosition,
@@ -10,7 +11,12 @@ import {
   edgeAffectsNorth,
   widthDeltaFromEdge,
 } from './panelGeometry';
-export { VIEWPORT_EDGE_LOCK, applyExplorePopupWindowPosition } from './panelGeometry';
+export {
+  VIEWPORT_EDGE_LOCK,
+  applyExplorePopupWindowPosition,
+  clampPopupToViewport,
+  clampPopupWidthToViewport,
+} from './panelGeometry';
 
 export type PanelPos = { x: number; y: number };
 
@@ -182,12 +188,24 @@ export function layoutExplorePopupWindow(
   posRef: MutableRefObject<PanelPos | null>,
   stackIndex: number,
 ): PanelPos {
-  el.style.width = `${width}px`;
+  // The width written and the position clamped must describe the SAME box, or
+  // the clamp is computing against a size the element does not paint (the
+  // measured 2026-11-26 defect: caller passed video+chat 608 px, popup painted
+  // its own 240 px, x came out at -360). So cap the written width to the
+  // viewport pass-through: at every normal viewport `popupViewportMaxWidth` is
+  // ≥ the requested width and this is a no-op.
+  const view = { w: window.innerWidth, h: window.innerHeight };
+  // Cap only, never a floor: the cap already guarantees the element and its
+  // clamped position agree, and a floor above the cap would spill past the
+  // viewport (a 100px minimum does not fit a 40px window). Widths already
+  // inside the cap — every normal viewport — pass through untouched.
+  const width2 = Math.max(1, Math.min(width, popupViewportMaxWidth(view)));
+  el.style.width = `${width2}px`;
   el.style.height = '';
   if (!posRef.current) {
     posRef.current = defaultExplorePopupPosition(el.offsetWidth, el.offsetHeight, stackIndex);
   }
-  applyExplorePopupWindowPosition(el, posRef.current);
+  posRef.current = applyExplorePopupWindowPosition(el, posRef.current);
   return posRef.current;
 }
 
@@ -445,9 +463,9 @@ export function startExplorePanelWidthResize(
       if (panelEl) {
         panelEl.style.width = `${nextW}px`;
       }
-      const pos = { x, y };
-      opts.posRef.current = pos;
-      applyExplorePopupWindowPosition(panelEl, pos);
+      // Clamp with the size we just wrote (no reflow read), and store what was
+      // actually written — an off-screen input must not live in the ref.
+      opts.posRef.current = applyExplorePopupWindowPosition(panelEl, { x, y }, { w: nextW, h: startPanelH });
     } else {
       widthRef.current = nextW;
     }
@@ -595,9 +613,7 @@ export function startExplorePanelBoxResize(
         panelEl.style.width = `${next.w}px`;
         panelEl.style.height = `${next.h}px`;
       }
-      const pos = { x, y };
-      opts.posRef.current = pos;
-      applyExplorePopupWindowPosition(panelEl, pos);
+      opts.posRef.current = applyExplorePopupWindowPosition(panelEl, { x, y }, next);
     } else {
       sizeRef.current = { ...next };
     }
@@ -703,9 +719,13 @@ export function startFloatingPanelDrag(
       x: startPos.x + x - startX,
       y: startPos.y + y - startY,
     });
-    posRef.current = next;
     if (panelEl) {
-      applyExplorePopupWindowPosition(panelEl, next);
+      // Cached size, no per-frame reflow read; the viewport clamp runs on top
+      // of the gesture clamp so a margin larger than the viewport can never
+      // park the window off-screen.
+      posRef.current = applyExplorePopupWindowPosition(panelEl, next, { w: startW, h: startH });
+    } else {
+      posRef.current = next;
     }
   });
 

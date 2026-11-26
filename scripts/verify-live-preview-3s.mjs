@@ -165,6 +165,21 @@ if (!(CLI.watchMs > 0) || !(CLI.firstFrameLimit > 0) || !(CLI.stallMs > 0)) {
 }
 
 const LIMIT_MS = CLI.firstFrameLimit;
+/**
+ * EVERY waterfall stage, with its OWN name and threshold.
+ *
+ * One source of truth: the plan table, the printed line, the arm's PASS/FAIL and
+ * the self-test all read this object, so a stage can never be printed with one
+ * number and asserted against another. `total` is deliberately absent - it is
+ * reported, not gated (the startup arm already budgets the strip separately).
+ */
+const STAGE_LIMITS = {
+  'nav->strip': LIMIT_MS,
+  POST: LIMIT_MS,
+  master: LIMIT_MS,
+  'first frame': LIMIT_MS,
+  'first 1 s': LIMIT_MS,
+};
 const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
 /** The rebuffer ledger window, measured from the FIRST PRESENTED FRAME. */
 const WATCH_MS = CLI.watchMs;
@@ -220,16 +235,19 @@ function printPlan() {
     console.log(`    ${r[0].padEnd(w[0])}  ${r[1].padEnd(w[1])}  ${r[2].padEnd(w[2])}  ${r[3]}`);
   }
   console.log('');
-  console.log('  WATERFALL STAGES (all epoch ms from the page and the driver on the same clock)');
-  const stages = [
-    ['navigation', 'driver start of page.goto -> the live strip is painted (page-side stamp)'],
-    ['session POST', 'click -> POST /api/preview/session response, with the body\'s playlist_ready flag'],
-    ['playlist ready', 'click -> master.m3u8 answered 200 (the bytes the player must bind)'],
-    ['first frame', 'click -> first frame the compositor actually presented'],
-    ['first 1 s', 'click -> currentTime crossed 1.0 s'],
-    ['total', 'navigation start -> first frame (reported, not gated: the startup arm already budgets the strip separately)'],
-  ];
-  for (const [s, d] of stages) console.log(`    ${s.padEnd(16)} ${d}`);
+  console.log('  WATERFALL STAGES (each stage is gated on its OWN limit; all epoch ms from the page and the driver on the same clock)');
+  // Generated from STAGE_LIMITS: the plan cannot drift from the arm that asserts.
+  const STAGE_DESC = {
+    'nav->strip': 'driver start of page.goto -> the live strip is painted (page-side stamp)',
+    POST: "click -> POST /api/preview/session response, with the body's playlist_ready flag",
+    master: 'click -> master.m3u8 answered 200 (the bytes the player must bind)',
+    'first frame': 'click -> first frame the compositor actually presented',
+    'first 1 s': 'click -> currentTime crossed 1.0 s',
+  };
+  const stages = Object.entries(STAGE_LIMITS).map(([s, lim]) => [s, `<= ${lim} ms`, STAGE_DESC[s] || '']);
+  stages.push(['total', 'reported, not gated', 'navigation start -> first frame (the startup arm already budgets the strip separately)']);
+  const sw = [0, 1].map((i) => Math.max(...stages.map((r) => r[i].length)));
+  for (const r of stages) console.log(`    ${r[0].padEnd(sw[0])}  ${r[1].padEnd(sw[1])}  ${r[2]}`);
   console.log('');
   console.log('  LEDGER (what a 30 s watch prints)');
   for (const l of [
@@ -339,6 +357,18 @@ async function selfTest() {
     ok(ep.kinds.length === 2 && Math.round(ep.endAt - ep.at) === 1400, 'the episode carries both kinds and its duration');
     ok(ep.progress === 0, 'no progress during the episode is the byte-gap shape');
     ok(P.waiting === 2 && P.stalled === 1, 'the raw event counters stay honest');
+    // THE ATTRIBUTION FIELDS. A stall row that does not carry the runway it
+    // failed on (and the cushion, and the hole's far edge) cannot distinguish
+    // "the next segment was late" from "the playhead was parked in a gap", so
+    // the probe must stamp all three at the instant the picture stopped.
+    ok(ep.ahead === 0 && ep.next === -1 && ep.edge === 0,
+      'the stall row carries ahead / next-range / edge from the element itself');
+    ok(ep.hls === null && P.hlsHooked === 0,
+      'a page with no __livePopupHls hook reports hook-absent instead of inventing a playlist');
+    clock = 3000; video.currentTime = 1; fire('seeking');
+    ok(P.seeks.length === 1 && P.seeks[0].to === 1, 'a clock jump is stamped with where it landed');
+    P.errors.push({ t: 3100, ev: 'error', detail: 'bufferStalledError', fatal: 0 });
+    ok(/bufferStalledError/.test(JSON.stringify(P.errors)), 'hls.js details are recorded, not inferred');
 
     const stats = ledgerStats({
       timeOrigin: P.timeOrigin, frameAt: P.frameAt, frameMediaTime: P.frameMediaTime, first1sAt: null,
@@ -413,13 +443,37 @@ async function selfTest() {
       sessionBody: { kind: 'live', is_live: true, playlist_ready: true },
       playlistReady: 10_400, playlistRetries: 1,
     }, { t0: 9000, stripMs: 900, frameEpoch: 12_100, first1sEpoch: 13_250 });
-    ok(/nav->strip 900 ms/.test(wline), 'the waterfall renders the navigation stage');
-    ok(/POST \+50 ms \(kind=live live=true playlist_ready=true\)/.test(wline), 'and the session POST with its body');
-    ok(/master \+400 ms \(\+1 retry\)/.test(wline), 'and the master playlist with its retry count');
-    ok(/first frame \+2100 ms/.test(wline) && /first 1 s \+3250 ms/.test(wline), 'and both playback stages');
+    ok(/nav->strip \+900 ms \(limit \d+ ms\)/.test(wline), 'the waterfall renders the navigation stage with its limit');
+    ok(/POST \+50 ms \(limit \d+ ms\) \(kind=live live=true playlist_ready=true\)/.test(wline), 'and the session POST with its body and limit');
+    ok(/master \+400 ms \(limit \d+ ms\) \(\+1 retry\)/.test(wline), 'and the master playlist with its retry count and limit');
+    ok(/first frame \+2100 ms \(limit \d+ ms\)/.test(wline) && /first 1 s \+3250 ms \(limit \d+ ms\)/.test(wline), 'and both playback stages with their limits');
     ok(/total nav->frame 3100 ms/.test(wline), 'and the total from navigation');
+    // Every stage the table names must render its own limit, not a hand-copied one.
+    for (const [stage, lim] of Object.entries(STAGE_LIMITS)) {
+      ok(wline.includes(`${stage} +`) && wline.includes(`(limit ${lim} ms)`), `the ${stage} stage renders its own limit (${lim} ms)`);
+    }
     const never = waterfallLine('live#1', { clickAt: 10_000 }, { t0: 9000, stripMs: null, frameEpoch: null, first1sEpoch: null });
-    ok(/first frame NEVER/.test(never) && /total nav->frame NEVER/.test(never), 'a player that never painted renders NEVER, not a number');
+    ok(/first frame NEVER \(limit \d+ ms\)/.test(never) && /total nav->frame NEVER/.test(never), 'a player that never painted renders NEVER plus its limit, not a number');
+
+    // ---- waterfallVerdict, BOTH directions, no browser ----
+    const mkAll = (ms) => Object.fromEntries(Object.keys(STAGE_LIMITS).map((s) => [s, ms]));
+    // Derived from the limit so the arm stays true under --first-frame-limit:
+    // with the default 3000 ms these are exactly 3001 / 2999.
+    const OVER = LIMIT_MS + 1;
+    const UNDER = LIMIT_MS - 1;
+    const overOne = { ...mkAll(Math.max(0, UNDER)), 'first frame': OVER };
+    const vOver = waterfallVerdict(overOne);
+    ok(vOver.ok === false, `verdict: a single stage at ${OVER} ms is a FAIL`);
+    ok(vOver.over.length === 1 && vOver.over[0].stage === 'first frame' && vOver.over[0].value === OVER,
+      `verdict: \`over\` names the exact offending stage (first frame ${OVER} ms)`);
+    const vUnder = waterfallVerdict(mkAll(UNDER));
+    ok(vUnder.ok === true, `verdict: all stages at ${UNDER} ms is a PASS`);
+    ok(vUnder.over.length === 0, 'verdict: and `over` is empty');
+    const vNever = waterfallVerdict({ POST: 10, master: null, 'first frame': null });
+    ok(vNever.ok === true && vNever.over.length === 0, 'verdict: a never-stamped stage is not an over-limit claim');
+    const vPostOnly = waterfallVerdict({ POST: OVER, master: 10, 'first frame': 10 });
+    ok(vPostOnly.ok === false && vPostOnly.over.length === 1 && vPostOnly.over[0].stage === 'POST',
+      `verdict: a ${OVER} ms POST alone fails - the stages printed-and-ignored before now gate`);
   } finally {
     g.window = saved.window;
     g.document = saved.document;
@@ -1204,6 +1258,24 @@ function liveBufferProbeInit() {
     ticks: [],
     forcedNext: false,
     open: null,
+    // --- rebuffer attribution (2026-11-26, the `rebuffers 3` window) -------
+    // Every `seeking` hop is stamped with where it came from and where it went:
+    // a recovery that re-seeks, a governor catch-up seek, and the one-shot
+    // start placement all show up here as (from, to) pairs, so a stall that
+    // began because SOMETHING moved the clock cannot be read as a refill.
+    seeks: [],
+    // hls.js's own ERROR details (bufferStalledError / bufferSeekOverHole /
+    // bufferNudgeOnStall / …) with their timestamps. This is the only place
+    // the library names what it did about a stall; without it, a stall that
+    // hls.js nudged over and we then re-seeked is indistinguishable from one
+    // that simply drained.
+    errors: [],
+    // The reload's own verdict, one row per LEVEL_UPDATED / FRAG_LOADING: the
+    // cadence the append queue lived on. Kept apart from `errors` because a
+    // 30 s window holds ~30 reloads and they would evict the stall rows.
+    playlists: [],
+    frags: [],
+    hlsHooked: 0,
   };
   window.__vodripLiveProbe = P;
 
@@ -1220,6 +1292,83 @@ function liveBufferProbeInit() {
       return -1;
     }
   };
+  /** Forward media from the playhead to the end of the range that CONTAINS it.
+   *  This is the runway the next appended segment has to arrive within, and it
+   *  is the number the four candidates turn on: `<= 0` means the playhead is
+   *  parked in a hole (candidate 2), a few hundred ms means it is riding the
+   *  buffered end (candidate 1), and a stable several seconds means the stall
+   *  came from somewhere other than starvation. */
+  const bufAhead = (v) => {
+    try {
+      if (!v || !v.buffered || !v.buffered.length) return -1;
+      const ct = v.currentTime;
+      const b = v.buffered;
+      for (let i = 0; i < b.length; i += 1) {
+        if (b.start(i) - 0.15 <= ct && ct <= b.end(i) + 0.15) return round2(Math.max(0, b.end(i) - ct));
+      }
+      return 0;
+    } catch {
+      return -1;
+    }
+  };
+  /** Start of the first buffered range strictly AFTER the playhead (a hole's
+   *  far edge), or -1. A playhead with a hole ahead of it is candidate 2. */
+  const bufNextStart = (v) => {
+    try {
+      if (!v || !v.buffered || !v.buffered.length) return -1;
+      const ct = v.currentTime;
+      const b = v.buffered;
+      for (let i = 0; i < b.length; i += 1) {
+        if (b.start(i) > ct + 0.001) return round2(b.start(i));
+      }
+      return -1;
+    } catch {
+      return -1;
+    }
+  };
+  /** Distance from the playhead to the newest seekable second: the cushion the
+   *  governor's aim is expressed in. Logged per tick so candidate 1 ("the
+   *  playhead outruns the cushion") can be read directly off the timeline. */
+  const edgeFrom = (v) => {
+    try {
+      if (!v || !v.seekable || !v.seekable.length) return -1;
+      return round2(v.seekable.end(v.seekable.length - 1) - v.currentTime);
+    } catch {
+      return -1;
+    }
+  };
+  /** hls.js's own view of the same timeline: `details.edge` (the end of the
+   *  newest published segment), `startSN` (playlist media-sequence — candidate
+   *  3 turns on whether it changes between stalls), the playlist's advertised
+   *  `targetduration`, and the fragment the controller last loaded. Absent
+   *  when the build has no `__livePopupHls` hook, which is itself a fact this
+   *  probe must record rather than infer. */
+  const hlsGeo = () => {
+    try {
+      const h = window.__livePopupHls;
+      const d = h && h.latestLevelDetails;
+      if (!d) return null;
+      return {
+        edge: round2(d.edge),
+        sn: d.startSN,
+        endSN: d.endSN,
+        td: round2(d.targetduration),
+        live: d.live === true ? 1 : 0,
+        lvl: h.currentLevel,
+        buf: round2(h.forwardBufferLength),
+        // How STALE the playlist hls.js is acting on is, and whether it was
+        // updated by its last reload. `advanced`/`updated` false means the
+        // reload handed back a body with no new media sequence — the shape a
+        // stale-while-revalidate cache produces, and the state in which the
+        // stream controller refuses to load the next fragment.
+        age: round2(d.age),
+        upd: d.updated ? 1 : 0,
+        adv: d.advanced ? 1 : 0,
+      };
+    } catch {
+      return null;
+    }
+  };
 
   function closeStall(why, v) {
     const s = P.open;
@@ -1233,6 +1382,11 @@ function liveBufferProbeInit() {
     s.endCt = v ? round2(v.currentTime) : null;
     s.endBuf = v ? bufEnd(v) : null;
     s.endRs = v ? rsOf(v) : null;
+    // What the geometry looked like when the picture came back: did the append
+    // arrive (ahead grows), or did something seek us onto media that was
+    // already there (endCt jumped more than the elapsed time)?
+    s.endAhead = v ? bufAhead(v) : -1;
+    s.endSeeks = P.seeks.length;
     P.open = null;
   }
 
@@ -1262,6 +1416,20 @@ function liveBufferProbeInit() {
         // the network being slow while the buffer still feeds the picture. Only
         // the second kind needs evidence before it is called a rebuffer.
         stopped: name === 'waiting',
+        // THE FOUR CANDIDATES, measured at the instant the picture stopped:
+        //  - ahead: runway to the end of the range holding the playhead. <= 0
+        //    means a hole (candidate 2); a few hundred ms means riding the
+        //    buffered end (candidate 1).
+        //  - next: the far edge of that hole, so a snap target is visible.
+        //  - edge: seekableEnd - ct, the cushion the governor's aim is in.
+        //  - sn/td/edgeHls: the playlist media-sequence and advertised target
+        //    duration AT the stall (candidate 3: whether a reload rotated it).
+        ahead: v ? bufAhead(v) : -1,
+        next: v ? bufNextStart(v) : -1,
+        edge: v ? edgeFrom(v) : -1,
+        rate: v ? round2(v.playbackRate) : -1,
+        hls: hlsGeo(),
+        seeks: P.seeks.length,
       };
       P.forcedNext = false;
       P.stalls.push(P.open);
@@ -1274,6 +1442,21 @@ function liveBufferProbeInit() {
     }
     if (name === 'seeking') {
       P.seeking += 1;
+      // `seeking` fires for every clock jump: hls.js's own hole-nudge, the
+      // governor's catch-up seek, the one-shot start placement and the stall
+      // recovery all land here. Stamping (from -> to) turns "the picture
+      // stopped" into "something MOVED the playhead, and here is how far".
+      if (P.seeks.length < 400) {
+        const last = P.ticks.length ? P.ticks[P.ticks.length - 1].ct : -1;
+        P.seeks.push({
+          t: Math.round(performance.now()),
+          from: last,
+          to: round2(v.currentTime),
+          buf: bufAhead(v),
+          rs: rsOf(v),
+          open: P.open ? P.open.i : 0,
+        });
+      }
       return;
     }
     if (name === 'playing' || name === 'canplay') {
@@ -1288,6 +1471,75 @@ function liveBufferProbeInit() {
   }
 
   const seen = new WeakSet();
+  // hls.js names its own reaction to a stall through its ERROR event
+  // (`bufferStalledError`, `bufferSeekOverHole`, `bufferNudgeOnStall`). Without
+  // these the ledger can only see the ELEMENT stop; with them a stall that the
+  // library already nudged over — and that our recovery then re-seeked, or that
+  // simply drained — is attributable instead of guessed. The hook is installed
+  // lazily on the same tick loop that finds the <video>, because the popup
+  // creates `hls` before it paints and `__livePopupHls` only exists after.
+  function hookHls() {
+    try {
+      const h = window.__livePopupHls;
+      if (!h || P.hlsHooked === 1) return;
+      P.hlsHooked = 1;
+      for (const ev of ['hlsError', 'hlsBufferStalled', 'hlsFragBuffered', 'hlsLevelUpdated', 'hlsFragLoading']) {
+        h.on(ev, (_e, d) => {
+          if (ev === 'hlsFragBuffered') {
+            if (P.errors.length >= 400) return;
+            P.errors.push({ t: Math.round(performance.now()), ev: 'buffered', detail: '', fatal: 0 });
+            return;
+          }
+          // THE PLAYLIST GENERATION. `hlsLevelUpdated` is the reload's own
+          // verdict on the body the server handed back: `adv 1` means a new
+          // media sequence arrived, `adv 0` means the same playlist came back
+          // after a full reload interval — the stall shape a cache that
+          // answers stale bodies produces, and something no latency number can
+          // show. The distance between two rows is the reload cadence the
+          // append queue was living on.
+          if (ev === 'hlsLevelUpdated') {
+            if (P.playlists.length >= 400) return;
+            const det = d && d.details;
+            P.playlists.push({
+              t: Math.round(performance.now()),
+              sn: det ? det.startSN : -1,
+              endSN: det ? det.endSN : -1,
+              edge: round2(det ? det.edge : -1),
+              adv: det ? (det.advanced ? 1 : 0) : -1,
+              upd: det ? (det.updated ? 1 : 0) : -1,
+            });
+            return;
+          }
+          if (ev === 'hlsFragLoading') {
+            if (P.frags.length >= 400) return;
+            const f = d && d.frag;
+            P.frags.push({
+              t: Math.round(performance.now()),
+              sn: f ? f.sn : -1,
+              start: round2(f ? f.start : -1),
+              dur: round2(f ? f.duration : -1),
+            });
+            return;
+          }
+          if (P.errors.length >= 400) return;
+          // Only the buffer-shaped details plus anything FATAL are worth a slot:
+          // a per-fragment `buffered` marker is the append clock, and a network
+          // retry storm would drown the buffer story it shares the array with.
+          if (ev === 'hlsError' && d && !d.fatal
+            && !/^buffer/i.test(String(detail))) return;
+          P.errors.push({
+            t: Math.round(performance.now()),
+            ev: ev === 'hlsError' ? 'error' : ev,
+            detail: String(detail),
+            fatal: d && d.fatal ? 1 : 0,
+          });
+        });
+      }
+    } catch {
+      /* a build without the hook is recorded by hlsHooked staying 0 */
+    }
+  }
+
   function attach(v) {
     if (!v || seen.has(v)) return;
     seen.add(v);
@@ -1347,8 +1599,26 @@ function liveBufferProbeInit() {
     const v = pick();
     if (!v) return;
     attach(v);
+    hookHls();
     if (P.ticks.length < MAX_TICKS) {
-      P.ticks.push({ t: Math.round(performance.now()), ct: round2(v.currentTime), buf: bufEnd(v), rs: rsOf(v) });
+      // Every tick carries the two numbers the candidates are stated in: the
+      // runway to the buffered end (`ahead`) and the cushion to the live edge
+      // (`edge`). A stall is then readable as "ahead hit 0 at +N ms", and a
+      // playhead outrunning its cushion as "edge fell below one segment".
+      P.ticks.push({
+        t: Math.round(performance.now()),
+        ct: round2(v.currentTime),
+        buf: bufEnd(v),
+        rs: rsOf(v),
+        ahead: bufAhead(v),
+        next: bufNextStart(v),
+        edge: edgeFrom(v),
+        // The governor writes this clock. A tick trace without it cannot tell
+        // "the stream starved" from "our own catch-up outran the appends",
+        // because 1.15x IS the mechanism that drains a 6 s lead in 40 s.
+        rate: round2(v.playbackRate),
+        paused: v.paused ? 1 : 0,
+      });
     }
     // A stall that ends without `playing`/`canplay` (the element can silently
     // resume from `waiting` to `timeupdate`) would otherwise stay open forever
@@ -1392,6 +1662,11 @@ function readProbe(page) {
         // duration is "how long it has lasted", never a lie about having ended.
         stalls: p.stalls.map((s) => ({ ...s })),
         ticks: p.ticks.slice(),
+        seeks: (p.seeks || []).slice(),
+        errors: (p.errors || []).slice(),
+        playlists: (p.playlists || []).slice(),
+        frags: (p.frags || []).slice(),
+        hlsHooked: p.hlsHooked || 0,
       };
     })
     .catch(() => null);
@@ -1473,6 +1748,11 @@ function ledgerStats(raw, windowMs) {
     stalls: rebuffers,
     otherStalls: stalls.filter((s) => !s.playbackStopped),
     ticks: raw.ticks,
+    seeks: raw.seeks || [],
+    errors: raw.errors || [],
+    playlists: raw.playlists || [],
+    frags: raw.frags || [],
+    hlsHooked: raw.hlsHooked || 0,
   };
 }
 
@@ -1544,7 +1824,7 @@ function printLedger(name, L, { forced } = {}) {
       const near = L.ticks.filter((t) => t.t >= s.at - 500 && t.t <= (s.endAt == null ? s.at + 500 : s.endAt + 500));
       const step = Math.max(1, Math.ceil(near.length / 12));
       console.log(
-        `      timeline: ${near.filter((_, i) => i % step === 0).map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} rs ${t.rs}`).join(' | ') || 'no ticks sampled around this stall'}`,
+        `      timeline: ${near.filter((_, i) => i % step === 0).map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} ahead ${t.ahead ?? '?'} edge ${t.edge ?? '?'} rs ${t.rs} x${t.rate ?? '?'}`).join(' | ') || 'no ticks sampled around this stall'}`,
       );
     }
   }
@@ -1556,6 +1836,43 @@ function printLedger(name, L, { forced } = {}) {
         `  progress ${s.progress}${s.byteGap ? ' (BYTE GAP)' : ''}` +
         `  ct ${s.ct0}->${s.endCt ?? '?'}  buffered ${s.buf0}->${s.endBuf ?? '?'}  rs ${s.rs0}->${s.endRs ?? '?'}`,
     );
+    // THE ATTRIBUTION LINE — the four candidates, one row each. `ahead` is the
+    // runway that failed; `next` a hole's far edge (playhead parked in a gap);
+    // `edge` the cushion the governor's aim is stated in; `hls` the playlist
+    // generation (a reload that rotated startSN) and the advertised target
+    // duration; `seeks` how many clock jumps landed INSIDE the episode.
+    const seekHops = (L.seeks || [])
+      .filter((k) => k.t >= s.at - 250 && k.t <= (s.endAt == null ? s.at + L.windowMs : s.endAt))
+      .map((k) => `${k.from}->${k.to}@+${Math.round(k.t - L.frameAt)}`);
+    const hlsErrs = (L.errors || [])
+      .filter((e) => e.ev === 'error' && e.t >= s.at - 1_500 && e.t <= (s.endAt == null ? s.at + L.windowMs : s.endAt + 500))
+      .map((e) => `${e.detail}${e.fatal ? '(fatal)' : ''}@+${Math.round(e.t - L.frameAt)}`);
+    console.log(
+      `      attribution: ahead ${s.ahead ?? '?'}s (end ${s.endAhead ?? '?'}s)` +
+        `  next-range +${s.next ?? '?'}  edge ct->seekableEnd ${s.edge ?? '?'}s` +
+        `  rate ${s.rate ?? '?'}x` +
+        `  hls ${s.hls ? `edge ${s.hls.edge} sn ${s.hls.sn}->${s.hls.endSN} td ${s.hls.td} lvl ${s.hls.lvl} fwd ${s.hls.buf}s age ${s.hls.age}s upd ${s.hls.upd} adv ${s.hls.adv}` : 'hook-absent'}` +
+        `  seeks-in-episode ${(s.endSeeks ?? s.seeks) != null ? (s.endSeeks ?? s.seeks) - (s.seeks ?? 0) : '?'}`,
+    );
+    console.log(
+      `      moves: ${seekHops.length ? seekHops.join(' | ') : 'none'}` +
+        `  hls: ${hlsErrs.length ? hlsErrs.join(' | ') : 'none'}`,
+    );
+    // THE RELOAD CADENCE — the one number that separates "the server answered
+    // late" from "the server answered a playlist the player had already seen".
+    // Rows are LEVEL_UPDATED verdicts in the 2 s before the stall: `adv 1` is a
+    // fresh generation, `adv 0` a body with no new segment, and the spacing
+    // between rows is how long the append queue waited for the next one.
+    if ((L.playlists || []).length) {
+      const pl = L.playlists.filter((r) => r.t >= s.at - 4_000 && r.t <= (s.endAt == null ? s.at + 3_000 : s.endAt + 500));
+      const frag = (L.frags || []).filter((r) => r.t >= s.at - 4_000 && r.t <= (s.endAt == null ? s.at + 3_000 : s.endAt + 500));
+      console.log(
+        `      reloads: ${pl.length ? pl.map((r) => `${r.adv ? 'NEW' : 'SAME'}@+${Math.round(r.t - L.frameAt)} sn${r.sn} edge ${r.edge}`).join(' | ') : 'none in 4 s'}`,
+      );
+      console.log(
+        `      fetches: ${frag.length ? frag.map((r) => `sn${r.sn}@+${Math.round(r.t - L.frameAt)}`).join(' | ') : 'none in 4 s'}`,
+      );
+    }
     // Only a stall that broke the line gets the timeline: printing 12 ticks for
     // every 40 ms blip makes the table unreadable exactly when it matters.
     if (s.durInWindow == null || s.durInWindow > STALL_FAIL_MS) {
@@ -1565,7 +1882,68 @@ function printLedger(name, L, { forced } = {}) {
       const step = Math.max(1, Math.ceil(near.length / 12));
       const shown = near.filter((_, i) => i % step === 0);
       console.log(
-        `      timeline: ${shown.length ? shown.map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} rs ${t.rs}`).join(' | ') : 'no ticks sampled around this stall'}`,
+        `      timeline: ${shown.length ? shown.map((t) => `+${Math.round(t.t - L.frameAt)} ct ${t.ct} buf ${t.buf} ahead ${t.ahead ?? '?'} edge ${t.edge ?? '?'} rs ${t.rs} x${t.rate ?? '?'}`).join(' | ') : 'no ticks sampled around this stall'}`,
+      );
+    }
+  }
+  // THE CADENCE TABLE — one line for the whole window, so the mechanism is read
+  // off the append clock instead of the stall rows. `append` is hls.js's own
+  // FRAG_BUFFERED (the instant media joined the buffer); `reload` is
+  // LEVEL_UPDATED with whether the body carried a NEW media sequence. A stream
+  // that publishes every 2 s but whose appends arrive in bursts 6 s apart is
+  // the defect, whatever the fetch latency says.
+  const apps = (L.errors || []).filter((e) => e.ev === 'buffered').map((e) => e.t);
+  const pls = (L.playlists || []).filter((r) => r.adv === 1).map((r) => r.t);
+  const gaps = (arr) => {
+    const out = [];
+    for (let i = 1; i < arr.length; i += 1) {
+      const d = arr[i] - arr[i - 1];
+      if (d >= 0) out.push(Math.round(d));
+    }
+    return out;
+  };
+  const pct = (arr, p) => {
+    if (!arr.length) return null;
+    const s = arr.slice().sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+  };
+  if (apps.length || pls.length) {
+    const ag = gaps(apps);
+    const pg = gaps(pls);
+    const halves = (arr) => {
+      const mid = Math.floor(arr.length / 2);
+      return `${arr.slice(0, mid).length} before / ${arr.length - mid} after the midpoint`;
+    };
+    console.log(
+      `  cadence: appends ${apps.length}${ag.length ? ` gap p50 ${pct(ag, 50)} p90 ${pct(ag, 90)} max ${Math.max(...ag)} ms` : ''}` +
+        ` | new-playlist ${pls.length}${pg.length ? ` gap p50 ${pct(pg, 50)} p90 ${pct(pg, 90)} max ${Math.max(...pg)} ms` : ''}` +
+        ` | ${halves(apps)}`,
+    );
+    // The deltas themselves: a p50 gap hides a bimodal clock, and a bimodal
+    // append clock (two segments at once, then a 4 s silence) is a different
+    // bug from a uniformly slow one.
+    if (ag.length) console.log(`  append-deltas(ms): ${ag.join(' ')}`);
+    if (pg.length) console.log(`  reload-deltas(ms): ${pg.join(' ')}`);
+    // THE PUBLISH CLOCK — media seconds the stream handed over per wall second.
+    // This is the number the governor's catch-up is spending: a lead can only be
+    // held if the publisher supplies at least as much media as playbackRate
+    // consumes, so `rate <= publish` is the arithmetic a 1.1x catch-up needs and
+    // nothing else in the player can supply it.
+    const news = (L.playlists || []).filter((r) => r.adv === 1 && r.edge > 0);
+    if (news.length >= 2) {
+      const a = news[0];
+      const z = news[news.length - 1];
+      const dEdge = z.edge - a.edge;
+      const dT = (z.t - a.t) / 1000;
+      const perSeg = [];
+      for (let i = 1; i < news.length; i += 1) {
+        const d = news[i].edge - news[i - 1].edge;
+        if (d > 0) perSeg.push(Math.round(d * 100) / 100);
+      }
+      console.log(
+        `  publish: ${dEdge.toFixed(2)}s of media over ${dT.toFixed(2)}s wall = ${(dEdge / dT).toFixed(2)}x` +
+          ` | segment sizes ${perSeg.length ? perSeg.join(' ') : 'none'}` +
+          ` | rates seen ${[...new Set((L.ticks || []).map((t) => t.rate))].sort().join('/')}`,
       );
     }
   }
@@ -1631,27 +2009,66 @@ function startStageRecorder(page, clickAt) {
   };
 }
 
-/** The waterfall line. Pure given its inputs, so the dry-run plan's stages match. */
+/** The waterfall line. Pure given its inputs, so the dry-run plan's stages match.
+ *
+ * Every stage renders `name +N ms (limit M ms)`; a stage that never stamped keeps
+ * its explicit NEVER text plus the limit it missed, so a never-painted player is
+ * never read as "just slow". `waterfallVerdict` turns the same rows into the
+ * pass/fail decision - one source of truth for both.
+ */
 function waterfallLine(name, m, { t0, stripMs, frameEpoch, first1sEpoch }) {
-  const rel = (at) => (at == null ? null : Math.max(0, at - m.clickAt));
-  const strip = stripMs == null ? null : stripMs;
+  const stages = buildWaterfallStages(m, { stripMs, frameEpoch, first1sEpoch });
   const body = m.sessionBody;
-  const stages = [
-    `nav->strip ${strip == null ? '?' : `${strip} ms`}`,
-    `POST ${rel(m.sessionPost) == null ? 'never' : `+${rel(m.sessionPost)} ms`}${
-      body ? ` (kind=${body.kind} live=${body.is_live} playlist_ready=${body.playlist_ready})` : ''
-    }`,
-    `master ${rel(m.playlistReady) == null ? 'never' : `+${rel(m.playlistReady)} ms`}${
-      m.playlistRetries ? ` (+${m.playlistRetries} retry)` : ''
-    }`,
-    `first frame ${frameEpoch == null ? 'NEVER' : `+${Math.max(0, frameEpoch - m.clickAt)} ms`}`,
-    `first 1 s ${first1sEpoch == null ? 'NEVER' : `+${Math.max(0, first1sEpoch - m.clickAt)} ms`}`,
+  const rendered = [
+    stageText('nav->strip', stages['nav->strip']),
+    stageText('POST', stages.POST) +
+      (body ? ` (kind=${body.kind} live=${body.is_live} playlist_ready=${body.playlist_ready})` : ''),
+    stageText('master', stages.master) + (m.playlistRetries ? ` (+${m.playlistRetries} retry)` : ''),
+    stageText('first frame', stages['first frame']),
+    stageText('first 1 s', stages['first 1 s']),
   ];
   const total = frameEpoch == null ? null : Math.max(0, frameEpoch - t0);
   return (
-    `${name} waterfall: ${stages.join(' -> ')}` +
+    `${name} waterfall: ${rendered.join(' -> ')}` +
     ` | total nav->frame ${total == null ? 'NEVER' : `${total} ms`}`
   );
+}
+
+/** One stage's rendered cell: `+N ms (limit M ms)` or `NEVER (limit M ms)`. */
+function stageText(stage, value) {
+  return `${stage} ${value == null ? 'NEVER' : `+${value} ms`} (limit ${STAGE_LIMITS[stage]} ms)`;
+}
+
+/**
+ * The stage rows, from the recorder and the probe. `null` means the stage never
+ * stamped; the value is otherwise milliseconds from the click.
+ */
+function buildWaterfallStages(m, { stripMs, frameEpoch, first1sEpoch }) {
+  const rel = (at) => (at == null ? null : Math.max(0, at - m.clickAt));
+  return {
+    'nav->strip': stripMs == null ? null : stripMs,
+    POST: rel(m.sessionPost),
+    master: rel(m.playlistReady),
+    'first frame': frameEpoch == null ? null : Math.max(0, frameEpoch - m.clickAt),
+    'first 1 s': first1sEpoch == null ? null : Math.max(0, first1sEpoch - m.clickAt),
+  };
+}
+
+/**
+ * THE WATERFALL VERDICT. Pure: a measured stage over its own limit is `over`.
+ *
+ * A stage that never stamped is NOT an "exceeded" claim - it is reported by the
+ * arm's own NEVER text, and `over` stays silent for it so the two defects (too
+ * slow vs never painted) are never collapsed into one note.
+ */
+function waterfallVerdict(stageRows) {
+  const over = [];
+  for (const [stage, limit] of Object.entries(STAGE_LIMITS)) {
+    const value = stageRows[stage];
+    if (value == null) continue; // never stamped: not an over-limit claim
+    if (value > limit) over.push({ stage, value, limit });
+  }
+  return { ok: over.length === 0, over };
 }
 
 /**
@@ -2470,14 +2887,17 @@ try {
       const frameEpoch = pr && pr.frameAt != null ? Math.round(pr.timeOrigin + pr.frameAt) : null;
       const first1sEpoch = pr && pr.first1sAt != null ? Math.round(pr.timeOrigin + pr.first1sAt) : null;
       console.log(`  ${waterfallLine('live#1', waterfallStages, { t0, stripMs, frameEpoch, first1sEpoch })}`);
+      const stageRows = buildWaterfallStages(waterfallStages, { stripMs, frameEpoch, first1sEpoch });
+      const verdict = waterfallVerdict(stageRows);
       const frameMs = frameEpoch === null ? null : Math.max(0, frameEpoch - clickAt);
-      const ok = frameMs !== null && frameMs <= LIMIT_MS;
+      const ok = frameMs !== null && verdict.ok;
+      const overNote = verdict.over.map((o) => `${o.stage} ${o.value} ms > ${o.limit} ms`).join(', ');
       if (frameMs !== null) {
         line(
           'live#1:waterfall',
           `${frameMs} ms  click -> first COMPOSITED frame (rVFC)` +
             (first1sEpoch === null ? '  first 1 s NEVER' : `  first 1 s at +${Math.max(0, first1sEpoch - clickAt)} ms`) +
-            `  ${ok ? 'PASS' : `FAIL over the ${LIMIT_MS} ms line`}`,
+            `  ${verdict.ok ? 'PASS' : `FAIL over the ${LIMIT_MS} ms line: ${overNote}`}`,
         );
       } else {
         line('live#1:waterfall', `NEVER presented a frame - FAIL (the compositor painted nothing)`);
@@ -2487,7 +2907,9 @@ try {
         attempted: true,
         ok,
         value: frameMs,
-        note: `${label} - click -> first COMPOSITED frame via requestVideoFrameCallback (live#1 gates readyState>=2 instead)`,
+        note:
+          `${label} - click -> first COMPOSITED frame via requestVideoFrameCallback (live#1 gates readyState>=2 instead)` +
+          (verdict.ok ? '' : ` - stage(s) over limit: ${overNote}`),
       });
     }
     // ------------------------------------------------------------ red arm ---

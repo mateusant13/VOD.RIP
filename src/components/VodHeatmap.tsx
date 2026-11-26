@@ -133,6 +133,42 @@ export function hoverWindowCount(
   return sum;
 }
 
+/** Messages the popup must report for a hovered second, and the window that
+ *  number was summed over (so "N/min" divides by the window actually used).
+ *
+ *  WHY the widening exists (owner, 2026-11-24: *"nao e pra aparecer 'no
+ *  messages here' se tiver mensagem"*): the waves are drawn from `curve`,
+ *  which `archive_db.chat_heatmap` smooths with a 60 s triangular kernel —
+ *  at 10 s buckets `curve[i]` sums `counts[i-3..i+3]`, i.e. the support spans
+ *  `60 + bucketSec` seconds. A bucket can therefore paint a raised wave while
+ *  every bucket in the LOCAL 30 s window has `n = 0`; printing "0 messages"
+ *  there contradicts the wave under the cursor. So: keep the 30 s sum while
+ *  it has rows, and only when it is empty AND the hovered bucket's curve is
+ *  positive, widen once to the kernel's own support. The window is derived
+ *  from the same payload the waves are drawn from (and matches the chat
+ *  query's `bucketSec * 12` fallback at 10 s buckets, ~120 s is the ASK; this
+ *  is the SUM, which must stay inside the kernel). */
+export function hoverCountForHover(
+  buckets: HeatmapBucket[],
+  curve: number[],
+  bucketSec: number,
+  hoverSec: number,
+  localWindowSec = 30,
+): { count: number; windowSec: number } {
+  const step = bucketSec > 0 ? bucketSec : 10;
+  const local = hoverWindowCount(buckets, step, hoverSec, localWindowSec);
+  if (local > 0) return { count: local, windowSec: localWindowSec };
+  // The widened window is the kernel support, centred on the hovered BUCKET
+  // (the curve is indexed by bucket): [t - 30, t + 40) at a 10 s step.
+  const index = Math.max(0, Math.floor(hoverSec / step));
+  // `!(x > 0)` also refuses NaN and an index past the curve's end.
+  if (!(curve[index] > 0)) return { count: 0, windowSec: localWindowSec };
+  const windowSec = 60 + step;
+  const center = index * step + step / 2;
+  const count = hoverWindowCount(buckets, step, center, windowSec);
+  return { count, windowSec };
+}
+
 export default function VodHeatmap({
   platform,
   videoId,
@@ -315,12 +351,16 @@ export default function VodHeatmap({
   const bucketSec = data?.bucket_sec ?? 10;
   // The hovered window is the SAME 30 s window the chat query asks about.
   // Sum every bucket it intersects; averaging over a ±3-bucket band diluted
-  // a full window and printed 0/min for a quiet one.
-  const hoverWindowSec = bucketSec * 3;
-  const hoverCount = data && hoverSec != null
-    ? hoverWindowCount(data.buckets, bucketSec, hoverSec, hoverWindowSec)
-    : 0;
-  const hoverMin = hoverCount * (60 / hoverWindowSec);
+  // a full window and printed 0/min for a quiet one. When that local window
+  // is empty but the drawn wave is raised, widen once to the kernel's own
+  // support (see `hoverCountForHover`) — a raised wave must never print
+  // "0 messages", and "N/min" divides by the window actually summed.
+  const hoverLocalWindowSec = bucketSec * 3;
+  const hovered = data && hoverSec != null
+    ? hoverCountForHover(data.buckets, data.curve, bucketSec, hoverSec, hoverLocalWindowSec)
+    : { count: 0, windowSec: hoverLocalWindowSec };
+  const hoverCount = hovered.count;
+  const hoverMin = hoverCount * (60 / hovered.windowSec);
 
   return (
     <div

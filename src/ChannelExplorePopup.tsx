@@ -83,6 +83,7 @@ import {
   VIEWPORT_EDGE_LOCK,
   PanelResizeHandles,
   clampExplorePanelWidth,
+  clampPopupWidthToViewport,
   layoutExplorePopupWindow,
   applyExplorePopupWindowPosition,
   applyExplorePopupFullscreenPosition,
@@ -1563,7 +1564,11 @@ function ChannelExplorePopupInner({
       if (fs) {
         applyExplorePopupFullscreenPosition(el);
       } else if (posRef.current) {
-        applyExplorePopupWindowPosition(el, posRef.current);
+        // Store the clamped result: exiting fullscreen must not restore a
+        // cached position the clamp rejects.
+        const p = applyExplorePopupWindowPosition(el, posRef.current);
+        posRef.current = p;
+        setPos(p);
       } else {
         const p = layoutExplorePopupWindow(el, panelWidthRef.current + chatTotal, posRef, stackIndex);
         setPos(p);
@@ -2377,7 +2382,11 @@ function ChannelExplorePopupInner({
       } : {
         position: 'fixed',
         zIndex,
-        width: containerW,
+        // Clamped here because React re-writes this style on every render and
+        // would otherwise repaint a width the imperative layout had capped
+        // (`layoutExplorePopupWindow`). At a normal viewport the cap is above
+        // any panel width, so this is a no-op there.
+        width: clampPopupWidthToViewport(containerW, { w: window.innerWidth, h: window.innerHeight }),
         ...(pos
           ? { top: pos.y, left: pos.x, right: 'auto', bottom: 'auto' }
           : {

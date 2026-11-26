@@ -3,6 +3,8 @@ import {
   EXPLORE_PANEL_BOX_MIN_H,
   EXPLORE_PANEL_BOX_MIN_W,
   clampExplorePanelBox,
+  clampPopupToViewport,
+  clampPopupWidthToViewport,
   panelResizeCornerSize,
 } from './explorePopupUtils';
 
@@ -75,5 +77,65 @@ describe('panelResizeCornerSize', () => {
     // The inner gutter is irrelevant for non-clipped hosts (the block sits
     // outside the border, never over content).
     expect(panelResizeCornerSize(false, 0, 0)).toBe(16);
+  });
+});
+
+describe('clampPopupToViewport', () => {
+  const narrow = { w: 294, h: 900 };
+  const normal = { w: 1280, h: 800 };
+
+  it('pulls the measured 294px off-screen popup fully back inside', () => {
+    // HEAD defect (2026-11-26, real Chrome, 294x900): the VOD preview popup was
+    // positioned for a 608px container while painting 240px, so it landed at
+    // x = -360..-120 — fully left of the viewport, close button included.
+    const out = clampPopupToViewport({ x: -360, y: 40 }, { w: 240, h: 300 }, narrow);
+    expect(out.x).toBeGreaterThanOrEqual(0);
+    expect(out.x + 240).toBeLessThanOrEqual(294);
+    expect(out.x).toBe(8);
+    expect(out.y).toBe(40);
+  });
+
+  it('never produces a negative gutter position', () => {
+    for (const pos of [{ x: -9999, y: -9999 }, { x: 0, y: 0 }, { x: 1e6, y: 1e6 }]) {
+      const out = clampPopupToViewport(pos, { w: 200, h: 200 }, narrow);
+      expect(out.x).toBeGreaterThanOrEqual(0);
+      expect(out.y).toBeGreaterThanOrEqual(0);
+      expect(out.x + 200).toBeLessThanOrEqual(294);
+      expect(out.y + 200).toBeLessThanOrEqual(900);
+    }
+  });
+
+  it('degrades the gutter, not the clamp, on a degenerate viewport', () => {
+    // pad = min(8, floor(6/4)) = 1
+    const tiny = { w: 6, h: 6 };
+    const out = clampPopupToViewport({ x: 500, y: 500 }, { w: 4, h: 4 }, tiny);
+    expect(out).toEqual({ x: 1, y: 1 });
+  });
+
+  it('a popup larger than the viewport starts at the gutter, not off it', () => {
+    const out = clampPopupToViewport({ x: 100, y: 100 }, { w: 2000, h: 2000 }, narrow);
+    expect(out).toEqual({ x: 8, y: 8 });
+  });
+
+  it('leaves a normal-viewport position untouched', () => {
+    const pos = { x: 640, y: 200 };
+    expect(clampPopupToViewport(pos, { w: 288, h: 300 }, normal)).toEqual(pos);
+  });
+});
+
+describe('clampPopupWidthToViewport', () => {
+  const narrow = { w: 294, h: 900 };
+  const normal = { w: 1280, h: 800 };
+
+  it('caps the 608px container to the 294px viewport minus both gutters', () => {
+    // 294 - 8*2 = 278; the position clamp then keeps right = 278 + 8 = 286 <= 294.
+    expect(clampPopupWidthToViewport(608, narrow)).toBe(278);
+    expect(clampPopupWidthToViewport(288, narrow)).toBe(278);
+    expect(clampPopupWidthToViewport(100, narrow)).toBe(100);
+  });
+
+  it('does not change a normal viewport (288 and 608 both fit)', () => {
+    expect(clampPopupWidthToViewport(288, normal)).toBe(288);
+    expect(clampPopupWidthToViewport(608, normal)).toBe(608);
   });
 });

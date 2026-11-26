@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import VodHeatmap, {
+  hoverCountForHover,
+  hoverWindowCount,
   waveHeightShare,
   WAVE_FLOOR_SHARE,
+  type HeatmapBucket,
   type HeatmapMessage,
   type HeatmapPayload,
 } from './VodHeatmap';
@@ -504,5 +507,90 @@ describe('VodHeatmap on the slider', () => {
       ).toHaveLength(2);
     });
     expect(container.textContent).not.toContain('no messages right here');
+  });
+});
+
+/**
+ * HEAT-NO-COUNT (owner, 2026-11-24): *"nao e pra aparecer 'no messages here' se
+ * tiver mensagem"*. The backend smooths `curve` with a 60 s triangular kernel
+ * over per-bucket `n` (`archive_db.chat_heatmap`: `curve[i]` sums
+ * `counts[i-3..i+3]` at 10 s buckets), so the painted wave can be raised while
+ * the LOCAL 30 s window sums to 0. The popup must not contradict its own wave.
+ */
+describe('hover count vs the drawn wave', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('reports the widened kernel-support count when the 30 s window is empty but the wave is raised', async () => {
+    const buckets: HeatmapBucket[] = [
+      { t: 0, n: 0, u: 0 },
+      { t: 10, n: 0, u: 0 },
+      { t: 20, n: 0, u: 0 },
+      { t: 30, n: 5, u: 4 },
+    ];
+    // curve[0] > 0 is what paints the wave at second 0 (see archive_db.py:4785-4796).
+    const curve = [0.25, 0.38, 0.5, 0.38];
+
+    // Pure: the local 30 s window at second 0 covers buckets 0 and 10 → 0 rows.
+    expect(hoverWindowCount(buckets, 10, 0, 30)).toBe(0);
+    // The wave is raised, so widen to the kernel's support: 60 + bucketSec = 70 s
+    // centred on bucket 0 → [-30, 40) covers t = 0/10/20/30 → 5 rows.
+    expect(hoverCountForHover(buckets, curve, 10, 0)).toEqual({ count: 5, windowSec: 70 });
+
+    stubGet({
+      platform: 'twitch',
+      video_id: 'v1',
+      bucket_sec: 10,
+      total_rows: 5,
+      duration_sec: 40,
+      baseline_per_min: 0,
+      buckets,
+      curve,
+      moments: [],
+      backfill: 'done',
+    }, () => ({ messages: [] }));
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" height={14} hover={{ x: 20, sec: 0 }} />,
+    );
+    expect(await screen.findByText('5 messages')).toBeTruthy();
+    expect(container.textContent).not.toContain('0 messages');
+  });
+
+  it('keeps the local 30 s count and its /min window when the hovered window already has rows', async () => {
+    const buckets: HeatmapBucket[] = [
+      { t: 0, n: 5, u: 4 },
+      { t: 10, n: 40, u: 30 },
+      { t: 20, n: 90, u: 70 },
+      { t: 30, n: 7, u: 6 },
+    ];
+    // curve[2] > 0 as well: widening is armed, so a local hit must still win.
+    const curve = [5, 40, 90, 7];
+
+    // [10, 40) intersects t = 10 / 20 / 30 (bucket spans, not starts) →
+    // 40 + 90 + 7 = 137. The widened 70 s band would add t = 0 and count 142,
+    // so the number itself proves the local window won.
+    expect(hoverWindowCount(buckets, 10, 25, 30)).toBe(137);
+    expect(hoverCountForHover(buckets, curve, 10, 25)).toEqual({ count: 137, windowSec: 30 });
+
+    stubGet({
+      platform: 'twitch',
+      video_id: 'v1',
+      bucket_sec: 10,
+      total_rows: 142,
+      duration_sec: 40,
+      baseline_per_min: 60,
+      buckets,
+      curve,
+      moments: [],
+      backfill: 'done',
+    }, () => ({ messages: [] }));
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" height={14} hover={{ x: 40, sec: 25 }} />,
+    );
+    expect(await screen.findByText('137 messages')).toBeTruthy();
+    // 137 rows over the LOCAL 30 s window → 274/min, not 137 * (60/70).
+    expect(container.textContent).toContain('274/min');
   });
 });
