@@ -24343,3 +24343,33 @@ restated list silently drops every rail added later); `verify.ps1` uses it behin
 - `codeintel index . --mode full` cannot finish inside 600 s, so `codeintel trace` reads CANNOT-MEASURE.
 - The heatmap verifier prints `rc=0` on PASS but its pipeline exit was observed as 23/2 depending on
   the shell chain; the verdict line is the authority.
+
+
+## 2026-11-26T18:56:51-0300 — commit e4a882da: poll-cost wave + VOD content proof on the restarted :7897
+
+Surface: `vodrip-7897` restarted (READY pid 77360, child 51160), health 200 on
+`127.0.0.1`, `::1` and `localhost`; private memory 1 037.8 MB -> **52.8 MB** (ceiling 900).
+
+Boot path (`backend/run.py`): `platform._syscmd_ver` is replaced, so `cmd /c ver` never
+spawns. Previous boot: 1 250 ms and 6 266 ms of EVENT LOOP LAG with the stack in
+`win32_ver -> _syscmd_ver -> subprocess.check_output`. This boot: one 1 047 ms beat parked
+in `asyncio/windows_events.py select()` (the OS not scheduling the process, not a product
+frame), no `platform` frame.
+
+VOD preview, real content (video `qHDXDKk-JL0` from the archive):
+| step | bytes | wall |
+|---|---|---|
+| `POST /api/preview/session` | — | 17 ms (26 ms cold), `playlist_ready=True` |
+| `master.m3u8` | 761 | 10 ms, `application/vnd.apple.mpegurl`, `#EXTM3U`, 6 variants |
+| variant playlist | 209 516 | 576 ms, 720 segments |
+| first segment (cache miss) | 1 805 176 | 770 ms, `video/mp2t`, TS sync 0x47 |
+| same segment (cache hit) | 1 805 176 | 13 / 19 ms |
+| a never-fetched segment (#40) | 2 048 824 | 893 ms |
+
+So click -> playable is ~1.4 s cold and instant warm; the 4 154 ms first fill seen on the
+very first fetch was a cold rendition fill while three lanes were compiling. Serving is not
+the cost (13-19 ms warm); the upstream fill is.
+
+Tests run for the commit: 83 passed (poll-cost + preview/archive/window/run batches) under
+`heavy-lock`; `harness/rails/benchmark_history.py --selftest` 6 arms PASS; impl_gate over the
+nine touched paths 0 FAIL / 7 REVIEW (all pre-existing broad-except sites).
