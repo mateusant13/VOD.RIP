@@ -44,6 +44,40 @@ from services import hidden_spawn
 from services import ytdlp_env  # noqa: F401
 from services.ytdlp_guard import assert_ytdlp_safe
 
+
+def _install_fast_win32_ver() -> None:
+    """Stop the boot path from shelling out to `cmd /c ver`.
+
+    MEASURED 2026-11-26 in `backend/logs/api-seat.log`: two `EVENT LOOP LAG`
+    events at boot, 1 250 ms and 6 266 ms, both with the stack
+    `uvicorn/server.py is_windows -> platform.system() -> uname -> win32_ver ->
+    _syscmd_ver -> subprocess.check_output`. CPython spawns `ver`, then
+    `command /c ver`, then `cmd /c ver` to read a version string the OS already
+    returns from `sys.getwindowsversion()`, which is what every consumer of
+    `platform` actually needs.
+
+    This REPLACES memoising `platform.win32_ver()`: a memo still pays the spawn
+    once, and `test_boot_platform_probe_never_shells_out` counts spawns.
+    """
+    if sys.platform != "win32":
+        return
+    import platform as _platform
+
+    if getattr(_platform._syscmd_ver, "_vodrip_fast_ver", False):
+        return
+    _wv = sys.getwindowsversion()
+
+    def _fast_syscmd_ver(system="", release="", version="", supported_platforms=()):
+        return ("Microsoft Windows", "Windows", "%d.%d.%d" % (_wv.major, _wv.minor, _wv.build))
+
+    _fast_syscmd_ver._vodrip_fast_ver = True  # type: ignore[attr-defined]
+    _platform._syscmd_ver = _fast_syscmd_ver
+    _platform._uname_cache = None  # may have been filled by an earlier call
+
+
+_install_fast_win32_ver()
+
+
 logger = logging.getLogger(__name__)
 
 # The ceiling above is a MEASUREMENT now, not a comment: one 60 s sample of this
@@ -1069,43 +1103,9 @@ def _claim_pid_file(port: int) -> None:
         logger.exception("api pid file not written - one instance is unproven")
 
 
-def _prewarm_platform_version() -> None:
-    """Pay `platform.win32_ver()` once, here, instead of inside the event loop.
-
-    `platform.win32_ver()` shells out to `cmd /c ver` through
-    `subprocess.check_output`, and the startup path calls it while the loop is
-    running: measured 2026-11-26, two boot events held the loop for 1 250 ms and
-    6 266 ms with the stack in `platform.win32_ver`
-    (`backend/logs/api-seat.log:20330`, `:20390`) - 6.3 s of dead API before the
-    first request.  Nothing here can remove the subprocess (stdlib owns it), so
-    the fix is to pay it before anything is waiting and memoise it, which is why
-    the loop's later calls return the cached tuple instead of spawning.
-    """
-    import platform
-
-    memo: dict[tuple, tuple] = {}
-    original = platform.win32_ver
-
-    def _memoised(*args, **kwargs):
-        key = (args, tuple(sorted(kwargs.items())))
-        if key not in memo:
-            memo[key] = original(*args, **kwargs)
-        return memo[key]
-
-    try:
-        started = time.perf_counter()
-        platform.win32_ver = _memoised
-        _memoised()
-        logger.info("run: platform version pre-warmed in %.0f ms (off the event loop)",
-                    (time.perf_counter() - started) * 1000.0)
-    except Exception:
-        logger.debug("run: platform pre-warm skipped", exc_info=True)
-
-
 def main():
     _install_fatal_hooks()
     _install_logging()
-    _prewarm_platform_version()
     _install_shutdown_hook()
     # Truthful log ordering: when stdout is a PIPE (dev supervisor, Tee-Object,
     # `| tee`) Python block-buffers it, so the banner and uvicorn's own lines
@@ -1174,7 +1174,7 @@ def main():
             hidden_spawn.check_call([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
         else:
             print("WARNING: Missing dependencies. Set VODRIP_ALLOW_PIP_INSTALL=1 to auto-install.")
-    
+
     ui_url = os.environ.get("KICK_UI_URL", "http://localhost:5173")
     print("================================================")
     print("  Kick & Twitch Downloader v2.0 (Python)")
@@ -1182,7 +1182,7 @@ def main():
     print(f"  API:          http://localhost:{port}")
     print("  (Set KICK_SERVE_UI=1 after npm run build-copy to serve UI on API port)")
     print("================================================")
-    
+
     import uvicorn
 
     # Uvicorn --reload on Windows often leaves a hung parent that accepts

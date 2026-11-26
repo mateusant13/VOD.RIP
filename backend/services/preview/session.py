@@ -180,6 +180,7 @@ from services.preview.window_hls import (  # window-HLS mechanics (report.md #7)
     _window_hls_mux_bounds,
     _window_hls_playlist_complete,
     _window_hls_playlist_path,
+    _window_hls_readiness,
     _window_hls_seek_chunk_sec,
     _window_hls_seg0_matches_bounds,
     _window_hls_seg0_ready,
@@ -3033,29 +3034,48 @@ def _session_not_playable(session: PreviewSession) -> bool:
     )
 
 
-def preview_playlist_ready(session: PreviewSession) -> bool:
-    """True when the player can attach (full VOD playlist or direct URL exists)."""
-    if _session_not_playable(session):
-        return False
-    if getattr(session, "dash_window_hls", False):
-        return _window_hls_seg0_matches_bounds(session)
+def _non_window_ready(session: PreviewSession) -> bool:
+    """The one readiness verdict a non-window session has: all three flags equal.
+
+    `playlist_ready`, `segment_buffer_ready` and `mux_ready` collapse to the same
+    question outside window HLS — "can this session serve its master / is the
+    entry's mux done" — and used to be asked three times per status poll.
+    """
     if session.platform == "YouTube" and _youtube_entry_needs_mux(session):
-        if session.mux_status == "ready" or _youtube_mux_file_if_ready(session):
-            return True
-        return False
+        return session.mux_status == "ready" or bool(_youtube_mux_file_if_ready(session))
     # A session that cannot serve a master is NOT ready, whatever its other
     # flags say: the old unconditional True is what made /status answer
     # `playlist_ready=true` for a session whose master.m3u8 was a 404.
     return not _servability_error(session)
 
 
+def preview_readiness(session: PreviewSession) -> Tuple[bool, bool, bool]:
+    """``(mux_ready, playlist_ready, segment_buffer_ready)`` in ONE pass.
+
+    The three flags share every input they have — the session flags, the
+    segment directory, ``window.m3u8`` and ``.mux_start`` — so asking them
+    separately read ``window.m3u8`` 4x, ``.mux_start`` 2x and scanned
+    ``window_hls/`` 2x per ``preview_session_mux_status`` poll (measured
+    2026-11-26; the panel repeats that poll every 2 500 ms while a preview is
+    open). ``/api/preview/session`` needs the same three fields and now pays
+    the same single pass.
+    """
+    if _session_not_playable(session):
+        return False, False, False
+    if getattr(session, "dash_window_hls", False):
+        return _window_hls_readiness(session)
+    ready = _non_window_ready(session)
+    return ready, ready, ready
+
+
+def preview_playlist_ready(session: PreviewSession) -> bool:
+    """True when the player can attach (full VOD playlist or direct URL exists)."""
+    return preview_readiness(session)[1]
+
+
 def preview_segment_buffer_ready(session: PreviewSession) -> bool:
     """True when the first playback segment is on disk (window HLS seg0 ready)."""
-    if _session_not_playable(session):
-        return False
-    if getattr(session, "dash_window_hls", False):
-        return _window_hls_seg0_matches_bounds(session)
-    return preview_playlist_ready(session)
+    return preview_readiness(session)[2]
 
 
 def preview_mux_ready(session: PreviewSession) -> bool:
@@ -3063,34 +3083,9 @@ def preview_mux_ready(session: PreviewSession) -> bool:
 
     For window HLS, ready when ``window.m3u8`` is complete (contains
     ``#EXT-X-ENDLIST``) OR every contiguous segment the playlist declares is
-    on disk.
+    on disk. See `preview_readiness` for why this is a snapshot, not a probe.
     """
-    if _session_not_playable(session):
-        return False
-    if getattr(session, "dash_window_hls", False):
-        if _window_hls_playlist_complete(session):
-            return True
-        # fallback: every segment indexed by EXTINF must exist on disk
-        playlist = _window_hls_playlist_path(session)
-        if not playlist.is_file():
-            return False
-        try:
-            text = playlist.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        declared = sum(
-            1 for line in text.splitlines() if line.strip().startswith("#EXTINF:")
-        )
-        if declared <= 0:
-            return _window_hls_seg0_ready(session)
-        return _window_hls_all_segments_done(
-            session, expected=declared
-        ) or _window_hls_seg0_ready(session)
-    if session.platform != "YouTube" or not _youtube_entry_needs_mux(session):
-        return not _servability_error(session)
-    if session.mux_status == "ready" or _youtube_mux_file_if_ready(session):
-        return True
-    return False
+    return preview_readiness(session)[0]
 
 
 def preview_session_mux_status(session_id: str) -> Dict[str, object]:
@@ -3107,9 +3102,13 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
     session = get_session(session_id)
     if not session:
         raise ValueError("Preview session not found or expired")
-    if getattr(session, "dash_window_hls", False) and not preview_mux_ready(session):
+    # ONE readiness pass for the whole payload: the schedule decision, the
+    # `ready` flag and the two other flags all come from the same snapshot
+    # (see `preview_readiness` — separate probes cost 4x window.m3u8,
+    # 2x .mux_start and 2 scans per poll).
+    ready, playlist_ready, segment_buffer_ready = preview_readiness(session)
+    if getattr(session, "dash_window_hls", False) and not ready:
         schedule_youtube_window_hls_mux(session_id)
-    ready = preview_mux_ready(session)
     if ready and session.mux_status == "pending":
         session.mux_status = "ready"
     # PER-REP DECLARATION (manager ruling 6): an arm pinned to a YouTube row
@@ -3124,8 +3123,8 @@ def preview_session_mux_status(session_id: str) -> Dict[str, object]:
         _gate_armed = False
     status = {
         "mux_ready": ready,
-        "playlist_ready": preview_playlist_ready(session),
-        "segment_buffer_ready": preview_segment_buffer_ready(session),
+        "playlist_ready": playlist_ready,
+        "segment_buffer_ready": segment_buffer_ready,
         "mux_status": session.mux_status,
         "mux_error": session.mux_error or "",
         "window_hls_mux_start": float(getattr(session, "window_hls_mux_start", 0) or 0),

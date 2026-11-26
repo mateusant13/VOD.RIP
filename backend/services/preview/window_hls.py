@@ -302,17 +302,16 @@ def _window_hls_playlist_complete(session: PreviewSession) -> bool:
     return "#EXT-X-ENDLIST" in text
 
 
-def _window_hls_all_segments_done(
-    session: PreviewSession,
-    expected: Optional[int] = None,
+def _all_segments_done(
+    rows: List[Tuple[str, float, int]],
+    expected: Optional[int],
 ) -> bool:
-    """True when the muxed window has produced every contiguous segment up to *expected*.
+    """True when an already-made scan has every contiguous segment up to *expected*.
 
-    If *expected* is None we accept "all on-disk segments are non-empty" as done
-    (handles the case where crop_end clamps the segment count below the playlist's
-    declared target duration).
+    Split out of `_window_hls_all_segments_done` so a single scan can answer
+    both "is the mux complete" and "is seg0 servable": `preview_session_mux_status`
+    used to walk this directory twice per poll (measured 2026-11-26).
     """
-    rows, _total = _scan_segments(_window_hls_dir(session))
     if not rows:
         return False
     ext = ".m4s" if USE_FMP4 else ".ts"
@@ -331,6 +330,79 @@ def _window_hls_all_segments_done(
             return False
     # Sizes came from the same directory entry — no second stat per file.
     return all(size >= MIN_VALID_OUTPUT_BYTES for _name, _mtime, size in picked)
+
+
+def _window_hls_readiness(session: PreviewSession) -> Tuple[bool, bool, bool]:
+    """(mux_ready, playlist_ready, segment_buffer_ready) from ONE directory scan.
+
+    The three readiness questions share every input: the segment directory, the
+    `window.m3u8` text and the `.mux_start` stamp. Answering them separately
+    (what `preview_mux_ready` / `preview_playlist_ready` /
+    `preview_segment_buffer_ready` did) read `window.m3u8` 4x, `.mux_start` 2x
+    and scanned `window_hls/` 2x per `preview_session_mux_status` poll, which
+    the panel repeats every 2 500 ms while a preview is open (measured
+    2026-11-26, `tests/test_poll_cost_bounds.py`).
+    """
+    out_dir = _window_hls_dir(session)
+    rows, _total = _scan_segments(out_dir)
+    preferred = f"seg_000.{'m4s' if USE_FMP4 else 'ts'}"
+    fallback = f"seg_000.{'ts' if USE_FMP4 else 'm4s'}"
+    seg0_size = 0
+    for name, _mtime, size in rows:
+        if name == preferred:
+            seg0_size = size
+            break
+        if name == fallback:
+            seg0_size = size
+    seg0_ready = seg0_size >= MIN_VALID_OUTPUT_BYTES
+    # `_window_hls_seg0_matches_bounds` short-circuits on seg0: no seg0, no
+    # stamp to compare, and playback cannot start either way.
+    buffer_ready = False
+    if seg0_ready:
+        start = float(getattr(session, "window_hls_mux_start", 0.0) or 0)
+        marker = _window_hls_mux_start_marker(session)
+        if not marker.is_file():
+            buffer_ready = start < 0.01
+        else:
+            try:
+                stamped = float(marker.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                stamped = None
+            buffer_ready = stamped is not None and abs(stamped - start) < 0.01
+    playlist = _window_hls_playlist_path(session)
+    mux_ready = False
+    text: Optional[str] = None
+    if playlist.is_file():
+        try:
+            text = playlist.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = None
+    if text is not None:
+        if "#EXT-X-ENDLIST" in text:
+            mux_ready = True
+        else:
+            declared = sum(
+                1 for line in text.splitlines() if line.strip().startswith("#EXTINF:")
+            )
+            if declared <= 0:
+                mux_ready = seg0_ready
+            else:
+                mux_ready = _all_segments_done(rows, declared) or seg0_ready
+    return mux_ready, buffer_ready, buffer_ready
+
+
+def _window_hls_all_segments_done(
+    session: PreviewSession,
+    expected: Optional[int] = None,
+) -> bool:
+    """True when the muxed window has produced every contiguous segment up to *expected*.
+
+    If *expected* is None we accept "all on-disk segments are non-empty" as done
+    (handles the case where crop_end clamps the segment count below the playlist's
+    declared target duration).
+    """
+    rows, _total = _scan_segments(_window_hls_dir(session))
+    return _all_segments_done(rows, expected)
 
 
 def _clear_youtube_window_hls_cache(session: PreviewSession) -> None:

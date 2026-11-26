@@ -1134,15 +1134,31 @@ async def archive_search(
     _semantic_sink: dict[str, Any] = {}
     sem_state: dict[str, Any] = {}
     if semantic:
-        try:
-            sem_state = archive_db.semantic_status()
-        except Exception:  # noqa: BLE001 - the probe is advisory, never fatal
-            logger.debug("semantic_status failed", exc_info=True)
-            sem_state = {"available": False, "reason": "status_unavailable", "index": {}}
-        if not sem_state.get("available"):
-            return _finish(_semantic_refusal(
-                sem_state, sem_state.get("reason") or "embedder_unavailable"
-            ))
+        # CHEAP GATE FIRST, ONE FULL PROBE. `semantic_status()` costs four
+        # aggregates over the 1.79 M-row archive (`COUNT(*) FROM transcripts`
+        # 0.11 s warm / 0.85 s cold, measured 2026-11-10) and this handler used
+        # to pay it TWICE per search: once here, before the first `await` (i.e.
+        # blocking the loop) and again at the tail. The gate below is the
+        # memoized O(1) model probe the concept pass itself starts with, so the
+        # expensive block is paid exactly once — at the tail, AFTER the inline
+        # backfill, where it is also FRESH: `tests/test_archive_search_robust.py
+        # ::test_semantic_mode_with_stub_embedder_marks_hits` pins `head_id > 0`
+        # and `coverage_fraction == 1.0` from vectors this very request wrote.
+        from services import archive_embed as _semantic_embed
+
+        if not _semantic_embed.model_available():
+            # The REFUSAL body carries the index block (the sentence the owner
+            # reads says "Index: X/Y segments"), so this rare path pays the full
+            # probe once instead of twice.
+            try:
+                sem_state = await asyncio.to_thread(archive_db.semantic_status)
+            except Exception:  # noqa: BLE001 - the probe is advisory, never fatal
+                logger.debug("semantic_status failed", exc_info=True)
+                sem_state = {"available": False, "reason": "status_unavailable", "index": {}}
+            if not sem_state.get("available"):
+                return _finish(_semantic_refusal(
+                    sem_state, sem_state.get("reason") or "embedder_unavailable"
+                ))
     # Bounded twice: wait_for caps what the CALLER waits; _SEARCH_GATE caps how
     # many SQLite passes run at once and coalesces identical ones. wait_for
     # only stops the waiter either way, but the work now occupies a private
@@ -1191,6 +1207,13 @@ async def archive_search(
         # this route refuses below, so it gets the distinct status instead.
         logger.warning("archive search timed out after %ss (q=%r mode=%s)", _SEARCH_TIMEOUT_S, q[:80], mode)
         if semantic:
+            # A refusal body carries the index block; this path never computed
+            # it (the gate above is the cheap model probe).
+            if not sem_state:
+                try:
+                    sem_state = await asyncio.to_thread(archive_db.semantic_status)
+                except Exception:  # noqa: BLE001 - advisory, never fatal
+                    logger.debug("semantic_status failed", exc_info=True)
             return _finish(_semantic_refusal(sem_state, "search_timeout"))
         return _finish({
             "hits": [],
@@ -1291,18 +1314,26 @@ async def archive_search(
     if semantic:
         # The pass reports what actually ran. No `served` -> no hit list.
         if not _semantic_sink.get("served"):
+            if not sem_state:
+                try:
+                    sem_state = await asyncio.to_thread(archive_db.semantic_status)
+                except Exception:  # noqa: BLE001 - advisory, never fatal
+                    logger.debug("semantic_status failed", exc_info=True)
             return _finish(_semantic_refusal(
                 sem_state, _semantic_sink.get("reason") or "semantic_unavailable"
             ))
         # Every served semantic answer carries the index state: indexed
         # segments, coverage fraction, head id and the matrix snapshot date,
         # so "33.5 % and frozen 2026-08-17" is visible instead of implied.
-        # Re-read it: the pass may have embedded the bounded inline backfill
-        # (head moved) since the pre-flight probe.
-        try:
-            sem_state = archive_db.semantic_status()
-        except Exception:  # noqa: BLE001 - the probe is advisory, never fatal
-            logger.debug("semantic_status refresh failed", exc_info=True)
+        # THE ONE FULL PROBE of this request, taken HERE: after the concept
+        # pass's inline backfill, so `head_id`/`coverage_fraction` describe the
+        # snapshot the hits were ranked against.
+        if not sem_state:
+            try:
+                sem_state = await asyncio.to_thread(archive_db.semantic_status)
+            except Exception:  # noqa: BLE001 - advisory, never fatal
+                logger.debug("semantic_status failed at the tail", exc_info=True)
+                sem_state = {}
         resp["semantic"] = {
             "served": True,
             "reason": None,

@@ -38,7 +38,14 @@ def _count(monkeypatch) -> dict:
         return []
 
     monkeypatch.setattr(adb, "chat_for", reader)
-    monkeypatch.setattr(adb, "chat_slice_for", lambda *a, **k: ([], 0))
+    # The RUNNING-backfill poll keeps only its chat half live (the static half:
+    # transcript/events/has_transcript is memoized even then), so the chat read
+    # is the one that must be counted for the arm below to mean anything.
+    def slice_reader(*a, **k):
+        calls["n"] += 1
+        return [], 0
+
+    monkeypatch.setattr(adb, "chat_slice_for", slice_reader)
     monkeypatch.setattr(adb, "transcript_offsets", reader)
     monkeypatch.setattr(adb, "audio_events_for", reader)
     monkeypatch.setattr(adb, "transcript_available", lambda *a, **k: False)

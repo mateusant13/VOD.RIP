@@ -56,21 +56,25 @@ def _now_iso() -> str:
 
 
 def _run(cmd: str | list[str], cwd: Path, *, shell: bool = True, timeout: float = 120.0) -> tuple[int | None, str, float]:
-    kw: dict = {
-        "cwd": str(cwd),
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": timeout,
-        "shell": shell,
-    }
-    if os.name == "nt":
-        kw["creationflags"] = CREATE_NO_WINDOW
+    # The ceiling and the console flag sit on the call, not in a `**dict`: a shared
+    # kwargs bag hides both from `impl_gate` (`SUBPROCESS-NO-TIMEOUT` /
+    # `SUBPROCESS-NO-CONSOLE` read the call's own keywords), and the gate's job here
+    # is to judge this line, not to trust a variable's name.
+    flags = CREATE_NO_WINDOW if os.name == "nt" else 0
     t0 = time.perf_counter()
     try:
-        p = subprocess.run(cmd, **kw)
+        p = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            shell=shell,
+            creationflags=flags,
+        )
         dt_ms = (time.perf_counter() - t0) * 1000.0
         return p.returncode, p.stdout, round(dt_ms, 2)
     except subprocess.TimeoutExpired as exc:
@@ -260,6 +264,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         if "e2e" not in tiers_present:
             failures.append("budgets.json missing required 'e2e' tier metric")
 
+    # A row whose value could not be read is a REFUSAL, not a breach: the probe
+    # nulls its latency keys under load (`budget-probe.py:latency_refused`), and a
+    # 0 ms failure inside a p95 is not a sample (the segment_fail rule). Folding
+    # both into rc 1 made a saturated box read as a product red — measured
+    # 2026-11-26, `budgets:subsystem` reported REFUSED at 59.6 % CPU with three
+    # CANNOT-MEASURE latency rows and zero OVER rows. rc 3 is the typed refusal
+    # the gate already maps to CANNOT-RUN.
+    no_claim = [r["id"] for r in results if r.get("verdict") == "CANNOT-MEASURE"]
+    fatal = [f for f in failures if not any(f.startswith(f"{mid}:") for mid in no_claim)]
+
     snapshot = {
         "ts": _now_iso(),
         "label": args.label,
@@ -268,6 +282,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "passed": len(failures) == 0,
         "failure_count": len(failures),
         "failures": failures,
+        "no_claim_rows": no_claim,
         "results": results,
     }
     if not args.no_record:
@@ -276,7 +291,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             fh.write(json.dumps(snapshot) + "\n")
 
     print(json.dumps(snapshot, indent=2))
-    return 0 if not failures else 1
+    if not failures:
+        return 0
+    return 1 if fatal else 3
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -322,6 +339,10 @@ def _selftest() -> int:
     base_tmp = Path("G:/Temp") if (os.name == "nt" and Path("G:/Temp").exists()) else Path(tempfile.gettempdir())
     with tempfile.TemporaryDirectory(prefix="revival-bench-test-", dir=str(base_tmp)) as td:
         repo = Path(td)
+        # `sys.executable` here is `C:\Program Files\Python311\python.exe`, and a
+        # shell command without quotes dies as "'C:\Program' is not recognized" —
+        # measured 2026-11-26, this selftest could not pass on that install.
+        py = f'"{sys.executable}"'
         assert main(["init", "--repo", str(repo)]) == 0
         budgets = {
             "schema": "revival.budgets/v1",
@@ -336,7 +357,7 @@ def _selftest() -> int:
                     "unit": "ms",
                     "direction": "lower_is_better",
                     "ceiling": 100.0,
-                    "command": f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 50.0}}))\"",
+                    "command": f"{py} -c \"import json; print(json.dumps({{'ms': 50.0}}))\"",
                     "parse_mode": "json_key",
                     "parse_pattern": "ms",
                 },
@@ -349,7 +370,7 @@ def _selftest() -> int:
                     "unit": "pct",
                     "direction": "higher_is_better",
                     "ceiling": 90.0,
-                    "command": f"{sys.executable} -c \"print('ACC=95.0')\"",
+                    "command": f"{py} -c \"print('ACC=95.0')\"",
                     "parse_mode": "regex",
                     "parse_pattern": r"ACC=([0-9.]+)",
                 },
@@ -359,15 +380,29 @@ def _selftest() -> int:
         # Baseline passes
         assert main(["run", "--repo", str(repo), "--label", "baseline", "--gate"]) == 0
         # RED arm: degrade latency from 50ms -> 80ms (>10% regression vs baseline even though <100 ceiling!)
-        budgets["metrics"][0]["command"] = f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 80.0}}))\""
+        budgets["metrics"][0]["command"] = f"{py} -c \"import json; print(json.dumps({{'ms': 80.0}}))\""
         (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
         assert main(["run", "--repo", str(repo), "--label", "wave-1-regressed", "--gate"]) == 1
         # Improve to 30ms -> passes
-        budgets["metrics"][0]["command"] = f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 30.0}}))\""
+        budgets["metrics"][0]["command"] = f"{py} -c \"import json; print(json.dumps({{'ms': 30.0}}))\""
         (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
         assert main(["run", "--repo", str(repo), "--label", "after", "--gate"]) == 0
         assert main(["compare", "--repo", str(repo), "--from-label", "baseline", "--to-label", "after"]) == 0
-    print(json.dumps({"selftest": "PASS", "script": "benchmark_history.py", "arms": 4}))
+        # REFUSAL arm: a row whose value cannot be read is rc 3, never a red —
+        # the code a real breach returns must stay distinguishable from "no
+        # sample" (measured 2026-11-26: three CANNOT-MEASURE latency rows at
+        # 59.6 % CPU came back as REFUSED, rc 1).
+        budgets["metrics"][0]["parse_pattern"] = "absent_key"
+        (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
+        assert main(["run", "--repo", str(repo), "--label", "no-claim", "--gate"]) == 3
+        # A red still wins over a refusal: one OVER row beside a no-claim row is rc 1.
+        budgets["metrics"][0]["parse_mode"] = "regex"
+        budgets["metrics"][0]["parse_pattern"] = r"ACC=([0-9.]+)"
+        budgets["metrics"][0]["command"] = f"{py} -c \"print('ACC=500.0')\""  # 500 > ceiling 100 -> OVER
+        budgets["metrics"][1]["parse_pattern"] = r"NOPE=([0-9.]+)"
+        (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
+        assert main(["run", "--repo", str(repo), "--label", "red-and-refused", "--gate"]) == 1
+    print(json.dumps({"selftest": "PASS", "script": "benchmark_history.py", "arms": 6}))
     return 0
 
 

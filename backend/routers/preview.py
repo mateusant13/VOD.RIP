@@ -44,9 +44,7 @@ from services.preview_service import (
     LIVE_SEGMENT_JOIN_WAIT_SEC,
     open_segment_proxy,
     open_youtube_window_hls_proxy,
-    preview_mux_ready,
-    preview_playlist_ready,
-    preview_segment_buffer_ready,
+    preview_readiness,
     preview_session_kind,
     preview_session_mux_status,
     proxy_master,
@@ -392,6 +390,10 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPrevi
     # cannot start without — came AFTER them. Timing them makes the next stall
     # name its own section instead of looking like a dead server.
     has_transcript, has_chat, channel_language = _preview_badge_fields(session)
+    # ONE readiness pass for the same three booleans: asked separately they
+    # read window.m3u8 3x and .mux_start 2x per session response (measured
+    # 2026-11-26).
+    _ready = preview_readiness(session)
     return MirroredPreviewSessionResponse(
         session_id=session.session_id,
         master_url=master,
@@ -401,9 +403,9 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPrevi
         quality_labels=session_quality_labels(session),
         active_height=session_active_height(session),
         extract_source=_session_extract_source(session),
-        mux_ready=preview_mux_ready(session),
-        playlist_ready=preview_playlist_ready(session),
-        segment_buffer_ready=preview_segment_buffer_ready(session),
+        mux_ready=_ready[0],
+        playlist_ready=_ready[1],
+        segment_buffer_ready=_ready[2],
         trim_timeline=session_trim_timeline(session),
         duration_sec=float(getattr(session, "vod_duration", 0) or 0),
         window_hls_mux_start=float(getattr(session, "window_hls_mux_start", 0) or 0),
@@ -496,14 +498,16 @@ _LIVE_CREATE_INFLIGHT: dict[str, "asyncio.Future"] = {}
 # the API server was billed 6 362 IO ops/s and the watcher attributed a
 # sustained H: read pressure to it (`dm-08c633c466a880371f22`).
 #
-# The TTL is DELIBERATELY SHORTER than two poll intervals: the client polls to
-# see a backfill advance ("polls must always hit the network to see the
-# backfill's progress", same file), so a longer window would freeze that
-# progress bar. 2 s collapses the duplicate bursts an open popup issues (a
-# re-render, a layout pass, a second popup on the same video) without ever
-# hiding a backfill tick. Every query-changing input is in the key, so a seek
-# or another video can never read a stale payload.
-_PANEL_MEMO_TTL_SEC = 2.0
+# The TTL must EXCEED one poll interval, or every poll expires the entry it
+# just wrote. MEASURED 2026-11-26: at 2.0 s against `PANEL_POLL_MS = 2500`
+# (`src/components/PreviewChatPanel.tsx:188`) a second identical poll arriving
+# 2 500 ms later re-ran all seven archive reads — the memo never hit once
+# (`tests/test_poll_cost_bounds.py::test_panel_memo_survives_one_client_poll`).
+# 3 s = 1.2 x the cadence, so consecutive polls hit and a seek (`offset_sec`)
+# or another video still never reads a stale payload: every query-changing
+# input is in the key. A backfill that is RUNNING is never memoized at all
+# (below), so the progress bar is never frozen by this window.
+_PANEL_MEMO_TTL_SEC = 3.0
 _PANEL_MEMO_MAX = 64
 _PANEL_MEMO: dict[tuple, tuple[float, dict]] = {}
 _PANEL_MEMO_LOCK = threading.Lock()
@@ -549,6 +553,14 @@ def _preview_panel_sync(
     memoized = _panel_memo_get(memo_key)
     if memoized is not None:
         return dict(memoized)
+    # THE STATIC HALF IS MEMOIZED EVEN WHILE A BACKFILL RUNS. `transcript`,
+    # `events` and `has_transcript` do not move with chat: a running backfill
+    # only appends chat rows, yet the poll re-read the audio-event list (up to
+    # `_PANEL_AUDIO_EVENTS_MAX = 20 000` rows) and the offsets every 2 500 ms.
+    # MEASURED 2026-11-26: three static reads per running poll. The chat half
+    # (`chat`, `has_chat`, `total_rows`, `backfill*`) stays live every time.
+    static_key = ("static", platform, video_id, limit)
+    static = _panel_memo_get(static_key)
     backfill, backfill_progress = "idle", 0.0
     if platform == "twitch":
         try:
@@ -572,22 +584,33 @@ def _preview_panel_sync(
         )
     # A RUNNING BACKFILL IS NEVER MEMOIZED: its whole purpose is that the next
     # poll shows it advanced (`backfill_progress`), and the client polls
-    # exactly to watch that number move.
+    # exactly to watch that number move. Its STATIC half is memoized above,
+    # which is what the poll stops re-reading at 2 500 ms.
+    if static is None:
+        static = {
+            "transcript": archive_db.transcript_offsets(platform, video_id, limit),
+            "events": [
+                {
+                    "offset_sec": r["start_sec"],
+                    "end_sec": r["end_sec"],
+                    "event": r["event"],
+                    "score": r["score"],
+                }
+                for r in archive_db.audio_events_for(
+                    platform, video_id, limit=_PANEL_AUDIO_EVENTS_MAX
+                )
+            ],
+            "has_transcript": archive_db.transcript_available(platform, video_id),
+        }
+        _panel_memo_put(static_key, static)
     payload = {
-        "transcript": archive_db.transcript_offsets(platform, video_id, limit),
+        "transcript": static["transcript"],
         "chat": chat,
-        "events": [
-            {
-                "offset_sec": r["start_sec"],
-                "end_sec": r["end_sec"],
-                "event": r["event"],
-                "score": r["score"],
-            }
-            for r in archive_db.audio_events_for(
-                platform, video_id, limit=_PANEL_AUDIO_EVENTS_MAX
-            )
-        ],
-        "has_transcript": archive_db.transcript_available(platform, video_id),
+        "events": static["events"],
+        "has_transcript": static["has_transcript"],
+        # LIVE, never memoized: `has_chat` flips false->true the moment the
+        # chat backfill writes its first row, and the client renders the
+        # timeline off it.
         "has_chat": archive_db.has_chat(platform, video_id),
         "backfill": backfill,
         "backfill_progress": backfill_progress,
