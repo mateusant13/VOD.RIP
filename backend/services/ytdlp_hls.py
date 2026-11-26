@@ -4532,6 +4532,7 @@ def _download_muxed_dash_clip(
     v_input, a_input = video_url, audio_url
     v_ss, a_ss = start_sec, start_sec
     used_local = False
+    dash_fetch_error: Optional[BaseException] = None
 
     if v_range and a_range:
         tmpdir = _tmpdir(prefix="dash_clip_")
@@ -4588,7 +4589,23 @@ def _download_muxed_dash_clip(
             else:
                 shutil.rmtree(tmpdir, ignore_errors=True)
                 tmpdir = None
-        except Exception:
+                dash_fetch_error: Optional[BaseException] = ValueError(
+                    "range slice rejected (not a readable media window)"
+                )
+        except Exception as exc:
+            # THE CAUSE USED TO DIE HERE. This `except` swallowed the fetch
+            # error, and the caller then reported a CAPABILITY message
+            # ("requires local range fetch") for what may be a 403, a timeout
+            # or a truncated slice — measured 2026-11-25: a 597 s YouTube VOD
+            # failed twice with that sentence and the log said nothing else.
+            logger.warning(
+                "dash window fetch failed (%s: %s) %.1fs-%.1fs",
+                type(exc).__name__,
+                str(exc)[:200],
+                start_sec,
+                end_sec,
+            )
+            dash_fetch_error = exc
             shutil.rmtree(tmpdir, ignore_errors=True)
             tmpdir = None
             v_range = None
@@ -4596,7 +4613,26 @@ def _download_muxed_dash_clip(
     cmd = [resolved, "-y", "-hide_banner", "-loglevel", "error"]
     remote = not used_local
     if remote and use_byte_range:
-        raise RuntimeError("googlevideo dash clip requires local range fetch")
+        # A FULL DOWNLOAD NEEDS NO RANGE AT ALL: `start_sec == 0` means the
+        # stream is read from its first byte, which is exactly what the remote
+        # branch below already does. Raising here turned a transient fetch
+        # failure into "this VOD cannot be downloaded" (measured 2026-11-25).
+        # A CROP still needs the range: without it ffmpeg would read the whole
+        # prefix, so that case keeps the refusal and carries the real cause.
+        if start_sec > 0.01:
+            cause = (
+                f"{type(dash_fetch_error).__name__}: {dash_fetch_error}"
+                if dash_fetch_error is not None
+                else "no byte range could be derived"
+            )
+            raise RuntimeError(
+                f"googlevideo dash clip requires local range fetch: {cause}"
+            ) from dash_fetch_error
+        logger.warning(
+            "dash range fetch unavailable (%s); streaming the whole VOD from 0 instead",
+            type(dash_fetch_error).__name__ if dash_fetch_error else "no range derived",
+        )
+        use_byte_range = False
     inp_hdr = (hdr + reconnect) if remote else []
     if used_local:
         # pass 1: mux the whole window with no seek. The range slice is a
