@@ -267,8 +267,15 @@ def _child_env() -> dict:
     # pinned to 2 threads. Sherpa/numpy in this child are not thread-hungry
     # (one VOD, one lane), so the arena buys nothing and only feeds the
     # pagefile the owner's interactive class waits behind.
+    #
+    # ASSIGNED, NOT `setdefault` (measured 2026-11-26): `setdefault` lets an
+    # inherited value win, and the whole point is that whoever launched THIS
+    # supervisor cannot know the child's shape. The known-answer arm on this
+    # box: `py -3 -c "import numpy; print(psutil.Process().memory_info().private)"`
+    # = 631.9 MiB private / 24 threads unpinned, 54.1 MiB / 6 threads with
+    # these five variables set to "2".
     for _var in _BLAS_THREAD_VARS:
-        env.setdefault(_var, _BLAS_THREADS)
+        env[_var] = _BLAS_THREADS
     if env.get("VODRIP_ARCHIVE_DB", "").strip():
         return env
     path = queue_db_path_cheap()
@@ -285,6 +292,60 @@ def _child_env() -> dict:
             return env
     env["VODRIP_ARCHIVE_DB"] = str(path)
     return env
+
+
+# Sources whose change makes a live generation obsolete. The supervisor is what
+# decides the child's env and spawn contract, so a supervisor booted before a
+# landed fix keeps the OLD contract for its whole life — measured 2026-11-26:
+# the child of a 12 000 s-old supervisor still ran the unpinned BLAS arenas
+# (21 threads, 4 992.9 MiB private commit against 93 MiB resident) hours after
+# `_child_env` pinned the child to 2 threads, because nothing ever restarts a
+# healthy supervisor. The code is the spec; a generation older than the spec
+# must replace itself at the first job boundary instead of outliving it.
+_SUPERSEDE_WATCH = (
+    "worker_server.py",
+    "asr_worker.py",
+    "services/archive_transcribe.py",
+)
+
+
+def _newer_code(started_wall: float, root: Optional[Path] = None) -> Optional[str]:
+    """The watched source newer than ``started_wall``, or None.
+
+    Pure predicate: it reads mtimes and decides nothing about what to do with
+    the answer, so the test can drive it against a tmp root and a fixed clock.
+    """
+    base = Path(root) if root is not None else BACKEND_DIR
+    newest: Optional[tuple[str, float]] = None
+    for rel in _SUPERSEDE_WATCH:
+        try:
+            mtime = (base / rel).stat().st_mtime
+        except OSError:
+            continue
+        if mtime > started_wall and (newest is None or mtime > newest[1]):
+            newest = (rel, mtime)
+    return None if newest is None else newest[0]
+
+
+def _supersede_self(logf, reason: str) -> None:
+    """Replace this process image so the next child is spawned by current code.
+
+    ``os.execv`` rather than "exit and let the app respawn": measured
+    2026-11-26, this supervisor's own parent was already gone and the app's
+    background daemon only boots a worker on a takeover tick, so an exit here
+    can leave the queue with no consumer at all. execv keeps the restart inside
+    this process's own contract. If the exec itself fails, the caller keeps
+    supervising the old generation — never a dead queue.
+    """
+    logf.flush()
+    _log(logf, f"generation is older than the code ({reason}) — restarting so the "
+               "next child is spawned by the current contract")
+    try:
+        logf.close()
+    except Exception:  # noqa: BLE001 - closing the log must not block the restart
+        pass
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
+
 
 
 # The loop's wait, bound once so a test can drive the REAL spawn loop without
@@ -2052,6 +2113,9 @@ def main() -> int:
     log_path = LOG_DIR / "worker.log"
     logf = open_rotating(log_path)
     _log(logf, f"VOD.RIP archive worker supervisor starting (log {log_path})")
+    # Wall clock, not monotonic: it is compared to source mtimes. This is the
+    # generation stamp the supersede check reads below.
+    generation_born = time.time()
 
     # First-wins guard BEFORE spawning: a fresh worker heartbeat means the
     # queue already has a live consumer (in-process or another detached
@@ -2315,6 +2379,23 @@ def main() -> int:
                 if _should_stop_after_clean_exit():
                     _log(logf, "worker exited cleanly (queue empty, rc=0) — not restarting")
                     return 0
+                # A clean child exit is the ONLY safe boundary to swap the
+                # generation: the row it claimed is committed or released, and
+                # the next child inherits the current code's contract (arena
+                # pin, resident model, spawn flags). Doing it mid-pass would
+                # kill work; doing it never is how the 4 992.9 MiB arena
+                # outlived the fix that removed it.
+                stale = _newer_code(generation_born)
+                if stale:
+                    try:
+                        _supersede_self(logf, stale)
+                    except OSError:
+                        logger.debug(
+                            "worker_server: could not exec the new generation",
+                            exc_info=True,
+                        )
+                        _log(logf, "could not restart the supervisor — supervising "
+                                   "this generation until the next clean pass")
                 # Rows are open but this pass claimed none: the cap, a gate or a
                 # stale 'running' row is holding it. Not a crash — poll again.
                 # Exiting here is what stopped this box's queue for 8 h on
