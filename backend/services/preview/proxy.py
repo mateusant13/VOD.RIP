@@ -1597,10 +1597,37 @@ def resolve_upstream(
         resource_id == REPLAY_PLAYLIST_RESOURCE
         and REPLAY_PLAYLIST_RESOURCE not in session.resource_map
     ):
+        # THE REPLAY SNAPSHOT IS OPTIONAL BY CONTRACT, NOT A BROKEN RESOURCE.
+        #
+        # Nothing in the master advertises this id: the POPUP asks for it
+        # itself (`probeLiveArchive`, LivePlayerPopup.tsx) on `playing` or 4 s
+        # later, and discards any non-ok answer. A session with no archive is
+        # therefore the NORMAL answer for YouTube live (its `_resolve_live_archive`
+        # refuses the platform outright) and it was reported as
+        #     WARNING preview resource 'replay-playlist' is not registered
+        # on every probe — four of them in the 2026-11-26 lane log, all on a
+        # stream that played. The rail state is carried by the answer, so name
+        # the absence and answer 404 without the "unregistered resource" alarm
+        # and without resolving an archive the platform can never have.
+        if (getattr(session, "platform", "") or "").lower() == "youtube":
+            logger.info(
+                "preview replay snapshot requested for session %s - YouTube live "
+                "has no DVR archive; the rail stays off",
+                session_id[:8],
+            )
+            raise ValueError(
+                "No live DVR archive for this session (YouTube live has none)"
+            )
         # Live DVR archives resolve lazily — the first replay request (the
         # frontend's rail warm) triggers the GQL/Kick probe off the playback
         # critical path. No archive → 404 → the rail stays off, as before.
-        deps.ensure_live_archive(session)
+        if not deps.ensure_live_archive(session):
+            logger.info(
+                "preview replay snapshot requested for session %s - this channel "
+                "has no in-progress VOD archive; the rail stays off",
+                session_id[:8],
+            )
+            raise ValueError("No live DVR archive for this session")
     upstream = session.resource_map.get(resource_id)
     if not upstream and session.custom_master:
         deps.rebuild_synthetic_resource_map(session)

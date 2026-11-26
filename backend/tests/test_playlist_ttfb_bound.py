@@ -194,6 +194,12 @@ def test_the_route_turns_a_stall_into_a_retryable_503():
     for msg in (
         "Upstream playlist stalled: Upstream sent no response headers within 4.0s for https://x",
         "Upstream read timed out after 12s",
+        # THE RAW MESSAGE THE STREAMING PATH ACTUALLY RAISES. Only the buffered
+        # path wraps `UpstreamTtfbTimeout` in "Upstream playlist stalled: …";
+        # `_fetch_and_rewrite_playlist_streaming` lets it through verbatim, so
+        # this exact string — no "stalled", no "timed out" — answered 502 with
+        # no Retry-After for the one failure that is by definition retry-me.
+        "Upstream sent no response headers within 4.0s for https://x/index.m3u8",
     ):
         err = P._hls_proxy_http_error(msg)
         assert err.status_code == 503, (msg, err.status_code)

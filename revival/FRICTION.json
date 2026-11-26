@@ -1,6 +1,6 @@
 {
   "schema": "revival.friction/v1",
-  "updated_at": "2026-11-26T21:34:44Z",
+  "updated_at": "2026-11-26T22:50:26Z",
   "default_inner_loop_target_s": 15.0,
   "frictions": [
     {
@@ -20,7 +20,7 @@
       "solution_plan": "Depends on live YouTube page/network; record an offline replayable HTML/JSON/media twin under harness/twins/.",
       "twin_or_script": "harness/twins/youtube",
       "verify_cmd": "py -3 harness/twins/replay.py verify youtube",
-      "after_s": 6.122,
+      "after_s": 9.23,
       "status": "VERIFIED"
     },
     {
@@ -40,7 +40,7 @@
       "solution_plan": "Browser/page event wait risk; capture DOM/event/HAR snapshot into harness/twins/ for <5s offline replay.",
       "twin_or_script": "harness/twins/cdp",
       "verify_cmd": "py -3 harness/twins/replay.py verify cdp",
-      "after_s": 0.452,
+      "after_s": 0.489,
       "status": "VERIFIED"
     },
     {
@@ -60,7 +60,7 @@
       "solution_plan": "Depends on live streaming platform; capture recorded manifest/chat/HTML twin under harness/twins/.",
       "twin_or_script": "harness/twins/twitch",
       "verify_cmd": "py -3 harness/twins/replay.py verify twitch",
-      "after_s": 2.167,
+      "after_s": 1.39,
       "status": "VERIFIED"
     },
     {
@@ -76,7 +76,7 @@
       "solution_plan": "Depends on live external LLM/API; add deterministic offline fixture + dry-run transport under harness/twins/. NO RECORDED PROVIDER 200 EXISTS on this box (OpenRouter 429 free-models-per-day, AgentRouter 401, api.b.ai insufficient_user_quota on all five keys), so the twin is the product's own request payload re-checked field-by-field against a deterministic response fixture; the transport is dry-run. The limitation is in the twin manifest note.",
       "twin_or_script": "harness/twins/ai",
       "verify_cmd": "py -3 harness/twins/replay.py verify ai",
-      "after_s": 1.763,
+      "after_s": 1.352,
       "status": "VERIFIED"
     },
     {
@@ -90,7 +90,7 @@
       "solution_plan": "Provide a single cached/filtered fast-loop command in revival/COMMANDS.md and pin its wall time here.",
       "twin_or_script": "scripts/fast-loop.py",
       "verify_cmd": "py -3 scripts/fast-loop.py --self-check",
-      "after_s": 8.668,
+      "after_s": 9.339,
       "status": "VERIFIED"
     }
   ]

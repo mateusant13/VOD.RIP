@@ -2457,7 +2457,20 @@ def _cache_playlist(
     Refusal matters as much as storage: a body over the byte budget is not a
     playlist, and pinning it is how a single malformed session turned into a
     resident 92MB.
+
+    THE CACHE HOLDS BYTES, AND THIS IS THE ONE PLACE THAT ENFORCES IT. One
+    caller seeded it with `_rewrite_playlist(...)` — a `str` — and on the next
+    serve `_live_stale_rung` called `.decode()` on it:
+    `AttributeError: 'str' object has no attribute 'decode'`, which the resource
+    route answered as a bare 502. Measured 2026-11-26 on the live lane: the
+    YouTube media-playlist id 3f54ccdd7de18599 answered 502 three times
+    (19:15:49, 19:16:26, 19:16:29) on a stream whose OTHER level ids served
+    622 B in 422 ms — the same session, the same click, one cached body in the
+    wrong type. Coercing here fixes every caller at once and keeps the readers
+    (`_live_stale_rung`, `_playlist_cached`) on one type.
     """
+    if isinstance(body, str):
+        body = body.encode("utf-8")
     if not body:
         return False
     if len(body) > _MAX_PLAYLIST_CACHE_BYTES:
@@ -2686,13 +2699,58 @@ def _youtube_refresh_and_remap(
         _refresh_youtube_window_hls_urls(session, prefer_height=prefer_height)
     else:
         _refresh_youtube_preview_urls(session, prefer_height=prefer_height)
-    return _remap_youtube_url_after_refresh(
+    new_url = _remap_youtube_url_after_refresh(
         failed_url,
         old_entry,
         old_variants,
         session,
         old_audio_url=old_audio,
     )
+    # POINT THE IDS THE PLAYER ALREADY HOLDS AT THE FRESH URLS — the same
+    # continuity `_twitch_live_refresh_and_remap` gives, and the thing this
+    # function was missing.
+    #
+    # Measured 2026-11-26 on the YouTube live lane: one media-playlist id
+    # (`49d0e8bf911867b9`, a `manifest.googlevideo.com` index) answered 502 at
+    # 18:48:48, 18:49:16 and 18:49:18 while a DIFFERENT id served the same
+    # playlist 622 B in 438 ms. The player reloads its level playlist by the
+    # digest it already has, so a re-resolve that only aliases the ENTRY digest
+    # (session.py's `_old_player_entry` branch) leaves every level id pinned to
+    # a spent signature: the retry re-resolves the session and then answers the
+    # same dead id again, forever. `_remap_youtube_url_after_refresh` returns
+    # None unless the failed url is one of the new variant entries, so this
+    # must not depend on its answer.
+    _alias_refreshed_youtube_ids(session, old_entry, old_variants, old_audio)
+    return new_url
+
+
+def _alias_refreshed_youtube_ids(
+    session: PreviewSession,
+    old_entry: str,
+    old_variants: List[Tuple[int, str]],
+    old_audio: str,
+) -> None:
+    """Alias every URL the player may still poll to its fresh counterpart.
+
+    Best-effort by construction: one bookkeeping failure must never fail a
+    re-resolve that has already succeeded upstream.
+    """
+    try:
+        pairs: List[Tuple[str, str]] = []
+        if old_entry and session.entry_url:
+            pairs.append((old_entry, session.entry_url))
+        fresh_by_height = {h: u for h, u in session.variant_entries if u}
+        for height, old_url in old_variants:
+            fresh = fresh_by_height.get(height)
+            if fresh:
+                pairs.append((old_url, fresh))
+        if old_audio and session.preview_audio_url:
+            pairs.append((old_audio, session.preview_audio_url))
+        for old_url, fresh_url in pairs:
+            if old_url and fresh_url and old_url != fresh_url:
+                session.resource_map[hashlib.sha256(old_url.encode()).hexdigest()[:16]] = fresh_url
+    except Exception:  # noqa: BLE001 - never fail a completed resolve
+        logger.debug("session: youtube id alias failed", exc_info=True)
 
 
 def preview_session_kind(session_id: str) -> Optional[str]:
@@ -7436,8 +7494,16 @@ def _prewarm_live_edge(session_id: str, edge_count: int = PREWARM_SEGMENT_COUNT)
         # click lands inside that window — the segments below are the durable
         # part, this is the free part.
         try:
+            # `.encode("utf-8")`: `_rewrite_playlist` returns TEXT. The cache
+            # holds BYTES and its readers `.decode()` — seeding a `str` here is
+            # what raised `AttributeError: 'str' object has no attribute
+            # 'decode'` on the next `_live_stale_rung` and answered the player a
+            # bare 502 (see `_cache_playlist`).
             _cache_playlist(
-                session, rung, _rewrite_playlist(media_text, session, rung), time.time()
+                session,
+                rung,
+                _rewrite_playlist(media_text, session, rung).encode("utf-8"),
+                time.time(),
             )
         except Exception:  # noqa: BLE001 - a seed that fails is just a cache miss
             logger.debug("session: swallowed in a best-effort path", exc_info=True)

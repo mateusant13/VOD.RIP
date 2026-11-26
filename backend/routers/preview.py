@@ -2983,7 +2983,17 @@ def _hls_proxy_http_error(msg: str) -> HTTPException:
     # stale-but-usable rung (measured stalls: 2-20 s TTFB on Twitch's playlist
     # host). hls.js retries a 5xx promptly; a 502 reads the same to it but
     # loses the explicit Retry-After contract.
-    if "stalled" in msg.lower() or "timed out" in msg.lower():
+    # A HEADER STALL IS THE SAME CONDITION AS A BODY STALL, and it used to fall
+    # through to 502 because `UpstreamTtfbTimeout`'s message says "no response
+    # headers within Ns" — neither "stalled" nor "timed out". The streaming
+    # playlist path raises it RAW (only the buffered path wraps it in
+    # "Upstream playlist stalled: …"), so the player got a 502 with no
+    # Retry-After for the one failure that is by definition retry-me.
+    if (
+        "stalled" in msg.lower()
+        or "timed out" in msg.lower()
+        or "no response headers" in msg.lower()
+    ):
         return HTTPException(
             status_code=503,
             detail=msg,
@@ -3230,9 +3240,32 @@ async def preview_hls_resource(session_id: str, request: Request, id: Optional[s
             headers={"Retry-After": "1"},
         )
     except RuntimeError as e:
+        # A 5xx THE PLAYER READS AS "STREAM DEAD" MUST BE READABLE IN THE LOG.
+        # This route used to answer 502 with no line at all: measured
+        # 2026-11-26, three 502s on one level id (18:48:48, 18:49:16, 18:49:18)
+        # left NOTHING under them, so naming the failure meant reproducing the
+        # click with an instrumented build. Name the session, the resource, the
+        # resolved upstream URL and the exception here — one line, always.
+        logger.warning(
+            "preview resource 5xx session=%s id=%s upstream=%s error=%s: %s",
+            session_id[:8],
+            id or "-",
+            str(upstream)[:100],
+            type(e).__name__,
+            str(e)[:300],
+            exc_info=True,
+        )
         raise _hls_proxy_http_error(str(e))
     except Exception as e:
-    # best-effort — network errors only
+        logger.warning(
+            "preview resource failed session=%s id=%s upstream=%s error=%s: %s",
+            session_id[:8],
+            id or "-",
+            str(upstream)[:100],
+            type(e).__name__,
+            str(e)[:300],
+            exc_info=True,
+        )
         raise HTTPException(status_code=502, detail=str(e))
 
 

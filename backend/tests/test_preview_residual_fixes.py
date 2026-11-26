@@ -120,3 +120,83 @@ def test_preview_session_registry_restores_and_resolves(tmp_path, monkeypatch):
 
 
 assert True, "preview residual regression checks loaded"
+
+
+def test_a_refreshed_youtube_session_aliases_every_id_the_player_already_holds():
+    """A YouTube re-resolve must re-point the LEVEL ids, not just the entry.
+
+    Measured 2026-11-26 on the live lane: media-playlist id `49d0e8bf911867b9`
+    (a `manifest.googlevideo.com` index) answered 502 at 18:48:48, 18:49:16 and
+    18:49:18 while a re-resolved id served the same playlist 622 B in 438 ms.
+    `_remap_youtube_url_after_refresh` only answers when the failed URL is one
+    of the NEW variant entries, and the streaming playlist path re-points
+    nothing, so the id the player reloads by stayed pinned to a spent
+    signature and every retry asked the same dead URL.
+
+    The invariant this arm freezes: after a live YouTube re-resolve, the digest
+    of EVERY old variant URL (and of the old entry) resolves to the fresh URL.
+    """
+    import hashlib
+
+    from services.preview import session as S
+
+    OLD_ENTRY = "https://manifest.googlevideo.com/api/manifest/hls_variant/old-entry"
+    OLD_720 = "https://manifest.googlevideo.com/api/manifest/hls_playlist/old-720"
+    OLD_480 = "https://manifest.googlevideo.com/api/manifest/hls_playlist/old-480"
+    NEW_ENTRY = "https://manifest.googlevideo.com/api/manifest/hls_variant/new-entry"
+    NEW_720 = "https://manifest.googlevideo.com/api/manifest/hls_playlist/new-720"
+    NEW_480 = "https://manifest.googlevideo.com/api/manifest/hls_playlist/new-480"
+
+    session = SimpleNamespace(
+        session_id="a" * 16,
+        platform="YouTube",
+        kind="hls",
+        is_live=True,
+        dash_window_hls=False,
+        entry_url=OLD_ENTRY,
+        variant_entries=[(720, OLD_720), (480, OLD_480)],
+        preview_audio_url="",
+        resource_map={},
+        vod_url="https://youtube.com/watch?v=x",
+    )
+
+    def _refresh(sess, prefer_height=720):
+        sess.entry_url = NEW_ENTRY
+        sess.variant_entries = [(720, NEW_720), (480, NEW_480)]
+
+    with patch.object(S, "_refresh_youtube_preview_urls", _refresh):
+        new_url = S._youtube_refresh_and_remap(session, OLD_720)
+
+    rid = lambda u: hashlib.sha256(u.encode()).hexdigest()[:16]  # noqa: E731
+    assert session.resource_map[rid(OLD_720)] == NEW_720
+    assert session.resource_map[rid(OLD_480)] == NEW_480
+    assert session.resource_map[rid(OLD_ENTRY)] == NEW_ENTRY
+    # `_remap_youtube_url_after_refresh` answers for the failed rung by height.
+    assert new_url == NEW_720
+
+
+def test_the_playlist_cache_never_holds_text():
+    """The cache is BYTES; a `str` seed answered the player a bare 502.
+
+    Measured 2026-11-26 on the live lane: YouTube media-playlist id
+    `3f54ccdd7de18599` answered 502 three times (19:15:49, 19:16:26, 19:16:29)
+    while the same session's other level ids served 622 B in 422 ms. The cause
+    was `session.py`'s live warm seeding `_cache_playlist(..., _rewrite_playlist(...))`
+    — TEXT — and `_live_stale_rung` then calling `.decode()` on the cached value:
+    `AttributeError: 'str' object has no attribute 'decode'`.
+
+    Both halves are frozen here: the writer coerces, and a seeded `str` still
+    reads back as bytes (the exact sequence that 502'd).
+    """
+    from services.preview import session as S
+
+    s = SimpleNamespace(session_id="b" * 16, platform="Twitch")
+    url = "https://edge/live/index.m3u8"
+    body = "#EXTM3U\n#EXTINF:2,\nresource?id=aa\n"
+
+    assert S._cache_playlist(s, url, body, 1_000.0) is True
+    stored = S._playlist_cache(s)[url][0]
+    assert isinstance(stored, bytes), "the cache must never hold text"
+    assert stored == body.encode("utf-8")
+    # The reader that crashed: a `.decode()` on the cached value must work.
+    assert stored.decode("utf-8").startswith("#EXTM3U")

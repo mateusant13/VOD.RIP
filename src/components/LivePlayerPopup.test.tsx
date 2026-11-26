@@ -2648,6 +2648,84 @@ describe('LivePlayerPopup first-frame watchdog', () => {
     expect(screen.queryByText('Loading live stream…')).toBeNull();
     expect(screen.getByTitle('Retry this live stream')).toBeTruthy();
   });
+
+  it('refuses a server failure sentence while the clock is advancing', async () => {
+    // Measured 2026-11-26 (lane LiveFatalNoOverlay, YouTube live @lofigirl):
+    // the first frame arrived at 288 ms and the popup painted the error
+    // overlay at +3703 ms with an EMPTY hls.js error ring. /status carried
+    // `live_upstream_error` from a background PREWARM of a session nobody was
+    // watching, and the watchdog tore the player down over a string that says
+    // nothing about the media on screen.
+    //
+    // The dead-stream fetch shape matters: `loading` must still be true, or
+    // neither the 500 ms /status poll nor the 60 s first-frame timer is armed
+    // and the arm could never reach the watchdog at all (measured: a healthy
+    // session that clears `loading` leaves this arm VACUOUS).
+    //
+    // FALSIFIABLE IN BOTH DIRECTIONS: with the `livePlaybackHealthy()` guard
+    // removed from failFirstFrameWatchdog this arm paints [data-preview-error]
+    // and fails. Nothing here stubs the watchdog itself.
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/preview/session/s1/status')) {
+          return new Response(JSON.stringify({
+            mux_ready: false, playlist_ready: false, segment_buffer_ready: false,
+            live_upstream_error: 'prewarm: upstream master 403 (stream ended)',
+          }), { status: 200 });
+        }
+        if (url.includes('/api/preview/live')) {
+          return new Response(JSON.stringify({
+            session_id: 's1',
+            kind: 'hls',
+            master_url: '/api/preview/hls/s1/master.m3u8',
+            playback_url: '/api/preview/hls/s1/master.m3u8',
+          }), { status: 200 });
+        }
+        if (url.includes('/api/live/captions/available')) {
+          return new Response(JSON.stringify({
+            available: false, pending: false, reason: 'n/a', translation_available: false, low_latency: false,
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      }));
+      renderPopup();
+      await act(async () => {});
+      // The spinner is up, so both watchdog paths are ARMED.
+      expect(screen.getByText('Loading live stream…')).toBeTruthy();
+
+      const video = document.querySelector('video') as HTMLVideoElement;
+      expect(video).toBeTruthy();
+      Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+      // A GETTER, not a value: the component pauses the element while it tears
+      // down (jsdom logs "Not implemented: pause()"), and a writable data
+      // property gets replaced by that path mid-arm — measured: the watchdog's
+      // diag line read `paused=true` with the data-property stub in place.
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+      // jsdom has no TimeRanges; the healthy branch reads the forward runway,
+      // because the clock window is 1.5 s of REAL time and the poll below
+      // advances fake time past it.
+      Object.defineProperty(video, 'buffered', {
+        configurable: true,
+        get: () => ({ length: 1, start: () => 0, end: () => (video.currentTime || 0) + 30 }),
+      });
+      video.currentTime = 12;
+      act(() => { fireEvent.timeUpdate(video); });
+      video.currentTime = 12.4;
+      act(() => { fireEvent.timeUpdate(video); });
+
+      // Let the /status poll deliver the prewarm failure.
+      for (let i = 0; i < 6; i++) await act(async () => { vi.advanceTimersByTime(500); });
+
+      expect(document.querySelector('[data-preview-error]')).toBeNull();
+      expect(document.body.textContent || '').not.toMatch(/Live playback failed/);
+      // The player is still there: a suppressed watchdog must not tear down.
+      expect(document.querySelector('video')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('LivePlayerPopup live session prefetch', () => {
@@ -2924,6 +3002,40 @@ describe('LivePlayerPopup not-found channel', () => {
 
     expect(screen.queryByPlaceholderText('Kick or YouTube name')).toBeNull();
     expect(onNotFoundChannel).not.toHaveBeenCalled();
+  });
+
+  it('re-fetches the MANIFEST on a fatal level load before any retry can paint', async () => {
+    // Measured 2026-11-26 (guest lane, YouTube live @lofigirl): the player
+    // polled level id `49d0e8bf911867b9` and got 502 three times (18:48:48,
+    // 18:49:16, 18:49:18) while a re-resolved id served the same playlist in
+    // 438 ms. `startLoad()` resumes with the manifest the player ALREADY holds,
+    // i.e. the spent level URIs, so every retry re-asked the dead id. Only a
+    // `loadSource(src)` re-fetches the master and picks up the fresh signature.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+    const probe = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+    const hls = probe.__livePopupHls;
+    expect(hls).toBeTruthy();
+    const initialLoads = hls!.loadSource.mock.calls.length;
+
+    await act(async () => {
+      hls!.trigger(FakeHls.Events.ERROR, {
+        type: FakeHls.ErrorTypes.NETWORK_ERROR,
+        details: 'levelLoadError',
+        fatal: true,
+        url: '/api/preview/hls/s1/resource?id=49d0e8bf911867b9',
+      });
+    });
+    // The first retry is scheduled at 300 ms; nothing may paint inside it.
+    const { promise: settled, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 500);
+    await act(async () => { await settled; });
+
+    expect(hls!.loadSource.mock.calls.length).toBe(initialLoads + 1);
+    expect(hls!.loadSource.mock.calls.at(-1)?.[0]).toBe('https://edge/live/master.m3u8');
+    // The overlay is a claim about a dead stream; the reload has not failed yet.
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
   });
 });
 
@@ -3517,5 +3629,65 @@ describe('LivePlayerPopup pause authority', () => {
     });
     expect(video.currentTime).toBe(5); // no live-sync jump while paused
     expect((HTMLMediaElement.prototype.play as Mock).mock.calls.length).toBe(playsBeforePause);
+  });
+});
+
+describe('LivePlayerPopup server-reported failure while the picture is up', () => {
+  it('does not tear down a PLAYING stream because /status names a prewarm failure', async () => {
+    // Measured 2026-11-26 (guest lane, YouTube live @lofigirl): the frame
+    // arrived at 288 ms and the overlay still painted at +3703 ms, with NO
+    // hls.js error in the popup's own diag ring. `/status` carried a
+    // `live_upstream_error` written by a BACKGROUND prewarm (not the session
+    // being watched), and `failFirstFrameWatchdog` tore the player down
+    // without asking whether the clock was moving.
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/preview/session/s1/status')) {
+        return new Response(JSON.stringify({
+          mux_ready: true, playlist_ready: true, segment_buffer_ready: true,
+          live_upstream_error: 'live playlist frozen: seq=400559 segs=6 for 21s',
+        }), { status: 200 });
+      }
+      if (url.includes('/api/preview/live')) {
+        return new Response(JSON.stringify({
+          session_id: 's1',
+          kind: 'hls',
+          master_url: '/api/preview/hls/s1/master.m3u8',
+          playback_url: '/api/preview/hls/s1/master.m3u8',
+        }), { status: 200 });
+      }
+      if (url.includes('/api/live/captions/available')) {
+        return new Response(JSON.stringify({
+          available: false, pending: false, reason: 'n/a', translation_available: false, low_latency: false,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }));
+    renderPopup();
+    await act(async () => {});
+
+    // The picture is UP and the clock is moving: the same proof the fatal
+    // NETWORK ladder trusts (`livePlaybackHealthy`).
+    const video = document.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    Object.defineProperty(video, 'ended', { value: false, configurable: true });
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: { length: 1, start: () => 20, end: () => 30 },
+    });
+    video.currentTime = 25;
+    act(() => { fireEvent.timeUpdate(video); });
+    video.currentTime = 25.9;
+    act(() => { fireEvent.timeUpdate(video); });
+
+    for (let i = 0; i < 8; i++) {
+      await act(async () => { vi.advanceTimersByTime(500); });
+    }
+
+    const text = document.body.textContent || '';
+    expect(text).not.toMatch(/Live playback failed/);
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
   });
 });

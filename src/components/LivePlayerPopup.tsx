@@ -2028,6 +2028,22 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           return b && b.length ? b.end(b.length - 1).toFixed(1) : '-';
         } catch { return '-'; }
       })()}`);
+    // A SERVER SENTENCE IS NOT A DEAD PICTURE.
+    //
+    // Measured 2026-11-26 on the live lane (YouTube live @lofigirl): the frame
+    // arrived at 288 ms, then the popup painted the error overlay at +3703 ms
+    // with NO hls.js error in its own diag ring — nothing was wrong with the
+    // player. The cause was this watchdog: `/status` reported a background
+    // prewarm failure (`live_upstream_error`, written by a warm that is not the
+    // session the viewer is watching) and the watchdog tore the player down
+    // without asking whether the clock was moving. The paint a viewer reads is
+    // a claim about the MEDIA, so it needs the same proof the fatal-NETWORK
+    // ladder already trusts, not a status string.
+    if (livePlaybackHealthy()) {
+      noteDiag('note', `first_frame_watchdog suppressed - playback healthy${serverReason ? ` (${serverReason})` : ''}`);
+      console.warn('[live-player] server reported a failure but playback is healthy - overlay suppressed', serverReason);
+      return;
+    }
     destroyHls();
     // A failed live open lands as a ledger row with the trace under it, the
     // same shape the clip/preview surfaces emit.
@@ -2036,7 +2052,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     setError(serverReason ? `${base} — ${serverReason}` : base);
     setLoading(false);
     markPreviewError();
-  }, [clearFirstFrameWatchdog, destroyHls, markPreviewError, t]);
+  }, [clearFirstFrameWatchdog, destroyHls, livePlaybackHealthy, markPreviewError, t]);
 
 
   /** ONE invisible session recreate per popup — the first fatal NETWORK_ERROR
@@ -2147,6 +2163,17 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     hls.attachMedia(video);
     let networkRetries = 0;
     let mediaRetries = 0;
+    // A FATAL LEVEL/MANIFEST LOAD IS NOT A DEAD SESSION, IT IS A STALE URL.
+    //
+    // hls.js has already exhausted `playlistLoadPolicy` retries when it calls
+    // this fatal, and `startLoad()` resumes with the SAME manifest — i.e. the
+    // same level URIs. Measured 2026-11-26 (guest lane, YouTube live
+    // `@lofigirl`): the player polled level id `49d0e8bf911867b9` and got 502
+    // at 18:48:48, 18:49:16 and 18:49:18 while a re-resolved id served the same
+    // playlist 622 B in 438 ms. The only client action that picks up the fresh
+    // signature is re-fetching the master (`loadSource`), so the ladder below
+    // spends its first two moves there instead of on `startLoad`.
+    let manifestReloads = 0;
     // STALL RECOVERY, REGISTERED BEFORE ANY BUFFER EXISTS. hls.js raises
     // `bufferStalledError` NON-fatal once per stall period (BufferController
     // ._reportStall, after `detectStallWithCurrentTimeMs` 1 250 ms of an
@@ -2514,6 +2541,23 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           // really is dead - which is what the second fatal proves.
           if (networkRetries < 2) {
             networkRetries += 1;
+            // A MANIFEST RELOAD IS STRICTLY BETTER THAN `startLoad` FOR A
+            // *PLAYLIST* FAILURE: it re-fetches the master, so the level URIs
+            // are the ones the backend just re-signed, while `startLoad` asks
+            // for the URIs that already failed. The debounced paint is what
+            // makes this safe — a reload that lands inside ERROR_PAINT_DELAY_MS
+            // never paints.
+            if (manifestReloads < 2) {
+              manifestReloads += 1;
+              const at = videoRef.current?.currentTime ?? 0;
+              window.setTimeout(() => {
+                if (hlsRef.current !== hls) return;
+                noteDiag('reload', `manifest_reload #${manifestReloads} after ${data?.details || '?'}`);
+                hls.loadSource(src);
+                if (at > 0) hls.startLoad(at);
+              }, networkRetries * 300);
+              break;
+            }
             window.setTimeout(() => {
               if (hlsRef.current !== hls) return;
               const t = videoRef.current?.currentTime;
