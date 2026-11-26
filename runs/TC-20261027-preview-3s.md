@@ -24399,3 +24399,38 @@ Twitch live on this process (`gaules`, live): `POST /api/preview/session` 233 ms
 NOT reproduce on `e4a882da`; the remaining live defect is the cold readiness gap (8.7 s vs the
 3 s budget), and a channel that is not live never becomes ready (20 s, `casimirthegreat`) —
 so any live arm must name a channel it verified is live.
+
+## 2026-11-26T23:10Z — live#1:hold / :buffer FAIL attributed: the server answered every request it got
+
+Verifier run on the rebuilt surface (`VODRIP_UI=http://127.0.0.1:7897/ VODRIP_PIN_LIVE=@lofigirl`,
+guest headless chrome), HEAD c529c085:
+
+    live#1 929 ms | first frame 919 ms | live#1:waterfall PASS (nav->frame 1810 ms) | live#2 1088 ms
+    vod 750 ms to playing | vod:hold PLAYED THROUGH (0 ms buffering of 20 s)
+    FAIL live#1:hold  frozen: clock still for 13 s (buffer to n/a max 35.0s at ct 34.9s, ns=2, 7 media requests)
+    FAIL live#1:buffer  rebuffers 3, byte-gaps 1, longest 30000 ms
+    measurement class: CLASS-INVALID (cpu 91% of 20; governor crit/24 stall windows; peak_gap 10 940 ms)
+
+Server ledger for the same window (`state/preview-timing.jsonl`, 10 s buckets, 22:56:20-22:58:59),
+which is the independent side of the question "did we serve?":
+
+    22:56:2 n=7  bytes=83 834    ttfb<=469  all 200
+    22:56:3 n=17 bytes=1 066 865 ttfb<=469  all 200
+    22:56:4 n=14 bytes=475 800   ttfb<=437  all 200
+    22:57:0 n=22 bytes=171 688   ttfb<=515  all 200
+    22:57:1 n=25 bytes=604 808   ttfb<=453  all 200
+    22:57:2 n=7  bytes=316 450   ttfb<=453  all 200      <- the clock froze here
+    22:57:3 n=3  bytes=587       ttfb<=421  all 200
+    22:57:4 n=1  bytes=0         (no media request at all)
+    22:57:5 n=14 bytes=334 625   ttfb<=422  all 200
+    22:58:0 n=30 bytes=1 243 180 ttfb<=453  all 200
+
+Reading: every request the player made answered 200 with bytes, ttfb <= 515 ms, playlists refreshed
+(`result=refreshed touch=1`) and YouTube level ids re-pointed. The serve RATE fell to near zero for
+~20 s because the CLIENT stopped asking, not because the server stopped answering; the hold reason says
+"data in hand" with 7 media requests. This must be re-checked on a quieter box before it is called a product
+defect: the same code path measured 333 ms/segment cold and 272 ms warm on an earlier run, and the
+first frame landed in 919 ms in this one.
+
+Owner-facing outcome of the same build: the overlay defect is GONE (no error paint on a playing stream;
+the watchdog now needs proof of the media), and `vod:hold` holds for the full 20 s with zero buffering.
