@@ -1,0 +1,412 @@
+# Vendored 2026-11-26 from C:/Users/Administrador/.agents/skills/project-revival/scripts/benchmark_history.py
+# Unchanged except this header: the gate must run on a fresh checkout / GitHub runner.
+# SINGLE SOURCE: this repo copy; revival-gate resolves it first.
+# The upstream copy is a local convenience, never a second source for the gate.
+# Stdlib only; --selftest included at the bottom of this file.
+# Change harness/rails/benchmark_history.py here, then re-vendor upstream; never edit both.
+#!/usr/bin/env python3
+"""Before/After Benchmark, Per-I/O Metric Budgets, Blast-Radius Gate, & History Ledger.
+
+Ensures every relevant input and output (basic -> subsystem -> E2E) has a declared
+metric & budget ceiling in `benchmarks/budgets.json`, records immutable before/wave/after
+snapshots in `benchmarks/history.jsonl`, and blocks regressions in `--gate` mode.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+CREATE_NO_WINDOW = 0x08000000
+
+STARTER_BUDGETS = {
+    "schema": "revival.budgets/v1",
+    "regression_tolerance_pct": 10.0,
+    "metrics": [
+        {
+            "id": "basic.import_or_boot_ms",
+            "tier": "basic",
+            "input_desc": "cold process startup / primary module import",
+            "output_desc": "ready exit 0",
+            "metric_name": "wall_ms",
+            "unit": "ms",
+            "direction": "lower_is_better",
+            "ceiling": 3000.0,
+            "command": "",
+            "parse_mode": "wall_ms",
+            "parse_pattern": "",
+            "owner_paths": [],
+            "blast_radius_callers": [],
+            "red_arm_cmd": "",
+            "note": "Replace empty command with project's real startup/basic I/O probe.",
+        }
+    ],
+}
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _run(cmd: str | list[str], cwd: Path, *, shell: bool = True, timeout: float = 120.0) -> tuple[int | None, str, float]:
+    kw: dict = {
+        "cwd": str(cwd),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "shell": shell,
+    }
+    if os.name == "nt":
+        kw["creationflags"] = CREATE_NO_WINDOW
+    t0 = time.perf_counter()
+    try:
+        p = subprocess.run(cmd, **kw)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        return p.returncode, p.stdout, round(dt_ms, 2)
+    except subprocess.TimeoutExpired as exc:
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        out = exc.output.decode("utf-8", "replace") if isinstance(exc.output, bytes) else str(exc.output or "")
+        return None, out, round(dt_ms, 2)
+
+
+def _git_head(repo: Path) -> str:
+    rc, out, _ = _run(["git", "rev-parse", "--short", "HEAD"], cwd=repo, shell=False, timeout=15.0)
+    return out.strip() if rc == 0 else "no-git"
+
+
+def _changed_files(repo: Path, base: str) -> list[str]:
+    rc, out, _ = _run(["git", "diff", "--name-only", base], cwd=repo, shell=False, timeout=20.0)
+    if rc != 0:
+        return []
+    return [l.strip().replace("\\", "/") for l in out.splitlines() if l.strip()]
+
+
+def _extract_value(spec: dict, out: str, wall_ms: float) -> float | None:
+    mode = str(spec.get("parse_mode") or "wall_ms")
+    if mode == "wall_ms":
+        return wall_ms
+    if mode == "json_key":
+        key_path = str(spec.get("parse_pattern") or "").strip()
+        try:
+            data = json.loads(out)
+            cur = data
+            for part in key_path.split("."):
+                if not part:
+                    continue
+                cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+            return float(cur)
+        except Exception:
+            return None
+    if mode == "regex":
+        pat = str(spec.get("parse_pattern") or "")
+        m = re.search(pat, out)
+        if m:
+            try:
+                return float(m.group(1) if m.groups() else m.group(0))
+            except ValueError:
+                return None
+        return None
+    return wall_ms
+
+
+def _meets_ceiling(value: float, ceiling: float, direction: str) -> bool:
+    if direction == "higher_is_better":
+        return value >= ceiling
+    return value <= ceiling
+
+
+def _regressed_vs_ref(value: float, ref: float, direction: str, tol_pct: float) -> tuple[bool, float]:
+    if ref == 0:
+        return False, 0.0
+    if direction == "higher_is_better":
+        delta_pct = ((ref - value) / abs(ref)) * 100.0
+        return delta_pct > tol_pct, round(-delta_pct, 2)
+    delta_pct = ((value - ref) / abs(ref)) * 100.0
+    return delta_pct > tol_pct, round(delta_pct, 2)
+
+
+def _load_history(hist_path: Path) -> list[dict]:
+    if not hist_path.is_file():
+        return []
+    rows = []
+    for line in hist_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return rows
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    bdir = repo / "benchmarks"
+    bdir.mkdir(parents=True, exist_ok=True)
+    bpath = bdir / "budgets.json"
+    if not bpath.is_file() or args.force:
+        bpath.write_text(json.dumps(STARTER_BUDGETS, indent=2) + "\n", encoding="utf-8", newline="\n")
+    hpath = bdir / "history.jsonl"
+    if not hpath.exists():
+        hpath.write_text("", encoding="utf-8", newline="\n")
+    print(json.dumps({"ok": True, "budgets": str(bpath), "history": str(hpath)}, indent=2))
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    bpath = repo / "benchmarks" / "budgets.json"
+    hpath = repo / "benchmarks" / "history.jsonl"
+    if not bpath.is_file():
+        print(json.dumps({"ok": False, "verdict": "MISSING_BUDGETS", "error": f"not found: {bpath}"}))
+        return 2
+
+    cfg = json.loads(bpath.read_text(encoding="utf-8"))
+    tol_pct = float(cfg.get("regression_tolerance_pct", 10.0))
+    metrics = cfg.get("metrics", [])
+    if args.tier != "all":
+        metrics = [m for m in metrics if m.get("tier") == args.tier]
+
+    history = _load_history(hpath)
+    baseline_row = next((r for r in history if r.get("label") == "baseline"), None)
+    baseline_vals = {m["id"]: m.get("value") for m in (baseline_row or {}).get("results", []) if m.get("value") is not None}
+
+    changed = _changed_files(repo, args.base) if args.blast_radius else []
+    results = []
+    failures = []
+
+    for spec in metrics:
+        mid = spec["id"]
+        cmd = str(spec.get("command") or "").strip()
+        direction = str(spec.get("direction") or "lower_is_better")
+        ceiling = float(spec.get("ceiling", 0.0))
+        if not cmd:
+            results.append({"id": mid, "tier": spec.get("tier"), "verdict": "UNMEASURED", "value": None, "ceiling": ceiling})
+            failures.append(f"{mid}: UNMEASURED (empty command)")
+            continue
+
+        rc, out, wall_ms = _run(cmd, cwd=repo, shell=True, timeout=float(spec.get("timeout_s", 120.0)))
+        if rc is None:
+            results.append({"id": mid, "tier": spec.get("tier"), "verdict": "TIMEOUT", "value": wall_ms, "ceiling": ceiling})
+            failures.append(f"{mid}: TIMEOUT ({wall_ms}ms)")
+            continue
+        if rc != 0:
+            results.append({"id": mid, "tier": spec.get("tier"), "verdict": "FAIL", "rc": rc, "value": None, "ceiling": ceiling, "tail": out[-300:]})
+            failures.append(f"{mid}: command exited {rc}")
+            continue
+
+        val = _extract_value(spec, out, wall_ms)
+        if val is None:
+            results.append({"id": mid, "tier": spec.get("tier"), "verdict": "CANNOT-MEASURE", "value": None, "ceiling": ceiling})
+            failures.append(f"{mid}: CANNOT-MEASURE (parse failed)")
+            continue
+
+        over_ceiling = not _meets_ceiling(val, ceiling, direction)
+        regressed = False
+        delta_pct = None
+        if mid in baseline_vals and baseline_vals[mid] is not None:
+            regressed, delta_pct = _regressed_vs_ref(val, float(baseline_vals[mid]), direction, tol_pct)
+
+        # Optional RED-arm verification
+        red_ok = None
+        red_cmd = str(spec.get("red_arm_cmd") or "").strip()
+        if args.verify_red and red_cmd:
+            rrc, _, _ = _run(red_cmd, cwd=repo, shell=True, timeout=60.0)
+            red_ok = (rrc != 0)
+            if not red_ok:
+                failures.append(f"{mid}: FALSE-GREEN (red_arm_cmd exited 0)")
+
+        verdict = "PASS"
+        if over_ceiling:
+            verdict = "OVER"
+            failures.append(f"{mid}: OVER ceiling ({val} vs {ceiling} {spec.get('unit','')})")
+        elif args.gate and regressed:
+            verdict = "REGRESSED"
+            failures.append(f"{mid}: REGRESSED vs baseline ({val} vs {baseline_vals[mid]}, delta={delta_pct:+.1f}% > {tol_pct}%)")
+        elif red_ok is False:
+            verdict = "FALSE-GREEN"
+
+        blast_hit = False
+        if changed:
+            watched = list(spec.get("owner_paths") or []) + list(spec.get("blast_radius_callers") or [])
+            blast_hit = any(any(c.startswith(w) or w in c for w in watched) for c in changed)
+
+        results.append({
+            "id": mid,
+            "tier": spec.get("tier"),
+            "metric": spec.get("metric_name"),
+            "unit": spec.get("unit"),
+            "direction": direction,
+            "value": val,
+            "ceiling": ceiling,
+            "baseline": baseline_vals.get(mid),
+            "delta_vs_baseline_pct": delta_pct,
+            "blast_radius_touched": blast_hit,
+            "verdict": verdict,
+        })
+
+    # Verify E2E coverage exists in budgets when running --gate
+    if args.gate:
+        tiers_present = {m.get("tier") for m in cfg.get("metrics", [])}
+        if "e2e" not in tiers_present:
+            failures.append("budgets.json missing required 'e2e' tier metric")
+
+    snapshot = {
+        "ts": _now_iso(),
+        "label": args.label,
+        "git_head": _git_head(repo),
+        "tier_filter": args.tier,
+        "passed": len(failures) == 0,
+        "failure_count": len(failures),
+        "failures": failures,
+        "results": results,
+    }
+    if not args.no_record:
+        hpath.parent.mkdir(parents=True, exist_ok=True)
+        with open(hpath, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(snapshot) + "\n")
+
+    print(json.dumps(snapshot, indent=2))
+    return 0 if not failures else 1
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    history = _load_history(repo / "benchmarks" / "history.jsonl")
+    if len(history) < 1:
+        print(json.dumps({"ok": False, "error": "no benchmark history recorded yet"}))
+        return 2
+    before = next((r for r in history if r.get("label") == args.from_label), history[0])
+    after = next((r for r in reversed(history) if r.get("label") == args.to_label), history[-1]) if args.to_label != "latest" else history[-1]
+
+    bmap = {m["id"]: m for m in before.get("results", [])}
+    amap = {m["id"]: m for m in after.get("results", [])}
+    rows = []
+    for mid in sorted(set(bmap) | set(amap)):
+        bm, am = bmap.get(mid, {}), amap.get(mid, {})
+        bv, av = bm.get("value"), am.get("value")
+        pct = None
+        if isinstance(bv, (int, float)) and isinstance(av, (int, float)) and bv != 0:
+            pct = round(((av - bv) / abs(bv)) * 100.0, 2)
+        rows.append({
+            "id": mid,
+            "tier": am.get("tier") or bm.get("tier"),
+            "unit": am.get("unit") or bm.get("unit"),
+            "before": bv,
+            "after": av,
+            "delta_pct": pct,
+            "ceiling": am.get("ceiling") or bm.get("ceiling"),
+            "before_verdict": bm.get("verdict"),
+            "after_verdict": am.get("verdict"),
+        })
+    print(json.dumps({
+        "ok": True,
+        "from": {"label": before.get("label"), "git_head": before.get("git_head"), "ts": before.get("ts")},
+        "to": {"label": after.get("label"), "git_head": after.get("git_head"), "ts": after.get("ts")},
+        "history_entries": len(history),
+        "comparison": rows,
+    }, indent=2))
+    return 0
+
+
+def _selftest() -> int:
+    base_tmp = Path("G:/Temp") if (os.name == "nt" and Path("G:/Temp").exists()) else Path(tempfile.gettempdir())
+    with tempfile.TemporaryDirectory(prefix="revival-bench-test-", dir=str(base_tmp)) as td:
+        repo = Path(td)
+        assert main(["init", "--repo", str(repo)]) == 0
+        budgets = {
+            "schema": "revival.budgets/v1",
+            "regression_tolerance_pct": 10.0,
+            "metrics": [
+                {
+                    "id": "basic.parse_score",
+                    "tier": "basic",
+                    "input_desc": "sample payload",
+                    "output_desc": "latency_ms",
+                    "metric_name": "latency_ms",
+                    "unit": "ms",
+                    "direction": "lower_is_better",
+                    "ceiling": 100.0,
+                    "command": f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 50.0}}))\"",
+                    "parse_mode": "json_key",
+                    "parse_pattern": "ms",
+                },
+                {
+                    "id": "e2e.accuracy",
+                    "tier": "e2e",
+                    "input_desc": "golden set",
+                    "output_desc": "accuracy_pct",
+                    "metric_name": "accuracy",
+                    "unit": "pct",
+                    "direction": "higher_is_better",
+                    "ceiling": 90.0,
+                    "command": f"{sys.executable} -c \"print('ACC=95.0')\"",
+                    "parse_mode": "regex",
+                    "parse_pattern": r"ACC=([0-9.]+)",
+                },
+            ],
+        }
+        (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
+        # Baseline passes
+        assert main(["run", "--repo", str(repo), "--label", "baseline", "--gate"]) == 0
+        # RED arm: degrade latency from 50ms -> 80ms (>10% regression vs baseline even though <100 ceiling!)
+        budgets["metrics"][0]["command"] = f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 80.0}}))\""
+        (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
+        assert main(["run", "--repo", str(repo), "--label", "wave-1-regressed", "--gate"]) == 1
+        # Improve to 30ms -> passes
+        budgets["metrics"][0]["command"] = f"{sys.executable} -c \"import json; print(json.dumps({{'ms': 30.0}}))\""
+        (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
+        assert main(["run", "--repo", str(repo), "--label", "after", "--gate"]) == 0
+        assert main(["compare", "--repo", str(repo), "--from-label", "baseline", "--to-label", "after"]) == 0
+    print(json.dumps({"selftest": "PASS", "script": "benchmark_history.py", "arms": 4}))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Project Revival Benchmark, Metric Budgets, Blast-Radius Gate, & History")
+    ap.add_argument("--selftest", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p_init = sub.add_parser("init")
+    p_init.add_argument("--repo", default=".")
+    p_init.add_argument("--force", action="store_true")
+
+    p_run = sub.add_parser("run")
+    p_run.add_argument("--repo", default=".")
+    p_run.add_argument("--label", default="wave")
+    p_run.add_argument("--tier", default="all", choices=["all", "basic", "subsystem", "e2e"])
+    p_run.add_argument("--gate", action="store_true")
+    p_run.add_argument("--blast-radius", action="store_true")
+    p_run.add_argument("--base", default="HEAD~1")
+    p_run.add_argument("--verify-red", action="store_true")
+    p_run.add_argument("--no-record", action="store_true")
+
+    p_cmp = sub.add_parser("compare")
+    p_cmp.add_argument("--repo", default=".")
+    p_cmp.add_argument("--from-label", default="baseline")
+    p_cmp.add_argument("--to-label", default="latest")
+
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return _selftest()
+    if args.cmd == "init":
+        return cmd_init(args)
+    if args.cmd == "run":
+        return cmd_run(args)
+    if args.cmd == "compare":
+        return cmd_compare(args)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

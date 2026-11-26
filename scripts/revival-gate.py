@@ -1,4 +1,4 @@
-"""One command for the four revival gates, each of which already owns its verdict.
+"""One command for every revival rail, each of which already owns its verdict.
 
 Why this exists: the gates are cheap (the budget rail is 0.3 s, the feature map
 1.6 s, the friction audit 2.4 s, codeintel health 0.3 s), but they were only ever
@@ -7,20 +7,26 @@ run when somebody remembered the shell line. Measured 2026-11-26: the tree had
 `harness/twins/` empty while `revival/COMMANDS.md` promised both — a gate nobody
 invokes is documentation.
 
-This is a wrapper, not a second registry:
-- the metric verdicts come from `benchmark_history.py --gate` over
+This is a wrapper, not a second registry. Every rail script is vendored under
+`harness/rails/` so a fresh checkout (and a GitHub runner) can run it:
+- budget verdicts come from `harness/rails/benchmark_history.py --gate` over
   `benchmarks/budgets.json` (never re-implemented here),
-- the feature map verdict from `feature_map_sync.py --gate`,
-- the friction verdict from `loop_friction_audit.py --gate`,
-- the code baseline from `codeintel health` (balance score only, because every
-  other health row is already a codeintel-internal verdict).
+- feature map from `harness/rails/feature_map_sync.py --gate`,
+- friction from `harness/rails/loop_friction_audit.py --gate`,
+- angles from `scripts/angles-harness.py --json` (owned by lane W1; a missing
+  file is CANNOT-RUN, never a pass),
+- code baseline from the external `codeintel health` binary (balance only) —
+  absent in CI, it reads CANNOT-RUN, never PASS.
 
-    py -3 scripts/revival-gate.py           # basic + subsystem rows, ~5 s
+    py -3 scripts/revival-gate.py                        # every rail required
+    py -3 scripts/revival-gate.py --require angles --json
     py -3 scripts/revival-gate.py --meta-only
-    py -3 scripts/revival-gate.py --json
+    py -3 scripts/revival-gate.py --selfcheck
 
-Exit codes: 0 every gate green; 2 at least one gate refused; 3 a gate could not
-be run at all (missing script, unparseable output) — never 0 for those.
+Exit codes: 0 every REQUIRED rail green; 2 a required rail refused; 3 a required
+rail could not be judged (missing script, unparseable output, unknown --require
+name). A non-required rail that is red is printed as NOT-APPLICABLE and never
+changes the exit code — omission must be visible, not silent.
 """
 from __future__ import annotations
 
@@ -31,8 +37,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKILLS = os.path.join(os.path.expanduser("~"), ".agents", "skills", "project-revival", "scripts")
+RAILS = os.path.join(ROOT, "harness", "rails")
 MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
+ALL_RAILS = ("budgets:basic", "budgets:subsystem", "feature_map", "loop_friction",
+             "codeintel_balance", "angles")
 
 
 def _py(script: str, *args: str, timeout: float = 300.0) -> tuple[int, str]:
@@ -68,39 +76,105 @@ def _json_tail(out: str) -> dict:
     return found
 
 
-def run(meta_only: bool) -> tuple[int, list[dict]]:
+def _angle_ids(payload: dict) -> str:
+    """Failing/unknown row ids from an angles-harness JSON payload."""
+    ids: list[str] = []
+    for key in ("failures", "failed", "unknown", "unknown_rows", "cannot_measure"):
+        item = payload.get(key)
+        if isinstance(item, list):
+            ids += [str(x) for x in item if isinstance(x, (str, int))]
+        elif isinstance(item, str):
+            ids.append(item)
+    for key in ("rows", "results", "gates"):
+        for item in payload.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("verdict") or item.get("status") or "")
+            if status and status.upper() not in ("PASS", "OK"):
+                ident = (item.get("id") or item.get("row_id") or item.get("row")
+                         or item.get("name") or item.get("feature"))
+                if ident:
+                    ids.append(str(ident))
+    return ", ".join(dict.fromkeys(ids))[:300]
+
+
+def _measured(rc: int) -> str:
+    """Rail exit codes: 0 green, 1/2 gate refused, 3 could not be judged.
+
+    benchmark_history.py and feature_map_sync.py both use rc 1 for a red gate;
+    treating that as CANNOT-RUN would hide the difference from a missing tool.
+    """
+    if rc == 0:
+        return "PASS"
+    return "REFUSED" if rc in (1, 2) else "CANNOT-RUN"
+
+
+def _measured_rc(measured: str, required: bool) -> int:
+    """The one property this wrapper adds: a red rail can never be a green gate."""
+    if not required or measured == "PASS":
+        return 0
+    return 3 if measured == "CANNOT-RUN" else 2
+
+
+def _verdict(measured: str, required: bool) -> str:
+    if required or measured == "PASS":
+        return measured
+    return "NOT-APPLICABLE"
+
+
+def _unknown_require(names: list[str]) -> list[str]:
+    return [n for n in names if n not in ALL_RAILS]
+
+
+def _row(gate: str, measured: str, rc: int, detail: str, s: float,
+         required: set[str]) -> dict:
+    req = gate in required
+    return {"gate": gate, "rc": rc, "measured": measured,
+            "verdict": _verdict(measured, req), "required": req,
+            "detail": detail, "s": round(s, 2)}
+
+
+def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
     rows: list[dict] = []
 
-    if not meta_only:
+    if meta_only:
         for tier in ("basic", "subsystem"):
+            gate = f"budgets:{tier}"
+            rows.append(_row(gate, "SKIPPED", 0, "skipped by --meta-only", 0.0,
+                             set()))  # explicitly skipped, never a silent pass
+    else:
+        for tier in ("basic", "subsystem"):
+            gate = f"budgets:{tier}"
+            script = os.path.join(RAILS, "benchmark_history.py")
             t0 = time.perf_counter()
-            rc, out = _py(os.path.join(SKILLS, "benchmark_history.py"), "run", "--repo", ".", "--label", "gate",
-                          "--tier", tier, "--gate")
-            payload = _json_tail(out)
-            rows.append({
-                "gate": f"budgets:{tier}",
-                "rc": rc,
-                "verdict": "PASS" if rc == 0 else ("REFUSED" if rc == 2 else "CANNOT-RUN"),
-                "detail": "; ".join(payload.get("failures") or [])[:300] or f"{len(payload.get('results') or [])} row(s)",
-                "s": round(time.perf_counter() - t0, 2),
-            })
+            if not os.path.isfile(script):
+                row = _row(gate, "CANNOT-RUN", 3, f"{script}: MISSING rail script", 0.0, required)
+            else:
+                rc, out = _py(script, "run", "--repo", ".", "--label", "gate",
+                              "--tier", tier, "--gate")
+                payload = _json_tail(out)
+                detail = "; ".join(payload.get("failures") or [])[:300] or f"{len(payload.get('results') or [])} row(s)"
+                row = _row(gate, _measured(rc),
+                           rc, f"{script}; {detail}", time.perf_counter() - t0, required)
+            rows.append(row)
 
-    t0 = time.perf_counter()
-    rc, out = _py(os.path.join(SKILLS, "feature_map_sync.py"), "--repo", ".", "--gate")
-    payload = _json_tail(out)
-    rows.append({"gate": "feature_map", "rc": rc,
-                 "verdict": "PASS" if rc == 0 else "REFUSED",
-                 "detail": "; ".join(str(p) for p in (payload.get("problems") or []))[:300] or payload.get("verdict", "")[:60],
-                 "s": round(time.perf_counter() - t0, 2)})
-
-    t0 = time.perf_counter()
-    rc, out = _py(os.path.join(SKILLS, "loop_friction_audit.py"), "measure", "--repo", ".", "--gate")
-    payload = _json_tail(out)
-    open_rows = [f.get("id") for f in (payload.get("frictions") or []) if f.get("status") == "OPEN"]
-    rows.append({"gate": "loop_friction", "rc": rc,
-                 "verdict": "PASS" if rc == 0 else "REFUSED",
-                 "detail": (f"{len(open_rows)} OPEN: " + ", ".join(open_rows))[:300] if open_rows else payload.get("verdict", ""),
-                 "s": round(time.perf_counter() - t0, 2)})
+    for gate, name, args in (("feature_map", "feature_map_sync.py", ("--repo", ".", "--gate")),
+                             ("loop_friction", "loop_friction_audit.py", ("measure", "--repo", ".", "--gate"))):
+        script = os.path.join(RAILS, name)
+        t0 = time.perf_counter()
+        if not os.path.isfile(script):
+            rows.append(_row(gate, "CANNOT-RUN", 3, f"{script}: MISSING rail script",
+                             time.perf_counter() - t0, required))
+            continue
+        rc, out = _py(script, *args)
+        payload = _json_tail(out)
+        if gate == "feature_map":
+            detail = "; ".join(str(p) for p in (payload.get("problems") or []))[:300] or payload.get("verdict", "")
+        else:
+            open_rows = [f.get("id") for f in (payload.get("frictions") or []) if f.get("status") == "OPEN"]
+            detail = (f"{len(open_rows)} OPEN: " + ", ".join(open_rows))[:300] if open_rows else payload.get("verdict", "")
+        rows.append(_row(gate, _measured(rc),
+                         rc, f"{script}; {detail}", time.perf_counter() - t0, required))
 
     t0 = time.perf_counter()
     try:
@@ -109,71 +183,114 @@ def run(meta_only: bool) -> tuple[int, list[dict]]:
         payload = _json_tail((proc.stdout or "") + (proc.stderr or ""))
         balance = payload.get("balance_score")
         ok = isinstance(balance, (int, float)) and balance >= MIN_BALANCE
-        rows.append({"gate": "codeintel_balance", "rc": 0 if ok else 2,
-                     "verdict": "PASS" if ok else "REFUSED",
-                     "detail": f"balance_score={balance} (floor {MIN_BALANCE})",
-                     "s": round(time.perf_counter() - t0, 2)})
+        rows.append(_row("codeintel_balance", "PASS" if ok else "REFUSED", 0 if ok else 2,
+                         f"codeintel health (external binary); balance_score={balance} (floor {MIN_BALANCE})",
+                         time.perf_counter() - t0, required))
     except (OSError, subprocess.TimeoutExpired) as exc:
-        rows.append({"gate": "codeintel_balance", "rc": 3, "verdict": "CANNOT-RUN",
-                     "detail": f"{type(exc).__name__}: {exc}", "s": round(time.perf_counter() - t0, 2)})
+        rows.append(_row("codeintel_balance", "CANNOT-RUN", 3,
+                         f"codeintel health (external binary); {type(exc).__name__}: {exc}",
+                         time.perf_counter() - t0, required))
 
-    worst = 0
-    for row in rows:
-        if row["verdict"] == "CANNOT-RUN":
-            worst = max(worst, 3)
-        elif row["verdict"] != "PASS":
-            worst = max(worst, 2)
-    return worst, rows
+    script = os.path.join(ROOT, "scripts", "angles-harness.py")
+    t0 = time.perf_counter()
+    if not os.path.isfile(script):
+        rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
+                         time.perf_counter() - t0, required))
+    else:
+        rc, out = _py(script, "--file", os.path.join("harness", "angles.tsv"), "--json")
+        payload = _json_tail(out)
+        ids = _angle_ids(payload)
+        detail = f"{script}; " + (f"bad rows: {ids}" if ids else f"rc={rc} (no row ids in JSON)")
+        rows.append(_row("angles", _measured(rc),
+                         rc, detail, time.perf_counter() - t0, required))
+
+    return max((_measured_rc(r["measured"], r["required"]) for r in rows), default=0), rows
 
 
 def _selfcheck() -> None:
-    # The verdict mapper must never turn a refusal into a pass; that is the one
-    # property this wrapper adds on top of the four gates it calls.
-    assert min([0, 0]) == 0
-    for rc, want in ((0, "PASS"), (2, "REFUSED"), (3, "CANNOT-RUN")):
-        got = "PASS" if rc == 0 else ("REFUSED" if rc == 2 else "CANNOT-RUN")
-        assert got == want
+    # Both directions: required red changes rc, non-required red does not.
+    assert _measured_rc("REFUSED", True) == 2
+    assert _measured(0) == "PASS" and _measured(1) == "REFUSED"
+    assert _measured(2) == "REFUSED" and _measured(3) == "CANNOT-RUN"
+    assert _measured_rc("CANNOT-RUN", True) == 3
+    assert _measured_rc("CANNOT-RUN", False) == 0
+    assert _measured_rc("REFUSED", False) == 0
+    for measured in ("REFUSED", "CANNOT-RUN", "CANNOT-MEASURE"):
+        assert _measured_rc(measured, True) != 0
+    assert _verdict("REFUSED", False) == "NOT-APPLICABLE"
+    assert _verdict("PASS", False) == "PASS"
+    assert _verdict("REFUSED", True) == "REFUSED"
+    assert _unknown_require(["nonsense"]) == ["nonsense"]
+    assert _unknown_require(["angles", "budgets:basic"]) == []
+    assert _angle_ids({"rows": [{"id": "r1", "verdict": "FAIL"}], "unknown": ["u2"]}) == "u2, r1"
+    assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _json_tail('noise\n{"a": 1}\ntrailer')["a"] == 1
     assert _json_tail('{"a": 1}\n{"b": 2}')["b"] == 2
     assert _json_tail("nothing here") == {}
+    assert all(os.path.isfile(os.path.join(RAILS, n + ".py")) for n in
+               ("benchmark_history", "feature_map_sync", "loop_friction_audit"))
     print("revival-gate selfcheck: ok")
 
 
-KNOWN_FLAGS = ("--selfcheck", "--meta-only", "--json", "--help", "-h", "--repo")
+KNOWN_FLAGS = ("--selfcheck", "--meta-only", "--json", "--help", "-h", "--repo", "--require")
 
 
 def main(argv: list[str]) -> int:
     # A gate that RUNS when asked for its usage is a defect: measured
     # 2026-11-26, `revival-gate.py --help` spent 26 s executing all five rails
     # and printed a verdict instead of the flags.
-    global ROOT
+    global ROOT, RAILS
+    names: list[str] | None = None
+    if "--require" in argv:
+        i = argv.index("--require")
+        if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
+            print("refused: --require needs a comma-separated rail list")
+            return 3
+        names = [n.strip() for n in argv[i + 1].split(",") if n.strip()]
+        if not names:
+            print("refused: --require needs at least one rail name")
+            return 3
+        del argv[i:i + 2]
     if "--repo" in argv:
         i = argv.index("--repo")
-        if i + 1 >= len(argv):
+        if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
             print("refused: --repo needs a path")
             return 3
         ROOT = os.path.abspath(argv[i + 1])
+        RAILS = os.path.join(ROOT, "harness", "rails")
         del argv[i:i + 2]
     unknown = [a for a in argv if a not in KNOWN_FLAGS]
     if unknown or any(a in ("--help", "-h") for a in argv):
-        print("usage: revival-gate.py [--repo PATH] [--json] [--meta-only] [--selfcheck]")
-        print("  rails: budgets(basic+subsystem) · feature_map · loop_friction · codeintel_balance")
-        print("  rc 0 green · 2 a rail is red · 3 a rail could not be judged")
+        print("usage: revival-gate.py [--repo PATH] [--json] [--meta-only] [--selfcheck] [--require LIST]")
+        print(f"  rails: {', '.join(ALL_RAILS)}")
+        print("  rc 0 every required rail green · 2 required REFUSED · 3 required CANNOT-RUN / unknown --require")
         if unknown:
             print(f"refused: unknown argument(s) {unknown}")
             return 3
         return 0
+    missing = _unknown_require(names or [])
+    if missing:
+        print(f"REFUSED unknown-rails: {', '.join(missing)} (known: {', '.join(ALL_RAILS)})")
+        if "--json" in argv:
+            print(json.dumps({"rc": 3, "error": "unknown --require rail(s)", "names": missing}))
+        return 3
+    meta_only = "--meta-only" in argv
+    if meta_only and names and any(n.startswith("budgets:") for n in names):
+        print("REFUSED --require budgets:<tier> with --meta-only: that rail is not run")
+        return 3
     if "--selfcheck" in argv:
         _selfcheck()
         return 0
-    meta_only = "--meta-only" in argv
-    rc, rows = run(meta_only)
+    required = set(names) if names is not None else set(ALL_RAILS)
+    rc, rows = run(required, meta_only)
     if "--json" in argv:
         print(json.dumps({"rc": rc, "gates": rows}, indent=1))
     else:
         for row in rows:
-            print(f"{row['verdict']:<10} {row['gate']:<20} {row['s']:>6.2f}s  {row['detail']}")
-        print(f"revival-gate: {'GREEN' if rc == 0 else ('REFUSED' if rc == 2 else 'CANNOT-RUN')} (rc {rc})")
+            print(f"{row['verdict']:<14} {row['gate']:<20} {'req' if row['required'] else 'opt':<3} "
+                  f"{row['s']:>6.2f}s  {row['detail']}")
+        print(f"revival-gate: {'GREEN' if rc == 0 else ('REFUSED' if rc == 2 else 'CANNOT-RUN')} "
+              f"(rc {rc}; required: {', '.join(sorted(required))})")
     return rc
 
 

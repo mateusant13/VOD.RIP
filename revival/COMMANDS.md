@@ -12,15 +12,16 @@ matters: one heavy command at a time fleet-wide — a chained `a; b` is ONE acqu
 
 ## Gates
 
-- `budget_gate`: `py -3 scripts/budget-probe.py` is the measurement; the verdict is
-  `py -3 "<skills>/project-revival/scripts/benchmark_history.py" run --repo . --label gate --tier basic --gate`
-  then `--tier subsystem --gate` — ~2 s each, 9 rows, all PASS on 2026-11-26.
-- `budget_history`: same script with `--label wave-<n>` and no `--gate` appends to `benchmarks/history.jsonl` (append-only; `compare --from-label baseline --to-label after` diffs).
-- `feature_gate`: `py -3 "<skills>/project-revival/scripts/feature_map_sync.py" --repo . --gate` — 1.6 s, PASS, 15 features.
-- `friction_gate`: `py -3 "<skills>/project-revival/scripts/loop_friction_audit.py" measure --repo . --gate`.
-- `sliders`: `py -3 "<skills>/project-revival/scripts/slider_scorecard.py" report --repo .` — 0-100 + natural-unit paired rows in `benchmarks/sliders.json`.
-- `codeintel_health`: `codeintel health . --panorama --json` — 0.3 s wall (250 ms budget), balance score + monoliths + ruff + top actions.
-- `codeintel_trace`: `codeintel trace run --json -- <target>` — needs `codeintel index . --mode full` first (1 202 files; the index build loads the embedding model, so run it alone).
+- `revival_gate`: `py -3 scripts/revival-gate.py --repo . --json` — every rail required; rc 0 green · 2 a required rail REFUSED · 3 a required rail CANNOT-RUN or an unknown `--require` name.
+- `revival_gate_ci`: `py -3 scripts/revival-gate.py --repo . --json --require budgets:basic,feature_map,angles` — the CI require-list. `budgets:subsystem` (gitignored runtime data) and `loop_friction` (structurally OPEN) are NOT required; every rail still runs and a non-required red rail prints `NOT-APPLICABLE` without changing rc.
+- `angles_gate`: `py -3 scripts/angles-harness.py --file harness/angles.tsv --json` — owned by lane W1; absent in this worktree, where `revival-gate --require angles` is CANNOT-RUN rc 3 naming the path.
+- `budget_gate`: `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` — ~2 s, 2 rows, PASS on 2026-11-26. `--tier subsystem --gate` is a runtime-only arm: it reads `state/preview-timing.jsonl`, which is gitignored, so a fresh runner can only return CANNOT-MEASURE; it is not in the CI require-list.
+- `budget_history`: same vendored script with `--label wave-<n>` and no `--gate` appends to `benchmarks/history.jsonl` (append-only; `compare --from-label baseline --to-label after` diffs).
+- `feature_gate`: `py -3 harness/rails/feature_map_sync.py --repo . --gate` — 1.6 s, PASS, 15 features. It compares against the tracked baseline `features/features.json`; adding a route without regenerating that file is the drift arm (rc 1).
+- `friction_gate`: `py -3 harness/rails/loop_friction_audit.py measure --repo . --gate` — rc 1 here: 5 OPEN frictions including `friction.inner_test_loop`, which is unconditional. Deliberately NOT in the CI require-list.
+- `codeintel_health`: `codeintel health . --panorama --json` — EXTERNAL binary, not vendored: 0.3 s / balance 55 on this box, CANNOT-RUN on a fresh runner.
+- `codeintel_trace`: `codeintel trace run --json -- <target>` — EXTERNAL; needs `codeintel index . --mode full` first (1 202 files; the index build loads the embedding model, so run it alone).
+- `journeys_gate`: `py -3 scripts/metric-gate.py --base-url http://localhost:7897` — replays `scripts/metric-journeys.tsv`; rc 0 clean, 2 breach, 3 no-sample/unreachable. CI adds `--journeys-tier ci --level-seconds 60 --min-samples 5 --allow-load` (lane W3's flag).
 
 ## Inner loop
 
@@ -32,11 +33,11 @@ matters: one heavy command at a time fleet-wide — a chained `a; b` is ONE acqu
 ## Real journeys (owner surface, not a synthetic guest)
 
 - `live_vod_3s`: `VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-live-preview-3s.mjs` (guest arm, labelled as such) or `VODRIP_ATTACH=http://127.0.0.1:9222 VODRIP_UI=http://localhost:7897/ node scripts/verify-live-preview-3s.mjs` (the owner's own Chrome tab; refuses with `NO-VERDICT` when no tab is on the app).
-- `journeys_gate`: `py -3 scripts/metric-gate.py --base-url http://localhost:7897` — replays `scripts/metric-journeys.tsv`; rc 0 clean, 2 breach, 3 no-sample/unreachable.
 - `boot_io`: `py -3 scripts/measure-boot-io.py` — exit 2 over 20 000 I/O ops/s (the owner's 61k -> 20k order).
-- `ui_defects`: `node scripts/verify-ui-defects.mjs` (heatmap waves / hover / 294 px panel) — gate added 2026-11-26.
 
 ## Revival bookkeeping
+
+All commands in this section are EXTERNAL bookkeeping tools in `~/.agents/skills/`; they are not gates and are unavailable on a fresh checkout. The rails in the Gates section are vendored and are not.
 
 - `bootstrap`: `py -3 "<skills>/project-revival/scripts/revival_bootstrap.py" --project . --cold --goal "<verbatim>"` — 47 s.
 - `checkpoint`: `py -3 "<skills>/project-revival/scripts/git_checkpoint.py" snapshot --repo . --name <label>`.
