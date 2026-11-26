@@ -24373,3 +24373,29 @@ the cost (13-19 ms warm); the upstream fill is.
 Tests run for the commit: 83 passed (poll-cost + preview/archive/window/run batches) under
 `heavy-lock`; `harness/rails/benchmark_history.py --selftest` 6 arms PASS; impl_gate over the
 nine touched paths 0 FAIL / 7 REVIEW (all pre-existing broad-except sites).
+
+
+## 2026-11-26T19:04:50-0300 — panel memo at the client cadence, and live server-side truth on :7897
+
+Panel poll, `GET /api/preview/panel/youtube/qHDXDKk-JL0?limit=2000&offset_sec=0` (the UI's own
+`PANEL_LIMIT`/`PANEL_POLL_MS`), three arrivals:
+| when | wall | bytes |
+|---|---|---|
+| cold (index cold) | 1 103 ms | 182 969 |
+| +2.5 s (the client's cadence) | **27 ms** | 182 969 (memo hit, same bytes) |
+| +3.6 s (past the 3.0 s TTL) | 148 ms | 183 638 (re-read: new chat rows) |
+
+So the window hits inside the poll cadence and never serves a stale payload outside it — the
+2.0 s value could not do either (a poll arriving at 2.5 s expired the entry it had just written).
+
+A 20 000-row ask (dense archive, `youtube/4t4AQ15yj1M`, 128 656 chat rows) is 3 373 050 B at
+1 317 / 592 / 744 ms. That is an explicit ask, not the UI's surface (`PANEL_LIMIT = 2 000`);
+the delta protocol it would need is not built, and nothing polls it by default.
+
+Twitch live on this process (`gaules`, live): `POST /api/preview/session` 233 ms,
+`playlist_ready` **1 200-2 000 ms warm / 8 697 ms cold**, master 644 B in 2 ms
+(`#EXTM3U`, 5 variants), variant 3 848 B in 153 ms, segments 732 636 B in 333 ms and
+1 280 280 B in 272 ms (`video/mp2t`, TS sync). The 404 replay-playlist / 502 segment pair does
+NOT reproduce on `e4a882da`; the remaining live defect is the cold readiness gap (8.7 s vs the
+3 s budget), and a channel that is not live never becomes ready (20 s, `casimirthegreat`) —
+so any live arm must name a channel it verified is live.
