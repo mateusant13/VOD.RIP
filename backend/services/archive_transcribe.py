@@ -6993,6 +6993,14 @@ def _clean_part_seconds(path: Path, max_seconds: float = 0.0) -> tuple[float, bo
     a clean close keeps a header no longer than the row, so it passes. It only
     refuses a header longer than this row's media length, and it is off entirely
     when the row's duration is unknown (the caller passes 0).
+
+    `_fetch_resume_offset` is the SECOND caller and has no clean-exit to check,
+    so it supplies the predicate itself: it calls this for every part EXCEPT the
+    last, and a part with a successor was closed by a muxer that exited 0 (each
+    attempt writes one new index and the tail is deleted before the next write).
+    The killed shape it cannot rule out that way — a part killed as the tail,
+    then left as a middle part — answers NO header, so this falls through to the
+    decode for it. See that caller's comment for the measurement.
     """
     cached = _flac_seconds_cached(path)
     if cached is not None:
@@ -7108,12 +7116,20 @@ def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
     stay one contiguous prefix of the VOD. A hole in the middle would resume
     from a length that is not the length.
 
-    MONOTONE, and the only number that may raise it is a decode of the bytes
-    on disk:
+    MONOTONE, and the only number that may raise it is a measurement of the
+    bytes on disk:
 
     * a part that cannot be MEASURED raises `_FetchPrefixUnmeasurable` and
       every byte stays. Returning 0.0 for "the probe failed" is what let one
       transient failure delete a 21 634 s prefix (see `_FLAC_PROBE_ATTEMPTS`);
+    * each part's length comes from the DECODE when it is the last part and
+      from the container HEADER (`_clean_part_seconds`) for every part before
+      it. The header is cheap (0.16 s, sidecar-cached) and is only trusted
+      where a clean close is provable: a non-last part was written by a muxer
+      that exited before the next index was opened. A killed part answers no
+      header at all and `_clean_part_seconds` decodes it, so the authority is
+      unchanged — only the redundant per-part decode is gone. Reasoning and
+      the measurement are at the call site below;
     * when every part answered but the sum came out BELOW this dir's own
       high-water mark, the high-water mark wins and the regression is logged
       at WARNING. A prefix that only grew cannot measure shorter: the drop is
@@ -7129,8 +7145,31 @@ def _fetch_resume_offset(outdir: Path) -> tuple[float, int]:
     high_water = _fetch_offset_read(outdir)
     offset = 0.0
     intact = True
+    last = len(parts) - 1
     for i, part in enumerate(parts):
-        seconds, answered = _flac_seconds_probe(part)
+        # HEADER for every part that cannot still be mid-write, DECODE for the
+        # one that can. The predicate is "is this the last part", and the code
+        # proves it: each attempt writes exactly one new `part-{_next_part_index}`
+        # (`_fetch_into_parts` refuses to open an existing name), and this
+        # function deletes a tail that measures 0 before the next attempt writes
+        # anything — so a part with a SUCCESSOR was closed by a muxer that
+        # exited 0. A clean close is exactly what rewrites FLAC's STREAMINFO
+        # total_samples; a KILLED muxer leaves it at 0, and `_clean_part_seconds`
+        # fails through to the decode on that shape (measured today, this box:
+        # parts killed at 0.5 / 3.4 / 31.2 MB all answer `_probe_duration_sec`
+        # None at every size, and `_clean_part_seconds` then decoded them to the
+        # same seconds as the full probe). A killed part CAN end up as a middle
+        # part (killed as the tail, then a later attempt writes a higher index),
+        # and it is still safe for that same reason: its header answers nothing.
+        # The header over-reports only for a part truncated AFTER a clean close,
+        # and nothing in production truncates a closed part: the sweeper
+        # `rmtree`s whole dirs, finalize `unlink`s whole files, and `_cut_tail`
+        # is a TEST helper. The LAST part stays on the decode because it is the
+        # one shape that can be that killed/mid-write file.
+        if i == last:
+            seconds, answered = _flac_seconds_probe(part)
+        else:
+            seconds, answered = _clean_part_seconds(part)
         if not answered:
             raise _FetchPrefixUnmeasurable(
                 f"could not measure {part.name} after {_FLAC_PROBE_ATTEMPTS} attempts; "
