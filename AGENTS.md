@@ -113,6 +113,27 @@ Re-measured here: **4 992.9 MiB private / 92.1 MiB resident / peak ws 1 106.1 Mi
   its own daemon and that foreign tick's `_maybe_spawn_worker()` would boot `worker_server.py` from *that*
   worktree against the same archive DB. Name it, do not act on another worktree's daemon.
 
+## A length probe that decodes every byte is the stutter, and it ran once per part (measured 2026-11-26)
+
+The watcher filed a stutter card on **`ffmpeg.exe(20244)`**, argv `-nostdin -v quiet -threads 1 -i
+G:\Temp\vodrip-transcribe-twitch-2936298211\part-0001.flac -f null - -progress pipe:1`, chain
+`ffmpeg(20244) <- python(27720) <- python(89956 = worker_server.py)`. The card's own signals were
+`tick-gap, not-scheduled` — its rate read a queue position — so this lane re-measured the pid directly:
+**100.2 % of one core, 9.28 s attributed over a 9.44 s window, 24 OS threads**, against a box at 56.8 %
+CPU with `I:` at 93.1 % busy / 8.29 ms. A real one-core consumer, not a census artefact.
+
+- **Named cost site**: `_flac_seconds_probe` (`backend/services/archive_transcribe.py:6942-6945`) decodes
+  a whole part to the null muxer only to read `out_time_us=`. Its own docstring records 476.9 MB /
+  11.45 s / 41.6 MB/s for one 476.9 MB part. `-threads 1` bounds the decoder threads, not the pause.
+- **It ran once per part on every resume**: `_fetch_resume_offset` probes every part in the set, so a
+  40-part VOD re-read ~19 GB and burned ~8 minutes of one core before the first resumed byte landed.
+- **The reducers, in the order the ladder demands** (do less -> do it once -> cache): a part a muxer
+  exited on answers from its header (`_clean_part_seconds`: 0.16 s vs 11.45 s, same number); only a
+  KILLED part's header over-reports, and the tail-only resume rule means only the last part can be that
+  one; the sidecar cache keyed on `(st_size, st_mtime_ns)` makes a repeat probe a hit.
+- **A `watcher run --cpu N` cap on that decode would have been the worst lever**: the decode is needed
+  once for the tail, and the fix removes it for every other part instead of making all of them slower.
+
 ## Ten lanes' checks at once is the freeze, not any single check (measured 2026-11-26)
 
 The watcher filed a stutter card on **`node.exe(42752)`, argv `node …/typescript/bin/tsc --noEmit`,
