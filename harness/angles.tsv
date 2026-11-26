@@ -311,8 +311,8 @@ worker-transcribe	A21-data-growth				missing: no growth arm — no long-run arch
 worker-transcribe	A22-error-path-degradation				missing: no error-path arm for this capability
 worker-transcribe	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
 worker-transcribe	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
-ui-narrow-width	A1-happy-path				missing: verify-preview-ui-defects.mjs never reached a VERDICT here — heavy-lock REFUSED after 600 s waiting for pid 37584
-ui-narrow-width	A2-known-answer				missing: no test asserts this capability's known answer
+ui-narrow-width	A1-happy-path				missing: the gate PASSED standalone today (VERDICT: PASS, rail=318.16px, fixture youtube/yGXajMtm9-U rows=6336) but the harness re-run is starved: Chrome launch under concurrent lane load was cut at the 240 s row budget twice, and a queued heavy lock reads CANNOT-MEASURE (measured 150.11 s). Fill this row on a quiet box with the same cmd as A2
+ui-narrow-width	A2-known-answer	node scripts/heavy-lock.mjs --timeout 150 -- env VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-heatmap-waves.mjs	says 338 messages	node scripts/heavy-lock.mjs --timeout 150 -- env VODRIP_UI=http://127.0.0.1:7897/ node scripts/verify-heatmap-waves.mjs --expect-bias=1000	known answer = the ARCHIVE count read by SQL inside the gate and compared to the tooltip text (338 = 338 wide, 214 = 214 at 294 px); pinned fixture youtube/yGXajMtm9-U, re-pin with --fixture on another VOD; needs the machine-wide lock and a free Chrome: a queued lock prints REFUSED (-> CANNOT-MEASURE) and a browser-starved run is cut by the row budget (-> HOLE), never a red
 ui-narrow-width	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
 ui-narrow-width	A4-pause-resume				missing: no pause/resume instrument for this capability
 ui-narrow-width	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
