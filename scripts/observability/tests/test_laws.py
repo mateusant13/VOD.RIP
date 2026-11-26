@@ -1461,7 +1461,12 @@ class TestGateWiring:
                                      laws_file=_abs(registry))
         check.exit_code = 3  # the runner's usage refusal, before any spawn
         folded = check.verdict()
-        assert folded["verdict"] == core.NOT_MEASURED
+        # docs/laws.md:59-62: "3 and 4 fold into the gate as failed, not as anything
+        # softer: a gate whose law step cannot be read does not get to look green."
+        # This arm asserted NOT_MEASURED until 2026-11-26, and gate_exit_code()
+        # returns 0 for not_measured unless --strict, so a law suite that never ran
+        # left the gate green - the exact false green the contract refuses.
+        assert folded["verdict"] == core.FAIL
         assert folded["reason_class"] == "not_run"
         assert folded["n"] == 0 and folded["n_measured"] == 0
         assert _abs(registry) in folded["reason"]
