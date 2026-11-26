@@ -31,7 +31,6 @@ import { Loader2, Pause, Play, RefreshCw, Volume2, VolumeX, X } from 'lucide-rea
 import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { useI18n } from '../i18n';
 import { usePlugin } from '../lib/plugins';
-import { ChannelAvatar } from './ChannelAvatar';
 import {
   TWITCH_CLIP_MAX_SEC,
   TWITCH_CLIP_MIN_SEC,
@@ -1124,7 +1123,6 @@ function TwitchClipPopupBody({
         style={{ cursor: drag ? 'grabbing' : 'grab' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <ChannelAvatar channel={broadcasterLogin} size={18} platform="twitch" />
           <TwitchLogoIcon size={12} className="text-[#9146FF] shrink-0" />
           <div className="min-w-0">
             <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 block">

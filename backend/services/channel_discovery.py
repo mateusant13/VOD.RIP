@@ -41,6 +41,18 @@ _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+# ONE session for every search. `requests.get()` builds a Session per call, so
+# each search paid a fresh TLS handshake AND a fresh SSL context, and on Windows
+# a new `SSLContext` enumerates the entire certificate store — thousands of I/O
+# ops per call. MEASURED 2026-11-26 (`py-spy record` on the boot of :7897 against
+# the live data dir): 24.1 % of all samples sat in
+# `autodiscover_channel -> discover_live_youtube -> search_channels ->
+# requests.get -> ssl_wrap_socket`, inside an 8 s window of 348 114 I/O ops/s at
+# 9 B/op. The pool keeps the connection and its context alive across channels.
+from services.http_pool import requests_session_with_pool  # noqa: E402
+
+_HTTP = requests_session_with_pool(8)
 _MAX_CANDIDATES = 4
 # Handles that exist but never carry the broadcast — VOD/clip mirrors rank high
 # in YouTube's channel search for a streamer's name.
@@ -69,7 +81,7 @@ def search_channels(name: str) -> list[str]:
     if not query:
         return []
     try:
-        resp = requests.get(
+        resp = _HTTP.get(
             _SEARCH_URL.format(q=urllib.parse.quote(query)),
             headers={"User-Agent": _UA, "Accept-Language": "en-US,en;q=0.9"},
             timeout=15,

@@ -161,3 +161,35 @@ def test_twitch_live_status_payload_capture_is_wired(scratch_archive, monkeypatc
     status = twitch_gql_service.get_channel_stream_status_sync("xQc")
     assert status and status["live"] is True
     assert archive_db.channel_avatars(["xqc"])[0]["avatars"]["twitch"] == TWITCH
+
+
+def test_slug_edit_invalidation_red_green(client):
+    old = "https://static-cdn.jtvnw.net/old-necrosow-300x300.jpeg"
+    new = "https://static-cdn.jtvnw.net/necros-300x300.jpeg"
+    archive_db.upsert_channel_avatar("twitch", "necrosow", old)
+    saved = {"twitchSlug": "necrosow"}
+    primed = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    assert primed.json()["items"][0]["avatars"]["twitch"] == old
+
+    # RED — the pre-fix commit only patches the slug. No avatar row or GET
+    # cache entry is touched, so the OLD url is still served afterwards.
+    saved["twitchSlug"] = "necros"
+    stale = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    assert stale.json()["items"][0]["avatars"]["twitch"] == old
+    assert archive_db.channel_avatars([saved["twitchSlug"]]) == []  # new slug has no row
+
+    # GREEN — the fixed commit evicts the old (channel, platform) row and the
+    # cached answer before the next metadata capture writes the new one.
+    removed = client.request(
+        "DELETE",
+        "/api/archive/channel-avatars",
+        json={"channels": ["necrosow"], "platform": "twitch"},
+    )
+    assert removed.status_code == 200
+    assert removed.json() == {"removed": 1}
+    after = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    assert after.json() == {"items": []}
+
+    archive_db.upsert_channel_avatar("twitch", saved["twitchSlug"], new)
+    refreshed = client.get("/api/archive/channel-avatars", params={"channels": "necros"})
+    assert refreshed.json()["items"][0]["avatars"]["twitch"] == new

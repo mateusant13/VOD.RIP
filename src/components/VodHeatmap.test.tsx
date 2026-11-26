@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import VodHeatmap, { type HeatmapMessage, type HeatmapPayload } from './VodHeatmap';
+import VodHeatmap, {
+  waveHeightShare,
+  WAVE_FLOOR_SHARE,
+  type HeatmapMessage,
+  type HeatmapPayload,
+} from './VodHeatmap';
 import * as apiClient from '../hooks/useApiClient';
 
 /**
@@ -146,6 +151,18 @@ function watchEmpty(container: HTMLElement) {
   };
 }
 
+describe('wave amplitude', () => {
+  it('lifts a low bucket above the floor while keeping zero flat', () => {
+    const low = waveHeightShare(3, 60);
+    expect(low).toBeGreaterThan(WAVE_FLOOR_SHARE);
+    expect(low).toBeGreaterThan(0);
+    expect(waveHeightShare(15, 60)).toBeGreaterThan(low);
+    expect(waveHeightShare(60, 60)).toBe(1);
+    expect(waveHeightShare(0, 60)).toBe(0);
+    expect(waveHeightShare(1, 0)).toBe(0);
+  });
+});
+
 /**
  * ONE surface (owner order 2026-11-24): the chat heat is drawn on the player's
  * own slider and the messages under the cursor ride in a popup that follows
@@ -226,16 +243,14 @@ describe('VodHeatmap on the slider', () => {
     const bars = ([...strip.querySelectorAll('div > div')] as HTMLElement[])
       .filter((el) => el.style.height !== '');
     expect(bars.length).toBeGreaterThan(0);
-    // Peak-normalised AND full-height (owner, 2026-11-24: *"as waves tem que
-    // ser bem faceis de ver/spottar ou serem grandes... como e por total ou
-    // porcentagem, mesmo que a QUANTIDADE de chat seja baixa"*): the busiest
-    // bucket paints the WHOLE strip, a quiet one still keeps an eighth of it,
-    // and the hot bucket wears the warning colour so it spots at a glance.
+    // Peak-normalised AND full-height (owner, 2026-11-24 → 2026-11-26): the
+    // busiest bucket paints the WHOLE strip, a quiet one stays well above the
+    // 25 % floor, and the hot bucket wears the warning colour.
     const heights = bars.map((b) => parseFloat(b.style.height || '0'));
     const stripH = 14;
     expect(Math.max(...heights)).toBeCloseTo(stripH, 5);
-    // 5 of 90 messages → 5.5 % share, floored at 12 % = 1.68 px (was 1 px flat).
-    expect(Math.min(...heights)).toBeGreaterThanOrEqual(stripH * 0.12 - 0.01);
+    // 5 of 90 messages → log(6)/log(91) = 39.7 % of the strip (floor 25 %).
+    expect(Math.min(...heights)).toBeGreaterThan(stripH * WAVE_FLOOR_SHARE);
     expect(Math.min(...heights)).toBeGreaterThan(1);
     const peakBar = bars[heights.indexOf(Math.max(...heights))];
     expect(peakBar.style.background).toContain('warning');
@@ -249,9 +264,11 @@ describe('VodHeatmap on the slider', () => {
     const popup = container.querySelector('[data-heatmap-popup]') as HTMLElement;
     expect(popup.querySelector('svg[aria-label="Kick"]')).toBeTruthy();
     expect(popup.textContent || '').not.toMatch(/twitch|kick|youtube/i);
+    // The server buckets with CAST(offset/step AS INTEGER), so hover second
+    // 25 belongs to bucket 20 — not the rounded bucket 30.
     expect(
-      (apiClient.apiGet as unknown as { mock: { calls: [string][] } }).mock.calls.some(
-        ([url]) => String(url).includes('/chat?') && String(url).includes('at=30'),
+      vi.mocked(apiClient.apiGet).mock.calls.some(
+        ([url]) => String(url).includes('/chat?') && String(url).includes('at=20'),
       ),
     ).toBe(true);
   });
@@ -320,9 +337,11 @@ describe('VodHeatmap on the slider', () => {
     const heights = bars.map((b) => parseFloat(b.style.height));
     expect(strip.style.height).toBe('14px'); // prop height — the bars use the host's 24
     expect(Math.max(...heights)).toBeCloseTo(24, 5); // tallest wave = whole strip
-    expect(Math.min(...heights)).toBeGreaterThanOrEqual(24 * 0.12 - 0.01); // 12 % floor
-    expect(Math.min(...heights)).toBeGreaterThan(1); // no flat 1 px line
-    expect(heights.every((h) => h > 0)).toBe(true); // no 0 px bar
+    // Positive buckets clear the 25 % floor; buckets with NO chat are flat,
+    // so an empty second can never wear a wave (new rule, 2026-11-26).
+    expect(heights.filter((h) => h > 0).every((h) => h >= 24 * WAVE_FLOOR_SHARE - 0.01)).toBe(true);
+    expect(heights.some((h) => h === 0)).toBe(true); // captured curve has zeros
+    expect(heights.some((h) => h > 24 * WAVE_FLOOR_SHARE)).toBe(true); // shape survives
     const peak = bars[Math.floor(realCurve.indexOf(0.81) / per)];
     expect(parseFloat(peak.style.height)).toBeCloseTo(24, 5);
     expect(peak.style.background).toContain('warning'); // busiest bucket stands out
@@ -399,7 +418,7 @@ describe('VodHeatmap on the slider', () => {
     watched.stop();
   });
 
-  it('still prints the empty line for a no-heat bucket after one 30 s query', async () => {
+  it('prints the empty line only after BOTH the 30 s and 120 s windows are empty', async () => {
     const urls: string[] = [];
     stubGet(realPayload(), (url) => {
       urls.push(String(url));
@@ -410,7 +429,80 @@ describe('VodHeatmap on the slider', () => {
     );
     expect(await screen.findByText('no messages right here')).toBeTruthy();
     const chats = urls.filter((u) => u.includes('/chat?'));
-    expect(chats).toHaveLength(1);
+    expect(chats).toHaveLength(2);
+    expect(chats[0]).toContain('at=1200');
     expect(chats[0]).toContain('window=30');
+    expect(chats[1]).toContain('at=1200');
+    expect(chats[1]).toContain('window=120');
+  });
+
+  it('shows words from the wide window even when the hovered bucket has NO heat', async () => {
+    // Owner, 2026-11-26: "says 0 messages while chat is exploding". The 60 s
+    // smoothing can leave the hovered bucket's curve at 0 while real rows sit
+    // 30-60 s away: gating the retry on `hasHeat` printed a false empty.
+    const urls: string[] = [];
+    stubGet(realPayload(), (url) => {
+      urls.push(String(url));
+      return String(url).includes('window=120')
+        ? { messages: [REAL_CHAT] }
+        : { messages: [] };
+    });
+    const { container } = render(
+      <VodHeatmap platform="youtube" videoId="X40Q4Ip-WNo" height={14} hover={{ x: 60, sec: 1200 }} />,
+    );
+    expect(await screen.findByText('pegou sim meu titiko')).toBeTruthy();
+    expect(container.textContent).not.toContain('no messages right here');
+    const chats = urls.filter((u) => u.includes('/chat?'));
+    expect(chats).toHaveLength(2);
+    expect(chats[0]).toContain('window=30');
+    expect(chats[1]).toContain('window=120');
+  });
+
+  it('sums every bucket in the 30 s hover window, never "no messages" for a busy window', async () => {
+    // REAL shape from GET /api/preview/heatmap/twitch/2929536072?bucket_sec=10
+    // (200, total_rows 6021 over 1785 buckets): every `t` is a multiple of
+    // bucket_sec and ZERO buckets are present too. The counts around 10 760 s
+    // are the captured ones; a 30 s window at 10 762 s spans FOUR buckets.
+    const step = 10;
+    const busyCounts: Record<number, number> = {
+      10730: 19, 10740: 25, 10750: 36, 10760: 43, 10770: 28,
+      10780: 22, 10790: 19,
+    };
+    const buckets = Array.from({ length: 30 }, (_, i) => {
+      const t = 10650 + i * step;
+      return { t, n: busyCounts[t] ?? 0, u: 0 };
+    });
+    stubGet({
+      platform: 'twitch',
+      video_id: '2929536072',
+      bucket_sec: step,
+      total_rows: 192,
+      duration_sec: 10800,
+      baseline_per_min: 20.24,
+      buckets,
+      curve: buckets.map((b) => b.n),
+      moments: [],
+      backfill: 'done',
+    }, () => ({ messages: [] }));
+    const { container } = render(
+      <VodHeatmap
+        platform="twitch"
+        videoId="2929536072"
+        height={14}
+        hover={{ x: 60, sec: 10762 }}
+      />,
+    );
+    // [10747, 10777) intersects buckets 10740/10750/10760/10770:
+    // 25 + 36 + 43 + 28 = 132 rows. A single bucket or an average over the
+    // ±3-bucket neighbourhood cannot produce this number.
+    expect(await screen.findByText('132 messages')).toBeTruthy();
+    // Both chat queries answer empty, but the heat says otherwise: the empty
+    // line is only true when the window's bucket sum is genuinely 0.
+    await waitFor(() => {
+      expect(
+        vi.mocked(apiClient.apiGet).mock.calls.filter(([url]) => String(url).includes('/chat?')),
+      ).toHaveLength(2);
+    });
+    expect(container.textContent).not.toContain('no messages right here');
   });
 });

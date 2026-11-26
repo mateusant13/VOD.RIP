@@ -23,6 +23,7 @@
  * it has no toggle, and the backend rejects it with 400.
  */
 import { useSyncExternalStore, type ReactNode } from 'react';
+import { apiGet } from '../hooks/useApiClient';
 
 export type PluginId = string;
 
@@ -381,9 +382,7 @@ interface PluginsResponse {
  *  Reads the catalog, the always-on list and the bundle totals. */
 export async function syncPluginsFromBackend(): Promise<void> {
   try {
-    const r = await fetch('/api/plugins');
-    if (!r.ok) return; // 404 while the route is not deployed: the mirror keeps answering
-    const j = (await r.json()) as PluginsResponse;
+    const j = await apiGet<PluginsResponse>('/api/plugins');
     const rows = Array.isArray(j.plugins)
       ? j.plugins.filter((p) => typeof p.id === 'string' && p.id.length > 0)
       : [];

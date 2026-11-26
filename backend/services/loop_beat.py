@@ -96,21 +96,48 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
     import os
     import threading as _threading
 
+    # A STORE DECLARES A CAP. MEASURED 2026-11-26: one stalled process wrote
+    # 42 397 246 B here (830 episodes, each dump ~50 KB) with no bound, on the
+    # same volume the stalled work was waiting on - the diagnostic made the
+    # stall it was recording worse. Rotate at 16 MB, keep ONE generation, and
+    # stop dumping after MAX_DUMPS_PER_EPISODE so a long stall costs a fixed
+    # amount instead of growing until recovery.
+    _MAX_BYTES = 16 * 1024 * 1024
+    try:
+        if os.path.getsize(path) > _MAX_BYTES:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         sink = open(path, "a", buffering=1, encoding="utf-8")
     except Exception:  # noqa: BLE001 - a diagnostic must never fail the boot
         return
 
+    def _rotate_if_big() -> None:
+        try:
+            if sink.tell() > _MAX_BYTES:
+                sink.close()
+                os.replace(path, path + ".1")
+                return open(path, "a", buffering=1, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        return sink
+
+    _MAX_DUMPS_PER_EPISODE = 5
+
     def _watch() -> None:
+        nonlocal sink
         peak = 0.0
         last_dump = 0.0
+        dumps_this_episode = 0
         while True:
             stalled = age()
             if stalled is None:
                 time.sleep(0.2)
                 continue
             if stalled <= threshold_s:
+                dumps_this_episode = 0
                 if peak > threshold_s:
                     try:
                         sink.write(
@@ -130,6 +157,13 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                 time.sleep(0.2)
                 continue
             last_dump = now
+            if dumps_this_episode >= _MAX_DUMPS_PER_EPISODE:
+                # One stall is one diagnosis: the first dumps already name the
+                # blocking call, so the remaining minutes cost nothing.
+                peak = max(peak, stalled)
+                time.sleep(1.0)
+                continue
+            dumps_this_episode += 1
             try:
                 names = {t.ident: t.name for t in _threading.enumerate()}
                 sink.write(
@@ -142,6 +176,7 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                 )
                 faulthandler.dump_traceback(file=sink, all_threads=True)
                 sink.flush()
+                sink = _rotate_if_big()
             except Exception:  # noqa: BLE001
                 pass
             time.sleep(0.2)

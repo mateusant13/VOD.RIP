@@ -197,6 +197,12 @@ const ChannelRow = memo(function ChannelRow({
   // Dedupe live entries by URL — a duplicate stream row would render a
   // duplicate badge and feed the popup duplicate fallback/platform entries.
   const liveEntries = dedupeLiveEntries(liveStatus?.live ?? []);
+  // THE TITLE MUST CLIP, NOT RUN UNDER THE BUTTONS. MEASURED 2026-11-26 at a
+  // 294 px panel (scripts/verify-preview-ui-defects.mjs, D1a): the title node was
+  // 26 px wide while its text painted 242.8 px, so "cellbit/CellbitLives"
+  // crossed 9 control boxes with 272 px^2 of overlap - the owner's "title runs
+  // under the buttons". The title div below therefore carries
+  // `overflow-hidden text-ellipsis` instead of `overflow-visible`.
   return (
     <div
       data-channel-row
@@ -249,7 +255,7 @@ const ChannelRow = memo(function ChannelRow({
             toggleChannelSelection(ch.id);
           }
         }}
-        className="flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer"
+        className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer"
       >
           <span className="mr-1 inline-flex items-center"><ChannelAvatar channel={ch.displayName} size={18} /></span>
           <ChannelPlatformLabel

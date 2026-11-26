@@ -1,0 +1,1870 @@
+SELECTED cellbit
+=== panel-cellbit ===
+{
+ "bodyTail": "normal RPG\n8d · 3:20:15 · 107.4k views\nPREVIEW\n🕯️ESPECIAL RPG | A VIGÍLIA - EPISÓDIO FINAL | ORDEM PARANORMAL🕯️\n11d · 5:48:59 · 31.3k views\nPREVIEW\n🕯️ESPECIAL RPG | A VIGÍLIA - EPISÓDIO FINAL | ORDEM PARANORMAL🕯️\n11d · 5:50:27 · 377.5k views\nPREVIEW\n+50 MORE\nkingsman265_twitch\nMI\nmidpeco\ncaedrel\nsrdogg\n/\nsrdoglol\nharufoxy\narthurlanches\nnicklink\nguiven\nkawahri\nNecros\n/\nNecrosOW\nWA\nwahluana\nsorrisolol\nAN\nanabiasos\njb_sniper\n/\nJBSniperPRIME\ncraig_mammalton\nalicekasuky\nevyh_gepiak\nloraramos\nSE\nseeelbr\nSE\nseederson\nalanzoka\nbaiano\ngaules\nLIVE\nhasanabi\nironmouse\nLIVE\njerma985\npokimane\nshroud\nxqc\nLIVE\nwhindersson\ntarik\ntrainwreckstv\njynxzi\nastrallixs\ncasimito\nmount\nzackrawrr\nadolfz\nnobru\nnaguura\ntowelliee\nLofiGirl\nLIVE\n@lofigirl\nLIVE\nkaicenat\nanniemiawn\nsummit1g\nLIVE\nasmongold\ndisguisedtoast\nludwig\nninja\nLIVE\ntfue\nlarokashi\nbuzzyi_\nibai\npedrorafagames\nitskxtlyn\nKingsman265\nKICK\nTWITCH\nFrame",
+ "chips": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "title": "Show Kick — Alt+click to toggle",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ",
+   "data": {
+    "data-platform-chip": "twitch"
+   },
+   "text": "Twitchcellbit",
+   "box": [
+    716,
+    582,
+    158,
+    24
+   ],
+   "title": "Show Twitch — Alt+click to toggle",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+   "data": {
+    "data-platform-chip": "youtube"
+   },
+   "text": "YouTubeCellbitLives",
+   "box": [
+    539,
+    614,
+    192,
+    24
+   ],
+   "title": "Show YouTube — Alt+click to toggle",
+   "lh": "15.9px"
+  }
+ ],
+ "chain": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "title": "Show Kick — Alt+click to toggle",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "group relative flex items-center shrink-0",
+   "data": {},
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-wrap items-center gap-1.5 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLives",
+   "box": [
+    539,
+    582,
+    376,
+    56
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1.5 min-w-0 w-full",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesYouTube: 16 ocultas pelo fi",
+   "box": [
+    539,
+    582,
+    376,
+    113
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesYouTube: 16 ocultas pelo fi",
+   "box": [
+    526,
+    576,
+    389,
+    947
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    271,
+    394,
+    3885
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-3 min-w-0",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    219,
+    394,
+    3938
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pb-2 overscroll-y-contain",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    451,
+    400,
+    199
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white flex flex-col @container p-6 gap-4 shadow-[6px_6px_0px_0px_#53fc18,12px_12px_0px_",
+   "data": {},
+   "text": "VOD.RIPKick // Twitch // YouTube DownloaderPESQUISAR CHATURLCANAISHIST",
+   "box": [
+    486,
+    215,
+    470,
+    470
+   ],
+   "lh": "33.072px"
+  }
+ ],
+ "rails": [],
+ "controls": [],
+ "heatmaps": [],
+ "images": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    309,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ebb84563-db81-4b9c-8940-64ed33ccfc7b-profile_image-300x3",
+   "alt": "gaveta",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    355,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/3d0b2087-a225-4344-8df7-234a84053442-profile_image-300x300.png",
+   "alt": "surtepi",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    401,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/15a1e4c8-8b76-40bc-9627-6216d40564fe-profile_image-300x300.png",
+   "alt": "titiltei",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    447,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/13060e6a-db05-4bab-89f6-2fbff23066a4-profile_image-300x300.png",
+   "alt": "lubu / lubumr",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    493,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/294c98b5-e34d-42cd-a8f0-140b72fba9b0-profile_image-300x3",
+   "alt": "Mandiocaa",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    540,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    539,
+    585,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "33.072px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    577,
+    588,
+    12,
+    12
+   ],
+   "src": "https://files.kick.com/images/user/63749/profile_image/conversion/2df403f6-b385-4fd6-8a48-4951e79d9928-fullsiz",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    728,
+    588,
+    12,
+    12
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    551,
+    620,
+    12,
+    12
+   ],
+   "src": "https://yt3.googleusercontent.com/zLzqfJd3LKDu2QY2mxiDyMyYVv2pB-Ut5mKl_huw-kpa5h6YkT1oYrSxxc_Vwk_je7rJgw3fgKc=",
+   "alt": "CellbitLives",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1538,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/c2d01580-2372-4150-8d44-1b52c8321983-profile_image-300x300.png",
+   "alt": "kingsman265_twitch",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1631,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/483a37ac-58fd-4e2f-8dc3-2c68a0164112-profile_image-300x300.png",
+   "alt": "caedrel",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1677,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/da8bb44a-b6cd-4fe3-9d8e-2c0f09ba628b-profile_image-300x300.jpeg",
+   "alt": "srdogg / srdoglol",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    556,
+    1723,
+    18,
+    18
+   ],
+   "src": "https://yt3.googleusercontent.com/ytc/AIdro_moz_Zcn94sz-MrFEisDDwQ46JxtkSjFGePPOEszPuXuIA=s88-c-k-c0x00ffffff-",
+   "alt": "harufoxy",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1769,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/6366d74d-ceab-4d6f-9ea5-0b566ca64797-profile_image-300x300.png",
+   "alt": "arthurlanches",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1816,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/9f8b5e73-c167-49a7-adf9-c32513459456-profile_image-300x300.png",
+   "alt": "nicklink",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1862,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/059cee9b-15cc-4f0b-94a9-c43c715cfc7d-profile_image-300x300.png",
+   "alt": "guiven",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1908,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/8be8e2d2-a925-46d9-bbea-9d4f9318cf43-profile_image-300x300.png",
+   "alt": "kawahri",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1954,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ead5c8b2-a4c9-4724-b1dd-9f00b46cbd3d-profile_image-300x3",
+   "alt": "NecrosOW",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    556,
+    2047,
+    18,
+    18
+   ],
+   "src": "https://files.kick.com/images/user/106798196/profile_image/conversion/f6901096-9c24-407d-8027-5817cd4ae9ad-ful",
+   "alt": "sorrisolol",
+   "lh": "23.3709px"
+  }
+ ],
+ "rows": [
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-white text-white bg-zinc-900",
+   "data": {},
+   "text": "VODs",
+   "box": [
+    580,
+    671,
+    50,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-zinc-700 text-zinc-500 hover:text-white",
+   "data": {},
+   "text": "Clipes",
+   "box": [
+    638,
+    671,
+    55,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    723,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    784,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    845,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    906,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    967,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    1027,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    1088,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    1149,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    1210,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    1271,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  }
+ ],
+ "dialogs": [
+  {
+   "tag": "div",
+   "cls": "fixed top-10 left-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "KICK",
+   "box": [
+    55,
+    55,
+    733,
+    176
+   ],
+   "lh": "176.384px"
+  },
+  {
+   "tag": "div",
+   "cls": "fixed bottom-10 right-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "TWITCH",
+   "box": [
+    102,
+    669,
+    1243,
+    176
+   ],
+   "lh": "176.384px"
+  }
+ ]
+}
+CHIP STATES [{"key":"kick","pressed":"false"},{"key":"twitch","pressed":"false"},{"key":"youtube","pressed":"false"}]
+=== panel-chip-kick ===
+{
+ "bodyTail": "tro — mostrar\nYouTube: 16 ocultas pelo filtro — mostrar\nSHOW:\nVODs\nClipes\nREVELANDO - A VÍGILIA | Ordem Paranormal RPG\n8d · 3:20:17 · 7k views\nPREVIEW\n🕯️ESPECIAL RPG | A VIGÍLIA - EPISÓDIO FINAL | ORDEM PARANORMAL🕯️\n11d · 5:48:59 · 31.3k views\nPREVIEW\n+50 MORE\nkingsman265_twitch\nMI\nmidpeco\ncaedrel\nsrdogg\n/\nsrdoglol\nharufoxy\narthurlanches\nnicklink\nguiven\nkawahri\nNecros\n/\nNecrosOW\nWA\nwahluana\nsorrisolol\nAN\nanabiasos\njb_sniper\n/\nJBSniperPRIME\ncraig_mammalton\nalicekasuky\nevyh_gepiak\nloraramos\nSE\nseeelbr\nSE\nseederson\nalanzoka\nbaiano\ngaules\nLIVE\nhasanabi\nironmouse\nLIVE\njerma985\npokimane\nshroud\nxqc\nLIVE\nwhindersson\ntarik\ntrainwreckstv\njynxzi\nastrallixs\ncasimito\nmount\nzackrawrr\nadolfz\nnobru\nnaguura\ntowelliee\nLofiGirl\nLIVE\n@lofigirl\nLIVE\nkaicenat\nanniemiawn\nsummit1g\nLIVE\nasmongold\ndisguisedtoast\nludwig\nninja\nLIVE\ntfue\nlarokashi\nbuzzyi_\nibai\npedrorafagames\nitskxtlyn\nKingsman265\nKICK\nTWITCH\nFrame",
+ "chips": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "title": "Ao menos um filtro de plataforma deve permanecer ativo",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+   "data": {
+    "data-platform-chip": "twitch"
+   },
+   "text": "Twitchcellbit",
+   "box": [
+    716,
+    582,
+    158,
+    24
+   ],
+   "title": "Show Twitch — Alt+click to toggle",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+   "data": {
+    "data-platform-chip": "youtube"
+   },
+   "text": "YouTubeCellbitLives",
+   "box": [
+    539,
+    614,
+    192,
+    24
+   ],
+   "title": "Show YouTube — Alt+click to toggle",
+   "lh": "15.9px"
+  }
+ ],
+ "chain": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "title": "Ao menos um filtro de plataforma deve permanecer ativo",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "group relative flex items-center shrink-0",
+   "data": {},
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    582,
+    142,
+    24
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-wrap items-center gap-1.5 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLives",
+   "box": [
+    539,
+    582,
+    376,
+    56
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1.5 min-w-0 w-full",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesTwitch: 16 ocultas pelo fil",
+   "box": [
+    539,
+    582,
+    376,
+    130
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesTwitch: 16 ocultas pelo fil",
+   "box": [
+    526,
+    576,
+    389,
+    295
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    271,
+    394,
+    3234
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-3 min-w-0",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    219,
+    394,
+    3286
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pb-2 overscroll-y-contain",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    451,
+    400,
+    199
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white flex flex-col @container p-6 gap-4 shadow-[6px_6px_0px_0px_#53fc18,12px_12px_0px_",
+   "data": {},
+   "text": "VOD.RIPKick // Twitch // YouTube DownloaderPESQUISAR CHATURLCANAISHIST",
+   "box": [
+    486,
+    215,
+    470,
+    470
+   ],
+   "lh": "33.072px"
+  }
+ ],
+ "rails": [],
+ "controls": [],
+ "heatmaps": [],
+ "images": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    309,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ebb84563-db81-4b9c-8940-64ed33ccfc7b-profile_image-300x3",
+   "alt": "gaveta",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    355,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/3d0b2087-a225-4344-8df7-234a84053442-profile_image-300x300.png",
+   "alt": "surtepi",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    401,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/15a1e4c8-8b76-40bc-9627-6216d40564fe-profile_image-300x300.png",
+   "alt": "titiltei",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    447,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/13060e6a-db05-4bab-89f6-2fbff23066a4-profile_image-300x300.png",
+   "alt": "lubu / lubumr",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    493,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/294c98b5-e34d-42cd-a8f0-140b72fba9b0-profile_image-300x3",
+   "alt": "Mandiocaa",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    540,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    539,
+    585,
+    18,
+    18
+   ],
+   "src": "https://files.kick.com/images/user/63749/profile_image/conversion/2df403f6-b385-4fd6-8a48-4951e79d9928-fullsiz",
+   "alt": "cellbit",
+   "lh": "33.072px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    577,
+    588,
+    12,
+    12
+   ],
+   "src": "https://files.kick.com/images/user/63749/profile_image/conversion/2df403f6-b385-4fd6-8a48-4951e79d9928-fullsiz",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    728,
+    588,
+    12,
+    12
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    551,
+    620,
+    12,
+    12
+   ],
+   "src": "https://yt3.googleusercontent.com/zLzqfJd3LKDu2QY2mxiDyMyYVv2pB-Ut5mKl_huw-kpa5h6YkT1oYrSxxc_Vwk_je7rJgw3fgKc=",
+   "alt": "CellbitLives",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    887,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/c2d01580-2372-4150-8d44-1b52c8321983-profile_image-300x300.png",
+   "alt": "kingsman265_twitch",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    979,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/483a37ac-58fd-4e2f-8dc3-2c68a0164112-profile_image-300x300.png",
+   "alt": "caedrel",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1025,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/da8bb44a-b6cd-4fe3-9d8e-2c0f09ba628b-profile_image-300x300.jpeg",
+   "alt": "srdogg / srdoglol",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    556,
+    1072,
+    18,
+    18
+   ],
+   "src": "https://yt3.googleusercontent.com/ytc/AIdro_moz_Zcn94sz-MrFEisDDwQ46JxtkSjFGePPOEszPuXuIA=s88-c-k-c0x00ffffff-",
+   "alt": "harufoxy",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1118,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/6366d74d-ceab-4d6f-9ea5-0b566ca64797-profile_image-300x300.png",
+   "alt": "arthurlanches",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1164,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/9f8b5e73-c167-49a7-adf9-c32513459456-profile_image-300x300.png",
+   "alt": "nicklink",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1210,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/059cee9b-15cc-4f0b-94a9-c43c715cfc7d-profile_image-300x300.png",
+   "alt": "guiven",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1256,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/8be8e2d2-a925-46d9-bbea-9d4f9318cf43-profile_image-300x300.png",
+   "alt": "kawahri",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1303,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ead5c8b2-a4c9-4724-b1dd-9f00b46cbd3d-profile_image-300x3",
+   "alt": "NecrosOW",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    556,
+    1395,
+    18,
+    18
+   ],
+   "src": "https://files.kick.com/images/user/106798196/profile_image/conversion/f6901096-9c24-407d-8027-5817cd4ae9ad-ful",
+   "alt": "sorrisolol",
+   "lh": "23.3709px"
+  }
+ ],
+ "rows": [
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-white text-white bg-zinc-900",
+   "data": {},
+   "text": "VODs",
+   "box": [
+    580,
+    689,
+    50,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-zinc-700 text-zinc-500 hover:text-white",
+   "data": {},
+   "text": "Clipes",
+   "box": [
+    638,
+    689,
+    55,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    740,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    801,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  }
+ ],
+ "dialogs": [
+  {
+   "tag": "div",
+   "cls": "fixed top-10 left-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "KICK",
+   "box": [
+    55,
+    55,
+    733,
+    176
+   ],
+   "lh": "176.384px"
+  },
+  {
+   "tag": "div",
+   "cls": "fixed bottom-10 right-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "TWITCH",
+   "box": [
+    102,
+    669,
+    1243,
+    176
+   ],
+   "lh": "176.384px"
+  }
+ ]
+}
+ROW MATCHES 1
+=== player-1 ===
+{
+ "bodyTail": "tro — mostrar\nYouTube: 16 ocultas pelo filtro — mostrar\nSHOW:\nVODs\nClipes\nREVELANDO - A VÍGILIA | Ordem Paranormal RPG\n8d · 3:20:17 · 7k views\nPREVIEW\n🕯️ESPECIAL RPG | A VIGÍLIA - EPISÓDIO FINAL | ORDEM PARANORMAL🕯️\n11d · 5:48:59 · 31.3k views\nPREVIEW\n+50 MORE\nkingsman265_twitch\nMI\nmidpeco\ncaedrel\nsrdogg\n/\nsrdoglol\nharufoxy\narthurlanches\nnicklink\nguiven\nkawahri\nNecros\n/\nNecrosOW\nWA\nwahluana\nsorrisolol\nAN\nanabiasos\njb_sniper\n/\nJBSniperPRIME\ncraig_mammalton\nalicekasuky\nevyh_gepiak\nloraramos\nSE\nseeelbr\nSE\nseederson\nalanzoka\nbaiano\ngaules\nLIVE\nhasanabi\nironmouse\nLIVE\njerma985\npokimane\nshroud\nxqc\nLIVE\nwhindersson\ntarik\ntrainwreckstv\njynxzi\nastrallixs\ncasimito\nmount\nzackrawrr\nadolfz\nnobru\nnaguura\ntowelliee\nLofiGirl\nLIVE\n@lofigirl\nLIVE\nkaicenat\nanniemiawn\nsummit1g\nLIVE\nasmongold\ndisguisedtoast\nludwig\nninja\nLIVE\ntfue\nlarokashi\nbuzzyi_\nibai\npedrorafagames\nitskxtlyn\nKingsman265\nKICK\nTWITCH\nFrame",
+ "chips": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    432,
+    142,
+    24
+   ],
+   "title": "Ao menos um filtro de plataforma deve permanecer ativo",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+   "data": {
+    "data-platform-chip": "twitch"
+   },
+   "text": "Twitchcellbit",
+   "box": [
+    716,
+    432,
+    158,
+    24
+   ],
+   "title": "Show Twitch — Alt+click to toggle",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+   "data": {
+    "data-platform-chip": "youtube"
+   },
+   "text": "YouTubeCellbitLives",
+   "box": [
+    539,
+    464,
+    192,
+    24
+   ],
+   "title": "Show YouTube — Alt+click to toggle",
+   "lh": "15.9px"
+  }
+ ],
+ "chain": [
+  {
+   "tag": "div",
+   "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+   "data": {
+    "data-platform-chip": "kick"
+   },
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    432,
+    142,
+    24
+   ],
+   "title": "Ao menos um filtro de plataforma deve permanecer ativo",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "div",
+   "cls": "group relative flex items-center shrink-0",
+   "data": {},
+   "text": "Kickcellbit",
+   "box": [
+    565,
+    432,
+    142,
+    24
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-wrap items-center gap-1.5 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLives",
+   "box": [
+    539,
+    432,
+    376,
+    56
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1.5 min-w-0 w-full",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesTwitch: 16 ocultas pelo fil",
+   "box": [
+    539,
+    432,
+    376,
+    130
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0",
+   "data": {},
+   "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesTwitch: 16 ocultas pelo fil",
+   "box": [
+    526,
+    426,
+    389,
+    295
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-1",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    121,
+    394,
+    3234
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex flex-col gap-3 min-w-0",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    69,
+    394,
+    3286
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar pr-1 pb-2 overscroll-y-contain",
+   "data": {},
+   "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIV",
+   "box": [
+    521,
+    451,
+    400,
+    199
+   ],
+   "lh": "33.072px"
+  },
+  {
+   "tag": "div",
+   "cls": "relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white flex flex-col @container p-6 gap-4 shadow-[6px_6px_0px_0px_#53fc18,12px_12px_0px_",
+   "data": {},
+   "text": "VOD.RIPKick // Twitch // YouTube DownloaderPESQUISAR CHATURLCANAISHIST",
+   "box": [
+    486,
+    215,
+    470,
+    470
+   ],
+   "lh": "33.072px"
+  }
+ ],
+ "rails": [],
+ "controls": [],
+ "heatmaps": [],
+ "images": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    159,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ebb84563-db81-4b9c-8940-64ed33ccfc7b-profile_image-300x3",
+   "alt": "gaveta",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    205,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/3d0b2087-a225-4344-8df7-234a84053442-profile_image-300x300.png",
+   "alt": "surtepi",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    251,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/15a1e4c8-8b76-40bc-9627-6216d40564fe-profile_image-300x300.png",
+   "alt": "titiltei",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    297,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/13060e6a-db05-4bab-89f6-2fbff23066a4-profile_image-300x300.png",
+   "alt": "lubu / lubumr",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    343,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/294c98b5-e34d-42cd-a8f0-140b72fba9b0-profile_image-300x3",
+   "alt": "Mandiocaa",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    390,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    539,
+    435,
+    18,
+    18
+   ],
+   "src": "https://files.kick.com/images/user/63749/profile_image/conversion/2df403f6-b385-4fd6-8a48-4951e79d9928-fullsiz",
+   "alt": "cellbit",
+   "lh": "33.072px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    577,
+    438,
+    12,
+    12
+   ],
+   "src": "https://files.kick.com/images/user/63749/profile_image/conversion/2df403f6-b385-4fd6-8a48-4951e79d9928-fullsiz",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    728,
+    438,
+    12,
+    12
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/0595cdd0-65a7-4fa3-996d-323cf3a54be1-profile_image-300x300.png",
+   "alt": "cellbit",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    551,
+    470,
+    12,
+    12
+   ],
+   "src": "https://yt3.googleusercontent.com/zLzqfJd3LKDu2QY2mxiDyMyYVv2pB-Ut5mKl_huw-kpa5h6YkT1oYrSxxc_Vwk_je7rJgw3fgKc=",
+   "alt": "CellbitLives",
+   "lh": "15.9px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    737,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/c2d01580-2372-4150-8d44-1b52c8321983-profile_image-300x300.png",
+   "alt": "kingsman265_twitch",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    829,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/483a37ac-58fd-4e2f-8dc3-2c68a0164112-profile_image-300x300.png",
+   "alt": "caedrel",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    875,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/da8bb44a-b6cd-4fe3-9d8e-2c0f09ba628b-profile_image-300x300.jpeg",
+   "alt": "srdogg / srdoglol",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    556,
+    922,
+    18,
+    18
+   ],
+   "src": "https://yt3.googleusercontent.com/ytc/AIdro_moz_Zcn94sz-MrFEisDDwQ46JxtkSjFGePPOEszPuXuIA=s88-c-k-c0x00ffffff-",
+   "alt": "harufoxy",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    968,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/6366d74d-ceab-4d6f-9ea5-0b566ca64797-profile_image-300x300.png",
+   "alt": "arthurlanches",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1014,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/9f8b5e73-c167-49a7-adf9-c32513459456-profile_image-300x300.png",
+   "alt": "nicklink",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1060,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/059cee9b-15cc-4f0b-94a9-c43c715cfc7d-profile_image-300x300.png",
+   "alt": "guiven",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1106,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/jtv_user_pictures/8be8e2d2-a925-46d9-bbea-9d4f9318cf43-profile_image-300x300.png",
+   "alt": "kawahri",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1153,
+    18,
+    18
+   ],
+   "src": "https://static-cdn.jtvnw.net/user-default-pictures-uv/ead5c8b2-a4c9-4724-b1dd-9f00b46cbd3d-profile_image-300x3",
+   "alt": "NecrosOW",
+   "lh": "23.3709px"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "kick"
+   },
+   "box": [
+    556,
+    1245,
+    18,
+    18
+   ],
+   "src": "https://files.kick.com/images/user/106798196/profile_image/conversion/f6901096-9c24-407d-8027-5817cd4ae9ad-ful",
+   "alt": "sorrisolol",
+   "lh": "23.3709px"
+  }
+ ],
+ "rows": [
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-white text-white bg-zinc-900",
+   "data": {},
+   "text": "VODs",
+   "box": [
+    580,
+    539,
+    50,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "px-2 py-0.5 border font-bold border-zinc-700 text-zinc-500 hover:text-white",
+   "data": {},
+   "text": "Clipes",
+   "box": [
+    638,
+    539,
+    55,
+    23
+   ],
+   "lh": "15.9px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    590,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+   "data": {},
+   "text": "Preview",
+   "box": [
+    830,
+    651,
+    73,
+    20
+   ],
+   "title": "Prévia do VOD",
+   "lh": "12.72px"
+  }
+ ],
+ "dialogs": [
+  {
+   "tag": "div",
+   "cls": "fixed top-10 left-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "KICK",
+   "box": [
+    55,
+    55,
+    733,
+    176
+   ],
+   "lh": "176.384px"
+  },
+  {
+   "tag": "div",
+   "cls": "fixed bottom-10 right-10 text-zinc-800 font-black text-9xl opacity-10 pointer-events-none select-none z-[-1] blur-sm",
+   "data": {},
+   "text": "TWITCH",
+   "box": [
+    102,
+    669,
+    1243,
+    176
+   ],
+   "lh": "176.384px"
+  }
+ ]
+}

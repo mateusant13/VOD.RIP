@@ -2780,6 +2780,36 @@ def upsert_channel_avatar(platform: str, channel: str, url: Any) -> None:
         logger.debug("channel avatar upsert failed for %s/%s", p, name, exc_info=True)
 
 
+def delete_channel_avatars(channels: list[str], platform: str | None = None) -> int:
+    """Forget stored photos for these channel refs (slug edit / unlink).
+
+    Both the canonical handle and the raw ref are matched: an older capture
+    may be keyed by a full YouTube URL even though reads map it to a handle.
+    """
+    p = str(platform or "").strip().lower()
+    if p and p not in AVATAR_PLATFORMS:
+        return 0
+    keys: list[str] = []
+    for raw in channels or []:
+        for value in (str(raw or "").strip().lower().lstrip("@"), _avatar_channel_key(raw)):
+            if value and value not in keys:
+                keys.append(value)
+    if not keys:
+        return 0
+    sql = "DELETE FROM channel_avatars WHERE (" + " OR ".join(
+        "lower(channel) = ?" for _ in keys
+    ) + ")"
+    params: list[str] = list(keys)
+    if p:
+        sql += " AND platform = ?"
+        params.append(p)
+    try:
+        return execute(sql, tuple(params)).rowcount
+    except Exception:  # noqa: BLE001 - a missing table is not fatal
+        logger.debug("channel avatar delete failed for %s", keys, exc_info=True)
+        return 0
+
+
 def channel_avatars(channels: list[str]) -> list[dict]:
     """Only channels WITH a stored avatar, in request order, Twitch first.
 

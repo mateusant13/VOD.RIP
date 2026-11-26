@@ -1,0 +1,196 @@
+
+Running 1 test using 1 worker
+
+(node:55872) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+CONSOLE error: Failed to load resource: the server responded with a status of 400 (Bad Request)
+
+=== BOOT 20s (187 requests) ===
+URL pattern                                                count  bytes      total ms  
+GET /api/channels/live-status                              14     3164       83        
+GET /api/session/cookies/status                            4      512        133       
+POST /api/presence                                         2      60         68        
+GET /api/system/disk-burden                                2      96         57        
+GET /api/plugins                                           2      1784       57        
+GET /api/downloads                                         2      56         35        
+GET /css2?display,family,family                            1      0          280       
+GET /s/syne/v24/8vIH7w4qzmVxm2BL9A.woff2                   1      34608      200       
+GET /s/spacegrotesk/v22/V8mDoQDjQSkFtoMM3T6r8E7mPbF4Cw.wof 1      22288      200       
+GET /src/components/FrameOverlay.tsx                       1      47068      123       
+GET /src/LiveNowStrip.tsx                                  1      43504      123       
+GET /src/components/PanelResizer.tsx                       1      27301      123       
+GET /src/a11yPrefs.ts                                      1      8890       123       
+GET /src/components/DiskWarningPopup.tsx                   1      19068      123       
+GET /src/styles/frame.css                                  1      1910       123       
+GET /src/frameLayout.ts                                    1      11067      123       
+GET /src/previewStartTimeout.ts                            1      10878      122       
+GET /src/previewRetry.ts                                   1      17801      122       
+GET /src/components/FrameToggle.tsx                        1      13469      122       
+GET /src/components/InfoHint.tsx                           1      22998      121       
+POST /api/preview/warm/batch                               1      102        119       
+GET /src/hooks/useDirectMSEPlayer.ts                       1      71928      118       
+GET /src/useViewportTier.ts                                1      1950       117       
+GET /src/hooks/useSettingsSync.ts                          1      29303      117       
+GET /src/hooks/useChannelRefresh.ts                        1      69590      117       
+GET /src/hooks/useInstantPreview.ts                        1      10670      117       
+GET /src/hooks/previewHls.ts                               1      14419      117       
+GET /src/instantPreview.ts                                 1      17651      117       
+GET /src/hooks/usePreviewPlayer.ts                         1      52364      117       
+GET /src/youtubeEmbed.ts                                   1      6407       117       
+GET /src/keyboardUtils.ts                                  1      1868       116       
+GET /src/channelAvatars.ts                                 1      18176      116       
+GET /src/hooks/useApiClient.ts                             1      30503      116       
+GET /src/explorePopupUtils.tsx                             1      88851      116       
+GET /src/hooks/useDownloadQueue.ts                         1      29002      116       
+GET /src/components/BotGateBanner.tsx                      1      22343      111       
+GET /src/components/CookieInstallOffer.tsx                 1      29438      111       
+GET /src/lib/firstTime.ts                                  1      3353       111       
+GET /src/lib/directApi.ts                                  1      7077       111       
+GET /src/components/ClipDurationAdjustButtons.tsx          1      8256       109       
+GET /src/components/TwitchLogoIcon.tsx                     1      4622       109       
+GET /src/components/ChannelAvatar.tsx                      1      15311      108       
+GET /src/hooks/useChannelLiveStatus.ts                     1      27441      107       
+GET /src/previewPlayerUtils.ts                             1      425153     102       
+GET /src/components/SettingsTab.tsx                        1      140905     93        
+GET /src/panels/UrlTabPanel.tsx                            1      67242      92        
+GET /src/panels/SelectedChannelPanel.tsx                   1      130688     92        
+GET /src/liveClickOrder.ts                                 1      6059       86        
+GET /src/components/LivePlayerPopup.tsx                    1      676617     85        
+GET /src/livePlayerLevels.ts                               1      95939      85        
+GET /src/components/QueueTab.tsx                           1      124735     84        
+GET /src/components/NeedleGlancePopup.tsx                  1      17324      83        
+GET /src/components/ChannelParkedOutcomes.tsx              1      40931      83        
+GET /src/panels/ChannelList.tsx                            1      60722      83        
+GET /src/lib/plugins.tsx                                   1      53488      82        
+GET /src/components/PreviewChatPanelTime.tsx               1      4976       82        
+GET /src/LocalFilePopup.tsx                                1      31641      81        
+GET /src/components/FirstRunWizard.tsx                     1      29831      81        
+GET /src/lib/backgroundBudget.ts                           1      23563      81        
+GET /node_modules/.vite/deps/hls__js.js?v                  1      1283073    80        
+GET /src/components/PreviewTimelineBar.tsx                 1      42260      79        
+GET /src/layoutUtils.ts                                    1      131142     79        
+GET /src/components/ChannelListIndexBadge.tsx              1      4683       79        
+GET /src/components/PreviewStage.tsx                       1      62007      78        
+GET /src/hooks/usePreviewTime.ts                           1      3144       76        
+GET /src/trimUtils.ts                                      1      17781      76        
+GET /src/panelGeometry.ts                                  1      7662       76        
+GET /src/previewPopout.ts                                  1      8928       76        
+GET /src/components/PreviewMiniEditor.tsx                  1      68820      76        
+GET /src/utils/fullscreenGate.ts                           1      6777       75        
+GET /src/livePrefetch.ts                                   1      4329       75        
+GET /src/formatters.ts                                     1      21355      75        
+GET /src/components/ChannelLinkCard.tsx                    1      35925      75        
+GET /src/channelContentFilter.ts                           1      26562      75        
+GET /src/channelUtils.ts                                   1      148908     75        
+GET /src/clipEra.ts                                        1      15441      75        
+GET /src/platformColors.ts                                 1      4036       75        
+GET /src/windowId.ts                                       1      4999       75        
+GET /src/components/PreviewChatPanel.tsx                   1      233744     75        
+GET /src/archiveFocus.ts                                   1      13413      74        
+GET /src/platformStyles.ts                                 1      19555      74        
+GET /src/components/LiveChatPanel.tsx                      1      50560      74        
+GET /src/lib/liveEvents.ts                                 1      20066      74        
+GET /src/components/ChannelPlatformLabel.tsx               1      18242      74        
+GET /src/components/ActiveDownloadsList.tsx                1      41424      74        
+GET /src/components/DownloadThumb.tsx                      1      14388      74        
+GET /src/utils.ts                                          1      3297       73        
+GET /src/components/DownloadConfirmDialog.tsx              1      13830      73        
+GET /src/components/PlatformVodIcon.tsx                    1      7602       73        
+GET /src/components/ContextJoinPopup.tsx                   1      61217      73        
+GET /src/components/EnablePluginPrompt.tsx                 1      21467      73        
+GET /src/components/VodHeatmap.tsx                         1      47014      73        
+GET /src/liveEntryFallback.ts                              1      2459       73        
+GET /src/liveRailScale.ts                                  1      17513      73        
+GET /src/channelPark.ts                                    1      22454      73        
+GET /src/listSort.ts                                       1      5028       73        
+GET /src/components/LiveBadge.tsx                          1      11607      73        
+GET /src/chatColors.ts                                     1      5952       72        
+GET /src/captionsPark.ts                                   1      12728      72        
+GET /src/seekToTimestamp.ts                                1      1207       72        
+GET /src/components/ChatRowBadges.tsx                      1      17496      72        
+GET /src/lib/onboarding.ts                                 1      1666       72        
+GET /src/frameSnap.ts                                      1      11705      72        
+GET /node_modules/.vite/deps/lucide-react.js?v             1      1240349    71        
+GET /src/PreviewQualityMenu.tsx                            1      9298       71        
+GET /src/previewPlaybackBus.ts                             1      8032       67        
+GET /src/archiveSearchUtils.ts                             1      61479      66        
+GET /src/components/ArchiveSearchPopup.tsx                 1      371351     66        
+GET /src/previewDiag.ts                                    1      8806       66        
+GET /src/previewTiming.ts                                  1      45296      66        
+GET /src/playbackStallWatchdog.ts                          1      7427       66        
+GET /src/ChannelExplorePopup.tsx                           1      417427     65        
+GET /src/archiveScope.ts                                   1      5093       65        
+GET /src/components/NotificationsPanel.tsx                 1      56788      62        
+GET /src/i18n.tsx                                          1      361702     58        
+GET /src/crashLog.ts                                       1      6731       58        
+GET /src/components/EditableHmsTime.tsx                    1      11439      57        
+GET /src/components/ChannelClipThumb.tsx                   1      6635       57        
+GET /node_modules/.vite/deps/react-dom.js?v                1      1352       51        
+GET /src/twitchAdBlock.ts                                  1      39042      51        
+GET /src/App.tsx                                           1      1131846    47        
+GET /src/components/ChatRangeMarkers.tsx                   1      23515      47        
+GET /src/components/TwitchClipPopup.tsx                    1      207364     47        
+GET /src/components/FieldCaption.tsx                       1      4903       46        
+GET /src/components/CookieBridgeSection.tsx                1      62549      46        
+GET /src/components/DiskSection.tsx                        1      54852      46        
+GET /src/components/EntityWatchSection.tsx                 1      87047      46        
+GET /src/components/TranscriptionSection.tsx               1      19215      46        
+GET /src/components/NumberField.tsx                        1      8445       46        
+GET /src/components/Toggle.tsx                             1      9094       46        
+GET /src/components/LegibilitySection.tsx                  1      38169      46        
+GET /src/downloadLayout.ts                                 1      5184       46        
+GET /src/lib/cookieAutoInstall.ts                          1      7126       46        
+GET /src/hooks/useDownloadStreams.ts                       1      12132      46        
+GET /src/applyPersistedChannelFilter.ts                    1      5118       46        
+GET /src/components/ErrorBoundary.tsx                      1      23946      45        
+GET /src/userEvents.ts                                     1      11541      45        
+GET /src/twitchClip.ts                                     1      40738      45        
+GET /@react-refresh                                        1      111894     44        
+GET /src/uiScale.ts                                        1      6133       42        
+GET /src/main.tsx                                          1      4859       39        
+GET /@vite/client                                          1      178928     38        
+GET /api/previews/status                                   1      15         36        
+GET /node_modules/.vite/deps/react-dom_client.js?v         1      1005279    35        
+GET /node_modules/.vite/deps/chunk-PX6F3LHL.js?v           1      8336       26        
+GET /node_modules/.vite/deps/chunk-ETAXI3YD.js?v           1      45564      26        
+GET /                                                      1      5130       23        
+GET /src/index.css                                         1      126765     22        
+POST /api/archive/focus                                    1      26         22        
+GET /src/hooks/useDebouncedValue.ts                        1      2381       15        
+GET /node_modules/.vite/deps/react.js?v                    1      1024       12        
+GET /src/useA11y.ts                                        1      3527       12        
+GET /src/chatEmotes.tsx                                    1      24105      12        
+GET /src/components/CaptionsParkedNotice.tsx               1      11973      12        
+GET /src/previewMiniEditor.ts                              1      21598      12        
+GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v    1      12375      11        
+GET /node_modules/.vite/deps/chunk-NRIERIYQ.js?v           1      16214      10        
+GET /api/archive/channel-avatars?channels                  1      12         10        
+POST /api/preview/live                                     1      434        8         
+GET /node_modules/vite/dist/client/env.mjs                 1      3478       7         
+GET /assets/icon.png                                       1      6458       7         
+GET /api/channel/videos?content,days,force,kick_slug,limit 1      346        7         
+GET /src/types.ts                                          1      24680      6         
+GET /src/components/ExtensionWaitOverlay.tsx               1      26689      6         
+GET /api/channel/clips?days,kick_slug,limit,min_days,page, 1      81         5         
+GET /assets/icon.ico                                       1      16107      4         
+GET /api/settings                                          1      140        4         
+DUPLICATES: GET /api/channels/live-status x14 | GET /api/session/cookies/status x4 | POST /api/presence x2 | GET /api/system/disk-burden x2 | GET /api/plugins x2 | GET /api/downloads x2
+FAILED GET http://localhost:5175/api/preview/heatmap/kick/123456?bucket_sec=10&duration_sec=600 net::ERR_ABORTED
+
+=== CHANNEL + VOD (14 requests) ===
+URL pattern                                                count  bytes      total ms  
+GET /api/preview/warm/status?prefer_height,session,url     2      166        174       
+GET /api/channel/outcome-parks?platform                    2      88         104       
+POST /api/preview/timing                                   2      746        100       
+POST /api/preview/session                                  1      181        161       
+GET /api/settings/saved-channels                           1      2          108       
+POST /api/previews/clip                                    1      70         80        
+GET /api/preview/heatmap/kick/123456?bucket_sec,duration_s 1      264        80        
+POST /api/preview/warm/vod                                 1      122        42        
+POST /api/settings                                         1      736        15        
+GET /api/previews/status                                   1      15         14        
+POST /api/preview/warm/batch                               1      116        11        
+DUPLICATES: GET /api/preview/warm/status?prefer_height,session,url x2 | GET /api/channel/outcome-parks?platform x2 | POST /api/preview/timing x2
+  ok 1 [chromium] › e2e\tests\request-storm.spec.ts:193:1 › network inventory: boot 20s + one channel and one VOD (24.8s)
+
+  1 passed (28.7s)

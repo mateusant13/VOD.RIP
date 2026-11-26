@@ -1,0 +1,2719 @@
+{
+  "boot": [
+    {
+      "pattern": "GET /api/channels/live-status",
+      "count": 14,
+      "bytes": 3164,
+      "ms": 878,
+      "urls": 14
+    },
+    {
+      "pattern": "POST /api/presence",
+      "count": 2,
+      "bytes": 60,
+      "ms": 994,
+      "urls": 2
+    },
+    {
+      "pattern": "GET /src/frameLayout.ts",
+      "count": 1,
+      "bytes": 11067,
+      "ms": 1070,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/a11yPrefs.ts",
+      "count": 1,
+      "bytes": 9178,
+      "ms": 1065,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/LiveNowStrip.tsx?t",
+      "count": 1,
+      "bytes": 43920,
+      "ms": 1064,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/DiskWarningPopup.tsx?t",
+      "count": 1,
+      "bytes": 19208,
+      "ms": 1064,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/styles/frame.css",
+      "count": 1,
+      "bytes": 1894,
+      "ms": 1055,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/FrameOverlay.tsx",
+      "count": 1,
+      "bytes": 46868,
+      "ms": 1054,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PanelResizer.tsx",
+      "count": 1,
+      "bytes": 27213,
+      "ms": 1054,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/FrameToggle.tsx",
+      "count": 1,
+      "bytes": 13369,
+      "ms": 1053,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useInstantPreview.ts",
+      "count": 1,
+      "bytes": 10670,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/instantPreview.ts",
+      "count": 1,
+      "bytes": 17651,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/youtubeEmbed.ts",
+      "count": 1,
+      "bytes": 6407,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewRetry.ts",
+      "count": 1,
+      "bytes": 17801,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewStartTimeout.ts",
+      "count": 1,
+      "bytes": 10878,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useDirectMSEPlayer.ts",
+      "count": 1,
+      "bytes": 71928,
+      "ms": 1000,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useSettingsSync.ts?t",
+      "count": 1,
+      "bytes": 29263,
+      "ms": 990,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/useViewportTier.ts",
+      "count": 1,
+      "bytes": 1950,
+      "ms": 989,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/usePreviewPlayer.ts?t",
+      "count": 1,
+      "bytes": 52380,
+      "ms": 989,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/previewHls.ts?t",
+      "count": 1,
+      "bytes": 14435,
+      "ms": 989,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useChannelRefresh.ts?t",
+      "count": 1,
+      "bytes": 71150,
+      "ms": 867,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/keyboardUtils.ts",
+      "count": 1,
+      "bytes": 1868,
+      "ms": 857,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useChannelLiveStatus.ts?t",
+      "count": 1,
+      "bytes": 27457,
+      "ms": 857,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useApiClient.ts?t",
+      "count": 1,
+      "bytes": 38467,
+      "ms": 857,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/explorePopupUtils.tsx",
+      "count": 1,
+      "bytes": 88639,
+      "ms": 856,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useDownloadQueue.ts?t",
+      "count": 1,
+      "bytes": 30505,
+      "ms": 856,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/directApi.ts",
+      "count": 1,
+      "bytes": 7301,
+      "ms": 855,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/firstTime.ts",
+      "count": 1,
+      "bytes": 3353,
+      "ms": 822,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/CookieInstallOffer.tsx?t",
+      "count": 1,
+      "bytes": 29062,
+      "ms": 792,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/BotGateBanner.tsx?t",
+      "count": 1,
+      "bytes": 22439,
+      "ms": 791,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/liveEntryFallback.ts",
+      "count": 1,
+      "bytes": 2459,
+      "ms": 761,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/liveRailScale.ts",
+      "count": 1,
+      "bytes": 18037,
+      "ms": 761,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/liveEvents.ts",
+      "count": 1,
+      "bytes": 20066,
+      "ms": 761,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PreviewMiniEditor.tsx?t",
+      "count": 1,
+      "bytes": 68368,
+      "ms": 760,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/onboarding.ts",
+      "count": 1,
+      "bytes": 1666,
+      "ms": 760,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PlatformVodIcon.tsx",
+      "count": 1,
+      "bytes": 7530,
+      "ms": 760,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChatRowBadges.tsx",
+      "count": 1,
+      "bytes": 17736,
+      "ms": 760,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/VodHeatmap.tsx?t",
+      "count": 1,
+      "bytes": 45129,
+      "ms": 746,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewPopout.ts",
+      "count": 1,
+      "bytes": 9152,
+      "ms": 746,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/chatColors.ts",
+      "count": 1,
+      "bytes": 5952,
+      "ms": 744,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/captionsPark.ts?t",
+      "count": 1,
+      "bytes": 12744,
+      "ms": 744,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/seekToTimestamp.ts",
+      "count": 1,
+      "bytes": 1207,
+      "ms": 744,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ContextJoinPopup.tsx?t",
+      "count": 1,
+      "bytes": 60653,
+      "ms": 744,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/LiveChatPanel.tsx",
+      "count": 1,
+      "bytes": 50200,
+      "ms": 727,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/panelGeometry.ts",
+      "count": 1,
+      "bytes": 7662,
+      "ms": 725,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/TwitchLogoIcon.tsx",
+      "count": 1,
+      "bytes": 4522,
+      "ms": 722,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/InfoHint.tsx",
+      "count": 1,
+      "bytes": 22866,
+      "ms": 722,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelAvatar.tsx?t",
+      "count": 1,
+      "bytes": 15511,
+      "ms": 722,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ClipDurationAdjustButtons.tsx",
+      "count": 1,
+      "bytes": 8104,
+      "ms": 722,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/SettingsTab.tsx?t",
+      "count": 1,
+      "bytes": 139041,
+      "ms": 706,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/EnablePluginPrompt.tsx?t",
+      "count": 1,
+      "bytes": 21223,
+      "ms": 701,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/panels/SelectedChannelPanel.tsx?t",
+      "count": 1,
+      "bytes": 124317,
+      "ms": 697,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PreviewChatPanel.tsx?t",
+      "count": 1,
+      "bytes": 232316,
+      "ms": 697,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/QueueTab.tsx?t",
+      "count": 1,
+      "bytes": 123015,
+      "ms": 696,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/panels/UrlTabPanel.tsx?t",
+      "count": 1,
+      "bytes": 67246,
+      "ms": 691,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/panels/ChannelList.tsx?t",
+      "count": 1,
+      "bytes": 60286,
+      "ms": 686,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/frameSnap.ts",
+      "count": 1,
+      "bytes": 11705,
+      "ms": 675,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/PreviewQualityMenu.tsx",
+      "count": 1,
+      "bytes": 9150,
+      "ms": 662,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/App.tsx?t",
+      "count": 1,
+      "bytes": 1121095,
+      "ms": 649,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /@fs/C:/Users/Administrador/Desktop/Nova%20pasta%20(3)/TESTE/VOD.RIP/node_modules/vite/dist/client/env.mjs",
+      "count": 1,
+      "bytes": 3478,
+      "ms": 640,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/NeedleGlancePopup.tsx",
+      "count": 1,
+      "bytes": 17016,
+      "ms": 631,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelParkedOutcomes.tsx?t",
+      "count": 1,
+      "bytes": 40463,
+      "ms": 631,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelListIndexBadge.tsx",
+      "count": 1,
+      "bytes": 4599,
+      "ms": 601,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PreviewChatPanelTime.tsx?t",
+      "count": 1,
+      "bytes": 4908,
+      "ms": 587,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PreviewTimelineBar.tsx?t",
+      "count": 1,
+      "bytes": 41328,
+      "ms": 568,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/PreviewStage.tsx?t",
+      "count": 1,
+      "bytes": 61283,
+      "ms": 568,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/layoutUtils.ts",
+      "count": 1,
+      "bytes": 131142,
+      "ms": 568,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelLinkCard.tsx",
+      "count": 1,
+      "bytes": 35473,
+      "ms": 561,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/windowId.ts",
+      "count": 1,
+      "bytes": 4999,
+      "ms": 560,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/platformColors.ts",
+      "count": 1,
+      "bytes": 4036,
+      "ms": 560,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/trimUtils.ts",
+      "count": 1,
+      "bytes": 17781,
+      "ms": 560,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/usePreviewTime.ts",
+      "count": 1,
+      "bytes": 3144,
+      "ms": 560,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/channelContentFilter.ts",
+      "count": 1,
+      "bytes": 26562,
+      "ms": 555,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/clipEra.ts",
+      "count": 1,
+      "bytes": 15901,
+      "ms": 553,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/platformStyles.ts",
+      "count": 1,
+      "bytes": 19555,
+      "ms": 541,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/utils/fullscreenGate.ts",
+      "count": 1,
+      "bytes": 6777,
+      "ms": 541,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/utils.ts",
+      "count": 1,
+      "bytes": 3297,
+      "ms": 541,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/livePrefetch.ts",
+      "count": 1,
+      "bytes": 4473,
+      "ms": 540,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/channelUtils.ts",
+      "count": 1,
+      "bytes": 148908,
+      "ms": 540,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/session/cookies/status",
+      "count": 1,
+      "bytes": 128,
+      "ms": 526,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/formatters.ts",
+      "count": 1,
+      "bytes": 21355,
+      "ms": 525,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/FieldCaption.tsx",
+      "count": 1,
+      "bytes": 4787,
+      "ms": 512,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelClipThumb.tsx",
+      "count": 1,
+      "bytes": 6515,
+      "ms": 512,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewPlayerUtils.ts?t",
+      "count": 1,
+      "bytes": 425185,
+      "ms": 509,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewPlaybackBus.ts",
+      "count": 1,
+      "bytes": 8032,
+      "ms": 508,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/DownloadConfirmDialog.tsx",
+      "count": 1,
+      "bytes": 13634,
+      "ms": 508,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/playbackStallWatchdog.ts",
+      "count": 1,
+      "bytes": 7695,
+      "ms": 505,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/NotificationsPanel.tsx",
+      "count": 1,
+      "bytes": 56840,
+      "ms": 496,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/EditableHmsTime.tsx",
+      "count": 1,
+      "bytes": 11339,
+      "ms": 496,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/previews/status",
+      "count": 1,
+      "bytes": 15,
+      "ms": 492,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/DownloadThumb.tsx",
+      "count": 1,
+      "bytes": 14192,
+      "ms": 491,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ActiveDownloadsList.tsx",
+      "count": 1,
+      "bytes": 40780,
+      "ms": 491,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /s/syne/v24/8vIH7w4qzmVxm2BL9A.woff2",
+      "count": 1,
+      "bytes": 34608,
+      "ms": 475,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/LiveBadge.tsx",
+      "count": 1,
+      "bytes": 11443,
+      "ms": 474,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChannelPlatformLabel.tsx",
+      "count": 1,
+      "bytes": 18362,
+      "ms": 474,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /s/spacegrotesk/v22/V8mDoQDjQSkFtoMM3T6r8E7mPbF4Cw.woff2",
+      "count": 1,
+      "bytes": 22288,
+      "ms": 469,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/channelPark.ts?t",
+      "count": 1,
+      "bytes": 22470,
+      "ms": 459,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/LegibilitySection.tsx?t",
+      "count": 1,
+      "bytes": 38173,
+      "ms": 459,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/listSort.ts",
+      "count": 1,
+      "bytes": 5188,
+      "ms": 458,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/cookieAutoInstall.ts?t",
+      "count": 1,
+      "bytes": 7142,
+      "ms": 458,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/downloadLayout.ts",
+      "count": 1,
+      "bytes": 5184,
+      "ms": 457,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useDownloadStreams.ts",
+      "count": 1,
+      "bytes": 12132,
+      "ms": 447,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/applyPersistedChannelFilter.ts",
+      "count": 1,
+      "bytes": 5118,
+      "ms": 446,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/NumberField.tsx",
+      "count": 1,
+      "bytes": 8441,
+      "ms": 440,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/Toggle.tsx",
+      "count": 1,
+      "bytes": 8910,
+      "ms": 440,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/react-dom_client.js?v",
+      "count": 1,
+      "bytes": 1005671,
+      "ms": 438,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewTiming.ts?t",
+      "count": 1,
+      "bytes": 46604,
+      "ms": 431,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewDiag.ts",
+      "count": 1,
+      "bytes": 9122,
+      "ms": 430,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/TranscriptionSection.tsx?t",
+      "count": 1,
+      "bytes": 18923,
+      "ms": 427,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/uiScale.ts",
+      "count": 1,
+      "bytes": 6133,
+      "ms": 426,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/userEvents.ts",
+      "count": 1,
+      "bytes": 11945,
+      "ms": 426,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/index.css?t",
+      "count": 1,
+      "bytes": 126172,
+      "ms": 422,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ErrorBoundary.tsx",
+      "count": 1,
+      "bytes": 23574,
+      "ms": 422,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/liveClickOrder.ts",
+      "count": 1,
+      "bytes": 6235,
+      "ms": 421,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/settings",
+      "count": 1,
+      "bytes": 140,
+      "ms": 413,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/EntityWatchSection.tsx?t",
+      "count": 1,
+      "bytes": 87307,
+      "ms": 402,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/backgroundBudget.ts",
+      "count": 1,
+      "bytes": 23563,
+      "ms": 395,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/lib/plugins.tsx?t",
+      "count": 1,
+      "bytes": 53253,
+      "ms": 395,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/livePlayerLevels.ts",
+      "count": 1,
+      "bytes": 95939,
+      "ms": 395,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/LivePlayerPopup.tsx?t",
+      "count": 1,
+      "bytes": 674917,
+      "ms": 395,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/CookieBridgeSection.tsx?t",
+      "count": 1,
+      "bytes": 61837,
+      "ms": 387,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/DiskSection.tsx?t",
+      "count": 1,
+      "bytes": 54032,
+      "ms": 387,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/LocalFilePopup.tsx?t",
+      "count": 1,
+      "bytes": 31377,
+      "ms": 384,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/FirstRunWizard.tsx?t",
+      "count": 1,
+      "bytes": 29391,
+      "ms": 383,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/system/disk-burden",
+      "count": 1,
+      "bytes": 48,
+      "ms": 383,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/plugins",
+      "count": 1,
+      "bytes": 892,
+      "ms": 383,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/archiveScope.ts",
+      "count": 1,
+      "bytes": 5093,
+      "ms": 359,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/archiveFocus.ts?t",
+      "count": 1,
+      "bytes": 13429,
+      "ms": 359,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/archiveSearchUtils.ts",
+      "count": 1,
+      "bytes": 61571,
+      "ms": 359,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/downloads",
+      "count": 1,
+      "bytes": 28,
+      "ms": 357,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/archive/focus",
+      "count": 1,
+      "bytes": 26,
+      "ms": 357,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/chunk-XO4TOC53.js?v",
+      "count": 1,
+      "bytes": 45760,
+      "ms": 339,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/preview/warm/batch",
+      "count": 1,
+      "bytes": 141,
+      "ms": 333,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ArchiveSearchPopup.tsx?t",
+      "count": 1,
+      "bytes": 368275,
+      "ms": 332,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /assets/icon.png",
+      "count": 1,
+      "bytes": 6458,
+      "ms": 318,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/TwitchClipPopup.tsx?t",
+      "count": 1,
+      "bytes": 210048,
+      "ms": 315,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/ChannelExplorePopup.tsx?t",
+      "count": 1,
+      "bytes": 415754,
+      "ms": 315,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/react.js?v",
+      "count": 1,
+      "bytes": 1024,
+      "ms": 303,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/twitchClip.ts?t",
+      "count": 1,
+      "bytes": 40754,
+      "ms": 303,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ChatRangeMarkers.tsx",
+      "count": 1,
+      "bytes": 23255,
+      "ms": 303,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/react_jsx-dev-runtime.js?v",
+      "count": 1,
+      "bytes": 12571,
+      "ms": 302,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/chunk-PX6F3LHL.js?v",
+      "count": 1,
+      "bytes": 8336,
+      "ms": 300,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /css2?display,family,family",
+      "count": 1,
+      "bytes": 0,
+      "ms": 296,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/twitchAdBlock.ts",
+      "count": 1,
+      "bytes": 39042,
+      "ms": 284,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/lucide-react.js?v",
+      "count": 1,
+      "bytes": 1332518,
+      "ms": 270,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/hls__js.js?v",
+      "count": 1,
+      "bytes": 1283122,
+      "ms": 262,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/chunk-FOOFJPKP.js?v",
+      "count": 1,
+      "bytes": 16410,
+      "ms": 247,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /node_modules/.vite/deps/react-dom.js?v",
+      "count": 1,
+      "bytes": 1352,
+      "ms": 238,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/chatEmotes.tsx",
+      "count": 1,
+      "bytes": 23973,
+      "ms": 238,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/useA11y.ts",
+      "count": 1,
+      "bytes": 3627,
+      "ms": 238,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/i18n.tsx",
+      "count": 1,
+      "bytes": 361678,
+      "ms": 234,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/hooks/useDebouncedValue.ts",
+      "count": 1,
+      "bytes": 2381,
+      "ms": 227,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/channelAvatars.ts?t",
+      "count": 1,
+      "bytes": 13178,
+      "ms": 226,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/CaptionsParkedNotice.tsx?t",
+      "count": 1,
+      "bytes": 11793,
+      "ms": 221,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/previewMiniEditor.ts?t",
+      "count": 1,
+      "bytes": 21614,
+      "ms": 221,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/crashLog.ts",
+      "count": 1,
+      "bytes": 6731,
+      "ms": 213,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /assets/icon.ico",
+      "count": 1,
+      "bytes": 5146,
+      "ms": 95,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /@react-refresh",
+      "count": 1,
+      "bytes": 111894,
+      "ms": 54,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/types.ts",
+      "count": 1,
+      "bytes": 24680,
+      "ms": 34,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /",
+      "count": 1,
+      "bytes": 5146,
+      "ms": 24,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /@vite/client",
+      "count": 1,
+      "bytes": 179252,
+      "ms": 23,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/archive/channel-avatars?channels",
+      "count": 1,
+      "bytes": 12,
+      "ms": 23,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/main.tsx?t",
+      "count": 1,
+      "bytes": 4823,
+      "ms": 22,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/preview/live",
+      "count": 1,
+      "bytes": 434,
+      "ms": 22,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /src/components/ExtensionWaitOverlay.tsx?t",
+      "count": 1,
+      "bytes": 26285,
+      "ms": 16,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/channel/videos?content,days,force,kick_slug,limit,page,platforms,twitch_login,url,youtube_slug",
+      "count": 1,
+      "bytes": 346,
+      "ms": 9,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/channel/clips?days,kick_slug,limit,min_days,page,platforms,sort,twitch_login,url,youtube_slug",
+      "count": 1,
+      "bytes": 81,
+      "ms": 8,
+      "urls": 1
+    }
+  ],
+  "action": [
+    {
+      "pattern": "POST /api/preview/session",
+      "count": 2,
+      "bytes": 362,
+      "ms": 62,
+      "urls": 2
+    },
+    {
+      "pattern": "GET /api/preview/warm/status?prefer_height,session,url",
+      "count": 2,
+      "bytes": 166,
+      "ms": 61,
+      "urls": 2
+    },
+    {
+      "pattern": "POST /api/preview/timing",
+      "count": 2,
+      "bytes": 759,
+      "ms": 36,
+      "urls": 2
+    },
+    {
+      "pattern": "POST /api/previews/clip",
+      "count": 1,
+      "bytes": 70,
+      "ms": 73,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/preview/heatmap/kick/123456?bucket_sec,duration_sec",
+      "count": 1,
+      "bytes": 264,
+      "ms": 73,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/preview/warm/batch",
+      "count": 1,
+      "bytes": 189,
+      "ms": 47,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/channel/outcome-parks?platform",
+      "count": 1,
+      "bytes": 44,
+      "ms": 42,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/settings/saved-channels",
+      "count": 1,
+      "bytes": 2,
+      "ms": 40,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/preview/warm/vod",
+      "count": 1,
+      "bytes": 122,
+      "ms": 29,
+      "urls": 1
+    },
+    {
+      "pattern": "POST /api/settings",
+      "count": 1,
+      "bytes": 736,
+      "ms": 28,
+      "urls": 1
+    },
+    {
+      "pattern": "GET /api/previews/status",
+      "count": 1,
+      "bytes": 15,
+      "ms": 26,
+      "urls": 1
+    }
+  ],
+  "bootHits": [
+    {
+      "pattern": "/",
+      "method": "GET",
+      "bytes": 5146,
+      "ms": 24,
+      "startedAt": 1795677904946
+    },
+    {
+      "pattern": "/src/main.tsx?t",
+      "method": "GET",
+      "bytes": 4823,
+      "ms": 22,
+      "startedAt": 1795677905020
+    },
+    {
+      "pattern": "/@vite/client",
+      "method": "GET",
+      "bytes": 179252,
+      "ms": 23,
+      "startedAt": 1795677905020
+    },
+    {
+      "pattern": "/@react-refresh",
+      "method": "GET",
+      "bytes": 111894,
+      "ms": 54,
+      "startedAt": 1795677905020
+    },
+    {
+      "pattern": "/css2?display,family,family",
+      "method": "GET",
+      "bytes": 0,
+      "ms": 296,
+      "startedAt": 1795677905020
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v",
+      "method": "GET",
+      "bytes": 12571,
+      "ms": 302,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/react.js?v",
+      "method": "GET",
+      "bytes": 1024,
+      "ms": 303,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/src/index.css?t",
+      "method": "GET",
+      "bytes": 126172,
+      "ms": 422,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/src/components/ErrorBoundary.tsx",
+      "method": "GET",
+      "bytes": 23574,
+      "ms": 422,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/src/uiScale.ts",
+      "method": "GET",
+      "bytes": 6133,
+      "ms": 426,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/src/userEvents.ts",
+      "method": "GET",
+      "bytes": 11945,
+      "ms": 426,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/react-dom_client.js?v",
+      "method": "GET",
+      "bytes": 1005671,
+      "ms": 438,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/@fs/C:/Users/Administrador/Desktop/Nova%20pasta%20(3)/TESTE/VOD.RIP/node_modules/vite/dist/client/env.mjs",
+      "method": "GET",
+      "bytes": 3478,
+      "ms": 640,
+      "startedAt": 1795677905069
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/chunk-XO4TOC53.js?v",
+      "method": "GET",
+      "bytes": 45760,
+      "ms": 339,
+      "startedAt": 1795677905371
+    },
+    {
+      "pattern": "/src/App.tsx?t",
+      "method": "GET",
+      "bytes": 1121095,
+      "ms": 649,
+      "startedAt": 1795677905068
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/chunk-PX6F3LHL.js?v",
+      "method": "GET",
+      "bytes": 8336,
+      "ms": 300,
+      "startedAt": 1795677905465
+    },
+    {
+      "pattern": "/s/spacegrotesk/v22/V8mDoQDjQSkFtoMM3T6r8E7mPbF4Cw.woff2",
+      "method": "GET",
+      "bytes": 22288,
+      "ms": 469,
+      "startedAt": 1795677905317
+    },
+    {
+      "pattern": "/s/syne/v24/8vIH7w4qzmVxm2BL9A.woff2",
+      "method": "GET",
+      "bytes": 34608,
+      "ms": 475,
+      "startedAt": 1795677905317
+    },
+    {
+      "pattern": "/src/crashLog.ts",
+      "method": "GET",
+      "bytes": 6731,
+      "ms": 213,
+      "startedAt": 1795677905709
+    },
+    {
+      "pattern": "/src/i18n.tsx",
+      "method": "GET",
+      "bytes": 361678,
+      "ms": 234,
+      "startedAt": 1795677905709
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/react-dom.js?v",
+      "method": "GET",
+      "bytes": 1352,
+      "ms": 238,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/chunk-FOOFJPKP.js?v",
+      "method": "GET",
+      "bytes": 16410,
+      "ms": 247,
+      "startedAt": 1795677905709
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/lucide-react.js?v",
+      "method": "GET",
+      "bytes": 1332518,
+      "ms": 270,
+      "startedAt": 1795677905709
+    },
+    {
+      "pattern": "/node_modules/.vite/deps/hls__js.js?v",
+      "method": "GET",
+      "bytes": 1283122,
+      "ms": 262,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/twitchAdBlock.ts",
+      "method": "GET",
+      "bytes": 39042,
+      "ms": 284,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/twitchClip.ts?t",
+      "method": "GET",
+      "bytes": 40754,
+      "ms": 303,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/components/ChatRangeMarkers.tsx",
+      "method": "GET",
+      "bytes": 23255,
+      "ms": 303,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/components/TwitchClipPopup.tsx?t",
+      "method": "GET",
+      "bytes": 210048,
+      "ms": 315,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/ChannelExplorePopup.tsx?t",
+      "method": "GET",
+      "bytes": 415754,
+      "ms": 315,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/components/ArchiveSearchPopup.tsx?t",
+      "method": "GET",
+      "bytes": 368275,
+      "ms": 332,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/archiveScope.ts",
+      "method": "GET",
+      "bytes": 5093,
+      "ms": 359,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/archiveFocus.ts?t",
+      "method": "GET",
+      "bytes": 13429,
+      "ms": 359,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/archiveSearchUtils.ts",
+      "method": "GET",
+      "bytes": 61571,
+      "ms": 359,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/LocalFilePopup.tsx?t",
+      "method": "GET",
+      "bytes": 31377,
+      "ms": 384,
+      "startedAt": 1795677905718
+    },
+    {
+      "pattern": "/src/components/FirstRunWizard.tsx?t",
+      "method": "GET",
+      "bytes": 29391,
+      "ms": 383,
+      "startedAt": 1795677905719
+    },
+    {
+      "pattern": "/src/lib/backgroundBudget.ts",
+      "method": "GET",
+      "bytes": 23563,
+      "ms": 395,
+      "startedAt": 1795677905719
+    },
+    {
+      "pattern": "/src/lib/plugins.tsx?t",
+      "method": "GET",
+      "bytes": 53253,
+      "ms": 395,
+      "startedAt": 1795677905719
+    },
+    {
+      "pattern": "/src/livePlayerLevels.ts",
+      "method": "GET",
+      "bytes": 95939,
+      "ms": 395,
+      "startedAt": 1795677905719
+    },
+    {
+      "pattern": "/src/components/LivePlayerPopup.tsx?t",
+      "method": "GET",
+      "bytes": 674917,
+      "ms": 395,
+      "startedAt": 1795677905719
+    },
+    {
+      "pattern": "/src/liveClickOrder.ts",
+      "method": "GET",
+      "bytes": 6235,
+      "ms": 421,
+      "startedAt": 1795677905726
+    },
+    {
+      "pattern": "/src/previewDiag.ts",
+      "method": "GET",
+      "bytes": 9122,
+      "ms": 430,
+      "startedAt": 1795677905727
+    },
+    {
+      "pattern": "/src/previewTiming.ts?t",
+      "method": "GET",
+      "bytes": 46604,
+      "ms": 431,
+      "startedAt": 1795677905726
+    },
+    {
+      "pattern": "/src/playbackStallWatchdog.ts",
+      "method": "GET",
+      "bytes": 7695,
+      "ms": 505,
+      "startedAt": 1795677905727
+    },
+    {
+      "pattern": "/src/previewPlaybackBus.ts",
+      "method": "GET",
+      "bytes": 8032,
+      "ms": 508,
+      "startedAt": 1795677905727
+    },
+    {
+      "pattern": "/src/previewPlayerUtils.ts?t",
+      "method": "GET",
+      "bytes": 425185,
+      "ms": 509,
+      "startedAt": 1795677905726
+    },
+    {
+      "pattern": "/src/components/DownloadConfirmDialog.tsx",
+      "method": "GET",
+      "bytes": 13634,
+      "ms": 508,
+      "startedAt": 1795677905727
+    },
+    {
+      "pattern": "/src/platformStyles.ts",
+      "method": "GET",
+      "bytes": 19555,
+      "ms": 541,
+      "startedAt": 1795677905728
+    },
+    {
+      "pattern": "/src/formatters.ts",
+      "method": "GET",
+      "bytes": 21355,
+      "ms": 525,
+      "startedAt": 1795677905744
+    },
+    {
+      "pattern": "/src/utils/fullscreenGate.ts",
+      "method": "GET",
+      "bytes": 6777,
+      "ms": 541,
+      "startedAt": 1795677905728
+    },
+    {
+      "pattern": "/src/utils.ts",
+      "method": "GET",
+      "bytes": 3297,
+      "ms": 541,
+      "startedAt": 1795677905728
+    },
+    {
+      "pattern": "/src/livePrefetch.ts",
+      "method": "GET",
+      "bytes": 4473,
+      "ms": 540,
+      "startedAt": 1795677905744
+    },
+    {
+      "pattern": "/src/channelUtils.ts",
+      "method": "GET",
+      "bytes": 148908,
+      "ms": 540,
+      "startedAt": 1795677905744
+    },
+    {
+      "pattern": "/src/clipEra.ts",
+      "method": "GET",
+      "bytes": 15901,
+      "ms": 553,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/channelContentFilter.ts",
+      "method": "GET",
+      "bytes": 26562,
+      "ms": 555,
+      "startedAt": 1795677905744
+    },
+    {
+      "pattern": "/src/windowId.ts",
+      "method": "GET",
+      "bytes": 4999,
+      "ms": 560,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/ChannelLinkCard.tsx",
+      "method": "GET",
+      "bytes": 35473,
+      "ms": 561,
+      "startedAt": 1795677905744
+    },
+    {
+      "pattern": "/src/platformColors.ts",
+      "method": "GET",
+      "bytes": 4036,
+      "ms": 560,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/trimUtils.ts",
+      "method": "GET",
+      "bytes": 17781,
+      "ms": 560,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/hooks/usePreviewTime.ts",
+      "method": "GET",
+      "bytes": 3144,
+      "ms": 560,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/PreviewTimelineBar.tsx?t",
+      "method": "GET",
+      "bytes": 41328,
+      "ms": 568,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/PreviewStage.tsx?t",
+      "method": "GET",
+      "bytes": 61283,
+      "ms": 568,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/layoutUtils.ts",
+      "method": "GET",
+      "bytes": 131142,
+      "ms": 568,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/ChannelListIndexBadge.tsx",
+      "method": "GET",
+      "bytes": 4599,
+      "ms": 601,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/NeedleGlancePopup.tsx",
+      "method": "GET",
+      "bytes": 17016,
+      "ms": 631,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/components/ChannelParkedOutcomes.tsx?t",
+      "method": "GET",
+      "bytes": 40463,
+      "ms": 631,
+      "startedAt": 1795677905745
+    },
+    {
+      "pattern": "/src/panels/ChannelList.tsx?t",
+      "method": "GET",
+      "bytes": 60286,
+      "ms": 686,
+      "startedAt": 1795677905746
+    },
+    {
+      "pattern": "/src/components/QueueTab.tsx?t",
+      "method": "GET",
+      "bytes": 123015,
+      "ms": 696,
+      "startedAt": 1795677905746
+    },
+    {
+      "pattern": "/src/panels/UrlTabPanel.tsx?t",
+      "method": "GET",
+      "bytes": 67246,
+      "ms": 691,
+      "startedAt": 1795677905751
+    },
+    {
+      "pattern": "/src/panels/SelectedChannelPanel.tsx?t",
+      "method": "GET",
+      "bytes": 124317,
+      "ms": 697,
+      "startedAt": 1795677905746
+    },
+    {
+      "pattern": "/src/components/SettingsTab.tsx?t",
+      "method": "GET",
+      "bytes": 139041,
+      "ms": 706,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/components/BotGateBanner.tsx?t",
+      "method": "GET",
+      "bytes": 22439,
+      "ms": 791,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/components/CookieInstallOffer.tsx?t",
+      "method": "GET",
+      "bytes": 29062,
+      "ms": 792,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/lib/firstTime.ts",
+      "method": "GET",
+      "bytes": 3353,
+      "ms": 822,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/lib/directApi.ts",
+      "method": "GET",
+      "bytes": 7301,
+      "ms": 855,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/explorePopupUtils.tsx",
+      "method": "GET",
+      "bytes": 88639,
+      "ms": 856,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/keyboardUtils.ts",
+      "method": "GET",
+      "bytes": 1868,
+      "ms": 857,
+      "startedAt": 1795677905752
+    },
+    {
+      "pattern": "/src/hooks/useDownloadQueue.ts?t",
+      "method": "GET",
+      "bytes": 30505,
+      "ms": 856,
+      "startedAt": 1795677905753
+    },
+    {
+      "pattern": "/src/hooks/useChannelLiveStatus.ts?t",
+      "method": "GET",
+      "bytes": 27457,
+      "ms": 857,
+      "startedAt": 1795677905753
+    },
+    {
+      "pattern": "/src/hooks/useApiClient.ts?t",
+      "method": "GET",
+      "bytes": 38467,
+      "ms": 857,
+      "startedAt": 1795677905753
+    },
+    {
+      "pattern": "/src/hooks/useChannelRefresh.ts?t",
+      "method": "GET",
+      "bytes": 71150,
+      "ms": 867,
+      "startedAt": 1795677905753
+    },
+    {
+      "pattern": "/src/useViewportTier.ts",
+      "method": "GET",
+      "bytes": 1950,
+      "ms": 989,
+      "startedAt": 1795677905754
+    },
+    {
+      "pattern": "/src/hooks/useSettingsSync.ts?t",
+      "method": "GET",
+      "bytes": 29263,
+      "ms": 990,
+      "startedAt": 1795677905753
+    },
+    {
+      "pattern": "/src/hooks/usePreviewPlayer.ts?t",
+      "method": "GET",
+      "bytes": 52380,
+      "ms": 989,
+      "startedAt": 1795677905754
+    },
+    {
+      "pattern": "/src/hooks/previewHls.ts?t",
+      "method": "GET",
+      "bytes": 14435,
+      "ms": 989,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/hooks/useInstantPreview.ts",
+      "method": "GET",
+      "bytes": 10670,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/instantPreview.ts",
+      "method": "GET",
+      "bytes": 17651,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/youtubeEmbed.ts",
+      "method": "GET",
+      "bytes": 6407,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/previewRetry.ts",
+      "method": "GET",
+      "bytes": 17801,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/previewStartTimeout.ts",
+      "method": "GET",
+      "bytes": 10878,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/hooks/useDirectMSEPlayer.ts",
+      "method": "GET",
+      "bytes": 71928,
+      "ms": 1000,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/components/FrameToggle.tsx",
+      "method": "GET",
+      "bytes": 13369,
+      "ms": 1053,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/components/FrameOverlay.tsx",
+      "method": "GET",
+      "bytes": 46868,
+      "ms": 1054,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/components/PanelResizer.tsx",
+      "method": "GET",
+      "bytes": 27213,
+      "ms": 1054,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/LiveNowStrip.tsx?t",
+      "method": "GET",
+      "bytes": 43920,
+      "ms": 1064,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/components/DiskWarningPopup.tsx?t",
+      "method": "GET",
+      "bytes": 19208,
+      "ms": 1064,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/a11yPrefs.ts",
+      "method": "GET",
+      "bytes": 9178,
+      "ms": 1065,
+      "startedAt": 1795677905755
+    },
+    {
+      "pattern": "/src/styles/frame.css",
+      "method": "GET",
+      "bytes": 1894,
+      "ms": 1055,
+      "startedAt": 1795677905765
+    },
+    {
+      "pattern": "/src/frameLayout.ts",
+      "method": "GET",
+      "bytes": 11067,
+      "ms": 1070,
+      "startedAt": 1795677905765
+    },
+    {
+      "pattern": "/src/components/TwitchLogoIcon.tsx",
+      "method": "GET",
+      "bytes": 4522,
+      "ms": 722,
+      "startedAt": 1795677906114
+    },
+    {
+      "pattern": "/src/components/InfoHint.tsx",
+      "method": "GET",
+      "bytes": 22866,
+      "ms": 722,
+      "startedAt": 1795677906114
+    },
+    {
+      "pattern": "/src/components/ChannelAvatar.tsx?t",
+      "method": "GET",
+      "bytes": 15511,
+      "ms": 722,
+      "startedAt": 1795677906114
+    },
+    {
+      "pattern": "/src/components/ClipDurationAdjustButtons.tsx",
+      "method": "GET",
+      "bytes": 8104,
+      "ms": 722,
+      "startedAt": 1795677906114
+    },
+    {
+      "pattern": "/src/components/EnablePluginPrompt.tsx?t",
+      "method": "GET",
+      "bytes": 21223,
+      "ms": 701,
+      "startedAt": 1795677906135
+    },
+    {
+      "pattern": "/src/components/PreviewChatPanel.tsx?t",
+      "method": "GET",
+      "bytes": 232316,
+      "ms": 697,
+      "startedAt": 1795677906147
+    },
+    {
+      "pattern": "/src/components/VodHeatmap.tsx?t",
+      "method": "GET",
+      "bytes": 45129,
+      "ms": 746,
+      "startedAt": 1795677906147
+    },
+    {
+      "pattern": "/src/previewPopout.ts",
+      "method": "GET",
+      "bytes": 9152,
+      "ms": 746,
+      "startedAt": 1795677906147
+    },
+    {
+      "pattern": "/src/PreviewQualityMenu.tsx",
+      "method": "GET",
+      "bytes": 9150,
+      "ms": 662,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/components/PreviewMiniEditor.tsx?t",
+      "method": "GET",
+      "bytes": 68368,
+      "ms": 760,
+      "startedAt": 1795677906147
+    },
+    {
+      "pattern": "/src/frameSnap.ts",
+      "method": "GET",
+      "bytes": 11705,
+      "ms": 675,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/panelGeometry.ts",
+      "method": "GET",
+      "bytes": 7662,
+      "ms": 725,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/chatColors.ts",
+      "method": "GET",
+      "bytes": 5952,
+      "ms": 744,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/captionsPark.ts?t",
+      "method": "GET",
+      "bytes": 12744,
+      "ms": 744,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/seekToTimestamp.ts",
+      "method": "GET",
+      "bytes": 1207,
+      "ms": 744,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/components/ContextJoinPopup.tsx?t",
+      "method": "GET",
+      "bytes": 60653,
+      "ms": 744,
+      "startedAt": 1795677906232
+    },
+    {
+      "pattern": "/src/lib/onboarding.ts",
+      "method": "GET",
+      "bytes": 1666,
+      "ms": 760,
+      "startedAt": 1795677906235
+    },
+    {
+      "pattern": "/src/components/PlatformVodIcon.tsx",
+      "method": "GET",
+      "bytes": 7530,
+      "ms": 760,
+      "startedAt": 1795677906235
+    },
+    {
+      "pattern": "/src/components/ChatRowBadges.tsx",
+      "method": "GET",
+      "bytes": 17736,
+      "ms": 760,
+      "startedAt": 1795677906235
+    },
+    {
+      "pattern": "/src/components/LiveChatPanel.tsx",
+      "method": "GET",
+      "bytes": 50200,
+      "ms": 727,
+      "startedAt": 1795677906269
+    },
+    {
+      "pattern": "/src/liveEntryFallback.ts",
+      "method": "GET",
+      "bytes": 2459,
+      "ms": 761,
+      "startedAt": 1795677906284
+    },
+    {
+      "pattern": "/src/liveRailScale.ts",
+      "method": "GET",
+      "bytes": 18037,
+      "ms": 761,
+      "startedAt": 1795677906284
+    },
+    {
+      "pattern": "/src/lib/liveEvents.ts",
+      "method": "GET",
+      "bytes": 20066,
+      "ms": 761,
+      "startedAt": 1795677906284
+    },
+    {
+      "pattern": "/src/components/PreviewChatPanelTime.tsx?t",
+      "method": "GET",
+      "bytes": 4908,
+      "ms": 587,
+      "startedAt": 1795677906458
+    },
+    {
+      "pattern": "/src/listSort.ts",
+      "method": "GET",
+      "bytes": 5188,
+      "ms": 458,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/channelPark.ts?t",
+      "method": "GET",
+      "bytes": 22470,
+      "ms": 459,
+      "startedAt": 1795677906607
+    },
+    {
+      "pattern": "/src/components/LiveBadge.tsx",
+      "method": "GET",
+      "bytes": 11443,
+      "ms": 474,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/ChannelPlatformLabel.tsx",
+      "method": "GET",
+      "bytes": 18362,
+      "ms": 474,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/DownloadThumb.tsx",
+      "method": "GET",
+      "bytes": 14192,
+      "ms": 491,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/ActiveDownloadsList.tsx",
+      "method": "GET",
+      "bytes": 40780,
+      "ms": 491,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/NotificationsPanel.tsx",
+      "method": "GET",
+      "bytes": 56840,
+      "ms": 496,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/EditableHmsTime.tsx",
+      "method": "GET",
+      "bytes": 11339,
+      "ms": 496,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/FieldCaption.tsx",
+      "method": "GET",
+      "bytes": 4787,
+      "ms": 512,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/ChannelClipThumb.tsx",
+      "method": "GET",
+      "bytes": 6515,
+      "ms": 512,
+      "startedAt": 1795677906608
+    },
+    {
+      "pattern": "/src/components/CookieBridgeSection.tsx?t",
+      "method": "GET",
+      "bytes": 61837,
+      "ms": 387,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/DiskSection.tsx?t",
+      "method": "GET",
+      "bytes": 54032,
+      "ms": 387,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/EntityWatchSection.tsx?t",
+      "method": "GET",
+      "bytes": 87307,
+      "ms": 402,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/TranscriptionSection.tsx?t",
+      "method": "GET",
+      "bytes": 18923,
+      "ms": 427,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/NumberField.tsx",
+      "method": "GET",
+      "bytes": 8441,
+      "ms": 440,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/Toggle.tsx",
+      "method": "GET",
+      "bytes": 8910,
+      "ms": 440,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/downloadLayout.ts",
+      "method": "GET",
+      "bytes": 5184,
+      "ms": 457,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/components/LegibilitySection.tsx?t",
+      "method": "GET",
+      "bytes": 38173,
+      "ms": 459,
+      "startedAt": 1795677906743
+    },
+    {
+      "pattern": "/src/lib/cookieAutoInstall.ts?t",
+      "method": "GET",
+      "bytes": 7142,
+      "ms": 458,
+      "startedAt": 1795677906744
+    },
+    {
+      "pattern": "/src/applyPersistedChannelFilter.ts",
+      "method": "GET",
+      "bytes": 5118,
+      "ms": 446,
+      "startedAt": 1795677906756
+    },
+    {
+      "pattern": "/src/hooks/useDownloadStreams.ts",
+      "method": "GET",
+      "bytes": 12132,
+      "ms": 447,
+      "startedAt": 1795677906755
+    },
+    {
+      "pattern": "/src/channelAvatars.ts?t",
+      "method": "GET",
+      "bytes": 13178,
+      "ms": 226,
+      "startedAt": 1795677906976
+    },
+    {
+      "pattern": "/src/hooks/useDebouncedValue.ts",
+      "method": "GET",
+      "bytes": 2381,
+      "ms": 227,
+      "startedAt": 1795677906976
+    },
+    {
+      "pattern": "/src/chatEmotes.tsx",
+      "method": "GET",
+      "bytes": 23973,
+      "ms": 238,
+      "startedAt": 1795677906977
+    },
+    {
+      "pattern": "/src/useA11y.ts",
+      "method": "GET",
+      "bytes": 3627,
+      "ms": 238,
+      "startedAt": 1795677906977
+    },
+    {
+      "pattern": "/src/components/CaptionsParkedNotice.tsx?t",
+      "method": "GET",
+      "bytes": 11793,
+      "ms": 221,
+      "startedAt": 1795677906995
+    },
+    {
+      "pattern": "/src/previewMiniEditor.ts?t",
+      "method": "GET",
+      "bytes": 21614,
+      "ms": 221,
+      "startedAt": 1795677906995
+    },
+    {
+      "pattern": "/src/types.ts",
+      "method": "GET",
+      "bytes": 24680,
+      "ms": 34,
+      "startedAt": 1795677907182
+    },
+    {
+      "pattern": "/src/components/ExtensionWaitOverlay.tsx?t",
+      "method": "GET",
+      "bytes": 26285,
+      "ms": 16,
+      "startedAt": 1795677907202
+    },
+    {
+      "pattern": "/api/preview/warm/batch",
+      "method": "POST",
+      "bytes": 141,
+      "ms": 333,
+      "startedAt": 1795677907304
+    },
+    {
+      "pattern": "/api/system/disk-burden",
+      "method": "GET",
+      "bytes": 48,
+      "ms": 383,
+      "startedAt": 1795677907605
+    },
+    {
+      "pattern": "/api/downloads",
+      "method": "GET",
+      "bytes": 28,
+      "ms": 357,
+      "startedAt": 1795677907631
+    },
+    {
+      "pattern": "/api/plugins",
+      "method": "GET",
+      "bytes": 892,
+      "ms": 383,
+      "startedAt": 1795677907605
+    },
+    {
+      "pattern": "/api/archive/focus",
+      "method": "POST",
+      "bytes": 26,
+      "ms": 357,
+      "startedAt": 1795677907631
+    },
+    {
+      "pattern": "/assets/icon.png",
+      "method": "GET",
+      "bytes": 6458,
+      "ms": 318,
+      "startedAt": 1795677907706
+    },
+    {
+      "pattern": "/api/session/cookies/status",
+      "method": "GET",
+      "bytes": 128,
+      "ms": 526,
+      "startedAt": 1795677907585
+    },
+    {
+      "pattern": "/api/presence",
+      "method": "POST",
+      "bytes": 30,
+      "ms": 506,
+      "startedAt": 1795677907605
+    },
+    {
+      "pattern": "/api/previews/status",
+      "method": "GET",
+      "bytes": 15,
+      "ms": 492,
+      "startedAt": 1795677907619
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 491,
+      "startedAt": 1795677907620
+    },
+    {
+      "pattern": "/api/presence",
+      "method": "POST",
+      "bytes": 30,
+      "ms": 488,
+      "startedAt": 1795677907632
+    },
+    {
+      "pattern": "/api/settings",
+      "method": "GET",
+      "bytes": 140,
+      "ms": 413,
+      "startedAt": 1795677907707
+    },
+    {
+      "pattern": "/assets/icon.ico",
+      "method": "GET",
+      "bytes": 5146,
+      "ms": 95,
+      "startedAt": 1795677908025
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 17,
+      "startedAt": 1795677908428
+    },
+    {
+      "pattern": "/api/preview/live",
+      "method": "POST",
+      "bytes": 434,
+      "ms": 22,
+      "startedAt": 1795677908491
+    },
+    {
+      "pattern": "/api/archive/channel-avatars?channels",
+      "method": "GET",
+      "bytes": 12,
+      "ms": 23,
+      "startedAt": 1795677908491
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 8,
+      "startedAt": 1795677909442
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 9,
+      "startedAt": 1795677910452
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 38,
+      "startedAt": 1795677911501
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 16,
+      "startedAt": 1795677912521
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 9,
+      "startedAt": 1795677913533
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 37,
+      "startedAt": 1795677914554
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 164,
+      "startedAt": 1795677915574
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 30,
+      "startedAt": 1795677916758
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 16,
+      "startedAt": 1795677917767
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 25,
+      "startedAt": 1795677920796
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 6,
+      "startedAt": 1795677923815
+    },
+    {
+      "pattern": "/api/channels/live-status",
+      "method": "GET",
+      "bytes": 226,
+      "ms": 12,
+      "startedAt": 1795677926823
+    },
+    {
+      "pattern": "/api/channel/videos?content,days,force,kick_slug,limit,page,platforms,twitch_login,url,youtube_slug",
+      "method": "GET",
+      "bytes": 346,
+      "ms": 9,
+      "startedAt": 1795677927420
+    },
+    {
+      "pattern": "/api/channel/clips?days,kick_slug,limit,min_days,page,platforms,sort,twitch_login,url,youtube_slug",
+      "method": "GET",
+      "bytes": 81,
+      "ms": 8,
+      "startedAt": 1795677927421
+    },
+    {
+      "pattern": "/api/channel/outcome-parks?platform",
+      "method": "GET",
+      "bytes": 44,
+      "ms": 42,
+      "startedAt": 1795677928325
+    },
+    {
+      "pattern": "/api/settings/saved-channels",
+      "method": "GET",
+      "bytes": 2,
+      "ms": 39,
+      "startedAt": 1795677928336
+    },
+    {
+      "pattern": "/api/preview/warm/batch",
+      "method": "POST",
+      "bytes": 189,
+      "ms": 47,
+      "startedAt": 1795677928351
+    },
+    {
+      "pattern": "/api/preview/session",
+      "method": "POST",
+      "bytes": 181,
+      "ms": 46,
+      "startedAt": 1795677928855
+    },
+    {
+      "pattern": "/api/preview/warm/status?prefer_height,session,url",
+      "method": "GET",
+      "bytes": 83,
+      "ms": 53,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/previews/clip",
+      "method": "POST",
+      "bytes": 70,
+      "ms": 73,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/preview/heatmap/kick/123456?bucket_sec,duration_sec",
+      "method": "GET",
+      "bytes": 264,
+      "ms": 73,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/preview/warm/vod",
+      "method": "POST",
+      "bytes": 122,
+      "ms": 29,
+      "startedAt": 1795677928894
+    },
+    {
+      "pattern": "/api/preview/timing",
+      "method": "POST",
+      "bytes": 477,
+      "ms": 29,
+      "startedAt": 1795677928894
+    },
+    {
+      "pattern": "/api/preview/warm/status?prefer_height,session,url",
+      "method": "GET",
+      "bytes": 83,
+      "ms": 8,
+      "startedAt": 1795677928925
+    },
+    {
+      "pattern": "/api/preview/session",
+      "method": "POST",
+      "bytes": 181,
+      "ms": 16,
+      "startedAt": 1795677928924
+    },
+    {
+      "pattern": "/api/preview/timing",
+      "method": "POST",
+      "bytes": 282,
+      "ms": 7,
+      "startedAt": 1795677929181
+    },
+    {
+      "pattern": "/api/settings",
+      "method": "POST",
+      "bytes": 736,
+      "ms": 28,
+      "startedAt": 1795677930396
+    },
+    {
+      "pattern": "/api/previews/status",
+      "method": "GET",
+      "bytes": 15,
+      "ms": 26,
+      "startedAt": 1795677930398
+    }
+  ],
+  "actionHits": [
+    {
+      "pattern": "/api/channel/outcome-parks?platform",
+      "method": "GET",
+      "bytes": 44,
+      "ms": 42,
+      "startedAt": 1795677928325
+    },
+    {
+      "pattern": "/api/settings/saved-channels",
+      "method": "GET",
+      "bytes": 2,
+      "ms": 40,
+      "startedAt": 1795677928336
+    },
+    {
+      "pattern": "/api/preview/warm/batch",
+      "method": "POST",
+      "bytes": 189,
+      "ms": 47,
+      "startedAt": 1795677928351
+    },
+    {
+      "pattern": "/api/preview/session",
+      "method": "POST",
+      "bytes": 181,
+      "ms": 46,
+      "startedAt": 1795677928855
+    },
+    {
+      "pattern": "/api/preview/warm/status?prefer_height,session,url",
+      "method": "GET",
+      "bytes": 83,
+      "ms": 53,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/previews/clip",
+      "method": "POST",
+      "bytes": 70,
+      "ms": 73,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/preview/heatmap/kick/123456?bucket_sec,duration_sec",
+      "method": "GET",
+      "bytes": 264,
+      "ms": 73,
+      "startedAt": 1795677928850
+    },
+    {
+      "pattern": "/api/preview/warm/vod",
+      "method": "POST",
+      "bytes": 122,
+      "ms": 29,
+      "startedAt": 1795677928894
+    },
+    {
+      "pattern": "/api/preview/timing",
+      "method": "POST",
+      "bytes": 477,
+      "ms": 29,
+      "startedAt": 1795677928894
+    },
+    {
+      "pattern": "/api/preview/warm/status?prefer_height,session,url",
+      "method": "GET",
+      "bytes": 83,
+      "ms": 8,
+      "startedAt": 1795677928925
+    },
+    {
+      "pattern": "/api/preview/session",
+      "method": "POST",
+      "bytes": 181,
+      "ms": 16,
+      "startedAt": 1795677928924
+    },
+    {
+      "pattern": "/api/preview/timing",
+      "method": "POST",
+      "bytes": 282,
+      "ms": 7,
+      "startedAt": 1795677929181
+    },
+    {
+      "pattern": "/api/settings",
+      "method": "POST",
+      "bytes": 736,
+      "ms": 28,
+      "startedAt": 1795677930396
+    },
+    {
+      "pattern": "/api/previews/status",
+      "method": "GET",
+      "bytes": 15,
+      "ms": 26,
+      "startedAt": 1795677930398
+    }
+  ]
+}

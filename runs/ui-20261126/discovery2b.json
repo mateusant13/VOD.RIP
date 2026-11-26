@@ -1,0 +1,1781 @@
+WIZARD DISMISSED
+=== AFTER WIZARD ===
+{
+ "body": "VOD.RIP\n\nKICK // TWITCH // YOUTUBE DOWNLOADER\n\nPESQUISAR CHAT\nURL\nCANAIS\nHISTÓRICO\nCONFIGURAÇÕES\nEXTRAIR INFORMAÇÕES\nLIVE NOW\n10 live\nKICK\nGAULES\n8.7K\n297\n8.4K\nCHAT\nIRONMOUSE\n8.6K\n8.6K\nCHAT\nKICK\nXQC\n26.1K\n19.5K\n6.6K\nCHAT\nLOFIGIRL\nCHAT\n@LOFIGIRL\nCHAT\nSUMMIT1G\n8.9K\n8.9K\nCHAT\nNINJA\nCHAT\nKICK\nTWITCH\nFrame",
+ "buttons": [
+  {
+   "tag": "button",
+   "cls": "flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors border-z",
+   "data": {},
+   "text": "PESQUISAR CHAT",
+   "box": [
+    756,
+    261,
+    115,
+    22
+   ],
+   "title": "Pesquisar no arquivo local (transcrições + chat)"
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-white text-black",
+   "data": {},
+   "text": "URL",
+   "box": [
+    523,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "CANAIS",
+   "box": [
+    622,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "HISTÓRICO",
+   "box": [
+    721,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "CONFIGURAÇÕES",
+   "box": [
+    820,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "w-full bg-zinc-800 text-white font-black uppercase py-3 flex items-center justify-center gap-2 transition-all duration-300 disable",
+   "data": {},
+   "text": "Extrair informações",
+   "box": [
+    521,
+    522,
+    394,
+    103
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "Kickgaules8.7K2978.4K",
+   "box": [
+    523,
+    668,
+    87,
+    96
+   ],
+   "title": "PGL Major Singapore 2026 | Stage 1 | Dia 3 - Siga @Gaules nas redes sociais!"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    541,
+    674,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for gaules"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "ironmouse8.6K8.6K",
+   "box": [
+    622,
+    668,
+    87,
+    96
+   ],
+   "title": "🔴DROPS🔴a latina is approaching your location| !ironmart !weverse !glamb !omocat !cheeky !ht !starforge !tts !merch !razer"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    640,
+    674,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for ironmouse"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "Kickxqc26.1K19.5K6.6K",
+   "box": [
+    721,
+    668,
+    87,
+    96
+   ],
+   "title": "🐝LIVE🐝CLICK🐝HERE🐝DRAMA🐝NEWS🐝VIDEOS🐝LOCK IN🐝QUICKLY🐝IMPORTANT MEGA DAY🐝WOW🐝I LOVE IT🐝"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    740,
+    674,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for xqc"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "LofiGirl",
+   "box": [
+    820,
+    668,
+    87,
+    95
+   ],
+   "title": "christmas lofi radio 🎄 cozy ambience to relax to 2026-11-26 05:08"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    839,
+    674,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for LofiGirl"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "@lofigirl",
+   "box": [
+    523,
+    776,
+    87,
+    95
+   ],
+   "title": "christmas lofi radio 🎄 cozy ambience to relax to 2026-11-26 05:08"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    541,
+    782,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for @lofigirl"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "summit1g8.9K8.9K",
+   "box": [
+    622,
+    776,
+    87,
+    96
+   ],
+   "title": "This steamer has not gotten mad at games in <0> days. - !journey for %10 off - !starforge @StarforgeSystems"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    640,
+    782,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for summit1g"
+  },
+  {
+   "tag": "button",
+   "cls": "block w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-white",
+   "data": {},
+   "text": "ninja",
+   "box": [
+    721,
+    776,
+    87,
+    95
+   ],
+   "title": "Ninja 24/7"
+  },
+  {
+   "tag": "button",
+   "cls": "absolute top-1 right-1 shrink-0 bg-black/80 border border-zinc-600 text-white px-1 py-0.5 text-[10px] font-black hover:bg-white ho",
+   "data": {},
+   "text": "CHAT",
+   "box": [
+    740,
+    782,
+    63,
+    23
+   ],
+   "title": "Open live chat",
+   "aria": "Open live chat for ninja"
+  }
+ ],
+ "chips": [],
+ "rails": [],
+ "controls": [],
+ "heatmap": [],
+ "avatars": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    531,
+    724,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    630,
+    724,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    729,
+    724,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    829,
+    724,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    531,
+    831,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    630,
+    831,
+    14,
+    14
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    729,
+    831,
+    14,
+    14
+   ]
+  }
+ ]
+}
+CLICKED CANAIS
+=== CANAIS TAB ===
+{
+ "body": "VOD.RIP\n\nKICK // TWITCH // YOUTUBE DOWNLOADER\n\nPESQUISAR CHAT\nURL\nCANAIS\nHISTÓRICO\nCONFIGURAÇÕES\nORDENAR:\nADICIONADOS↑\nA–Z\ngaveta\nsurtepi\ntitiltei\nlubu\n/\nlubumr\nMandiocaa\ncellbit\n/\nCellbitLives\nkingsman265_twitch\nMI\nmidpeco\ncaedrel\nsrdogg\n/\nsrdoglol\nharufoxy\narthurlanches\nnicklink\nguiven\nkawahri\nNecros\n/\nNecrosOW\nWA\nwahluana\nsorrisolol\nAN\nanabiasos\njb_sniper\n/\nJBSniperPRIME\ncraig_mammalton\nalicekasuky\nevyh_gepiak\nloraramos\nSE\nseeelbr\nSE\nseederson\nalanzoka\nbaiano\ngaules\nLIVE\nhasanabi\nironmouse\nLI",
+ "buttons": [
+  {
+   "tag": "button",
+   "cls": "flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors border-z",
+   "data": {},
+   "text": "PESQUISAR CHAT",
+   "box": [
+    756,
+    261,
+    115,
+    22
+   ],
+   "title": "Pesquisar no arquivo local (transcrições + chat)"
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "URL",
+   "box": [
+    523,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-white text-black",
+   "data": {},
+   "text": "CANAIS",
+   "box": [
+    622,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "HISTÓRICO",
+   "box": [
+    721,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "CONFIGURAÇÕES",
+   "box": [
+    820,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "bg-white text-black font-black uppercase px-3 text-xs border-2 border-white disabled:opacity-50",
+   "data": {},
+   "box": [
+    864,
+    451,
+    51,
+    36
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-white text-white bg-zinc-900",
+   "data": {},
+   "text": "Adicionados↑",
+   "box": [
+    581,
+    503,
+    96,
+    22
+   ],
+   "title": "Ordenar canais por Adicionados — clique de novo para inverter"
+  },
+  {
+   "tag": "button",
+   "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-zinc-800 text-zinc-500 hover:text-white",
+   "data": {},
+   "text": "A–Z",
+   "box": [
+    683,
+    503,
+    37,
+    22
+   ],
+   "title": "Ordenar canais por A–Z — clique de novo para inverter"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    542,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar gaveta"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "gaveta",
+   "box": [
+    556,
+    537,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    537,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    537,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    543,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    543,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    543,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    543,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    589,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar surtepi"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "surtepi",
+   "box": [
+    556,
+    584,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    583,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    583,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    589,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    589,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    589,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    589,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    635,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar titiltei"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "titiltei",
+   "box": [
+    556,
+    630,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    624,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    635,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    635,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    635,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    635,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    681,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar lubu / lubumr"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "lubu/lubumr",
+   "box": [
+    556,
+    676,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    673,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    682,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    682,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    682,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    682,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    727,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar Mandiocaa"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "Mandiocaa",
+   "box": [
+    556,
+    722,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    721,
+    16,
+    16
+   ]
+  }
+ ],
+ "chips": [],
+ "rails": [],
+ "controls": [],
+ "heatmap": [],
+ "avatars": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    541,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    587,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    633,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    679,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    725,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    772,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    818,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "span",
+   "cls": "inline-flex shrink-0 items-center justify-center rounded-full border border-white/20 font-mono font-bold leading-none text-white/9",
+   "data": {
+    "data-channel-avatar": "midpeco"
+   },
+   "text": "MI",
+   "box": [
+    556,
+    870,
+    18,
+    18
+   ],
+   "aria": "midpeco"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    910,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    956,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    556,
+    1003,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1049,
+    18,
+    18
+   ]
+  }
+ ]
+}
+=== AFTER CHANNEL CLICK ===
+{
+ "body": "VOD.RIP\n\nKICK // TWITCH // YOUTUBE DOWNLOADER\n\nPESQUISAR CHAT\nURL\nCANAIS\nHISTÓRICO\nCONFIGURAÇÕES\nORDENAR:\nADICIONADOS↑\nA–Z\ngaveta\nsurtepi\ntitiltei\nlubu\n/\nlubumr\nMandiocaa\ncellbit\n/\nCellbitLives\nkingsman265_twitch\nMI\nmidpeco\ncaedrel\nsrdogg\n/\nsrdoglol\nharufoxy\narthurlanches\nnicklink\nguiven\nkawahri\nNecros\n/\nNecrosOW\nWA\nwahluana\nsorrisolol\nAN\nanabiasos\njb_sniper\n/\nJBSniperPRIME\ncraig_mammalton\nalicekasuky\nevyh_gepiak\nloraramos\nSE\nseeelbr\nSE\nseederson\nalanzoka\nbaiano\ngaules\nLIVE\nhasanabi\nironmouse\nLI",
+ "buttons": [
+  {
+   "tag": "button",
+   "cls": "flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors border-z",
+   "data": {},
+   "text": "PESQUISAR CHAT",
+   "box": [
+    756,
+    261,
+    115,
+    22
+   ],
+   "title": "Pesquisar no arquivo local (transcrições + chat)"
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "URL",
+   "box": [
+    523,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-white text-black",
+   "data": {},
+   "text": "CANAIS",
+   "box": [
+    622,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "HISTÓRICO",
+   "box": [
+    721,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "flex-1 min-w-0 text-center transition-all flex items-center justify-center gap-2 py-3 bg-transparent text-zinc-500 hover:text-whit",
+   "data": {},
+   "text": "CONFIGURAÇÕES",
+   "box": [
+    820,
+    378,
+    99,
+    49
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "bg-white text-black font-black uppercase px-3 text-xs border-2 border-white disabled:opacity-50",
+   "data": {},
+   "box": [
+    864,
+    451,
+    51,
+    36
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-white text-white bg-zinc-900",
+   "data": {},
+   "text": "Adicionados↑",
+   "box": [
+    581,
+    503,
+    96,
+    22
+   ],
+   "title": "Ordenar canais por Adicionados — clique de novo para inverter"
+  },
+  {
+   "tag": "button",
+   "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-zinc-800 text-zinc-500 hover:text-white",
+   "data": {},
+   "text": "A–Z",
+   "box": [
+    683,
+    503,
+    37,
+    22
+   ],
+   "title": "Ordenar canais por A–Z — clique de novo para inverter"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    542,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar gaveta"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "gaveta",
+   "box": [
+    556,
+    537,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    537,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    537,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    543,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    543,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    543,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    543,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    589,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar surtepi"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "surtepi",
+   "box": [
+    556,
+    584,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    583,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    583,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    589,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    589,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    589,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    589,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    635,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar titiltei"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "titiltei",
+   "box": [
+    556,
+    630,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    624,
+    629,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    635,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    635,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    635,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    635,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    681,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar lubu / lubumr"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "lubu/lubumr",
+   "box": [
+    556,
+    676,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    605,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    673,
+    675,
+    16,
+    16
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    820,
+    682,
+    17,
+    17
+   ],
+   "title": "Pesquisar canal"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5",
+   "data": {},
+   "box": [
+    842,
+    682,
+    17,
+    17
+   ],
+   "title": "Editar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+   "data": {},
+   "box": [
+    864,
+    682,
+    17,
+    17
+   ],
+   "title": "Recarregar"
+  },
+  {
+   "tag": "button",
+   "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+   "data": {},
+   "box": [
+    886,
+    682,
+    17,
+    17
+   ],
+   "title": "Excluir"
+  },
+  {
+   "tag": "button",
+   "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor",
+   "data": {},
+   "box": [
+    533,
+    727,
+    18,
+    18
+   ],
+   "title": "Arraste para reordenar",
+   "aria": "Reordenar Mandiocaa"
+  },
+  {
+   "tag": "div",
+   "cls": "flex-1 min-w-0 whitespace-nowrap overflow-visible text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-po",
+   "data": {},
+   "text": "Mandiocaa",
+   "box": [
+    556,
+    722,
+    202,
+    28
+   ]
+  },
+  {
+   "tag": "button",
+   "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-",
+   "data": {},
+   "box": [
+    586,
+    721,
+    16,
+    16
+   ]
+  }
+ ],
+ "chips": [],
+ "rails": [],
+ "controls": [],
+ "heatmap": [],
+ "avatars": [
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    541,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    587,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    633,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    679,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    725,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    772,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    818,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "span",
+   "cls": "inline-flex shrink-0 items-center justify-center rounded-full border border-white/20 font-mono font-bold leading-none text-white/9",
+   "data": {
+    "data-channel-avatar": "midpeco"
+   },
+   "text": "MI",
+   "box": [
+    556,
+    870,
+    18,
+    18
+   ],
+   "aria": "midpeco"
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    910,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    956,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "youtube"
+   },
+   "box": [
+    556,
+    1003,
+    18,
+    18
+   ]
+  },
+  {
+   "tag": "img",
+   "cls": "shrink-0 rounded-full border border-white/20 object-cover",
+   "data": {
+    "data-channel-avatar-platform": "twitch"
+   },
+   "box": [
+    556,
+    1049,
+    18,
+    18
+   ]
+  }
+ ]
+}
+=== CHIP ANCESTOR CHAIN ===
+[]

@@ -159,7 +159,8 @@ import { isFirstTime as isFirstTimeFlag } from './lib/firstTime';
 import { directApiUrl } from './lib/directApi';
 import { PanelResizeHandles, type ResizeEdge } from './explorePopupUtils';
 import { shouldIgnorePlayerKeyEvent } from './keyboardUtils';
-import { apiGet, apiGetShared, apiPost, apiDelete } from './hooks/useApiClient';
+import { apiGet, apiPost, apiDelete } from './hooks/useApiClient';
+import { forgetChannelAvatars, invalidateChannelAvatars, type AvatarPlatform } from './channelAvatars';
 import { useDownloadQueue } from './hooks/useDownloadQueue';
 import { useChannelLiveStatus } from './hooks/useChannelLiveStatus';
 import { useChannelRefresh } from './hooks/useChannelRefresh';
@@ -1090,6 +1091,9 @@ export default function App() {
   const [editingChannelLink, setEditingChannelLink] = useState<{ channelId: string; draft: ChannelLinkDraft } | null>(null);
   const [editingSlug, setEditingSlug] = useState<{ channelId: string; platform: 'Kick' | 'Twitch' | 'YouTube' } | null>(null);
   const [editingSlugValue, setEditingSlugValue] = useState('');
+  // Captured at edit start: a refresh while the input is open must not make
+  // the commit forget which avatar (old slug + composite name) to evict.
+  const editingSlugPrevRef = useRef<{ slug: string; displayName: string } | null>(null);
   const [addChannelNotice, setAddChannelNotice] = useState<string | null>(null);
   const [channelDragId, setChannelDragId] = useState<string | null>(null);
   const [channelDropInsertIndex, setChannelDropInsertIndex] = useState<number | null>(null);
@@ -1154,6 +1158,22 @@ export default function App() {
   const channelHasKick = Boolean(selectedChannel?.kickSlug?.trim());
   const channelHasTwitch = Boolean(selectedChannel?.twitchSlug?.trim());
   const channelHasYoutube = Boolean(selectedChannel?.youtubeSlug?.trim());
+  // One enabled platform is the one in focus: its rows are on screen and its
+  // photo is the one the detail pane shows. Clicking a chip makes it the only
+  // enabled platform for this view; a modifier-click still toggles the filter.
+  const focusedPlatform: AvatarPlatform | null = (() => {
+    const on = ([
+      ['kick', channelHasKick && effectiveKickEnabled],
+      ['twitch', channelHasTwitch && effectiveTwitchEnabled],
+      ['youtube', channelHasYoutube && effectiveYoutubeEnabled],
+    ] as const).filter(([, enabled]) => enabled);
+    return on.length === 1 ? on[0][0] : null;
+  })();
+  const selectChannelPlatform = useCallback((platform: AvatarPlatform) => {
+    setKickEnabled(platform === 'kick');
+    setTwitchEnabled(platform === 'twitch');
+    setYoutubeEnabled(platform === 'youtube');
+  }, [setKickEnabled, setTwitchEnabled, setYoutubeEnabled]);
 
   // "YouTube-only" is a property of the CHANNEL'S VISIBLE SET, not of the global
   // toggles alone. Measured 2026-11-15 against the owner's report
@@ -5143,7 +5163,7 @@ export default function App() {
     let folder = settings?.download_folder?.trim();
     if (confirmed === undefined || !folder) {
       try {
-        const s = await apiGetShared<AppSettings>('/api/settings');
+        const s = await apiGet<AppSettings>('/api/settings');
         folder = s.download_folder?.trim();
         confirmed = s.download_folder_confirmed;
         setSettings(s);
@@ -6013,6 +6033,9 @@ export default function App() {
     };
     setSavedChannels((prev) => [...prev, entry]);
     setSelectedChannelId(id);
+    // A previously cached handle with the same name must not paint an old
+    // photo on this new row.
+    invalidateChannelAvatars([kick, twitch, youtube]);
     // The poll effect re-runs on this list change, but its first tick fires
     // before the 2s-debounced settings POST reaches the backend (the add race)
     // and the effect may be paused entirely (preview open / other tab). Kick
@@ -6136,24 +6159,27 @@ export default function App() {
     };
     const updated: SavedChannel = {
       ...ch,
-      displayName: deriveChannelDisplayName(kick, twitch),
+      displayName: deriveChannelDisplayName(kick, twitch, youtube),
       kickSlug: kick,
       twitchSlug: twitch,
       youtubeSlug: youtube,
       ...cleared,
     };
+    await forgetChannelAvatars([
+      ch.kickSlug, ch.twitchSlug, ch.youtubeSlug, ch.displayName,
+    ]);
     clearChannelRefreshFlight(channelId);
     updateChannel(channelId, updated);
     await refreshChannel(channelId, updated);
-  }, [editingChannelLink, savedChannels, updateChannel, refreshChannel]);
+  }, [editingChannelLink, savedChannels, updateChannel, refreshChannel, forgetChannelAvatars]);
 
   const startEditPlatformSlug = useCallback((channelId: string, platform: 'Kick' | 'Twitch' | 'YouTube') => {
     const ch = savedChannels.find((c) => c.id === channelId);
     if (!ch) return;
+    const slug = platform === 'Kick' ? ch.kickSlug : platform === 'Twitch' ? ch.twitchSlug : ch.youtubeSlug;
+    editingSlugPrevRef.current = { slug, displayName: ch.displayName };
     setEditingSlug({ channelId, platform });
-    setEditingSlugValue(
-      platform === 'Kick' ? ch.kickSlug : platform === 'Twitch' ? ch.twitchSlug : ch.youtubeSlug,
-    );
+    setEditingSlugValue(slug);
   }, [savedChannels]);
 
   const commitEditPlatformSlug = useCallback(async () => {
@@ -6168,13 +6194,23 @@ export default function App() {
       : editingSlug.platform === 'Twitch'
         ? ch.twitchSlug
         : ch.youtubeSlug;
+    const old = editingSlugPrevRef.current;
+    editingSlugPrevRef.current = null;
+    // The edit may outlive a background refresh: the ref, not the current
+    // record, names the photo that must be evicted.
+    const oldSlug = old?.slug || prevSlug;
+    const oldDisplayName = old?.displayName || ch.displayName;
     const channelId = editingSlug.channelId;
 
     setEditingSlug(null);
     setEditingSlugValue('');
 
-    if (slug === prevSlug) return;
+    if (slug === prevSlug && slug === oldSlug) return;
 
+    const nextKick = editingSlug.platform === 'Kick' ? slug : ch.kickSlug;
+    const nextTwitch = editingSlug.platform === 'Twitch' ? slug : ch.twitchSlug;
+    const nextYoutube = editingSlug.platform === 'YouTube' ? slug : ch.youtubeSlug;
+    const displayName = deriveChannelDisplayName(nextKick, nextTwitch, nextYoutube);
     const cleared = {
       vodVideos: [] as ChannelVideo[],
       clipVideos: [] as ChannelVideo[],
@@ -6185,17 +6221,29 @@ export default function App() {
       vodPlatformsFetched: {},
       clipPlatformsFetched: {},
     };
-    const slugPatch = editingSlug.platform === 'Kick'
-      ? { kickSlug: slug }
-      : editingSlug.platform === 'Twitch'
-        ? { twitchSlug: slug }
-        : { youtubeSlug: slug };
-    const updated: SavedChannel = { ...ch, ...slugPatch, ...cleared };
+    const slugPatch = {
+      kickSlug: nextKick,
+      twitchSlug: nextTwitch,
+      youtubeSlug: nextYoutube,
+      displayName,
+      ...cleared,
+    };
+    const updated: SavedChannel = { ...ch, ...slugPatch };
+
+    // Evict the old handle on both sides before the refresh captures the new
+    // one; otherwise the replaced URL is served from the store/cache again.
+    await forgetChannelAvatars(
+      [oldSlug, oldDisplayName],
+      editingSlug.platform.toLowerCase() as AvatarPlatform,
+    );
+    // The new handle keeps whatever row the refresh captures; only its
+    // client cache is dropped, so a stale pre-edit entry cannot win.
+    invalidateChannelAvatars([slug, displayName]);
 
     clearChannelRefreshFlight(channelId);
-    updateChannel(channelId, { ...slugPatch, ...cleared });
+    updateChannel(channelId, slugPatch);
     await refreshChannel(channelId, updated);
-  }, [editingSlug, editingSlugValue, savedChannels, updateChannel, refreshChannel]);
+  }, [editingSlug, editingSlugValue, savedChannels, updateChannel, refreshChannel, forgetChannelAvatars]);
 
   const handleExpandChannelList = useCallback(() => {
     const ch = selectedChannel;
@@ -6527,6 +6575,16 @@ export default function App() {
     // The channel's platform set is changing, so any in-flight fetch was built
     // from the old slugs — drop its bookkeeping BEFORE the state update (a
     // setState updater must stay side-effect free).
+    const removed = savedChannelsRef.current.find((c) => c.id === channelId);
+    if (removed) {
+      const slug = platform === 'Kick'
+        ? removed.kickSlug
+        : platform === 'Twitch' ? removed.twitchSlug : removed.youtubeSlug;
+      void forgetChannelAvatars(
+        [slug, removed.displayName],
+        platform.toLowerCase() as AvatarPlatform,
+      );
+    }
     clearChannelRefreshFlight(channelId);
     setSavedChannels((prev) => {
       const ch = prev.find((c) => c.id === channelId);
@@ -6559,7 +6617,7 @@ export default function App() {
       };
       return prev.map((c) => (c.id === channelId ? updated : c));
     });
-  }, [selectedChannelId, clearChannelRefreshFlight]);
+  }, [selectedChannelId, clearChannelRefreshFlight, forgetChannelAvatars]);
 
   // ── Load settings ──
 
@@ -7517,6 +7575,8 @@ export default function App() {
       setKickEnabled={setKickEnabled}
       setTwitchEnabled={setTwitchEnabled}
       setYoutubeEnabled={setYoutubeEnabled}
+      selectedPlatform={focusedPlatform}
+      onSelectPlatform={selectChannelPlatform}
       youtubePlatformOnly={youtubePlatformOnly}
       youtubeVisible={youtubeVisible}
       channelContentFilter={channelContentFilter}
@@ -7593,18 +7653,18 @@ export default function App() {
       {previewOpen && (
         <div
           ref={previewPanelRef}
-          className={`group relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white p-4 flex flex-col gap-3 min-h-0 min-w-0 ${platformCardShadow(layoutPlatform, true)}`}
+          className={`group relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white p-4 flex flex-col gap-3 min-h-0 min-w-0 @container ${platformCardShadow(layoutPlatform, true)}`}
           style={{ width: effectivePreviewPanelWidth }}
         >
-          <div className="flex items-start justify-between gap-2 shrink-0">
+          <div className="flex items-start justify-between gap-2 shrink-0 flex-wrap @max-[360px]:flex-col @max-[360px]:items-stretch">
             {previewChannelBadge ? (
-              <div className="flex items-start gap-1.5 min-w-0">
+              <div className="flex items-start gap-1.5 min-w-0 flex-1 @max-[360px]:w-full @max-[360px]:flex-none">
                 <ChannelListIndexBadge
                   platform={previewChannelBadge.platform}
                   index={previewChannelBadge.platformListIndex}
                   size="md"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 block">
                     {previewChannelBadge.isClip ? t('Channel clip preview') : isLive ? t('Live stream') : t('Channel VOD preview')}
                   </span>
@@ -7634,13 +7694,13 @@ export default function App() {
                 Preview
               </span>
             )}
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap @max-[360px]:justify-start">
               <button
                 type="button"
                 onClick={togglePreviewSearch}
                 aria-pressed={previewSearchOpen}
                 title={t('Search the local archive (transcripts + chat)')}
-                className={`flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                   previewSearchOpen
                     ? 'bg-white text-black border-white'
                     : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'
@@ -7654,7 +7714,7 @@ export default function App() {
                 onClick={() => setPreviewChatOpen((o) => !o)}
                 aria-pressed={previewChatOpen}
                 title={previewChatOpen ? t('Close preview chat panel') : t('Open preview chat panel')}
-                className={`flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                   previewChatOpen
                     ? 'bg-white text-black border-white'
                     : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-white hover:text-white'

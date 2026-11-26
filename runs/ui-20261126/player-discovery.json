@@ -1,0 +1,55 @@
+{
+  "controls": [
+    {
+      "tag": "div",
+      "cls": "flex items-center justify-between gap-2 gap-y-1 shrink-0 flex-wrap min-w-0 w-full",
+      "data": {
+        "data-player-controls": ""
+      },
+      "box": {
+        "x": 764.5,
+        "y": 666.4,
+        "w": 239.9,
+        "h": 40,
+        "right": 1004.5,
+        "bottom": 706.4
+      }
+    }
+  ],
+  "rails": [],
+  "heatmaps": [
+    {
+      "tag": "div",
+      "cls": "pointer-events-none absolute inset-x-0 bottom-0",
+      "data": {
+        "data-vod-heatmap": "inline"
+      },
+      "box": {
+        "x": 827.9,
+        "y": 550.9,
+        "w": 113.2,
+        "h": 44,
+        "right": 941.1,
+        "bottom": 594.9
+      }
+    }
+  ],
+  "videos": [
+    {
+      "tag": "video",
+      "cls": "w-full h-full object-contain pointer-events-none",
+      "data": {},
+      "src": "blob:http://127.0.0.1:7897/166a5869-1c0e-4307-bf23-e170ffa24af2",
+      "box": {
+        "x": 766.5,
+        "y": 390.1,
+        "w": 235.9,
+        "h": 131.2,
+        "right": 1002.5,
+        "bottom": 521.3
+      },
+      "readyState": 4,
+      "currentSrc": "blob:http://127.0.0.1:7897/166a5869-1c0e-4307-bf23-e170ffa24af2"
+    }
+  ]
+}

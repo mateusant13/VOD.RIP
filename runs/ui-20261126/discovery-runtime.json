@@ -1,0 +1,7498 @@
+{
+  "selectedPanel": {
+    "selector": "ancestor of [data-platform-chip] with class border-l-2",
+    "box": {
+      "tag": "div",
+      "cls": "flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0",
+      "data": {},
+      "text": "KickcellbitTwitchcellbitYouTubeCellbitLivesKick: 7 ocultas pelo filtro — mostrar",
+      "box": {
+        "x": 614.1,
+        "y": 599.7,
+        "w": 212.9,
+        "h": 874.9,
+        "right": 827,
+        "bottom": 1474.5
+      }
+    }
+  },
+  "channelRow": {
+    "selector": "detail.parentElement",
+    "box": {
+      "tag": "div",
+      "cls": "flex flex-col gap-1",
+      "data": {},
+      "text": "Ordenar:Adicionados↑A–ZgavetaLIVEsurtepiLIVEtitilteiLIVElubu/lubumrLIVEMandiocaa",
+      "box": {
+        "x": 608.6,
+        "y": 295.2,
+        "w": 218.4,
+        "h": 3813,
+        "right": 827,
+        "bottom": 4108.1
+      }
+    },
+    "childTags": [
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div",
+      "div"
+    ]
+  },
+  "mainCard": {
+    "selector": "ancestor with @container",
+    "box": {
+      "tag": "div",
+      "cls": "relative shrink-0 overflow-visible bg-zinc-950 border-2 border-white flex flex-col @container p-6 gap-4 shadow-[6px_6px_0px_0px_#53fc18,12px_12px_0px_0px_#9146FF,18px_18px_0px_0px_",
+      "data": {},
+      "text": "VOD.RIPKick // Twitch // YouTube DownloaderPESQUISAR CHATURLCANAISHISTÓRICOCONFI",
+      "box": {
+        "x": 573.5,
+        "y": 215,
+        "w": 294,
+        "h": 470,
+        "right": 867.5,
+        "bottom": 685
+      }
+    }
+  },
+  "headerButtons": [
+    {
+      "tag": "button",
+      "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-white text-white bg-zinc-900",
+      "data": {},
+      "text": "Adicionados↑",
+      "box": {
+        "x": 669.4,
+        "y": 295.2,
+        "w": 96.1,
+        "h": 21.8,
+        "right": 765.5,
+        "bottom": 317
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "px-1.5 py-0.5 border font-mono text-[9px] uppercase tracking-wider border-zinc-800 text-zinc-500 hover:text-white",
+      "data": {},
+      "text": "A–Z",
+      "box": {
+        "x": 771,
+        "y": 295.2,
+        "w": 36.9,
+        "h": 21.8,
+        "right": 807.8,
+        "bottom": 317
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 334.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 351.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "gaveta",
+      "box": {
+        "x": 643.6,
+        "y": 329,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 356.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 328.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 343.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 328.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 343.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 334.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 351.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 334.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 351.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 334.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 351.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 334.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 351.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 380.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 397.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "surtepi",
+      "box": {
+        "x": 643.6,
+        "y": 375.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 402.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 374.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 390
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 374.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 390
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 380.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 397.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 380.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 397.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 380.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 397.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 380.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 397.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 426.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 444
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "titiltei",
+      "box": {
+        "x": 643.6,
+        "y": 421.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 449.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 420.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 436.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 420.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 436.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 420.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 436.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 427,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 443.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 427,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 443.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 427,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 443.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 427,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 443.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 472.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 490.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "lubu/lubumr",
+      "box": {
+        "x": 643.6,
+        "y": 467.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 495.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 466.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 482.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 466.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 482.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 761.2,
+        "y": 466.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 776.7,
+        "bottom": 482.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 473.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 489.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 473.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 489.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 473.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 489.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 473.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 489.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 518.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 536.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "Mandiocaa",
+      "box": {
+        "x": 643.6,
+        "y": 513.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 541.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 513.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 528.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 513.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 528.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 513.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 528.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 519.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 535.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 519.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 535.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 519.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 535.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 519.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 535.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 565.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 582.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "cellbit/CellbitLives",
+      "box": {
+        "x": 643.6,
+        "y": 560,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 587.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 559.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 574.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 559.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 574.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 777.3,
+        "y": 559.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 792.8,
+        "bottom": 574.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 565.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 582.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 565.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 582.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 565.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 582.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 565.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 582.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+      "data": {
+        "data-platform-chip": "kick"
+      },
+      "text": "Kickcellbit",
+      "box": {
+        "x": 653.4,
+        "y": 605.2,
+        "w": 142.3,
+        "h": 24,
+        "right": 795.7,
+        "bottom": 629.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 p-0.5 bg-zinc-900 border rounded-sm",
+      "data": {},
+      "box": {
+        "x": 784.7,
+        "y": 599.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 801.2,
+        "bottom": 616.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+      "data": {
+        "data-platform-chip": "twitch"
+      },
+      "text": "Twitchcellbit",
+      "box": {
+        "x": 627.1,
+        "y": 637.5,
+        "w": 157.7,
+        "h": 24,
+        "right": 784.8,
+        "bottom": 661.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 p-0.5 bg-zinc-900 border rounded-sm",
+      "data": {},
+      "box": {
+        "x": 773.8,
+        "y": 632,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 790.3,
+        "bottom": 648.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+      "data": {
+        "data-platform-chip": "youtube"
+      },
+      "text": "YouTubeCellbitLives",
+      "box": {
+        "x": 627.1,
+        "y": 669.8,
+        "w": 192.5,
+        "h": 24,
+        "right": 819.6,
+        "bottom": 693.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 p-0.5 bg-zinc-900 border rounded-sm",
+      "data": {},
+      "box": {
+        "x": 808.6,
+        "y": 664.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 825.1,
+        "bottom": 680.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "underline decoration-dotted underline-offset-2 hover:text-zinc-300",
+      "data": {},
+      "text": "Kick: 7 ocultas pelo filtro — mostrar",
+      "box": {
+        "x": 627.1,
+        "y": 702.1,
+        "w": 162.6,
+        "h": 14.3,
+        "right": 789.7,
+        "bottom": 716.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "underline decoration-dotted underline-offset-2 hover:text-zinc-300",
+      "data": {},
+      "text": "YouTube: 16 ocultas pelo filtro — mostrar",
+      "box": {
+        "x": 627.1,
+        "y": 719.1,
+        "w": 187.3,
+        "h": 14.3,
+        "right": 814.4,
+        "bottom": 733.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "px-2 py-0.5 border font-bold border-white text-white bg-zinc-900",
+      "data": {},
+      "text": "VODs",
+      "box": {
+        "x": 667.8,
+        "y": 744.5,
+        "w": 50,
+        "h": 23.4,
+        "right": 717.8,
+        "bottom": 767.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "px-2 py-0.5 border font-bold border-zinc-700 text-zinc-500 hover:text-white",
+      "data": {},
+      "text": "Clipes",
+      "box": {
+        "x": 726,
+        "y": 744.5,
+        "w": 54.9,
+        "h": 23.4,
+        "right": 781,
+        "bottom": 767.9
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "25380"
+      },
+      "text": "1aparentemente eu virei emote global da twitch12h · 7:03:00 · 4.7k viewsPreview",
+      "box": {
+        "x": 627.1,
+        "y": 778.9,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 834.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 796.4,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 816.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "26350"
+      },
+      "text": "2uma missão principal ou uma abdução alienígena misteriosa1d · 7:19:10 · 253.8k ",
+      "box": {
+        "x": 627.1,
+        "y": 839.7,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 895
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 857.2,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 877.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "26160"
+      },
+      "text": "37 demonios ou mais todos os dias (GTA 6)2d · 7:16:00 · 246.8k viewsPreview",
+      "box": {
+        "x": 627.1,
+        "y": 900.5,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 955.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 918,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 938.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "6831"
+      },
+      "text": "47 demonios ou mais todos os dias (GTA 6)2d · 1:53:51 · 87.9k viewsPreview",
+      "box": {
+        "x": 627.1,
+        "y": 961.3,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1016.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 978.8,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 999
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "33780"
+      },
+      "text": "5busco padre exorcista para esconjurar jogo de video game gta 6 contato e pagame",
+      "box": {
+        "x": 627.1,
+        "y": 1022.1,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1077.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1039.6,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1059.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "40260"
+      },
+      "text": "6el brasilero que en 12 horas se encontro 80 cosas paranormales4d · 11:11:00 · 4",
+      "box": {
+        "x": 627.1,
+        "y": 1082.9,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1138.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1100.4,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1120.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "42980"
+      },
+      "text": "7🔴O SAVE VOLTOU.🔴O CAÇADOR PARANORMAL DO GTA VI ESTÁ DE VOLTA.🔴VAMOOOOO🔴5d ·",
+      "box": {
+        "x": 627.1,
+        "y": 1143.7,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1199
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1161.2,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1181.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "38950"
+      },
+      "text": "8🔴AO VIVO🔴GTA 6🔴VERSÃO AMALDIÇOADA🔴ATÉ DE MADRUGADA🔴VEM.🔴6d · 10:49:10 · 4",
+      "box": {
+        "x": 627.1,
+        "y": 1204.5,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1259.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1222,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1242.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "63990"
+      },
+      "text": "9GTA 6.7d · 17:46:30 · 1.7M viewsPreview",
+      "box": {
+        "x": 627.1,
+        "y": 1265.3,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1320.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1282.8,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1303
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "12015"
+      },
+      "text": "10REVELANDO - A VÍGILIA | Ordem Paranormal RPG8d · 3:20:15 · 107.4k viewsPreview",
+      "box": {
+        "x": 627.1,
+        "y": 1326,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1381.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1343.6,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1363.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex items-center gap-1 border bg-zinc-950 px-2 py-1.5 hover:border-zinc-600 hover:text-white cursor-pointer group border-zinc-800",
+      "data": {
+        "data-vod-row": "true",
+        "data-vod-platform": "twitch",
+        "data-vod-duration": "21027"
+      },
+      "text": "11🕯️ESPECIAL RPG | A VIGÍLIA - EPISÓDIO FINAL | ORDEM PARANORMAL🕯️11d · 5:50:2",
+      "box": {
+        "x": 627.1,
+        "y": 1386.8,
+        "w": 199.9,
+        "h": 55.3,
+        "right": 827,
+        "bottom": 1442.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 border border-zinc-700 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-400 hover:border-white hover:text-white flex items-center gap-0.5",
+      "data": {},
+      "text": "Preview",
+      "box": {
+        "x": 742.2,
+        "y": 1404.4,
+        "w": 72.7,
+        "h": 20.2,
+        "right": 815,
+        "bottom": 1424.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-1 shrink-0 @max-xs:hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-zinc-600",
+      "data": {},
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-[10px] font-mono text-zinc-500 hover:text-white uppercase",
+      "data": {},
+      "text": "+50 more",
+      "box": {
+        "x": 627.1,
+        "y": 1453.2,
+        "w": 199.9,
+        "h": 15.9,
+        "right": 827,
+        "bottom": 1469
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1491.6,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1509.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "kingsman265_twitch",
+      "box": {
+        "x": 643.6,
+        "y": 1486.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1514.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1485.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1501.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1492.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1508.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1492.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1508.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1492.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1508.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1492.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1508.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1537.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1555.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "MImidpeco",
+      "box": {
+        "x": 643.6,
+        "y": 1532.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1560.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1532,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1547.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1538.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1554.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1538.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1554.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1538.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1554.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1538.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1554.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1584,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1601.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "caedrel",
+      "box": {
+        "x": 643.6,
+        "y": 1579,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1606.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1578.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1593.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 1578.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 1593.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1584.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1601
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1584.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1601
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1584.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1601
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1584.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1601
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1630.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1647.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "srdogg/srdoglol",
+      "box": {
+        "x": 643.6,
+        "y": 1625.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1652.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1624.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1640
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 765,
+        "y": 1624.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 780.5,
+        "bottom": 1640
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1630.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1647.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1630.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1647.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1630.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1647.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1630.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1647.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1676.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1694
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "harufoxy",
+      "box": {
+        "x": 643.6,
+        "y": 1671.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1699.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1670.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1686.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1677,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1693.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1677,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1693.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1677,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1693.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1677,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1693.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1722.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1740.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "arthurlanches",
+      "box": {
+        "x": 643.6,
+        "y": 1717.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1745.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1716.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1732.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 1716.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 1732.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1723.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1739.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1723.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1739.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1723.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1739.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1723.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1739.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1768.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1786.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "nicklink",
+      "box": {
+        "x": 643.6,
+        "y": 1763.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1791.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1763.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1778.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 1763.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 1778.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 1763.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 1778.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1769.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1785.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1769.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1785.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1769.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1785.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1769.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1785.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1815.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1832.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "guiven",
+      "box": {
+        "x": 643.6,
+        "y": 1810,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1837.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1809.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1824.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 1809.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 1824.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1815.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1832.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1815.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1832.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1815.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1832.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1815.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1832.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1861.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1878.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "kawahri",
+      "box": {
+        "x": 643.6,
+        "y": 1856.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1883.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1855.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1871
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1861.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1878.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1861.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1878.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1861.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1878.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1861.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1878.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1907.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1925
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "Necros/NecrosOW",
+      "box": {
+        "x": 643.6,
+        "y": 1902.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1930.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1901.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1917.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 763.8,
+        "y": 1901.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 779.3,
+        "bottom": 1917.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1908,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1924.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1908,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1924.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1908,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1924.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1908,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1924.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1953.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 1971.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "WAwahluana",
+      "box": {
+        "x": 643.6,
+        "y": 1948.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 1976.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1947.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 1963.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 1954.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 1970.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 1954.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 1970.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 1954.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 1970.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 1954.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 1970.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 1999.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2017.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "sorrisolol",
+      "box": {
+        "x": 643.6,
+        "y": 1994.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2022.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 1994.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2009.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2000.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2016.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2000.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2016.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2000.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2016.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2000.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2016.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2046.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2063.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "ANanabiasos",
+      "box": {
+        "x": 643.6,
+        "y": 2041,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2068.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2040.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2055.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2046.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2063.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2046.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2063.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2046.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2063.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2046.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2063.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2092.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2109.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "jb_sniper/JBSniperPRIME",
+      "box": {
+        "x": 643.6,
+        "y": 2087.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2114.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2086.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2102
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2086.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2102
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 803.2,
+        "y": 2086.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 818.7,
+        "bottom": 2102
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2092.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2109.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2092.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2109.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2092.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2109.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2092.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2109.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2138.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2156
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "craig_mammalton",
+      "box": {
+        "x": 643.6,
+        "y": 2133.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2161.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2132.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2148.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2139,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2155.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2139,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2155.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2139,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2155.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2139,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2155.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2184.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2202.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "alicekasuky",
+      "box": {
+        "x": 643.6,
+        "y": 2179.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2207.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2178.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2194.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2185.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2201.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2185.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2201.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2185.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2201.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2185.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2201.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2230.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2248.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "evyh_gepiak",
+      "box": {
+        "x": 643.6,
+        "y": 2225.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2253.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2225.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2240.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2231.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2247.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2231.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2247.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2231.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2247.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2231.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2247.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2277.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2294.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "loraramos",
+      "box": {
+        "x": 643.6,
+        "y": 2272,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2299.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2271.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2286.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2277.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2294.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2277.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2294.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2277.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2294.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2277.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2294.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2323.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2340.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "SEseeelbr",
+      "box": {
+        "x": 643.6,
+        "y": 2318.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2345.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2317.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2333
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2317.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2333
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2323.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2340.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2323.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2340.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2323.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2340.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2323.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2340.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2369.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2387
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "SEseederson",
+      "box": {
+        "x": 643.6,
+        "y": 2364.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2392.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2363.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2379.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2370,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2386.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2370,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2386.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2370,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2386.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2370,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2386.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2415.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2433.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "alanzoka",
+      "box": {
+        "x": 643.6,
+        "y": 2410.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2438.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2409.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2425.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2416.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2432.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2416.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2432.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2416.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2432.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2416.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2432.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2461.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2479.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "baiano",
+      "box": {
+        "x": 643.6,
+        "y": 2456.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2484.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2456.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2471.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2462.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2478.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2462.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2478.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2462.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2478.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2462.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2478.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2508.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2525.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "gaules",
+      "box": {
+        "x": 643.6,
+        "y": 2503,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2530.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2502.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2517.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2502.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2517.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 2502.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 2517.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 2508.9,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 2524.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2508.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2525.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2508.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2525.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2508.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2525.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2508.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2525.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2554.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2571.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "hasanabi",
+      "box": {
+        "x": 643.6,
+        "y": 2549.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2576.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2548.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2564
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2554.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2571.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2554.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2571.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2554.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2571.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2554.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2571.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2600.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2618
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "ironmouse",
+      "box": {
+        "x": 643.6,
+        "y": 2595.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2623.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2594.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2610.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 2601.3,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 2617.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2601,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2617.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2601,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2617.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2601,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2617.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2601,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2617.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2646.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2664.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "jerma985",
+      "box": {
+        "x": 643.6,
+        "y": 2641.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2669.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2640.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2656.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2647.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2663.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2647.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2663.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2647.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2663.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2647.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2663.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2692.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2710.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "pokimane",
+      "box": {
+        "x": 643.6,
+        "y": 2687.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2715.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2687.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2702.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2693.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2709.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2693.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2709.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2693.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2709.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2693.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2709.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2739.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2756.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "shroud",
+      "box": {
+        "x": 643.6,
+        "y": 2734,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2761.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2733.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2748.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2739.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2756.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2739.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2756.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2739.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2756.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2739.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2756.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2785.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2802.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "xqc",
+      "box": {
+        "x": 643.6,
+        "y": 2780.2,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2807.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2779.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2795
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2779.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2795
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 2786.1,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 2802
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2785.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2802.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2785.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2802.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2785.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2802.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2785.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2802.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2831.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2849
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "whindersson",
+      "box": {
+        "x": 643.6,
+        "y": 2826.4,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2854.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2825.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2841.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2825.7,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2841.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2832,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2848.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2832,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2848.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2832,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2848.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2832,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2848.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2877.7,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2895.2
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "tarik",
+      "box": {
+        "x": 643.6,
+        "y": 2872.6,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2900.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2871.9,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2887.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2878.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2894.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2878.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2894.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2878.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2894.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2878.2,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2894.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2923.9,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2941.4
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "trainwreckstv",
+      "box": {
+        "x": 643.6,
+        "y": 2918.8,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2946.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2918.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2933.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2918.1,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2933.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2924.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2940.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2924.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2940.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2924.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2940.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2924.4,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2940.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 2970.1,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 2987.6
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "jynxzi",
+      "box": {
+        "x": 643.6,
+        "y": 2965,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 2992.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 2964.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 2979.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 2964.3,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 2979.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 2970.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 2987.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 2970.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 2987.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 2970.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 2987.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 2970.6,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 2987.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3016.3,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3033.8
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "astrallixs",
+      "box": {
+        "x": 643.6,
+        "y": 3011.3,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3039
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3010.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3026
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3010.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3026
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3010.5,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3026
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3016.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3033.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3016.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3033.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3016.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3033.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3016.8,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3033.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3062.5,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3080
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "casimito",
+      "box": {
+        "x": 643.6,
+        "y": 3057.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3085.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3056.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3072.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3063,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3079.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3063,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3079.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3063,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3079.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3063,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3079.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3108.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3126.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "mount",
+      "box": {
+        "x": 643.6,
+        "y": 3103.7,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3131.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3103,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3118.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3109.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3125.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3109.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3125.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3109.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3125.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3109.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3125.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3155,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3172.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "zackrawrr",
+      "box": {
+        "x": 643.6,
+        "y": 3149.9,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3177.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3149.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3164.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3155.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3172
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3155.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3172
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3155.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3172
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3155.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3172
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3201.2,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3218.7
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "adolfz",
+      "box": {
+        "x": 643.6,
+        "y": 3196.1,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3223.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3195.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3210.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3195.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3210.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3195.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3210.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3201.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3218.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3201.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3218.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3201.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3218.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3201.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3218.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3247.4,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3264.9
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "nobru",
+      "box": {
+        "x": 643.6,
+        "y": 3242.3,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3270
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3241.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3257.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3247.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3264.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3247.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3264.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3247.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3264.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3247.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3264.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3293.6,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3311.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "naguura",
+      "box": {
+        "x": 643.6,
+        "y": 3288.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3316.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3287.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3303.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3294.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3310.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3294.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3310.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3294.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3310.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3294.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3310.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3339.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3357.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "towelliee",
+      "box": {
+        "x": 643.6,
+        "y": 3334.7,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3362.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3334,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3349.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3334,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3349.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3340.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3356.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3340.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3356.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3340.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3356.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3340.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3356.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3386,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3403.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "LofiGirl",
+      "box": {
+        "x": 643.6,
+        "y": 3380.9,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3408.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3380.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3395.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3386.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3403
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3386.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3403
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3386.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3403
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3386.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3403
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3432.2,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3449.7
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "@lofigirl",
+      "box": {
+        "x": 643.6,
+        "y": 3427.1,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3454.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3426.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3441.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3426.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3441.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 3433,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 3448.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3432.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3449.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3432.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3449.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3432.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3449.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3432.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3449.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3478.4,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3495.9
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "kaicenat",
+      "box": {
+        "x": 643.6,
+        "y": 3473.3,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3501
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3472.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3488.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3478.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3495.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3478.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3495.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3478.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3495.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3478.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3495.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3524.6,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3542.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "anniemiawn",
+      "box": {
+        "x": 643.6,
+        "y": 3519.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3547.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3518.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3534.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3518.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3534.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3518.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3534.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3525.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3541.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3525.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3541.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3525.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3541.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3525.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3541.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3570.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3588.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "summit1g",
+      "box": {
+        "x": 643.6,
+        "y": 3565.7,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3593.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3565,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3580.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 3571.6,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 3587.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3571.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3587.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3571.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3587.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3571.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3587.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3571.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3587.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3617,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3634.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "asmongold",
+      "box": {
+        "x": 643.6,
+        "y": 3611.9,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3639.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3611.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3626.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3611.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3626.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3617.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3634
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3617.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3634
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3617.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3634
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3617.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3634
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3663.2,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3680.7
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "disguisedtoast",
+      "box": {
+        "x": 643.6,
+        "y": 3658.1,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3685.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3657.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3672.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3657.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3672.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3663.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3680.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3663.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3680.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3663.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3680.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3663.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3680.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3709.4,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3726.9
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "ludwig",
+      "box": {
+        "x": 643.6,
+        "y": 3704.3,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3732
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3703.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3719.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3703.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3719.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3709.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3726.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3709.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3726.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3709.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3726.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3709.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3726.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3755.6,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3773.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "ninja",
+      "box": {
+        "x": 643.6,
+        "y": 3750.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3778.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3749.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3765.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3749.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3765.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 rounded bg-red-900/50 px-1 text-[10px] text-red-200 font-bold shrink-0 cursor-pointer hover:bg-red-800/70 active:bg-red-800",
+      "data": {},
+      "text": "LIVE",
+      "box": {
+        "x": 675.1,
+        "y": 3756.4,
+        "w": 51.9,
+        "h": 15.9,
+        "right": 727,
+        "bottom": 3772.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3756.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3772.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3756.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3772.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3756.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3772.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3756.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3772.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3801.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3819.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "tfue",
+      "box": {
+        "x": 643.6,
+        "y": 3796.7,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3824.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3796,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3811.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3796,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3811.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3802.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3818.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3802.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3818.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3802.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3818.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3802.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3818.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3848,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3865.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "larokashi",
+      "box": {
+        "x": 643.6,
+        "y": 3842.9,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3870.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3842.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3857.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3842.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3857.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3842.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3857.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3848.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3865
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3848.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3865
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3848.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3865
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3848.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3865
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3894.2,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3911.7
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "buzzyi_",
+      "box": {
+        "x": 643.6,
+        "y": 3889.1,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3916.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3888.4,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3903.9
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3894.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3911.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3894.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3911.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3894.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3911.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3894.7,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3911.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3940.4,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 3957.9
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "ibai",
+      "box": {
+        "x": 643.6,
+        "y": 3935.3,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 3963
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3934.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3950.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3934.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3950.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3934.6,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3950.1
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3940.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 3957.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3940.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 3957.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3940.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 3957.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3940.9,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 3957.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 3986.6,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 4004.1
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "pedrorafagames",
+      "box": {
+        "x": 643.6,
+        "y": 3981.5,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 4009.2
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 3980.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 3996.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 3980.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 3996.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 712.2,
+        "y": 3980.8,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 727.7,
+        "bottom": 3996.3
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 3987.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 4003.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 3987.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 4003.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 3987.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 4003.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 3987.1,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 4003.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 4032.8,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 4050.3
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "itskxtlyn",
+      "box": {
+        "x": 643.6,
+        "y": 4027.7,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 4055.4
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 4027,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 4042.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 692.9,
+        "y": 4027,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 708.4,
+        "bottom": 4042.5
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 4033.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 4049.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 4033.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 4049.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 4033.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 4049.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 4033.3,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 4049.8
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "shrink-0 text-zinc-600 hover:text-zinc-300 p-0.5 cursor-grab active:cursor-grabbing touch-none disabled:opacity-30 disabled:cursor-not-allowed",
+      "data": {},
+      "box": {
+        "x": 620.6,
+        "y": 4079,
+        "w": 17.5,
+        "h": 17.5,
+        "right": 638.1,
+        "bottom": 4096.5
+      }
+    },
+    {
+      "tag": "div",
+      "cls": "flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer",
+      "data": {},
+      "text": "Kingsman265",
+      "box": {
+        "x": 643.6,
+        "y": 4073.9,
+        "w": 26,
+        "h": 27.7,
+        "right": 669.6,
+        "bottom": 4101.6
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "absolute -right-0.5 -top-0.5 p-0.5 bg-zinc-950/90 border border-zinc-600 rounded-sm text-zinc-400 transition-opacity z-10 opacity-0 group-hover/chip:opacity-100 pointer-events-none",
+      "data": {},
+      "box": {
+        "x": 673.6,
+        "y": 4073.2,
+        "w": 15.5,
+        "h": 15.5,
+        "right": 689.1,
+        "bottom": 4088.7
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 732.5,
+        "y": 4079.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 749,
+        "bottom": 4096
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5",
+      "data": {},
+      "box": {
+        "x": 754.5,
+        "y": 4079.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 771,
+        "bottom": 4096
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-white p-0.5 disabled:opacity-40",
+      "data": {},
+      "box": {
+        "x": 776.5,
+        "y": 4079.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 793,
+        "bottom": 4096
+      }
+    },
+    {
+      "tag": "button",
+      "cls": "text-zinc-600 hover:text-red-400 p-0.5",
+      "data": {},
+      "box": {
+        "x": 798.5,
+        "y": 4079.5,
+        "w": 16.5,
+        "h": 16.5,
+        "right": 815,
+        "bottom": 4096
+      }
+    }
+  ],
+  "chipRow": {
+    "selector": "group relative flex items-center shrink-0",
+    "chips": [
+      {
+        "tag": "div",
+        "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+        "data": {
+          "data-platform-chip": "kick"
+        },
+        "text": "Kickcellbit",
+        "box": {
+          "x": 653.4,
+          "y": 605.2,
+          "w": 142.3,
+          "h": 24,
+          "right": 795.7,
+          "bottom": 629.2
+        }
+      },
+      {
+        "tag": "div",
+        "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none  ring-1 ring-white/40",
+        "data": {
+          "data-platform-chip": "twitch"
+        },
+        "text": "Twitchcellbit",
+        "box": {
+          "x": 627.1,
+          "y": 637.5,
+          "w": 157.7,
+          "h": 24,
+          "right": 784.8,
+          "bottom": 661.5
+        }
+      },
+      {
+        "tag": "div",
+        "cls": "flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none opacity-40 ",
+        "data": {
+          "data-platform-chip": "youtube"
+        },
+        "text": "YouTubeCellbitLives",
+        "box": {
+          "x": 627.1,
+          "y": 669.8,
+          "w": 192.5,
+          "h": 24,
+          "right": 819.6,
+          "bottom": 693.8
+        }
+      }
+    ]
+  },
+  "searchControl": [
+    {
+      "tag": "button",
+      "cls": "flex items-center gap-1 border-2 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors border-zinc-700 border-b-yellow-300/60 bg-zinc-800/60 text",
+      "data": {},
+      "text": "PESQUISAR CHAT",
+      "box": {
+        "x": 667.6,
+        "y": 261.1,
+        "w": 115.3,
+        "h": 22.2,
+        "right": 782.9,
+        "bottom": 283.3
+      }
+    }
+  ],
+  "resizeHandles": [
+    {
+      "tag": "div",
+      "cls": "panel-resizer-gutter hover:bg-white/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white",
+      "data": {
+        "data-panel-resize": "main"
+      },
+      "box": {
+        "x": 532.5,
+        "y": 215,
+        "w": 8,
+        "h": 470,
+        "right": 540.5,
+        "bottom": 685
+      },
+      "cursor": "col-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-ns-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 587.5,
+        "y": 213,
+        "w": 266,
+        "h": 6,
+        "right": 853.5,
+        "bottom": 219
+      },
+      "cursor": "ns-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-ns-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 555.5,
+        "y": 683,
+        "w": 330,
+        "h": 20,
+        "right": 885.5,
+        "bottom": 703
+      },
+      "cursor": "ns-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-ew-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 865.5,
+        "y": 197,
+        "w": 20,
+        "h": 506,
+        "right": 885.5,
+        "bottom": 703
+      },
+      "cursor": "ew-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-ew-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 571.5,
+        "y": 229,
+        "w": 6,
+        "h": 442,
+        "right": 577.5,
+        "bottom": 671
+      },
+      "cursor": "ew-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-nwse-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 555.5,
+        "y": 197,
+        "w": 20,
+        "h": 20,
+        "right": 575.5,
+        "bottom": 217
+      },
+      "cursor": "nwse-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-nesw-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 865.5,
+        "y": 197,
+        "w": 20,
+        "h": 20,
+        "right": 885.5,
+        "bottom": 217
+      },
+      "cursor": "nesw-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-nesw-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 555.5,
+        "y": 683,
+        "w": 20,
+        "h": 20,
+        "right": 575.5,
+        "bottom": 703
+      },
+      "cursor": "nesw-resize"
+    },
+    {
+      "tag": "div",
+      "cls": "absolute z-50 pointer-events-auto select-none touch-none cursor-nwse-resize",
+      "data": {
+        "data-panel-resize": "true"
+      },
+      "box": {
+        "x": 865.5,
+        "y": 683,
+        "w": 20,
+        "h": 20,
+        "right": 885.5,
+        "bottom": 703
+      },
+      "cursor": "nwse-resize"
+    }
+  ],
+  "playerControls": [],
+  "seekRails": [],
+  "playerSurfaces": []
+}

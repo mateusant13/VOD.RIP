@@ -51,12 +51,21 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 _STOPS: list[threading.Event] = []
 
 
-def _start_watchdog(host: str, port: int, owned: threading.Event) -> threading.Event:
+def _start_watchdog(
+    host: str, port: int, owned: threading.Event, listener: socket.socket
+) -> threading.Event:
     """Start a watchdog and remember the handle that disarms it."""
-    stop = run._start_listener_watchdog(host, port, owned)
+    stop = run._start_listener_watchdog(host, port, owned, listener)
     if stop is not None:  # pre-fix builds returned None; the tests below pin that
         _STOPS.append(stop)
     return stop
+
+
+def _closed_socket() -> socket.socket:
+    """A listener this process does not own: bound, then closed."""
+    sock = socket.socket()
+    sock.close()
+    return sock
 
 
 @pytest.fixture(autouse=True)
@@ -161,7 +170,7 @@ def test_it_exits_when_the_listener_disappears(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
 
-    _start_watchdog("127.0.0.1", port, _owned())
+    _start_watchdog("127.0.0.1", port, _owned(), sock.sock)
     # Give it a few 20 ms intervals to arm against the live listener.
     time.sleep(0.2)
     assert not exited.is_set(), "a healthy listener must never trigger an exit"
@@ -183,7 +192,7 @@ def test_it_never_fires_before_the_listener_has_ever_answered(monkeypatch):
     """
     exited = _fast_watchdog(monkeypatch)
 
-    _start_watchdog("127.0.0.1", _dead_port(), _owned())
+    _start_watchdog("127.0.0.1", _dead_port(), _owned(), _closed_socket())
 
     assert not exited.wait(0.5)
 
@@ -203,7 +212,7 @@ def test_an_unowned_listener_never_arms_the_watchdog(monkeypatch):
     port, sock = _live_port()
     not_owned = threading.Event()
     try:
-        _start_watchdog("127.0.0.1", port, not_owned)
+        _start_watchdog("127.0.0.1", port, not_owned, sock.sock)
         assert not exited.wait(0.3), (
             "a listener this process does not own must never arm the watchdog"
         )
@@ -220,7 +229,7 @@ def test_it_stays_alive_while_the_listener_answers(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     port, sock = _live_port()
     try:
-        _start_watchdog("127.0.0.1", port, _owned())
+        _start_watchdog("127.0.0.1", port, _owned(), sock.sock)
         assert not exited.wait(0.5), "a healthy listener must never trigger an exit"
     finally:
         sock.close()
@@ -230,7 +239,7 @@ def test_the_kill_switch_is_honoured(monkeypatch):
     exited = _fast_watchdog(monkeypatch)
     monkeypatch.setenv("VODRIP_NO_LISTENER_WATCHDOG", "1")
 
-    _start_watchdog("127.0.0.1", _dead_port(), _owned())
+    _start_watchdog("127.0.0.1", _dead_port(), _owned(), _closed_socket())
 
     assert not exited.wait(0.5)
 
@@ -266,6 +275,52 @@ def test_probe_rejects_a_listener_that_accepts_but_never_answers(monkeypatch):
 def test_probe_rejects_a_port_nothing_listens_on(monkeypatch):
     monkeypatch.setattr(run, "_WATCHDOG_PROBE_TIMEOUT_SEC", 0.25)
     assert run._probe_listener("127.0.0.1", _dead_port()) is False
+
+
+def test_a_stalled_loop_with_a_live_listener_never_kills(monkeypatch):
+    """The 2026-11-26 outage, as an oracle.
+
+    The listener is OURS and open; the probe goes deaf while the loop is
+    frozen inside a synchronous warm/sqlite read. The old policy (silent +
+    frozen beat => strike) exited the process in ~0.2 s here. The new one
+    must log the stall and keep serving once the work finishes.
+    """
+    exited = _fast_watchdog(monkeypatch)
+    port, server = _live_port()
+    real_detail = run._probe_listener_detail
+    state = {"stalled": False}
+
+    def _detail(host, probe_port, timeout=None):
+        if state["stalled"]:
+            return run._PROBE_SILENT
+        return real_detail(host, probe_port, timeout)
+
+    monkeypatch.setattr(run, "_probe_listener_detail", _detail)
+    try:
+        _start_watchdog("127.0.0.1", port, _owned(), server.sock)
+        time.sleep(0.2)  # arm against the live listener
+        assert not exited.is_set()
+        state["stalled"] = True
+        monkeypatch.setattr(run._loop_beat, "snapshot", lambda: (1.0, 7))
+        assert not exited.wait(0.8), (
+            "a frozen loop with our socket still open killed a healthy process"
+        )
+    finally:
+        server.close()
+
+
+def test_a_dead_listener_exits_even_with_a_frozen_loop(monkeypatch):
+    """The honest direction: socket gone means exit, whatever the beat says."""
+    exited = _fast_watchdog(monkeypatch)
+    port, server = _live_port()
+    try:
+        _start_watchdog("127.0.0.1", port, _owned(), server.sock)
+        time.sleep(0.2)  # arm
+        monkeypatch.setattr(run._loop_beat, "snapshot", lambda: (1.0, 7))
+        server.sock.close()
+        assert exited.wait(5.0), "a dead listener was not turned into an exit"
+    finally:
+        server.close()
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +378,7 @@ def serve():
 threading.Thread(target=serve, daemon=True).start()
 owned = threading.Event()
 owned.set()
-stop = run._start_listener_watchdog("127.0.0.1", port, owned)
+stop = run._start_listener_watchdog("127.0.0.1", port, owned, srv)
 time.sleep(0.3)          # arm against the live listener, like the test does
 stop_serving.set()
 srv.close()
@@ -349,7 +404,7 @@ def test_a_started_watchdog_hands_back_the_handle_that_disarms_it(monkeypatch):
     port, sock = _live_port()
     before = {t for t in threading.enumerate() if t.name == "listener-watchdog"}
     try:
-        stop = _start_watchdog("127.0.0.1", port, _owned())
+        stop = _start_watchdog("127.0.0.1", port, _owned(), sock.sock)
         assert isinstance(stop, threading.Event), (
             "run._start_listener_watchdog returned %r — with no stop handle the "
             "caller can only wait for a thread that ends the process" % (stop,)

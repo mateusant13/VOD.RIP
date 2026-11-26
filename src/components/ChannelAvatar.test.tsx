@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetChannelAvatarStore } from '../channelAvatars';
+import { getChannelAvatarState, invalidateChannelAvatars, resetChannelAvatarStore } from '../channelAvatars';
 import { ChannelAvatar } from './ChannelAvatar';
 
 const TW = 'https://static-cdn.jtvnw.net/jtv_user_pictures/xqc-profile_image-abc-300x300.jpeg';
@@ -90,5 +90,34 @@ describe('ChannelAvatar shared store', () => {
     render(<ChannelAvatar channel="nobody" />);
     await waitFor(() => expect(screen.getByText('NO')).toBeTruthy());
     expect(document.querySelector('[data-channel-avatar-pending]')).toBeNull();
+  });
+
+  it('a slug edit swaps to the new platform photo and confirms the old key as a miss', async () => {
+    const OLD_TW = 'https://static-cdn.jtvnw.net/old-necrosow-300x300.jpeg';
+    const NEW_TW = 'https://static-cdn.jtvnw.net/necros-300x300.jpeg';
+    let batch = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      batch += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          items: batch === 1
+            ? [{ channel: 'necrosow', avatars: { twitch: OLD_TW, youtube: YT } }]
+            : [{ channel: 'necros', avatars: { twitch: NEW_TW } }],
+        }),
+      } as unknown as Response;
+    }));
+
+    const { rerender } = render(<ChannelAvatar channel="necrosow" platform="twitch" size={20} />);
+    await waitFor(() => expect(screen.getByRole('img').getAttribute('src')).toBe(OLD_TW));
+
+    invalidateChannelAvatars(['necrosow', 'necros']);
+    await waitFor(() => expect(getChannelAvatarState('necrosow')?.status).toBe('settled'));
+    // The old key is a CONFIRMED miss: the replaced URL is never served again.
+    expect(getChannelAvatarState('necrosow')?.avatars).toBeNull();
+
+    rerender(<ChannelAvatar channel="necros" platform="twitch" size={20} />);
+    await waitFor(() => expect(screen.getByRole('img').getAttribute('src')).toBe(NEW_TW));
+    expect(screen.getByRole('img').getAttribute('data-channel-avatar-platform')).toBe('twitch');
   });
 });

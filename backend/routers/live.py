@@ -5,7 +5,6 @@ import copy
 import json
 import logging
 import os
-import random
 import re
 import threading
 import time
@@ -1395,10 +1394,6 @@ def _reap_burst_pools(warm_pool: ThreadPoolExecutor, plat_pool: ThreadPoolExecut
 
 
 _WARM_BURST_WORKERS = 2
-# Jittered gap between the burst's submissions: the archive watchdog's pass
-# starts in the same second, and two wide pools that submit in lockstep still
-# land their TLS handshakes together.
-_WARM_STAGGER_SEC = 0.1
 
 
 def _group_saved_channels(channels) -> list:
@@ -1471,13 +1466,11 @@ def warm_all_saved_channel_live_status() -> None:
     with 37 rows over 17 channels costs 17 lookups, not 37.
 
     The burst is fire-and-forget: this function submits the channels then
-    returns (never waits on the pools — a slow yt-dlp retry could hold the log
-    line hostage for minutes). The submissions themselves are staggered by at
-    most `2 x _WARM_STAGGER_SEC` each, so a 17-channel boot spends ~2 s here
-    and not minutes. The cache fills incrementally as each channel settles,
-    and the /api/channels/{id}/live endpoint returns whatever the cache has
-    (empty cold-miss + background refresh otherwise), so the frontend's first
-    3s polls pick each channel up as its entry lands.
+    returns (never waits on the pools). A channel whose payload is still
+    inside `_LIVE_STATUS_MAX_STALE_SEC` is NOT re-probed — the persisted
+    cache already answers the first strip, and anything stale is refreshed
+    on demand by `/api/channels/live-status`. The remaining submissions are
+    batched with no per-channel sleep; the 2x2 pool is their only bound.
     """
     try:
         settings = settings_mgr.get()
@@ -1491,61 +1484,78 @@ def warm_all_saved_channel_live_status() -> None:
     groups = _group_saved_channels(channels)
     deduped = len(channels) - len(groups)
     started = time.monotonic()
-    # Tests (and embedders) monkeypatch _LIVE_WARM_POOL with a stub pool that
-    # never executes; the burst pools below would bypass it and run real
-    # platform fetches. Fall back to the old queued path whenever the warm
-    # pool isn't a real ThreadPoolExecutor.
-    if not isinstance(_LIVE_WARM_POOL, ThreadPoolExecutor):
-        count = 0
-        for ch, cids in groups:
-            if _submit_refresh(cids[0], ch) is not None:
-                count += 1
-        if count:
-            logger.info(
-                "live warm: channels=%d lookups=%d deduped=%d ms=%d (queued)",
-                len(channels), count, deduped,
-                int((time.monotonic() - started) * 1000),
-            )
-        return
-    n = max(1, min(len(groups), _WARM_BURST_WORKERS))
-    warm_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-warm")
-    plat_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-plat")
+    # A restart must not redo what disk already answered. The live-status
+    # cache is hydrated from disk before the lifespan starts (49 entries in
+    # the seat log), so a channel whose payload is inside the stale bound is
+    # ALREADY what the first strip paints. The old code re-submitted all 63
+    # channels with a jittered sleep each (~6-8 s of submission) and paid 63
+    # platform fetches behind the owner's first paint. The cache key is the
+    # channel id plus the payload's own channel_id, so a remapped row is not
+    # mistaken for a warm one.
+    now = time.monotonic()
+    stale_groups: list[tuple[dict, list[str]]] = []
+    skipped = 0
+    for ch, cids in groups:
+        cached = _LIVE_STATUS_CACHE.get(cids[0])
+        if (
+            cached
+            and (now - cached[0]) < _LIVE_STATUS_MAX_STALE_SEC
+            and cached[1].get("channel_id") == cids[0]
+        ):
+            skipped += 1
+        else:
+            stale_groups.append((ch, cids))
     count = 0
-    try:
-        for ch, cids in groups:
-            fut = _submit_refresh(
-                cids[0], ch, warm_pool=warm_pool, platform_pool=plat_pool
-            )
-            if fut is None:
-                continue
-            count += 1
-            if len(cids) > 1:
-                fut.add_done_callback(
-                    lambda f, extra=tuple(cids[1:]): _alias_live_payload(extra, f)
+    n = 0
+    if stale_groups:
+        # Tests (and embedders) monkeypatch _LIVE_WARM_POOL with a stub pool
+        # that never executes; the burst pools would bypass it and run real
+        # platform fetches. Fall back to the queued path for a stub pool.
+        if not isinstance(_LIVE_WARM_POOL, ThreadPoolExecutor):
+            for ch, cids in stale_groups:
+                if _submit_refresh(cids[0], ch) is not None:
+                    count += 1
+            if count:
+                logger.info(
+                    "live warm: channels=%d lookups=%d deduped=%d ms=%d "
+                    "(queued) skipped_fresh=%d",
+                    len(channels), count, deduped,
+                    int((time.monotonic() - started) * 1000), skipped,
                 )
-            time.sleep(random.uniform(0.0, _WARM_STAGGER_SEC * 2))
-    finally:
-        # Reap in a daemon thread, do NOT shut down here: an immediate
-        # shutdown(wait=False) makes the pools reject the warm workers'
-        # platform submits mid-burst ("cannot schedule new futures after
-        # shutdown") and silently drops channels. The reaper waits for the
-        # burst to drain, then closes both pools — meanwhile the live-warm
-        # thread returns at once and the cache fills incrementally as each
-        # channel settles (Kick ~0.7s, Twitch ~2s, YouTube ~6s), which is
-        # exactly the fast-first-detection behavior wanted; the frontend's
-        # 3s polls pick each channel up as its entry lands.
-        threading.Thread(
-            target=_reap_burst_pools,
-            args=(warm_pool, plat_pool),
-            daemon=True,
-            name="live-boot-reap",
-        ).start()
-    if count:
-        logger.info(
-            "live warm: channels=%d lookups=%d deduped=%d ms=%d burst=%dx%d",
-            len(channels), count, deduped,
-            int((time.monotonic() - started) * 1000), n, n,
-        )
+            return
+        n = max(1, min(len(stale_groups), _WARM_BURST_WORKERS))
+        warm_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-warm")
+        plat_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="live-boot-plat")
+        try:
+            for ch, cids in stale_groups:
+                fut = _submit_refresh(
+                    cids[0], ch, warm_pool=warm_pool, platform_pool=plat_pool
+                )
+                if fut is None:
+                    continue
+                count += 1
+                if len(cids) > 1:
+                    fut.add_done_callback(
+                        lambda f, extra=tuple(cids[1:]): _alias_live_payload(extra, f)
+                    )
+        finally:
+            # Reap in a daemon thread, do NOT shut down here: an immediate
+            # shutdown(wait=False) makes the pools reject the warm workers'
+            # platform submits mid-burst ("cannot schedule new futures after
+            # shutdown") and silently drops channels. The reaper waits for
+            # the burst to drain; the cache fills incrementally as each
+            # channel settles and the 3s polls pick each entry up.
+            threading.Thread(
+                target=_reap_burst_pools,
+                args=(warm_pool, plat_pool),
+                daemon=True,
+                name="live-boot-reap",
+            ).start()
+    logger.info(
+        "live warm: channels=%d lookups=%d deduped=%d ms=%d burst=%dx%d skipped_fresh=%d",
+        len(channels), count, deduped,
+        int((time.monotonic() - started) * 1000), n, n, skipped,
+    )
 
 
 @router.get("/channels/live-status")

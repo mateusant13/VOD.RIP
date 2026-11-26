@@ -175,10 +175,10 @@ function VolumeControlPopover(opts: {
 export function PreviewTransportBar(opts: PreviewTransportBarProps) {
   const { t } = useI18n();
   const { fullscreen, videoReady } = opts;
-  const ctrlBtn = (fsOverlay: boolean) => platformPreviewCtrlBtn(opts.platform, fsOverlay, true);
+  const ctrlBtn = (fsOverlay: boolean) => `${platformPreviewCtrlBtn(opts.platform, fsOverlay, true)} shrink-0`;
   return (
-    <div className="flex items-center gap-2 justify-between min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex flex-wrap items-center gap-2 gap-y-1 justify-between min-w-0 w-full">
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         <button type="button" onClick={opts.onTogglePlay}
           disabled={!videoReady}
           className={ctrlBtn(fullscreen)}>
@@ -194,7 +194,7 @@ export function PreviewTransportBar(opts: PreviewTransportBarProps) {
           popoverFs={fullscreen}
         />
       </div>
-      <div className="flex items-center gap-1.5 ml-auto relative z-20 min-w-0 overflow-visible">
+      <div className="flex flex-wrap items-center gap-1.5 ml-auto relative z-20 min-w-0 overflow-visible">
         {opts.onOpenTwitchClip && (
           <button
             type="button"
@@ -355,10 +355,10 @@ export default function PreviewStage(props: PreviewStageProps) {
 
           className={
             fullscreen
-              ? `absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1 px-2 pb-2 pt-2 max-h-[50vh] overflow-x-hidden overflow-y-visible bg-gradient-to-t from-black/90 to-black/75 transition-opacity duration-150 ${
+              ? `absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1 px-2 pb-2 pt-2 max-h-[50vh] min-w-0 overflow-x-hidden overflow-y-visible bg-gradient-to-t from-black/90 to-black/75 transition-opacity duration-150 ${
                 props.controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`
-              : 'absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1.5 px-2 pb-2 pt-2 bg-gradient-to-t from-black/80 to-black/50'
+              : 'absolute bottom-0 left-0 right-0 z-10 flex flex-col gap-1.5 px-2 pb-2 pt-2 min-w-0 bg-gradient-to-t from-black/80 to-black/50'
           }
           onClick={fullscreen ? (e) => e.stopPropagation() : undefined}
           onPointerDown={fullscreen ? (e) => e.stopPropagation() : undefined}

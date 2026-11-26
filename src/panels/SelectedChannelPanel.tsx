@@ -30,6 +30,7 @@ import ChannelClipThumb from '../components/ChannelClipThumb';
 import ChannelListIndexBadge from '../components/ChannelListIndexBadge';
 import PlatformVodIcon from '../components/PlatformVodIcon';
 import { ChannelAvatar } from '../components/ChannelAvatar';
+import type { AvatarPlatform } from '../channelAvatars';
 import type { ChannelPreviewBadge, ListedChannelVideo, SavedChannel } from '../types';
 
 /**
@@ -98,6 +99,10 @@ interface Props {
   setKickEnabled: Dispatch<SetStateAction<boolean>>;
   setTwitchEnabled: Dispatch<SetStateAction<boolean>>;
   setYoutubeEnabled: Dispatch<SetStateAction<boolean>>;
+  /** The single platform in focus for this channel (null = no unique focus). */
+  selectedPlatform: AvatarPlatform | null;
+  /** A chip click switches the visible rows AND the channel photo to it. */
+  onSelectPlatform: (platform: AvatarPlatform) => void;
   youtubePlatformOnly: boolean;
   /** YouTube is among the VISIBLE platforms (the Show row drops Shorts then). */
   youtubeVisible: boolean;
@@ -152,6 +157,8 @@ export default function SelectedChannelPanel({
   setKickEnabled,
   setTwitchEnabled,
   setYoutubeEnabled,
+  selectedPlatform,
+  onSelectPlatform,
   youtubePlatformOnly,
   youtubeVisible,
   channelContentFilter,
@@ -188,6 +195,16 @@ export default function SelectedChannelPanel({
   url,
 }: Props) {
   const { t } = useI18n();
+  // The photo is a READ of the focus, never the switcher: each platform is
+  // keyed by its own slug, so Kick's picture is not hidden behind the composite
+  // name that starts with the Twitch handle.
+  const photoChannel = selectedPlatform === 'kick'
+    ? ch.kickSlug
+    : selectedPlatform === 'twitch'
+      ? ch.twitchSlug
+      : selectedPlatform === 'youtube'
+        ? ch.youtubeSlug
+        : ch.displayName;
 
   return (
     <div className="flex flex-col gap-2 ml-1 pl-2 border-l-2 border-zinc-700 py-1 min-w-0">
@@ -204,8 +221,9 @@ export default function SelectedChannelPanel({
         return (
       <div className="flex flex-col gap-1.5 min-w-0 w-full">
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-        <ChannelAvatar channel={ch.displayName} size={18} />
+        <ChannelAvatar channel={photoChannel || ch.displayName} size={18} platform={selectedPlatform ?? undefined} />
         {(['Kick', 'Twitch', 'YouTube'] as const).map((platform) => {
+          const platformKey = platform.toLowerCase() as AvatarPlatform;
           const slug = platform === 'Kick'
             ? ch.kickSlug
             : platform === 'Twitch'
@@ -246,25 +264,39 @@ export default function SelectedChannelPanel({
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={() => {
-                    if (chipLocked(enabled)) return;
-                    setEnabled((v) => !v);
+                  aria-pressed={selectedPlatform === platformKey}
+                  data-platform-chip={platformKey}
+                  onClick={(e) => {
+                    // Plain click = switch. The old enable/disable glyph stays
+                    // reachable with a modifier, so no affordance is lost.
+                    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+                      if (!chipLocked(enabled)) setEnabled((v) => !v);
+                      return;
+                    }
+                    onSelectPlatform(platformKey);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      if (chipLocked(enabled)) return;
-                      setEnabled((v) => !v);
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault();
+                    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+                      if (!chipLocked(enabled)) setEnabled((v) => !v);
+                    } else {
+                      onSelectPlatform(platformKey);
                     }
                   }}
-                  title={chipLocked(enabled) ? t('At least one platform filter must stay on') : undefined}
+                  title={chipLocked(enabled)
+                    ? t('At least one platform filter must stay on')
+                    : t('Show {platform} — Alt+click to toggle', { platform })}
                   className={`flex items-center gap-1 px-2 py-0.5 border font-mono text-[10px] uppercase font-bold cursor-pointer select-none ${
                     enabled ? '' : 'opacity-40'
-                  }`}
+                  } ${selectedPlatform === platformKey ? 'ring-1 ring-white/40' : ''}`}
                   style={enabled ? { borderColor: color, color } : { borderColor: '#3f3f46' }}
                 >
+                  <span className="inline-flex shrink-0" aria-hidden="true">
+                    <ChannelAvatar channel={slug} size={12} platform={platformKey} />
+                  </span>
                   <input type="checkbox" checked={enabled} readOnly tabIndex={-1}
-                    className="vod-cb-sm pointer-events-none" style={vodCheckboxStyle(color)} />
+                      className="vod-cb-sm pointer-events-none" style={vodCheckboxStyle(color)} />
                   <span>{platform}</span>
                   <span className="text-zinc-500 normal-case font-normal">{slug}</span>
                   <span className="inline-flex w-3 h-3 shrink-0 items-center justify-center">

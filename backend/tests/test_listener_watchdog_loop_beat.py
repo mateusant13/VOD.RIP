@@ -1,22 +1,23 @@
-"""The listener watchdog must not kill a LIVE server that is merely starved.
+"""The listener watchdog must not kill a busy but healthy server.
 
-Measured 2026-10-27 19:18:18 (owner-visible): three consecutive 12 s silent
-probes made `run.py` exit a process that had answered a playlist in 453 ms
-twenty-three seconds earlier, while its keeper thread logged on the dot every
-5 s. The restart tore down every open preview session; the browser kept polling
-the dead session ids, got `404 Unknown preview resource`, and every YouTube /
-Twitch / Kick preview then loaded forever.
+Measured twice on this box:
+  * 2026-10-27 19:18:18 — three 12 s silent probes exited a process that had
+    answered a playlist 23 s earlier while its keeper thread logged every 5 s.
+    Every open preview session was torn down and the browser polled dead ids.
+  * 2026-11-26 — a synchronous boot warm (followed by a sqlite lock / a big
+    query) froze the loop for >15 s; the beat stopped, three 5 s strikes fired
+    and `os._exit(1)` turned a transient stall into a full outage.
 
-So the watchdog now rules on two facts instead of one: the probe verdict AND
-whether the event loop's own beat moved while the probe waited. These tests pin
-both halves — silence with a beating loop must never strike, and a refused
-connection (a real zombie) must still strike as before.
+The arbiter now is the socket THIS process bound, not the beat: a miss with
+our socket still open is a stall (logged loudly, never a strike); a miss with
+the socket gone is a dead listener and still strikes to the exit.
 """
 
 from __future__ import annotations
 
 import ast
 import pathlib
+import socket
 import sys
 
 import pytest
@@ -31,71 +32,78 @@ def _load_run_module():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("vodrip_run_under_test", BACKEND / "run.py")
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
 
 
 run = _load_run_module()
 
+ALIVE = True
+GONE = False
+
 
 def test_an_answer_resets_the_strikes():
     # Any status line is an answer; the watchdog must never be the thing that
     # decides the app is dead for returning the wrong code.
-    assert run._next_strikes(run._PROBE_ANSWER, 10, 10, 2) == 0
-    assert run._next_strikes(run._PROBE_ANSWER, 10, 11, 2) == 0
+    assert run._next_strikes(run._PROBE_ANSWER, ALIVE, 2) == 0
+    assert run._next_strikes(run._PROBE_ANSWER, GONE, 2) == 0
 
 
-def test_a_refused_connection_counts_only_when_the_loop_is_frozen():
-    # No listener AND no loop progress: a real zombie, strikes as before.
-    assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 0) == 1
-    assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 1) == 2
-    assert run._next_strikes(run._PROBE_REFUSED, 10, 10, 2) == run._WATCHDOG_STRIKES
+def test_a_stalled_loop_with_a_live_socket_never_strikes():
+    """The 2026-11-26 kill, pinned: this fails on the old beat-only policy."""
+    for verdict in (run._PROBE_SILENT, run._PROBE_REFUSED):
+        for strikes in (0, 1, 2):
+            assert run._next_strikes(verdict, ALIVE, strikes) == 0
 
 
-def test_a_refused_connection_with_a_beating_loop_is_not_a_strike():
-    """The 19:59:50 kill, pinned.
+def test_a_dead_listener_still_strikes_to_the_exit():
+    """The honest direction: no socket, no answer => the zombie case."""
+    assert run._next_strikes(run._PROBE_REFUSED, GONE, 0) == 1
+    assert run._next_strikes(run._PROBE_SILENT, GONE, 1) == 2
+    assert run._next_strikes(run._PROBE_SILENT, GONE, 2) == run._WATCHDOG_STRIKES
 
-    Measured 2026-10-27: the watchdog exited a process 10 s after it answered
-    `/api/extension/status` with 200, and after ~36 s of probes — during which
-    requests were being served. On Windows a refused connect also happens while
-    the server is up (full accept backlog / transient RST), so the socket shape
-    cannot be the arbiter. Only a frozen loop beat may count a miss.
+
+def test_a_live_loop_with_a_silent_accept_path_strikes():
+    """The wedge of 2026-11-26, pinned: socket bound, loop turning, no answer.
+
+    `OSError: [WinError 64] ... finish_accept` closes asyncio's accept pipe and
+    asyncio logs `Accept failed on a socket`. `netstat` keeps showing LISTENING,
+    the loop keeps beating in `_poll`, and every request hangs in the backlog -
+    /api/health went unanswered for minutes twice in one day while the socket
+    looked healthy. A moving beat means the loop is NOT the blocker, so this
+    state must strike; a frozen beat is a stall and must never strike.
     """
-    assert run._next_strikes(run._PROBE_REFUSED, 10, 11, 0) == 0
-    # And it RESETS: a beating loop clears the strikes accumulated before it.
-    assert run._next_strikes(run._PROBE_REFUSED, 10, 11, 2) == 0
-    assert run._next_strikes(run._PROBE_SILENT, 10, 11, 2) == 0
+    for verdict in (run._PROBE_SILENT, run._PROBE_REFUSED):
+        assert run._next_strikes(verdict, ALIVE, 0, beat_moved=True) == 1
+        assert run._next_strikes(verdict, ALIVE, 2, beat_moved=True) == run._WATCHDOG_STRIKES
+        assert run._next_strikes(verdict, ALIVE, 2, beat_moved=False) == 0
 
 
-def test_silence_with_a_beating_loop_is_never_a_strike():
-    """THE 2026-10-27 KILL, pinned.
 
-    The connection was accepted and no status line came back inside the budget,
-    but the loop ticked while we waited: it is late, not gone. Killing it is what
-    destroyed the owner's sessions, so this must hold even when the previous
-    probes were already strikes.
+
+def test_the_old_beat_only_policy_would_have_killed_this_stall():
+    """Falsifier oracle: the retired rule strikes the exact inputs above.
+
+    Old `run.py::_next_strikes` counted a silent probe with a frozen beat as a
+    miss, so the third one reached `_WATCHDOG_STRIKES` and called `os._exit`.
+    The new rule returns 0 for the same stall while our socket is alive.
     """
-    assert run._next_strikes(run._PROBE_SILENT, 100, 112, 0) == 0
-    assert run._next_strikes(run._PROBE_SILENT, 100, 101, 2) == 0
+    def _old_next_strikes(verdict, beat_before, beat_after, strikes):
+        if verdict == run._PROBE_ANSWER:
+            return 0
+        if beat_after > beat_before:
+            return 0
+        if verdict in (run._PROBE_REFUSED, run._PROBE_SILENT):
+            return strikes + 1
+        return 0
 
+    assert _old_next_strikes(run._PROBE_SILENT, 7, 7, 2) == run._WATCHDOG_STRIKES
+    assert run._next_strikes(run._PROBE_SILENT, ALIVE, 2) == 0
 
-def test_silence_with_a_frozen_loop_does_count():
-    # Accepted but nothing answered and the loop never moved: the zombie the
-    # watchdog exists for.
-    assert run._next_strikes(run._PROBE_SILENT, 100, 100, 0) == 1
-    assert run._next_strikes(run._PROBE_SILENT, 100, 100, 1) == 2
-    assert run._next_strikes(run._PROBE_SILENT, 100, 100, 2) == run._WATCHDOG_STRIKES
-
-
-def test_the_watch_loop_actually_reads_the_beat():
-    """Source-level: the ruling inputs must come from the loop, not be invented.
-
-    A pure function is only load-bearing if the loop calls it with a beat taken
-    across the probe. This asserts the call site inside `_start_listener_watchdog`
-    reads `_loop_beat.snapshot()` before AND after `_probe_listener_detail`.
-    """
+def test_the_watch_loop_reads_the_socket_and_logs_the_beat():
+    """Source-level: the ruling input comes from OUR socket, not from a guess."""
     src = (BACKEND / "run.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     watch = None
@@ -105,14 +113,64 @@ def test_the_watch_loop_actually_reads_the_beat():
     assert watch is not None, "no _watch function in run.py"
     body = ast.get_source_segment(src, watch) or ""
     assert "_next_strikes" in body, "the watch loop does not rule with _next_strikes"
+    assert "_listener_socket_alive(listener)" in body, "the watch loop never checks the socket"
     assert body.index("beat_before") < body.index("_probe_listener_detail") < body.index("beat_after"), (
-        "the beat must be sampled before and after the probe"
+        "the beat must still be sampled across the probe for the stall log"
     )
+
+
+def test_the_socket_liveness_check_uses_the_real_socket():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    try:
+        assert run._listener_socket_alive(sock) is True
+    finally:
+        sock.close()
+    assert run._listener_socket_alive(sock) is False
+    assert run._listener_socket_alive(None) is False
 
 
 @pytest.mark.parametrize("verdict", ["_PROBE_ANSWER", "_PROBE_REFUSED", "_PROBE_SILENT"])
 def test_every_verdict_has_a_defined_ruling(verdict):
     # No verdict may fall through to some implicit default.
     value = getattr(run, verdict)
-    out = run._next_strikes(value, 5, 6, 0)
-    assert isinstance(out, int) and out >= 0
+    for listener_alive in (ALIVE, GONE):
+        out = run._next_strikes(value, listener_alive, 0)
+        assert isinstance(out, int) and out >= 0
+
+
+def test_the_accept_failure_line_ends_the_process_immediately(monkeypatch):
+    """`Accept failed on a socket` is a dead accept path, not a stall.
+
+    Nothing in this process can accept again once asyncio closes that pipe, and
+    the socket stays bound so the port looks healthy. The instant exit is what
+    turns a wedged-but-alive server into a supervised restart.
+    """
+    exits: list[int] = []
+    monkeypatch.setattr(run.os, "_exit", lambda code: exits.append(code))
+    monkeypatch.setattr(run.logging, "shutdown", lambda: None)
+
+    run._install_accept_failure_exit()
+    handlers = [
+        h for h in run.logging.getLogger("asyncio").handlers
+        if type(h).__name__ == "_AcceptFailureExit"
+    ]
+    assert handlers, "handler not installed on the asyncio logger"
+    handler = handlers[-1]
+
+    handler.emit(run.logging.LogRecord("asyncio", 40, __file__, 1, "some other error", None, None))
+    assert exits == [], "a non-accept error must never end the process"
+
+    handler.emit(
+        run.logging.LogRecord("asyncio", 40, __file__, 1, "Accept failed on a socket", None, None)
+    )
+    assert exits == [1]
+
+    # Idempotent: a second boot must not stack handlers and double-exit.
+    run._install_accept_failure_exit()
+    again = [
+        h for h in run.logging.getLogger("asyncio").handlers
+        if type(h).__name__ == "_AcceptFailureExit"
+    ]
+    assert len(again) == 1

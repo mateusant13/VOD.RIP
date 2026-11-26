@@ -1,25 +1,28 @@
 """worker_server.py — supervised, detached archive worker.
 
 One command for the VOD.RIP background worker: drains the archive_jobs
-queue (transcribe/events/chat) until it is empty, survives app close and
-crashes. The app's lifespan spawns this detached at boot when jobs are
-pending; a human or CI can also run it directly.
+queue (transcribe/events/chat), survives app close and crashes. The app's
+lifespan spawns this detached at boot when jobs are pending; a human or CI can
+also run it directly.
 
 Behavior (dev_server.py supervision pattern, no port, no HTTP):
   1. First-wins guard — a live worker heartbeat (in-process OR another
      detached worker) means the queue already has a consumer; we print and
-     exit 0. Never double-loads the whisper model.
-  2. Child supervision — `python -m services.archive_transcribe --once`
-     runs as a child; any crash (even a C-level hard exit) restarts it
-     with backoff 5s/10s/20s, bounded to 3 consecutive failures so a
-     broken worker stops looping instead of masking the error.
-  3. Exit contract — child rc 0 (queue drained) exits 0 quietly; giving
-     up after 3 crashes exits 1 pointing at the log.
+     exit 0. Never double-loads the ASR engine.
+  2. Child supervision — ONE `python -m services.archive_transcribe
+     --poll-interval 2` child stays resident for this supervisor's whole
+     life. The old spawn-per-pass `--once` contract re-read the weights on
+     every gap (1 653.6 MB measured, runs/TC-20261109-transcribe-read.md);
+     a resident child loads them once and serves every later job from its
+     cache. Crashes still restart it with backoff 5s/10s/20s, bounded to 3
+     consecutive failures so a broken worker stops looping instead of
+     masking the error.
+  3. Exit contract — child rc 0 (stopped with no open rows) exits 0 quietly;
+     giving up after 3 crashes exits 1 pointing at the log.
   4. Output tee — child output goes to the console AND backend/logs/
      worker.log, so a crash traceback survives.
-  5. Graceful stop — Ctrl+C sends CTRL_BREAK_EVENT so the child exits
-     (the queue is crash-safe: an interrupted job is reclaimed by the next
-     worker after its stale window), then hard-kills if stuck.
+  5. Graceful stop — Ctrl+C sends CTRL_BREAK_EVENT so the child releases
+     its rows, stops and closes its model; then hard-kills if stuck.
 
 Stdlib only.
 """
@@ -2076,14 +2079,19 @@ def main() -> int:
         _log(logf, f"{_TAKEOVER_ENV} is set - taking the transcribe queue over "
                    "from a live heartbeat")
 
+    # ONE child per supervisor. `--once` used to end the child at the first
+    # idle gap; the supervisor then spawned a fresh interpreter and re-read
+    # the 416.5 MB parakeet weights (1 653.6 MB with the old eager torch/
+    # panns imports) for the next row. The resident mode keeps the recognizer
+    # cached in _shared_models and serves every pass from the same process.
     py = sys.executable
     if getattr(sys, "frozen", False):
-        # Frozen EXE cannot run `python -m`; the launcher dispatches
-        # --transcribe-once to services.archive_transcribe.run_worker with
-        # the same once/poll contract as the dev child below.
-        cmd = [py, "--transcribe-once"]
+        # Frozen EXE cannot run `python -m`; the runtime's launcher dispatches
+        # --transcribe-worker to run_worker(once=False) with the same poll
+        # contract as the dev child below.
+        cmd = [py, "--transcribe-worker"]
     else:
-        cmd = [py, "-m", "services.archive_transcribe", "--once", "--poll-interval", "2"]
+        cmd = [py, "-m", "services.archive_transcribe", "--poll-interval", "2"]
 
     # CREATE_NO_WINDOW IS NOT DECORATION HERE (measured 2026-11-09). With only
     # CREATE_NEW_PROCESS_GROUP the child is a CONSOLE image started from a

@@ -9,6 +9,8 @@ roots = ["backend/static"]
 producer = "npm run build-copy"
 kind = "reclaimable"
 cap_gib = 0.078125  # 80 MB — only the current build survives; build-copy prunes *.js / *.css before copying
+# retention: whole-generation replacement — npm run build-copy prunes old *.js/*.css
+# before copying; the build is one atomic unit, so no child-level reclaim.
 
 [[family]]
 name = "state"
@@ -16,6 +18,7 @@ roots = ["state"]
 producer = "backend/services/preview_timing.py, state/audit"
 kind = "reclaimable"
 cap_gib = 0.048828125  # 50 MB — rotate the telemetry log at 2 MB, keep one rotation
+# retention: telemetry log rotates at 2 MB with one rotation; live JSON is never reclaimed.
 
 [[family]]
 name = "tmp"
@@ -23,6 +26,8 @@ roots = ["tmp"]
 producer = "test/probe scratch"
 kind = "reclaimable"
 cap_gib = 0.5859375  # 600 MB — retention is manual; never git-register a scratch path
+# retention: orphan-sweep by EXACT path only — a tmp child referenced by a tracked
+# file is a live fixture; age alone is never a deletion reason here.
 exclude = ["tmp/wt_head"]  # registered git worktree — never delete
 
 [[family]]
@@ -39,3 +44,77 @@ roots = ["I:/vod-rip-wt"]
 producer = "git worktree add"
 kind = "external"
 cap_gib = 2.0  # 2 GB — one worktree per active lane, retired on merge
+# retention: one worktree per active lane, removed by `git worktree remove` on merge.
+
+[[family]]
+name = "node-modules"
+roots = ["node_modules"]
+producer = "npm ci (package-lock.json)"
+kind = "external"
+cap_gib = 2.0  # 2 GB — regenerable, but the live seat on :7897 imports from this tree
+# retention: reinstall the whole tree with npm ci; never prune a package in place.
+
+[[family]]
+name = "git-store"
+roots = [".git"]
+producer = "git"
+kind = "tracked"
+cap_gib = 0.5  # 512 MB — objects and refs are git-owned
+# retention: git gc / worktree removal; never hand-delete objects.
+
+[[family]]
+name = "build-dist"
+roots = ["H:/VOD.RIP-build"]
+producer = "npm run build-dist / build-asr-runtime (pyinstaller + scripts/deploy-dist.mjs)"
+kind = "external"
+cap_gib = 2.0  # 2 GB — 47 690 regenerable files measured 2026-11-15
+# retention: a rebuild replaces the generation; no child-level reclaim (dist is a symlink into this root).
+
+[[family]]
+name = "preview-sessions"
+roots = ["H:/VOD.RIP-data/kd_preview"]
+producer = "backend/services/preview/_state.py; reaper in backend/services/disk_hygiene.py"
+kind = "external"
+cap_gib = 5.0  # 5 GB — live session heads and warmed caches
+# retention: 24 h orphan sweep for session dirs; full_mux_cache 7 d TTL, prog_head 1 d TTL,
+# each with its own reaper — never bulk-delete this root (the app owns it).
+
+[[family]]
+name = "preview-media"
+roots = ["H:/VOD.RIP-data/previews"]
+producer = "backend/services/instant_preview.py; backend/services/heavy_cache.py"
+kind = "external"
+cap_gib = 3.0  # 3 GB — channel-keyed mp4 + sidecar pairs
+# retention: heavy_cache.py evicts channel-keyed pairs through its ledger; never bulk-delete.
+
+[[family]]
+name = "archive-content"
+roots = ["H:/VOD.RIP-data/archive.db", "H:/VOD.RIP-data/archive.db-wal", "H:/VOD.RIP-data/archive.db-shm"]
+producer = "backend/services/archive_db.py"
+kind = "external"
+cap_gib = 20.0  # 20 GB — live index; 17.78 GiB main file measured 2026-11-26
+# retention: none by this tool — content, not an artifact. Back up before ANY change.
+
+[[family]]
+name = "derived-caches"
+roots = ["H:/VOD.RIP-data/.archive.db.embeddings.*", "H:/VOD.RIP-data/.archive.db.vocab.*", "H:/VOD.RIP-data/.archive.db.titles-fold.*"]
+producer = "backend/services/archive_db.py (embedding/vocab sidecars)"
+kind = "external"
+cap_gib = 1.0  # 1 GB — derived from archive.db, but read by the live API
+# retention: keep the newest sidecar per stem; retire a superseded generation only after a DB backup.
+
+[[family]]
+name = "model-weights"
+roots = ["H:/VOD.RIP-models"]
+producer = "model bootstrap in backend/services (parakeet, panns, photon, translate)"
+kind = "external"
+cap_gib = 10.0  # 10 GB — 8.24 GiB measured 2026-11-26; downloaded content, not build output
+# retention: model versions are replaced by the bootstrap; never hand-prune weights.
+
+[[family]]
+name = "asr-runtime"
+roots = ["H:/VOD.RIP-runtime"]
+producer = "npm run build-asr-runtime (pyinstaller vod-rip-asr.spec + deploy-asr-runtime.mjs)"
+kind = "external"
+cap_gib = 3.0  # 3 GB — pinned CUDA onnxruntime venv
+# retention: replaced by the ASR build; live worker imports it, so no child-level reclaim.

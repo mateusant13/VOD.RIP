@@ -27,11 +27,11 @@ Modes (argv, first match wins):
       One command for VOD.RIP's background worker; survives app close and
       crashes.
 
-  ``--transcribe-once``
+  ``--transcribe-worker``
       Supervised-child dispatch. ``worker_server.main`` spawns this same
-      frozen executable with ``--transcribe-once`` (the EXE cannot run
-      ``python -m``), so the child drains the archive_jobs queue once and
-      exits 0.
+      frozen executable with ``--transcribe-worker`` (the EXE cannot run
+      ``python -m``), so ONE child drains the archive_jobs queue for the
+      supervisor's whole life and keeps the recognizer loaded across gaps.
 
 No mode: print usage and exit 2.
 """
@@ -161,12 +161,16 @@ def _archive_worker() -> int:
     return worker_main()
 
 
-def _transcribe_once() -> int:
-    """Supervised-child dispatch: drain the archive_jobs queue once.
+def _transcribe_worker() -> int:
+    """Supervised-child dispatch: ONE resident archive queue consumer.
 
-    The two guards below are the SAME question `services.archive_transcribe`
+    The supervisor used to spawn `--transcribe-once` per pass, re-paying the
+    parakeet weight read on every gap. It now spawns this mode once and the
+    child keeps its recognizer cached across passes.
+
+    The cheap guard below is the SAME question `services.archive_transcribe`
     asks at import time — and the answer decides whether the ASR graph is
-    imported at all. It is therefore answered from stdlib sqlite3 first
+    imported at all. It is answered from stdlib sqlite3 first
     (`worker_server.worker_live_cheap`, which returns None when the DB path
     cannot be proven without `deps`); the full archive_db/ASR import only
     happens on the work path. Measured 2026-11-09: the no-op boot this skips
@@ -180,7 +184,7 @@ def _transcribe_once() -> int:
     )
     try:
         from worker_server import worker_live_cheap  # noqa: PLC0415 - stdlib-only gate
-    except Exception:  # noqa: BLE001 - a missing gate must never block a pass
+    except Exception:  # noqa: BLE001 - a missing gate must never block the worker
         worker_live_cheap = None
 
     live = worker_live_cheap(age_s=45) if worker_live_cheap is not None else None
@@ -190,10 +194,25 @@ def _transcribe_once() -> int:
         live = archive_db.worker_live(age_s=45)
     if live:
         return 0
-    from services.archive_transcribe import _set_worker_low_priority, run_worker  # noqa: PLC0415
+    from services.archive_transcribe import (  # noqa: PLC0415
+        _release_interrupted_claims, _set_worker_low_priority, _WORKER_STOP, run_worker,
+    )
 
     _set_worker_low_priority()  # background work — don't stutter the box
-    run_worker(once=True, poll_interval=2.0)
+    # The supervisor's pressure stop is a CTRL_BREAK. Release the rows BEFORE
+    # stopping so a killed resident child cannot leave a row 'running' against
+    # a dead pid (the same contract the source-tree CLI installs).
+    try:
+        import signal  # noqa: PLC0415
+
+        def _on_stop(*_a) -> None:
+            _release_interrupted_claims(None, "worker stop")
+            _WORKER_STOP.set()
+
+        signal.signal(signal.SIGBREAK, _on_stop)
+    except (AttributeError, ValueError, OSError):
+        pass
+    run_worker(once=False, poll_interval=2.0)
     return 0
 
 
@@ -213,9 +232,9 @@ def main() -> int:
         return _transcribe_window_server(port)
     if "--archive-worker" in sys.argv:
         return _archive_worker()
-    if "--transcribe-once" in sys.argv:
-        return _transcribe_once()
-    print("usage: VOD-RIP-ASR.exe --health | --serve --port PORT | --archive-worker | --transcribe-once")
+    if "--transcribe-worker" in sys.argv:
+        return _transcribe_worker()
+    print("usage: VOD-RIP-ASR.exe --health | --serve --port PORT | --archive-worker | --transcribe-worker")
     return 2
 
 

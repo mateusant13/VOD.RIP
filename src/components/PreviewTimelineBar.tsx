@@ -116,6 +116,10 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
             className={`preview-needle-rail relative flex-1 ${
               fullscreen ? 'bg-white/10' : 'bg-zinc-800/80'
             }`}
+            // index.css sets .preview-needle-rail min-height AFTER Tailwind,
+            // so a min-h-* utility loses: the 44 px strip needs an inline
+            // height to grow the row without moving the needles' hit area.
+            style={heatmap?.videoId ? { minHeight: 44 } : undefined}
             title={t('Drag needles to set preview clip range')}
             onMouseMove={(e) => {
               if (!heatmap?.videoId || vodDurationSec <= 0) return;
@@ -147,7 +151,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
                   videoId={heatmap.videoId}
                   durationSec={heatmap.durationSec ?? vodDurationSec}
                   hover={heatmapHover}
-                  height={14}
+                  height={44}
                   onSeek={onSeek ? (sec) => onSeek(sec) : undefined}
                 />
               </div>

@@ -108,8 +108,8 @@ def test_the_warm_burst_does_not_flood_the_platform_apis():
 
     src = inspect.getsource(live_router.warm_all_saved_channel_live_status)
     assert live_router._WARM_BURST_WORKERS == 2
-    assert "min(len(groups), _WARM_BURST_WORKERS)" in src, (
-        "the burst width must come from the two-wide bound"
+    assert "min(len(stale_groups), _WARM_BURST_WORKERS)" in src, (
+        "the burst width must come from the two-wide bound on stale channels"
     )
 
 

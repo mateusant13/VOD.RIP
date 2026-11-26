@@ -313,5 +313,8 @@ def test_worker_supervisor_spawns_a_child_while_paused(tmp_path, monkeypatch):
         worker_server.main()
 
     assert spawned, "paused supervisor did not spawn a child"
-    assert any("--once" in str(part) for part in spawned[0])
+    assert all("--once" not in str(part) for part in spawned[0]), (
+        f"the supervisor must keep ONE resident child, not spawn per pass: {spawned[0]}"
+    )
+    assert "--poll-interval" in " ".join(str(part) for part in spawned[0])
     assert "PAUSED by the owner" not in "".join(capture.lines)

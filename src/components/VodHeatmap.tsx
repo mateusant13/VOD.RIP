@@ -95,6 +95,44 @@ interface VodHeatmapProps {
 
 const BAR_MIN_PX = 1;
 
+/** Positive buckets never disappear into a flat line; a ZERO bucket is flat.
+ *  Owner 2026-11-26: "even when there's low traffic of chat messages, because
+ *  those waves are important as well" — a linear share makes 3 of 60 messages
+ *  a 5 % sliver, so the low-traffic shape is invisible on a 44 px strip. */
+export const WAVE_FLOOR_SHARE = 0.25;
+export const HOT_SHARE = 0.55;
+
+/** Height as a share of strip height. log1p lifts the low end (3 vs 60
+ *  messages clears the floor) while keeping the busiest bucket full height. */
+export function waveHeightShare(value: number, peak: number): number {
+  if (!(value > 0) || !(peak > 0)) return 0;
+  return Math.max(
+    WAVE_FLOOR_SHARE,
+    Math.min(1, Math.log1p(value) / Math.log1p(peak)),
+  );
+}
+
+/** Rows in every bucket that intersects a hover window. The server emits one
+ *  bucket per `bucket_sec` starting at a multiple of it; a 30 s window spans
+ *  3-4 of them, so reading one bucket (or averaging over a wider band) can
+ *  answer 0 while the displayed window is full of messages. */
+export function hoverWindowCount(
+  buckets: HeatmapBucket[],
+  bucketSec: number,
+  hoverSec: number,
+  windowSec = 30,
+): number {
+  const step = bucketSec > 0 ? bucketSec : 10;
+  const from = hoverSec - windowSec / 2;
+  const to = hoverSec + windowSec / 2;
+  let sum = 0;
+  for (const b of buckets) {
+    // A bucket owns [t, t + step): compare the SPANS, not just their starts.
+    if (b.t < to && b.t + step > from) sum += b.n;
+  }
+  return sum;
+}
+
 export default function VodHeatmap({
   platform,
   videoId,
@@ -146,7 +184,10 @@ export default function VodHeatmap({
   const [messages, setMessages] = useState<HeatmapMessage[]>([]);
   const [msgLoading, setMsgLoading] = useState(false);
   const hoverSec = hover?.sec ?? null;
-  const hoverBucket = hoverSec != null && data ? Math.round(hoverSec / data.bucket_sec) : null;
+  // The server buckets with CAST(offset_sec / step AS INTEGER), so a hover at
+  // 25 s belongs to the bucket starting at 20 s. Math.round asked for the
+  // NEXT bucket's centre and moved the 30 s window off the hovered second.
+  const hoverBucket = hoverSec != null && data ? Math.floor(hoverSec / data.bucket_sec) : null;
   // WHICH BUCKET THE LOADED ROWS BELONG TO. Owner, 2026-11-24: *"nao é pra
   // aparecer 'no messages here' se tiver mensagem. se tem mensagem, é pra dar
   // display na hora"*. `messages` is replaced per bucket, so the empty state
@@ -162,12 +203,12 @@ export default function VodHeatmap({
     }
     const bucketSec = data.bucket_sec;
     const at = hoverBucket * bucketSec;
-    // A hot bucket is never empty on the strength of the 30 s question: one
-    // message in a 60 s bucket can fall outside it (owner, 2026-11-24). The
-    // wider question runs before the empty state can become visible.
-    const hasHeat = data.buckets.some(
-      (b) => Math.floor(b.t / bucketSec) === hoverBucket && b.n > 0,
-    ) || (data.curve[hoverBucket] ?? 0) > 0;
+    // MEASURED 2026-11-26 on the real archive (xqc VODs, 3 454 sampled
+    // hover seconds): 28 seconds had ZERO raw rows and ZERO smoothed curve in
+    // their bucket, yet 8 messages sat in the 120 s window. The old `hasHeat`
+    // gate printed "no messages right here" for every one of them. A 60 s
+    // smoothing kernel can neither prove nor disprove words at a second, so
+    // only the chat query may decide — always widen once before empty.
     // Loading starts with the question, not with the debounce, and stays on
     // through the retry so `msgFor` only marks a bucket whose last answer was
     // empty.
@@ -188,7 +229,7 @@ export default function VodHeatmap({
       void (async () => {
         try {
           let found = (await ask(bucketSec * 3)).messages ?? [];
-          if (!found.length && hasHeat && !ac.signal.aborted) {
+          if (!found.length && !ac.signal.aborted) {
             found = (await ask(bucketSec * 12)).messages ?? [];
           }
           if (!ac.signal.aborted) {
@@ -270,14 +311,16 @@ export default function VodHeatmap({
   // never decorated with an empty frame.
   if (!platform || !videoId) return null;
   const drawable = !!data && !!data.total_rows && shown.length > 0;
-
   const hoverT = hoverSec ?? 0;
   const bucketSec = data?.bucket_sec ?? 10;
-  const hoverBuckets = data && hoverBucket != null
-    ? data.buckets.filter((b) => Math.abs(b.t - hoverBucket * bucketSec) <= bucketSec * 3)
-    : [];
-  const hoverMin =
-    hoverBuckets.reduce((a, b) => a + b.n, 0) * (60 / (bucketSec * Math.max(1, hoverBuckets.length)));
+  // The hovered window is the SAME 30 s window the chat query asks about.
+  // Sum every bucket it intersects; averaging over a ±3-bucket band diluted
+  // a full window and printed 0/min for a quiet one.
+  const hoverWindowSec = bucketSec * 3;
+  const hoverCount = data && hoverSec != null
+    ? hoverWindowCount(data.buckets, bucketSec, hoverSec, hoverWindowSec)
+    : 0;
+  const hoverMin = hoverCount * (60 / hoverWindowSec);
 
   return (
     <div
@@ -293,18 +336,17 @@ export default function VodHeatmap({
       // painted nothing.
       <div className="absolute inset-0 flex items-end overflow-hidden">
         {shown.map((b, i) => {
-          // HEIGHT IS THE BUCKET'S SHARE OF THE BUSIEST ONE, drawn across the
-          // strip's OWN measured height. Owner, 2026-11-24: *"as waves tem que
-          // ser bem faceis de ver/spottar ou serem grandes. como e por total ou
-          // porcentagem, mesmo que a QUANTIDADE de chat seja baixa, nao importa
-          // pro tamanho da wave"* — the old scale was a fixed 14 px with a 1 px
-          // floor, so a quiet stream drew a flat 1 px line nobody could see.
-          // Now the peak fills the bar and the floor keeps a tenth visible: a
-          // 40-message VOD and a 400k one draw the same readable shape.
+          // HEIGHT IS A PERCEPTUAL SHARE OF THE BUSIEST BUCKET, drawn across
+          // the strip's OWN measured height. Owner, 2026-11-24 → 2026-11-26:
+          // "as waves tem que ser bem faceis de ver/spottar... mesmo que a
+          // QUANTIDADE de chat seja baixa" and "as waves do heatmap estao
+          // minusculas, deviam ser bem maiores". A log scale plus a 25 %
+          // floor keeps a 3-message bucket readable beside 60 messages; a
+          // ZERO bucket stays flat so an empty second never looks busy.
           const strip = hostH > 0 ? hostH : height;
           const share = peak > 0 ? Math.min(1, b.v / peak) : 0;
-          const h = Math.max(strip * 0.12, share * strip);
-          const hot = share >= 0.55;
+          const h = waveHeightShare(b.v, peak) * strip;
+          const hot = share >= HOT_SHARE;
           return (
             <div
               key={i}
@@ -332,6 +374,8 @@ export default function VodHeatmap({
           <div className="flex items-center gap-1 text-zinc-300 pb-0.5">
             <span>{formatHmsFull(hoverT)}</span>
             <span className="text-zinc-500">·</span>
+            <span>{t('{n} messages', { n: hoverCount })}</span>
+            <span className="text-zinc-500">·</span>
             <span>{Math.round(hoverMin)}/min</span>
             {onSeek ? <span className="text-zinc-500">· {t('click to jump')}</span> : null}
           </div>
@@ -340,7 +384,7 @@ export default function VodHeatmap({
               many messages (owner: "when theres many msgs, the msgs bugs/renders
               bad"). */}
           {msgLoading && <div className="text-zinc-500 py-0.5">{t('loading messages…')}</div>}
-          {!msgLoading && msgFor === hoverBucket && messages.length === 0 && (
+          {!msgLoading && msgFor === hoverBucket && hoverCount === 0 && messages.length === 0 && (
             <div className="text-zinc-500 py-0.5">{t('no messages right here')}</div>
           )}
           {messages.slice(0, 8).map((m, i) => (

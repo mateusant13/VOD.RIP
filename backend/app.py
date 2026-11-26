@@ -761,7 +761,7 @@ async def _app_lifespan(_app: FastAPI):
     # scope so both the daemon thread and the blocking lifespan warm can
     # call it.
     def _warm_first_wave_sync(saved_channels) -> None:
-        """Sequential warm of first unique URLs (no thread pool, no double-hop)."""
+        """Snapshot-keyed warm of the first URL per channel, cold ones batched."""
         s = settings_mgr.get()
         if getattr(s, 'skip_youtube_startup_warm', False):
             logger.info("STARTUP_SYNC_WARM: skipped (skip_youtube_startup_warm setting)")
@@ -857,12 +857,32 @@ async def _app_lifespan(_app: FastAPI):
                     first_urls.append((url, ch_key))
                     picked.add(url)
                     break
+        # Content key: the persisted session snapshot is written by the warm
+        # itself and keyed on (video id, height), with signature expiry. If a
+        # snapshot is still live on disk, the very first click reuses it; a
+        # second extract at boot is pure duplicate work and was the ~10 s
+        # sequential tail of every restart (measured 2026-11-26, two URLs at
+        # 4.8 s and 5.3 s). Mark it warmed as well so the later wave does not
+        # submit the same URL again.
+        from services.preview.warm import _get_session_snapshot
+        from services.youtube_innertube import extract_video_id
 
+        cold_urls: list[tuple[str, str]] = []
+        reused = 0
+        for item in first_urls:
+            vid = extract_video_id(item[0])
+            if vid and _get_session_snapshot(vid, 360) is not None:
+                mark_warmed(item[0])
+                reused += 1
+            else:
+                cold_urls.append(item)
+        first_urls = cold_urls
         logger.info(
-            "STARTUP_SYNC_WARM: resolving %d URL(s) sequentially, stopping on "
-            "the first slow extract or the owner becoming active",
-            len(first_urls),
+            "STARTUP_SYNC_WARM: %d cold URL(s), %d snapshot(s) reused",
+            len(first_urls), reused,
         )
+        if not first_urls:
+            return
 
         # Pre-warm the anonymous YouTube session BEFORE the extract pool: the
         # two workers would otherwise race each other on the single-flight
@@ -920,21 +940,28 @@ async def _app_lifespan(_app: FastAPI):
                 return False
             return True
 
-        # Sequential, and it STOPS. The parallel 6-worker version existed to
-        # make the wave finish in one round (measured 2026-10-13: 11.8s wall),
-        # but re-measured 2026-10-20 each warm takes ~250s, so the round never
-        # ends and its abandoned threads are exactly what starved the click
-        # path. Two greeters: a slow extract means the network is degraded, and
-        # the owner becoming active means the wave has already lost.
+        # Bounded fan-out of the COLD urls only. The old sequential loop paid
+        # one 15 s cap PER URL behind the first paint; with the disk-backed
+        # snapshot key above only genuinely cold videos reach this point, and
+        # a 2-wide pool finishes them in one round. `_warm_one` still caps each
+        # URL at 15 s and still stops on owner activity, so nothing is throttled
+        # into doing less work — the same work, once, without a serial queue.
         from services.user_activity import user_is_active as _user_active
 
-        for item in first_urls:
-            if _user_active():
-                logger.info("STARTUP_SYNC_WARM: stopping — owner is using the app")
-                break
-            if not _warm_one(item):
-                logger.warning("STARTUP_SYNC_WARM: stopping after a slow extract")
-                break
+        active = [item for item in first_urls if not _user_active()]
+        if not active:
+            logger.info("STARTUP_SYNC_WARM: stopping — owner is using the app")
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(
+            max_workers=min(2, len(active)), thread_name_prefix="yt-boot-warm"
+        ) as pool:
+            futures = [pool.submit(_warm_one, item) for item in active]
+            for item, fut in zip(active, futures):
+                if not fut.result():
+                    logger.warning("STARTUP_SYNC_WARM: stopping after a slow extract")
+                    break
 
     def _startup_wave_warm(saved_channels) -> None:
         """Wave-based warm sorted by recency, 5-per-channel per wave.

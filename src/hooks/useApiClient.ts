@@ -19,6 +19,67 @@ const API_RETRY_ATTEMPTS = 2;
 const API_RETRY_BACKOFF_MS = 400;
 
 const IS_DEV_UI = import.meta.env.DEV;
+/** Stable GET answers may be reused for this window. Long enough to cover a
+ *  startup burst (StrictMode mounts twice, several components ask for the
+ *  same settings blob), short enough that a poll still reads fresh data. */
+const GET_CACHE_TTL_MS = 5_000;
+/** Only answers whose inputs are all in the URL and which change on a
+ *  mutation we can see are settled-cached. Polled/dynamic routes keep the
+ *  in-flight coalescing below but never reuse a settled answer. */
+const CACHEABLE_GET_PREFIXES = [
+  '/api/settings',
+  '/api/session/cookies/status',
+  '/api/channel/outcome-parks',
+  '/api/system/disk-burden',
+] as const;
+const getCache = new Map<string, { value: unknown; at: number }>();
+const coalescedGets = new Map<string, Promise<unknown>>();
+
+function cacheableGetTtl(path: string): number {
+  const base = path.split('?')[0];
+  return CACHEABLE_GET_PREFIXES.some((prefix) => base === prefix || base.startsWith(`${prefix}/`))
+    ? GET_CACHE_TTL_MS
+    : 0;
+}
+
+/** A caller-supplied signal, header or no-store mode can change the answer or
+ *  its lifetime; those calls stay independent. Everything else is keyed by the
+ *  full URL (path AND query) plus the fetch inputs that can change what the
+ *  server sees (credentials / redirect / mode). */
+function coalesceKey(path: string, init?: RequestInit): string | null {
+  if (!init) return path;
+  if (init.signal || init.headers || init.cache === 'no-store') return null;
+  if (init.method && init.method !== 'GET') return null;
+  const inputs = [init.credentials, init.redirect, init.mode, init.referrerPolicy]
+    .map((v) => v ?? '')
+    .join('|');
+  return inputs ? `${path}#${inputs}` : path;
+}
+
+/** Drop cached answers a mutation can invalidate. The prefix table is the
+ *  whole mapping: no hidden wildcard, no "clear everything" on unrelated POST. */
+const MUTATION_INVALIDATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['/api/settings', '/api/settings'],
+  ['/api/session/cookies', '/api/session/cookies/status'],
+  ['/api/channel', '/api/channel/outcome-parks'],
+];
+
+function invalidateAfterMutation(path: string): void {
+  for (const [mutation, cached] of MUTATION_INVALIDATIONS) {
+    if (path.startsWith(mutation)) {
+      for (const key of getCache.keys()) {
+        if (key === cached || key.startsWith(`${cached}?`) || key.startsWith(`${cached}/`) || key.startsWith(`${cached}#`)) {
+          getCache.delete(key);
+        }
+      }
+    }
+  }
+}
+
+/** Test seam: assert the negative arm (changing an input misses the cache). */
+export function clearGetCache(): void {
+  getCache.clear();
+}
 const TIMEOUT_HINT = IS_DEV_UI
   ? 'The backend is taking too long. Please wait a moment and try again.'
   : 'The app is taking too long. Please wait a moment and try again.';
@@ -135,7 +196,7 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   throw new Error(isTimeout ? TIMEOUT_HINT : BACKEND_HINT);
 }
 
-export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiGetUncached<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(path, init);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -147,6 +208,35 @@ export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json().catch(() => {
     throw new ApiError('Invalid JSON response from backend — check it is running and not proxied', res.status);
   });
+}
+
+
+/**
+ * One transfer per distinct answer. Every answer-changing input is in the key:
+ * two callers with the same key share one request; a different key starts its
+ * own (and, for stable answers, its own cache entry).
+ */
+function coalescedGet<T>(path: string, init?: RequestInit, key = coalesceKey(path, init)): Promise<T> {
+  if (!key) return apiGetUncached<T>(path, init);
+  const inFlight = coalescedGets.get(key);
+  if (inFlight) return inFlight as Promise<T>;
+  const started = apiGetUncached<T>(path, init).finally(() => {
+    coalescedGets.delete(key);
+  });
+  coalescedGets.set(key, started);
+  return started;
+}
+
+export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
+  const ttl = cacheableGetTtl(path);
+  const key = coalesceKey(path, init);
+  if (ttl && key) {
+    const hit = getCache.get(key);
+    if (hit && Date.now() - hit.at < ttl) return hit.value as T;
+  }
+  const value = await coalescedGet<T>(path, init, key);
+  if (ttl && key) getCache.set(key, { value, at: Date.now() });
+  return value;
 }
 
 /** Read a batched NDJSON response, invoking `onItem` per line as it arrives.
@@ -199,25 +289,12 @@ export async function apiStreamNdjson<T>(
 }
 
 /**
- * One in-flight GET per path, shared by every caller.
- *
- * Measured 2026-11-01 on a cold boot of the built UI: `/api/settings` left the
- * browser TWICE (+2.2 s and +4.1 s) because the channel hydration and the
- * download-folder check each ask for it, and the payload is 3.25 MB — 6.5 MB of
- * JSON parsed on the main thread while the start view is trying to paint.
- * Concurrent callers now share the transfer; the entry is dropped the moment it
- * settles, so a later caller still gets fresh data.
+ * In-flight coalescing without a settled cache: a caller that needs fresh
+ * data after the transfer settled still reaches the server. `apiGet` is the
+ * cached form for stable answers; this is the explicit fresh form.
  */
-const sharedGets = new Map<string, Promise<unknown>>();
-
 export function apiGetShared<T>(path: string, init?: RequestInit): Promise<T> {
-  const inFlight = sharedGets.get(path);
-  if (inFlight) return inFlight as Promise<T>;
-  const started = apiGet<T>(path, init).finally(() => {
-    sharedGets.delete(path);
-  });
-  sharedGets.set(path, started);
-  return started;
+  return coalescedGet<T>(path, init);
 }
 
 export async function apiPost<T>(path: string, body: unknown, init?: RequestInit): Promise<T> {
@@ -232,6 +309,7 @@ export async function apiPost<T>(path: string, body: unknown, init?: RequestInit
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
     throw new ApiError(apiErrorMessage(res, detail, path), res.status);
   }
+  invalidateAfterMutation(path);
   return res.json().catch(() => {
     throw new ApiError('Invalid JSON response from backend — check it is running and not proxied', res.status);
   });
@@ -249,6 +327,7 @@ export async function apiPut<T>(path: string, body: unknown, init?: RequestInit)
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
     throw new ApiError(apiErrorMessage(res, detail, path), res.status);
   }
+  invalidateAfterMutation(path);
   return res.json().catch(() => {
     throw new ApiError('Invalid JSON response from backend — check it is running and not proxied', res.status);
   });
@@ -266,6 +345,7 @@ export async function apiDelete<T = void>(path: string, body?: unknown, init?: R
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
     throw new ApiError(apiErrorMessage(res, detail), res.status);
   }
+  invalidateAfterMutation(path);
   return body !== undefined
     ? (res.json() as Promise<T>).catch(() => {
         throw new ApiError('Invalid JSON response from backend — check it is running and not proxied', res.status);

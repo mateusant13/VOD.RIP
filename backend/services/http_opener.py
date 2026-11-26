@@ -55,3 +55,62 @@ ssl._create_default_https_context = _shared_default_context
 def open_url(req, timeout: float = 20.0):
     """urlopen through the shared opener - same signature, one SSL context."""
     return OPENER.open(req, timeout=timeout)
+
+
+# requests/urllib3 does NOT go through `ssl._create_default_https_context`: it
+# calls `urllib3.util.ssl_.create_urllib3_context()`, which builds a NEW
+# SSLContext and enumerates the whole OS certificate store with the GIL held.
+# MEASURED 2026-11-26 on the boot of :7897 against the live data dir
+# (`py-spy record --native`, plus psutil on the listener pid): 55.7 % of native
+# samples inside `ssl_wrap_socket / _validate_conn / connectionpool.urlopen`,
+# 348 114 I/O ops/s at 9 B/op for ~8 s, and the app's own loop-beat observer
+# recorded **830 stalls in one process lifetime with a 95.72 s stall (67 beats)**,
+# i.e. `/api/health` could not answer and the listener watchdog and every
+# measurement arm called the server dead. The store is enumerated once per
+# distinct configuration now; the contexts are shared, which is what CPython
+# documents as safe.
+import threading as _threading
+
+import urllib3.util.ssl_ as _urllib3_ssl
+
+_REAL_CREATE_URLLIB3_CONTEXT = _urllib3_ssl.create_urllib3_context
+_URLLIB3_CONTEXTS: dict = {}
+_URLLIB3_CONTEXTS_LOCK = _threading.Lock()
+
+
+def _shared_urllib3_context(*args, **kwargs):
+    key = (args, tuple(sorted(kwargs.items())))
+    try:
+        with _URLLIB3_CONTEXTS_LOCK:
+            ctx = _URLLIB3_CONTEXTS.get(key)
+            if ctx is None:
+                ctx = _REAL_CREATE_URLLIB3_CONTEXT(*args, **kwargs)
+                _URLLIB3_CONTEXTS[key] = ctx
+            return ctx
+    except TypeError:  # an unhashable argument: the caller gets a fresh one
+        return _REAL_CREATE_URLLIB3_CONTEXT(*args, **kwargs)
+
+
+_urllib3_ssl.create_urllib3_context = _shared_urllib3_context
+
+
+def apply_urllib3_context_patch() -> None:
+    """Rebind the memoized factory where urllib3 already imported the old one.
+
+    `urllib3.connection` does `from .util.ssl_ import create_urllib3_context`, so
+    patching the defining module alone leaves the REAL function bound at the
+    call site (`connection.py:928`, `ssl_.py:407`). Every module that holds the
+    name is rewritten; a module imported later is covered because
+    `services.http_pool` calls this again whenever a session is minted.
+    """
+    import sys
+
+    for mod in list(sys.modules.values()):
+        try:
+            if getattr(mod, "create_urllib3_context", None) is _REAL_CREATE_URLLIB3_CONTEXT:
+                setattr(mod, "create_urllib3_context", _shared_urllib3_context)
+        except Exception:  # noqa: BLE001 - a frozen/lazy proxy module must not break boot
+            continue
+
+
+apply_urllib3_context_patch()

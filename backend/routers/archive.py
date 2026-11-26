@@ -869,6 +869,25 @@ def archive_channel_avatars(
     return {"items": _avatar_items([part for part in channels.split(",")])}
 
 
+@router.delete("/api/archive/channel-avatars")
+def archive_channel_avatars_invalidate(body: dict):
+    """Forget the OLD handle's photo after a platform slug edit.
+
+    The frontend re-fetches the new key; without deleting the row the old
+    URL would be served again the next time that handle is looked up.
+    """
+    channels = [str(c) for c in (body.get("channels") or []) if str(c).strip()]
+    platform = body.get("platform")
+    removed = archive_db.delete_channel_avatars(channels, platform)
+    stale = {archive_db._avatar_channel_key(c) for c in channels}
+    stale.discard("")
+    with _avatar_cache_lock:
+        for key in list(_avatar_cache):
+            if stale.intersection(key):
+                _avatar_cache.pop(key, None)
+    return {"removed": removed}
+
+
 @router.post("/api/archive/videos")
 def archive_videos_upsert(video: dict):
     try:

@@ -11,8 +11,8 @@ nvidia cu12 runtime libs), ``silero_vad_datas`` (VAD weights) and
 the archive-worker graph).
 
 Entry point: ``backend/asr_worker.py`` — a minimal launcher exposing
-``--health``, ``--archive-worker`` and ``--transcribe-once`` (the supervised
-child dispatch). The main app finds this exe under a versioned runtime
+``--health``, ``--archive-worker`` and ``--transcribe-worker`` (the supervised
+resident child dispatch). The main app finds this exe under a versioned runtime
 directory and spawns it; see ``scripts/deploy-asr-runtime.mjs``.
 
 Windows-only in practice (the worker is spawned by the Windows GUI app), but the

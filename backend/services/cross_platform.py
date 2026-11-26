@@ -26,6 +26,7 @@ import subprocess
 import time
 import threading
 from typing import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -550,12 +551,48 @@ def _all_mirror_proofs() -> dict[str, dict]:
         logger.debug("bulk mirror proof read failed", exc_info=True)
         return {}
 
+
+
+def _all_stored_plans() -> dict[str, dict]:
+    """Fresh persisted mirror plans in ONE read, not one `_meta_get` per row.
+
+    The boot warm used to call `mirror_plan_for_source` for every walled video
+    sequentially; each call re-read the same `mirror_plan:%` key. On a restart
+    none of that changes the answer — the plans are already on disk — so the
+    whole pass is duplicate work. Content key: video id plus `proved_at` TTL.
+    """
+    try:
+        from services import archive_db
+
+        out: dict[str, dict] = {}
+        for row in archive_db.query(
+            "SELECT key, value FROM semantic_meta WHERE key LIKE ?",
+            ("mirror_plan:%",),
+        ):
+            key = str(row["key"] or "")
+            video_id = key.split(":", 1)[1] if ":" in key else ""
+            try:
+                proof = json.loads(row["value"])
+                if time.time() - float(proof.get("proved_at") or 0.0) > MIRROR_MISS_TTL_SEC:
+                    continue
+                plan = proof.get("plan")
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(plan, dict) and plan.get("url"):
+                out[video_id] = plan
+        return out
+    except Exception:
+        logger.debug("bulk stored plan read failed", exc_info=True)
+        return {}
+
+
 def warm_walled_plans() -> None:
     """Fill `mirror_plan:` for walled sources in a background pass at boot.
 
-    The first owner click must not depend on a fresh YouTube extraction: the
-    archive row plus an already persisted `mirror_proof:` is enough, and the
-    resulting plan is cached for MIRROR_MISS_TTL_SEC.
+    Plans already persisted for this video id (and still inside their TTL) are
+    skipped: a restart must not redo the same work. The remaining rows are
+    resolved in a bounded batch instead of one blocking loop. Boot readiness
+    never waits on this pass.
     """
     def _run() -> None:
         try:
@@ -569,7 +606,15 @@ def warm_walled_plans() -> None:
         except Exception:
             logger.debug("walled-plan warm read failed", exc_info=True)
             return
-        for row in rows:
+        stored = _all_stored_plans()
+        pending = [
+            row for row in rows
+            if str(row["video_id"] or "") not in stored
+        ]
+        skipped = len(rows) - len(pending)
+        started = time.monotonic()
+
+        def _one(row: dict) -> None:
             try:
                 plan = mirror_plan_for_source(
                     platform=str(row["platform"] or ""),
@@ -582,6 +627,17 @@ def warm_walled_plans() -> None:
                 )
             except Exception:
                 logger.debug("walled-plan warm failed", exc_info=True)
+
+        if pending:
+            with ThreadPoolExecutor(
+                max_workers=min(4, len(pending)), thread_name_prefix="walled-plan-warm"
+            ) as pool:
+                list(pool.map(_one, pending))
+        logger.info(
+            "walled-plan warm: rows=%d cached=%d resolved=%d ms=%d",
+            len(rows), skipped, len(pending),
+            int((time.monotonic() - started) * 1000),
+        )
 
     threading.Thread(target=_run, daemon=True, name="mirror-plan-warm").start()
 

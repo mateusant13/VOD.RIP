@@ -1,0 +1,21 @@
+INSTRUMENT ERROR TimeoutError: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D1a-title-vs-actions: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D1b-search-wrap: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D1c-transport-overflow: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D2-player-avatars: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D4-chip-switches-photo: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D3-wave-amplitude: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+[CANNOT-MEASURE] D3-tooltip-count: expected=measurable | observed=instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.
+
+=== UI DEFECT GATE ===
+arm                     expected    observed                                                             verdict
+----------------------  ----------  -------------------------------------------------------------------  --------------
+D1a-title-vs-actions    measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D1b-search-wrap         measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D1c-transport-overflow  measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D2-player-avatars       measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D4-chip-switches-photo  measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D3-wave-amplitude       measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+D3-tooltip-count        measurable  instrument aborted: page.waitForFunction: Timeout 20000ms exceeded.  CANNOT-MEASURE
+
+VERDICT: CANNOT-MEASURE (7 arm(s))

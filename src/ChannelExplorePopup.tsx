@@ -99,7 +99,6 @@ import type { PreviewSessionResponse, AiAskResponse } from './types';
 import type { ArchiveSearchHit, ArchiveVideoRow } from './archiveSearchUtils';
 import { resolveVideoThumbnail, isSyntheticArchiveId } from './channelUtils';
 import { channelVodSubline } from './channelUtils';
-import { ChannelAvatar } from './components/ChannelAvatar';
 import { platformPreviewCtrlBtn, platformCardShadow, type PlatformStyleKey } from './platformStyles';
 import { platformAccentColor } from './platformColors';
 import { previewRetryAfterError, previewRetryMode, previewDeadlineVerdict, type PreviewRetryStage, type PreviewRetryState } from './previewRetry';
@@ -2129,13 +2128,13 @@ function ChannelExplorePopupInner({
         }}
         onMouseLeave={() => setHeatmapHover(null)}
       >
-        <div className="relative w-full h-3">
+        <div className="relative w-full h-11">
           <VodHeatmap
             platform={platform}
             videoId={vod.videoId ?? archiveVideoIdFromUrl(vod.url) ?? null}
             durationSec={effectiveDurationSec}
             hover={heatmapHover}
-            height={12}
+            height={44}
             onSeek={seekVideo}
           />
         </div>
@@ -2346,7 +2345,7 @@ function ChannelExplorePopupInner({
           videoPointer.moved = true;
         }
       } : undefined}
-      className={`explore-frame-popup group outline-none focus:ring-2 focus:ring-white/25 flex flex-col bg-zinc-950 ${
+      className={`explore-frame-popup group outline-none focus:ring-2 focus:ring-white/25 flex flex-col bg-zinc-950 @container ${
         // A SNAPPED window is bounded by its frame cell: resize handles and
         // volume/quality popovers must not paint into the neighbouring cell
         // (owner, 2026-11-24: stray buttons beside a snapped preview). The
@@ -2410,7 +2409,7 @@ function ChannelExplorePopupInner({
       >
         {!fullscreen && (
           <div
-            className="flex items-start justify-between gap-2 shrink-0 min-w-0"
+            className="flex items-start justify-between gap-2 shrink-0 min-w-0 pr-6 flex-wrap @max-[360px]:flex-col @max-[360px]:items-stretch"
             // ONE drag mechanism for the whole window: the free pointer drag
             // the body already uses. This header used to run its own HTML5
             // drag (draggable + onDragStart), and that is why grabbing the
@@ -2428,8 +2427,7 @@ function ChannelExplorePopupInner({
               if (frameSnapRect) onUnsnap?.();
             } : undefined}
           >
-            <div className="min-w-0 flex items-start gap-1.5">
-              <ChannelAvatar channel={vod.channel} size={18} />
+            <div className="min-w-0 flex items-start gap-1.5 flex-1 @max-[360px]:w-full @max-[360px]:flex-none">
               <span
                 className="shrink-0 w-5 text-center text-[11px] font-mono font-bold tabular-nums leading-tight pt-0.5"
                 style={{ color: platformAccentColor(platform ?? 'kick') }}
@@ -2437,7 +2435,7 @@ function ChannelExplorePopupInner({
               >
                 {vod.platformListIndex}
               </span>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <span className="text-[8px] font-mono uppercase tracking-widest text-zinc-500 block">
                   {vod.isClip ? t('Channel clip explore') : t('Channel VOD explore')}
                 </span>
@@ -2457,14 +2455,14 @@ function ChannelExplorePopupInner({
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink pr-6">
+            <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink @max-[360px]:justify-start">
               {vod.videoId && (
                 <button
                   type="button"
                   onClick={() => setArchiveSearchOpen((o) => !o)}
                   aria-pressed={archiveSearchOpen}
                   title={t('Search the local archive for this video only')}
-                  className={`flex items-center gap-1 border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+                  className={`flex items-center gap-1 whitespace-nowrap border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                     archiveSearchOpen
                       ? 'bg-white text-black border-white'
                       : 'border-zinc-700 text-zinc-400 hover:text-white hover:border-white'
@@ -2480,7 +2478,7 @@ function ChannelExplorePopupInner({
                 onClick={() => setChatOpen((o) => !o)}
                 aria-pressed={chatOpen}
                 title={chatOpen ? t('Close preview chat panel') : t('Open preview chat panel')}
-                className={`flex items-center gap-1 border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap border px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold transition-colors ${
                   chatOpen
                     ? 'bg-white text-black border-white'
                     : 'border-zinc-700 text-zinc-400 hover:text-white hover:border-white'
@@ -2502,7 +2500,7 @@ function ChannelExplorePopupInner({
                 disabled={!vod.url}
                 title={t('Open on the platform')}
                 aria-label={t('Open on the platform')}
-                className="flex items-center gap-1 border border-zinc-700 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold text-zinc-400 hover:text-white hover:border-white transition-colors disabled:opacity-40"
+                className="flex items-center gap-1 whitespace-nowrap border border-zinc-700 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold text-zinc-400 hover:text-white hover:border-white transition-colors disabled:opacity-40"
               >
                 <ExternalLink size={10} className="shrink-0" />
                 {t('Platform')}
@@ -2813,9 +2811,9 @@ function ChannelExplorePopupInner({
             <p className="text-[8px] font-mono text-zinc-600 uppercase tracking-wider text-center shrink-0">
               Fullscreen to explore
             </p>
-            <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <button type="button" onClick={togglePlay} disabled={!ready} className={ctrlBtn(false)}>
+            <div data-player-controls="" className="flex items-center justify-between gap-2 gap-y-1 shrink-0 flex-wrap min-w-0 w-full">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <button type="button" onClick={togglePlay} disabled={!ready} className={`${ctrlBtn(false)} shrink-0`}>
                   {playing ? <Pause size={18} /> : <Play size={18} />}
                 </button>
                 {volumeUi(false)}
@@ -2830,20 +2828,20 @@ function ChannelExplorePopupInner({
                       ? chatMarkersRef.current
                       : null,
                   )}
-                  className="border-2 border-zinc-600 text-zinc-200 hover:border-white hover:text-white px-2 py-2 disabled:opacity-40"
+                  className="border-2 border-zinc-600 text-zinc-200 hover:border-white hover:text-white px-2 py-2 shrink-0 disabled:opacity-40"
                   title={t('Open in main preview to download')}
                   aria-label={t('Open in main preview to download')}
                 >
                   <Download size={14} />
                 </button>
               </div>
-              <div className="flex items-center gap-1.5 ml-auto min-w-0">
+              <div className="flex items-center gap-1.5 ml-auto min-w-0 flex-wrap">
                 {qualityUi(false)}
                 <button
                   type="button"
                   onClick={() => void toggleFullscreen()}
                   disabled={!ready}
-                  className={platformPreviewCtrlBtn(platform, false)}
+                  className={`${platformPreviewCtrlBtn(platform, false)} shrink-0`}
                   title={t('Fullscreen')}
                 >
                   <Maximize2 size={18} />
@@ -2889,9 +2887,9 @@ function ChannelExplorePopupInner({
               onMouseMove={bumpFsControls}
             >
               {timelineUi}
-              <div className="flex items-center gap-2 justify-between min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <button type="button" onClick={togglePlay} disabled={!ready} className={fsCtrlBtn}>
+              <div className="flex flex-wrap items-center gap-2 gap-y-1 justify-between min-w-0 w-full">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <button type="button" onClick={togglePlay} disabled={!ready} className={`${fsCtrlBtn} shrink-0`}>
                     {playing ? <Pause size={18} /> : <Play size={18} />}
                   </button>
                   {volumeUi(true)}
@@ -2913,13 +2911,13 @@ function ChannelExplorePopupInner({
                     <Download size={14} />
                   </button>
                 </div>
-                <div className="flex items-center gap-1.5 ml-auto min-w-0">
+                <div className="flex items-center gap-1.5 ml-auto min-w-0 flex-wrap">
                   {qualityUi(true)}
                   <button
                     type="button"
                     onClick={() => void toggleFullscreen()}
                     disabled={!ready}
-                    className={platformPreviewCtrlBtn(platform, false)}
+                    className={`${platformPreviewCtrlBtn(platform, false)} shrink-0`}
                     title={t('Exit fullscreen')}
                   >
                     <Minimize2 size={18} />

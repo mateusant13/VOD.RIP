@@ -11427,8 +11427,9 @@ if __name__ == "__main__":
     )
     ap.add_argument(
         "--once", action="store_true",
-        help="exit rc 0 once the queue is drained (no pending/running jobs and "
-             "no futures in flight); default runs forever",
+        help="one-shot mode for probes/tests: exit after a drained queue or the "
+             "idle grace. The supervisor does NOT use it — it keeps one resident "
+             "child so the recognizer is loaded once, not per pass",
     )
     ap.add_argument(
         "--poll-interval", type=float, default=2.0,
@@ -11464,29 +11465,30 @@ if __name__ == "__main__":
                 "VODRIP_WORKER_TAKE_OVER is set - claiming the queue despite a "
                 "live transcribe heartbeat"
             )
-    if args.once:
-        # A pressure stop arrives as CTRL_BREAK from worker_server's
-        # `_terminate_child_gracefully`. Handling it turns a hard terminate into
-        # a graceful drain: the loop leaves at its next check and the `finally`
-        # runs the bounded shutdown + close_model, so the CUDA context is
-        # released deliberately instead of by process teardown. Without this
-        # handler the default console handler kills the child mid-inference and
-        # the fortran/BLAS runtime prints an abort dump.
-        try:
-            def _on_stop_signal(*_a) -> None:
-                # Release FIRST, then signal the stop: `worker_server` waits only
-                # GRACE_S (3 s) before it kills the tree, and a hard kill leaves
-                # the row 'running' against a dead pid — which is exactly how the
-                # next claim came to charge an attempt for work this pass had
-                # already done (`_release_interrupted_claims`, §100.12). The
-                # handler runs in the main thread while the pool threads are
-                # still inside their native calls, so nothing else can do it.
-                _release_interrupted_claims(None, "worker stop")
-                _WORKER_STOP.set()
+    # A pressure stop arrives as CTRL_BREAK from worker_server's
+    # `_terminate_child_gracefully`. Handling it turns a hard terminate into
+    # a graceful drain: the loop leaves at its next check and the `finally`
+    # runs the bounded shutdown + close_model, so the CUDA context is
+    # released deliberately instead of by process teardown. Without this
+    # handler the default console handler kills the child mid-inference and
+    # the fortran/BLAS runtime prints an abort dump. The supervisor's child
+    # is now RESIDENT (`--once` is only for one-shot callers), so this must
+    # be installed for both modes.
+    try:
+        def _on_stop_signal(*_a) -> None:
+            # Release FIRST, then signal the stop: `worker_server` waits only
+            # GRACE_S (3 s) before it kills the tree, and a hard kill leaves
+            # the row 'running' against a dead pid — which is exactly how the
+            # next claim came to charge an attempt for work this pass had
+            # already done (`_release_interrupted_claims`, §100.12). The
+            # handler runs in the main thread while the pool threads are
+            # still inside their native calls, so nothing else can do it.
+            _release_interrupted_claims(None, "worker stop")
+            _WORKER_STOP.set()
 
-            signal.signal(signal.SIGBREAK, _on_stop_signal)
-        except (AttributeError, ValueError, OSError):
-            logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+        signal.signal(signal.SIGBREAK, _on_stop_signal)
+    except (AttributeError, ValueError, OSError):
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
     run_worker(once=args.once, poll_interval=max(0.1, args.poll_interval))
     if args.once:
         # R1, the belt. run_worker above already did what it can (bounded pool

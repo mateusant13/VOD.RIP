@@ -7775,11 +7775,35 @@ def _adopt_resolved_session(shell: PreviewSession, resolved: PreviewSession) -> 
         "timing_created_mono", "resolving", "resolve_error", "resolve_exc",
     }
     shell_cache = shell.cache_dir
+    # The shell may already have served a playlist from its own prewarm before
+    # the deferred resolve lands with a DIFFERENT rung (top `chunked/` vs the
+    # resolver's 360p30 entry). The player holds that body's ids and asks for
+    # its segments immediately; dropping them here answers the first segment
+    # 404 and only the client's retry succeeds. Measured 2026-11-26 on Twitch
+    # VOD 2918670556: POST `resolving=true` +93 ms, media playlist 727 B, the
+    # resolve adopted a 360p30-only map (2887 ids) before the segment request,
+    # and `9f07c31246a88bc0` (chunked/0.ts) was no longer registered.
+    shell_resource_map = dict(getattr(shell, "resource_map", None) or {})
+    shell_bodies = {
+        url: (set(cur), set(prev))
+        for url, (cur, prev) in getattr(shell, "resource_map_bodies", {}).items()
+    }
     with _PENDING_ADOPT_LOCK:
         state = {
             k: v for k, v in vars(resolved).items() if k not in keep
         }
         vars(shell).update(state)
+        kept_map = shell.resource_map
+        for rid, upstream in shell_resource_map.items():
+            kept_map.setdefault(rid, upstream)
+        bodies = getattr(shell, "resource_map_bodies", None)
+        if bodies is None:
+            bodies = {}
+            shell.resource_map_bodies = bodies
+        for url, (cur, prev) in shell_bodies.items():
+            incoming = bodies.get(url, (set(), set()))
+            merged = set(incoming[0]) | cur
+            bodies[url] = (merged, (set(incoming[1]) | prev) - merged)
         shell.resolving = False
         shell.resolve_error = None
     # The placeholder dir from the shell is not the resolved one — drop it, or

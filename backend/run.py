@@ -83,45 +83,54 @@ _PROBE_REFUSED = "refused"
 _PROBE_SILENT = "silent"
 
 
-def _next_strikes(verdict: str, beat_before: int, beat_after: int, strikes: int) -> int:
+def _listener_socket_alive(listener: socket.socket | None) -> bool:
+    """Is the listening socket THIS process bound still open?
+
+    This is the fact that separates a loop stall from a dead listener. A
+    synchronous boot warm, a sqlite lock or a big query freezes the loop and
+    makes every probe silent, but the socket we bound stays open. A process
+    whose accept loop actually died has no listener: uvicorn closes the
+    socket, `fileno()` goes to -1 and `getsockname()` raises.
+    """
+    if listener is None:
+        return False
+    try:
+        return listener.fileno() >= 0 and listener.getsockname() is not None
+    except OSError:
+        return False
+
+
+def _next_strikes(
+    verdict: str, listener_alive: bool, strikes: int, beat_moved: bool = False
+) -> int:
     """How many consecutive misses to hold after ONE probe.
 
-    THE RULE, and the reason this is a pure function: a listener that refused the
-    connection is gone; a listener that ACCEPTED and then said nothing may simply
-    be late. Killing the late one is worse than waiting — it tears down every
-    preview session the player holds, and the browser then polls dead session ids
-    forever (404 `Unknown preview resource`). So silence only counts as a miss
-    when the loop's own beat did not move while the probe waited; a beating loop
-    resets the count instead.
+    THE RULE: only a listener that is GONE may end the process. A miss while
+    our socket is still open is a busy loop, never a dead one — killing it
+    turns a transient 15 s warm/sqlite stall into a full outage for the owner
+    (measured 2026-11-26: three 5 s strikes and `os._exit(1)` on a healthy
+    process whose loop was inside boot work). The beat is still sampled and
+    logged for diagnosis, but it is not the arbiter any more: a frozen beat
+    with a live socket is a stall, and the work blocking it is bounded.
 
-    Measured 2026-10-27 19:18:18: three 12 s silent probes killed a process that
-    had answered a playlist 23 s earlier, while the keeper thread logged on the
-    dot every 5 s — starved, not dead. See services/loop_beat.py.
+    The verdict stays honest in the other direction: a refused/silent probe
+    WITH our socket closed is a listener that can never answer again, and it
+    still strikes three times before the exit.
 
-    THE BEAT IS THE ONLY ARBITER (measured 2026-10-27 19:59:50, the kill AFTER
-    the first version of this rule). That version still struck immediately on a
-    REFUSED connect, on the theory that "no listener at all" is unambiguous. It
-    is not: on this box a refused connect also happens while the process is
-    visibly serving — the log shows an answered `/api/extension/status` 10 s
-    before the kill, and the 3 strikes needed ~36 s of probes, so requests were
-    being served throughout. A full accept backlog (or a transient RST) under
-    load answers ECONNREFUSED on a server that is up. Ruling on the socket shape
-    alone therefore kills a live server, which is the exact defect the first
-    version was written to stop.
-
-    So a verdict may DESCRIBE the miss; only a beat that did not move may COUNT
-    it. A truly dead loop freezes the beat, and that still strikes. A truly
-    zombie listener (process alive, loop gone) also freezes it.
+    A THIRD state exists and it is the one that wedged the owner's API twice on
+    2026-11-26: the socket is still bound, the loop is still turning (the beat
+    advanced across the probe), and the connection is accepted by the kernel yet
+    never answered. `OSError: [WinError 64] ... finish_accept` closes asyncio's
+    accept pipe, so `netstat` keeps reporting LISTENING and the event loop stays
+    idle in `_poll` - while every new request hangs in the backlog. A moving beat
+    plus a silent/refused probe is therefore NOT a stall: nothing in the loop is
+    blocking the answer, the accept path is gone. That counts as a strike.
     """
     if verdict == _PROBE_ANSWER:
         return 0
-    if beat_after > beat_before:
-        # The event loop ran while the socket did not answer: starved, backed
-        # up, or refusing under load — never dead.
-        return 0
-    if verdict in (_PROBE_REFUSED, _PROBE_SILENT):
+    if not listener_alive:
         return strikes + 1
-    return 0
+    return strikes + 1 if beat_moved else 0
 
 
 def _probe_listener_detail(
@@ -460,6 +469,56 @@ def _boot_station_bind(host: str, port: int, attempts: int = 3) -> socket.socket
     raise AssertionError("unreachable: _boot_station_bind exhausted its loop")
 
 
+def _install_accept_failure_exit() -> None:
+    """Exit the process the instant asyncio reports a dead accept loop.
+
+    MEASURED 2026-11-26, twice in one session (05:02 and 06:0x) on this box:
+    `OSError: [WinError 64] O nome da rede especificado nao esta mais disponivel`
+    is raised in `asyncio/windows_events.py:589 finish_accept`, asyncio logs
+    `ERROR asyncio: Accept failed on a socket` with
+    `laddr=('127.0.0.1', 7897)` and CLOSES the proactor accept pipe. What is left
+    is worse than a crash: the listening socket stays bound (`netstat` reports
+    LISTENING), the event loop stays idle in `_poll`, so every new connection is
+    completed by the kernel into the backlog and never answered - `curl
+    /api/health` timed out for minutes while the process looked healthy. That is
+    the owner's "health sometimes does not answer" symptom.
+
+    No in-process recovery exists: the accept loop this server needs is the pipe
+    that died. The listener watchdog reaches the same verdict about 20 s later
+    (silent probe + moving beat); reacting to asyncio's own line makes it
+    immediate, which is the rule that a verdict is printed the instant it is
+    decided instead of after a timer. A supervisor is expected to restart this
+    process (`scripts/serve-built.mjs`, `scripts/dev-all.mjs`).
+    """
+    marker = "Accept failed on a socket"
+
+    class _AcceptFailureExit(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:  # noqa: D401 - handler
+            try:
+                message = record.getMessage()
+            except Exception:  # noqa: BLE001 - a diagnostic must never crash logging
+                message = str(record.msg)
+            if marker not in message:
+                return
+            logging.getLogger("VOD.RIP").error(
+                "accept loop died (%s) - exiting so the supervisor restarts a "
+                "clean listener instead of leaving a socket nobody accepts on",
+                message,
+            )
+            try:
+                logging.shutdown()
+            finally:
+                os._exit(1)
+
+    asyncio_logger = logging.getLogger("asyncio")
+    # Identity by NAME, not by class object: every call defines a fresh class, so
+    # an isinstance check against this call's class never matches the handler the
+    # previous boot installed and the handlers would stack.
+    if any(type(h).__name__ == "_AcceptFailureExit" for h in asyncio_logger.handlers):
+        return
+    asyncio_logger.addHandler(_AcceptFailureExit(level=logging.ERROR))
+
+
 def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event):
     """Run uvicorn on an ALREADY-BOUND socket and mark it owned once serving.
 
@@ -489,6 +548,7 @@ def _serve_bound_socket(config, sock: socket.socket, owned: threading.Event):
                 owned.set()
 
     server = _OwnedServer(config)
+    _install_accept_failure_exit()
     server.run(sockets=[sock])
     return server
 
@@ -524,7 +584,7 @@ def _stop_listener_watchdogs() -> int:
 
 
 def _start_listener_watchdog(
-    host: str, port: int, owned: threading.Event
+    host: str, port: int, owned: threading.Event, listener: socket.socket
 ) -> threading.Event:
     """Exit this process once it stops owning its listening socket.
 
@@ -557,12 +617,12 @@ def _start_listener_watchdog(
     `worker_heartbeat`, and a `GET /api/channel/outcome-parks` that never
     answered until the zombie was killed.
 
-    A refused connection means no listener. TWO shapes mean the same thing and
-    both must count as a miss: nothing listening, and a socket that still
-    accepts but never answers (see `_probe_listener` - the kernel honours the
-    handshake from the backlog, so a process frozen inside the event loop looks
-    perfectly alive to a connect-only probe). Three misses 5 s apart cannot be
-    a reload blip.
+    A refused connection means no listener; an accepted-but-silent connection
+    means the loop is blocked or starved. The socket this process bound is the
+    arbiter between them: with the socket gone, three misses 5 s apart cannot
+    be a reload blip and the process must exit; with the socket still open, a
+    silent probe is a busy loop and never a strike. A frozen loop alone was
+    the 2026-11-26 outage (boot warm holding the loop past three strikes).
     """
     stop = threading.Event()
     if os.environ.get("VODRIP_NO_LISTENER_WATCHDOG") == "1":
@@ -604,19 +664,30 @@ def _start_listener_watchdog(
             beat_before = _loop_beat.snapshot()[1]
             verdict = _probe_listener_detail(probe_host, port)
             beat_after = _loop_beat.snapshot()[1]
-            strikes = _next_strikes(verdict, beat_before, beat_after, strikes)
+            alive = _listener_socket_alive(listener)
+            strikes = _next_strikes(verdict, alive, strikes, beat_after > beat_before)
             if strikes == 0:
+                if alive and verdict != _PROBE_ANSWER:
+                    # Loud, but NOT a strike: a warm, a sqlite lock or a big
+                    # query is holding the loop. The owner sees the reason in
+                    # the log instead of an unexplained API restart.
+                    logging.getLogger("VOD.RIP").warning(
+                        "listener watchdog: loop stalled verdict=%s "
+                        "loop_beat=%d->%d socket=alive - not exiting",
+                        verdict, beat_before, beat_after,
+                    )
                 continue
             # A strike was previously SILENT until the kill, which is why the
             # 19:59 incident could not be diagnosed from the log afterwards.
             # One line per strike, naming the verdict and whether the loop moved.
             logging.getLogger("VOD.RIP").warning(
-                "listener watchdog: strike %d/%d verdict=%s loop_beat=%d->%d",
+                "listener watchdog: strike %d/%d verdict=%s loop_beat=%d->%d socket=%s",
                 strikes,
                 _WATCHDOG_STRIKES,
                 verdict,
                 beat_before,
                 beat_after,
+                "alive" if alive else "gone",
             )
             if strikes >= _WATCHDOG_STRIKES:
                 logging.getLogger("VOD.RIP").error(
@@ -981,7 +1052,7 @@ def main():
     # One watchdog for the process, armed only once OUR server serves this
     # socket (see the docstring) - never on a listener a sibling answers.
     owned = threading.Event()
-    _start_listener_watchdog(bind_host, port, owned)
+    _start_listener_watchdog(bind_host, port, owned, sock)
     _finish_serve(owned, port, _serve_bound_socket(config, sock, owned))
 
 

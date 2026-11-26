@@ -106,3 +106,28 @@ def test_equal_ids_leave_the_cache_untouched():
     _adopt(shell, resolved)
 
     assert shell.rewritten_playlists[url][0] == body
+
+
+def test_a_body_the_player_already_holds_survives_resolve_adoption():
+    """The shell prewarms the top rung; the deferred resolve rewrites its own
+    entry rung. Adoption must not drop the ids in the body the player already
+    holds — that body's first segment answered 404 until the player retried.
+    """
+    import hashlib
+
+    shell = _session(SHELL_ID)
+    resolved = _session(RESOLVED_ID)
+    chunked = "https://cdn/x/chunked/index-dvr.m3u8"
+    entry = "https://cdn/x/360p30/index-dvr.m3u8"
+    seg = "https://cdn/x/chunked/0.ts"
+    rid = hashlib.sha256(seg.encode()).hexdigest()[:16]
+
+    S._rewrite_playlist("#EXTM3U\n#EXTINF:2,\n0.ts\n", shell, chunked)
+    S._rewrite_playlist("#EXTM3U\n#EXTINF:2,\n0.ts\n", resolved, entry)
+    assert shell.resource_map[rid] == seg  # the body the player was handed
+
+    _adopt(shell, resolved)
+
+    assert shell.resource_map.get(rid) == seg, (
+        "adoption dropped the ids of a playlist body the player already holds"
+    )

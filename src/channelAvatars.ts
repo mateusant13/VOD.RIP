@@ -7,7 +7,7 @@
  * into one batched API call, and a confirmed miss is cached as such. A channel
  * with no captured URL is a letter only AFTER that call settles.
  */
-import { apiGet } from './hooks/useApiClient';
+import { apiDelete, apiGet } from './hooks/useApiClient';
 
 export type AvatarPlatform = 'twitch' | 'kick' | 'youtube';
 export type ChannelAvatarMap = Partial<Record<AvatarPlatform, string>>;
@@ -81,6 +81,9 @@ export interface ChannelAvatarState {
 const avatarStore = new Map<string, ChannelAvatarState>();
 const avatarListeners = new Set<() => void>();
 let avatarQueue = new Set<string>();
+// Bumped on invalidation so a GET already in flight cannot republish the
+// photo of a slug the user just replaced (see invalidateChannelAvatars).
+const avatarGenerations = new Map<string, number>();
 let flushScheduled = false;
 
 function notifyAvatarListeners(): void {
@@ -96,16 +99,22 @@ function flushAvatarQueue(): void {
     if (!avatarStore.has(key)) avatarStore.set(key, { avatars: null, status: 'pending' });
   }
   notifyAvatarListeners();
+  const snapshot = new Map(keys.map((key) => [key, avatarGenerations.get(key) ?? 0]));
+  const stillCurrent = (key: string) => (avatarGenerations.get(key) ?? 0) === snapshot.get(key);
   fetchChannelAvatars(keys)
     .then((items) => {
       const found = new Map(items.map((item) => [channelAvatarKey(item.channel), item.avatars]));
       for (const key of keys) {
-        avatarStore.set(key, { avatars: found.get(key) ?? null, status: 'settled' });
+        if (stillCurrent(key)) {
+          avatarStore.set(key, { avatars: found.get(key) ?? null, status: 'settled' });
+        }
       }
     })
     .catch(() => {
       // A failed fetch is a confirmed miss, never an endless empty slot.
-      for (const key of keys) avatarStore.set(key, { avatars: null, status: 'settled' });
+      for (const key of keys) {
+        if (stillCurrent(key)) avatarStore.set(key, { avatars: null, status: 'settled' });
+      }
     })
     .finally(notifyAvatarListeners);
 }
@@ -129,10 +138,46 @@ export function subscribeChannelAvatars(listener: () => void): () => void {
   avatarListeners.add(listener);
   return () => avatarListeners.delete(listener);
 }
+/**
+ * Forget these channel refs after a slug edit/unlink, then ask for them
+ * again. The generation bump makes any GET already in flight for an old
+ * ref a no-op, so its response cannot republish the replaced photo.
+ */
+export function invalidateChannelAvatars(refs: readonly string[]): void {
+  const keys = [...new Set(refs.map(channelAvatarKey).filter(Boolean))];
+  if (!keys.length) return;
+  for (const key of keys) {
+    avatarGenerations.set(key, (avatarGenerations.get(key) ?? 0) + 1);
+    avatarStore.delete(key);
+    avatarQueue.delete(key);
+  }
+  notifyAvatarListeners();
+  for (const key of keys) requestChannelAvatar(key);
+}
+
+/**
+ * The full slug-edit eviction: delete the OLD handle's rows in the archive,
+ * then drop and re-request the client keys. Deleting first means a re-fetch
+ * cannot land before the row it must not read is gone.
+ */
+export async function forgetChannelAvatars(
+  refs: readonly string[],
+  platform?: AvatarPlatform,
+): Promise<void> {
+  const names = [...new Set(refs.map((ref) => String(ref ?? '').trim()).filter(Boolean))];
+  if (!names.length) return;
+  try {
+    await apiDelete('/api/archive/channel-avatars', { channels: names, platform }, {
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch { /* avatar storage is best-effort; the client cache still has to go */ }
+  invalidateChannelAvatars(names);
+}
 
 /** Test seam: a new page/stack must not inherit another run's cache. */
 export function resetChannelAvatarStore(): void {
   avatarStore.clear();
   avatarQueue = new Set();
   flushScheduled = false;
+  avatarGenerations.clear();
 }

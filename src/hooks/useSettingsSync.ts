@@ -8,7 +8,7 @@
 // save echoes back and as the setters the load seeds.
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { detectSystemLanguage, langFamily, setLanguage, useI18n, type Lang } from '../i18n';
-import { apiGet, apiGetShared, apiPost } from './useApiClient';
+import { apiGet, apiPost } from './useApiClient';
 import { channelFilterFromSettings } from '../applyPersistedChannelFilter';
 import type { ChannelContentFilter } from '../channelContentFilter';
 import type { AppSettings, PanelSize, PersistedPanelLayout, Tab, UpdateInfo } from '../types';
@@ -84,7 +84,7 @@ export function useSettingsSync({
 
   const loadSettings = useCallback(async () => {
     try {
-      const s = await apiGetShared<AppSettings>('/api/settings');
+      const s = await apiGet<AppSettings>('/api/settings');
       setSettings(s);
       if (typeof s.channel_kick_enabled === 'boolean') {
         setKickEnabled(s.channel_kick_enabled);

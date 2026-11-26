@@ -347,10 +347,10 @@ export default function PreviewMiniEditor({
         title={t('Pick a range, then clip to Twitch or cut and download it here')}
       >
         <Scissors size={11} className="shrink-0" />
-        <span className="text-[8px] font-mono uppercase tracking-widest font-bold truncate">
+        <span className="text-[8px] font-mono uppercase tracking-widest font-bold min-w-0 truncate">
           {t('Editor')}
         </span>
-        <span className={`text-[8px] font-mono ml-auto tabular-nums ${labelCls}`}>
+        <span className={`text-[8px] font-mono ml-auto tabular-nums min-w-0 truncate ${labelCls}`}>
           {formatHmsFull(range.start)}–{formatHmsFull(range.end)}
         </span>
         <ChevronDown
@@ -373,7 +373,7 @@ export default function PreviewMiniEditor({
             </span>
             <div
               ref={railRef}
-              className={`preview-needle-rail relative flex-1 ${
+              className={`preview-needle-rail relative flex-1 min-w-0 ${
                 fullscreen ? 'bg-white/10' : 'bg-zinc-800/80'
               }`}
               title={t('Click the rail to move the active needle')}

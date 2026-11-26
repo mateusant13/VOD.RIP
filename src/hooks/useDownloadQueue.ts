@@ -60,6 +60,11 @@ export function useDownloadQueue({
 }: UseDownloadQueueArgs): DownloadQueueActions {
   const { t } = useI18n();
   const pendingRemovalIdsRef = useRef<Set<string>>(new Set());
+  // One refresh per REASON: initial mount, or a transition into the queue tab.
+  // The two old effects both fired at boot (measured 2026-11-26: two identical
+  // /api/downloads requests in the first 20 s). The ref also stops a stable
+  // tab from refetching when an unrelated callback identity changes.
+  const loadedForTabRef = useRef<string | null>(null);
 
   const refreshDownloads = useCallback(async () => {
     try {
@@ -148,14 +153,14 @@ export function useDownloadQueue({
     return () => window.clearInterval(timer);
   }, [activeDownloadIds.length, refreshDownloads]);
 
-  // Initial load, and a refresh whenever the queue tab is opened.
   useEffect(() => {
-    void refreshDownloads();
-  }, [refreshDownloads]);
-
-  useEffect(() => {
-    if (tab !== 'queue') return;
-    refreshDownloads();
+    const previous = loadedForTabRef.current;
+    loadedForTabRef.current = tab;
+    if (previous === null) {
+      void refreshDownloads();
+      return;
+    }
+    if (tab === 'queue' && previous !== 'queue') void refreshDownloads();
   }, [tab, refreshDownloads]);
 
   // ── Row actions ──

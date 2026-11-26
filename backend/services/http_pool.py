@@ -24,6 +24,12 @@ def requests_session_with_pool(maxsize: int = DEFAULT_POOL_MAXSIZE) -> requests.
     """A plain ``requests`` Session whose pool never evicts a live connection."""
     from requests.adapters import HTTPAdapter
 
+    # A session mints connections later; make sure the SSL-context cache is in
+    # force at the call site by then (see services/http_opener.py).
+    from services.http_opener import apply_urllib3_context_patch
+
+    apply_urllib3_context_patch()
+
     http = requests.Session()
     adapter = HTTPAdapter(pool_connections=8, pool_maxsize=maxsize, max_retries=0)
     http.mount("https://", adapter)

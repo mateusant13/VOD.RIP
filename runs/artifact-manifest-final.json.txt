@@ -1,0 +1,311 @@
+topology logical=20 hybrid=True p=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] e=[12, 13, 14, 15, 16, 17, 18, 19]
+launched pid=92656: python I:/!watcher/tools/artifact-manifest.py --project "C:/Users/Administrador/Desktop/Nova pasta (3)/TESTE/VOD.RIP" --manifest C:/Users/Administrador/.omp/wt/t3bdbc3cb4/m/.artifacts.toml --max-seconds 120 --gate --top 10 --json
+job CPU hard cap 10%  (children inherit)
+io priority VeryLow (readback=0) — the tree loses the disk QUEUE, never the disk
+waiting for the process to exit — Ctrl+C detaches here and, since the child shares this console, is delivered to it too
+{
+  "project": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP",
+  "manifest": "C:\\Users\\Administrador\\.omp\\wt\\t3bdbc3cb4\\m\\.artifacts.toml",
+  "total_bytes": 38000960450,
+  "families": [
+    {
+      "family": "archive-content",
+      "bytes": 19345622408,
+      "files": 3,
+      "children": 3,
+      "verdict": "OK",
+      "cap_gib": 20.0,
+      "kind": "external",
+      "producer": "backend/services/archive_db.py",
+      "roots": [
+        "H:/VOD.RIP-data/archive.db",
+        "H:/VOD.RIP-data/archive.db-wal",
+        "H:/VOD.RIP-data/archive.db-shm"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-data\\archive.db",
+          "bytes": 19086462976
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\archive.db-wal",
+          "bytes": 258995592
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\archive.db-shm",
+          "bytes": 163840
+        }
+      ]
+    },
+    {
+      "family": "model-weights",
+      "bytes": 8845738867,
+      "files": 6219,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 10.0,
+      "kind": "external",
+      "producer": "model bootstrap in backend/services (parakeet, panns, photon, translate)",
+      "roots": [
+        "H:/VOD.RIP-models"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-models",
+          "bytes": 8845738867
+        }
+      ]
+    },
+    {
+      "family": "asr-runtime",
+      "bytes": 3093979953,
+      "files": 7381,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 3.0,
+      "kind": "external",
+      "producer": "npm run build-asr-runtime (pyinstaller vod-rip-asr.spec + deploy-asr-runtime.mjs)",
+      "roots": [
+        "H:/VOD.RIP-runtime"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-runtime",
+          "bytes": 3093979953
+        }
+      ]
+    },
+    {
+      "family": "preview-media",
+      "bytes": 2385775663,
+      "files": 1220,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 3.0,
+      "kind": "external",
+      "producer": "backend/services/instant_preview.py; backend/services/heavy_cache.py",
+      "roots": [
+        "H:/VOD.RIP-data/previews"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-data\\previews",
+          "bytes": 2385775663
+        }
+      ]
+    },
+    {
+      "family": "build-dist",
+      "bytes": 1680581154,
+      "files": 47690,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 2.0,
+      "kind": "external",
+      "producer": "npm run build-dist / build-asr-runtime (pyinstaller + scripts/deploy-dist.mjs)",
+      "roots": [
+        "H:/VOD.RIP-build"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-build",
+          "bytes": 1680581154
+        }
+      ]
+    },
+    {
+      "family": "derived-caches",
+      "bytes": 789656312,
+      "files": 6,
+      "children": 6,
+      "verdict": "OK",
+      "cap_gib": 1.0,
+      "kind": "external",
+      "producer": "backend/services/archive_db.py (embedding/vocab sidecars)",
+      "roots": [
+        "H:/VOD.RIP-data/.archive.db.embeddings.*",
+        "H:/VOD.RIP-data/.archive.db.vocab.*",
+        "H:/VOD.RIP-data/.archive.db.titles-fold.*"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.embeddings.2838935.mat.npy",
+          "bytes": 754646528
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.embeddings.2838935.ids.npy",
+          "bytes": 15721928
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.titles-fold.2.45344.npy",
+          "bytes": 10717059
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.embeddings.2838935.scale.npy",
+          "bytes": 7861028
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.vocab.messages.pkl",
+          "bytes": 362302
+        },
+        {
+          "path": "H:\\VOD.RIP-data\\.archive.db.vocab.transcripts.pkl",
+          "bytes": 347467
+        }
+      ]
+    },
+    {
+      "family": "tmp",
+      "bytes": 585500009,
+      "files": 4234,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 0.5859375,
+      "kind": "reclaimable",
+      "producer": "test/probe scratch",
+      "roots": [
+        "tmp"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\tmp",
+          "bytes": 585500009
+        }
+      ]
+    },
+    {
+      "family": "worktrees",
+      "bytes": 524259624,
+      "files": 25268,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 2.0,
+      "kind": "external",
+      "producer": "git worktree add",
+      "roots": [
+        "I:/vod-rip-wt"
+      ],
+      "top": [
+        {
+          "path": "I:\\vod-rip-wt",
+          "bytes": 524259624
+        }
+      ]
+    },
+    {
+      "family": "preview-sessions",
+      "bytes": 369989050,
+      "files": 1248,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 5.0,
+      "kind": "external",
+      "producer": "backend/services/preview/_state.py; reaper in backend/services/disk_hygiene.py",
+      "roots": [
+        "H:/VOD.RIP-data/kd_preview"
+      ],
+      "top": [
+        {
+          "path": "H:\\VOD.RIP-data\\kd_preview",
+          "bytes": 369989050
+        }
+      ]
+    },
+    {
+      "family": "node-modules",
+      "bytes": 217096843,
+      "files": 10805,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 2.0,
+      "kind": "external",
+      "producer": "npm ci (package-lock.json)",
+      "roots": [
+        "node_modules"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules",
+          "bytes": 217096843
+        }
+      ]
+    },
+    {
+      "family": "runs",
+      "bytes": 79867113,
+      "files": 273,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 0.1953125,
+      "kind": "reclaimable",
+      "producer": "receipts",
+      "roots": [
+        "runs"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\runs",
+          "bytes": 79867113
+        }
+      ]
+    },
+    {
+      "family": "git-store",
+      "bytes": 77834032,
+      "files": 1380,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 0.5,
+      "kind": "tracked",
+      "producer": "git",
+      "roots": [
+        ".git"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\.git",
+          "bytes": 77834032
+        }
+      ]
+    },
+    {
+      "family": "state",
+      "bytes": 3319671,
+      "files": 26,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 0.048828125,
+      "kind": "reclaimable",
+      "producer": "backend/services/preview_timing.py, state/audit",
+      "roots": [
+        "state"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\state",
+          "bytes": 3319671
+        }
+      ]
+    },
+    {
+      "family": "backend-static",
+      "bytes": 1739751,
+      "files": 6,
+      "children": 1,
+      "verdict": "OK",
+      "cap_gib": 0.078125,
+      "kind": "reclaimable",
+      "producer": "npm run build-copy",
+      "roots": [
+        "backend/static"
+      ],
+      "top": [
+        {
+          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\backend\\static",
+          "bytes": 1739751
+        }
+      ]
+    }
+  ]
+}
+child exit code 0 — total 4.9s (startup 0.3s, wait 4.6s, not-scheduled 0.0s, wrapper cpu 0.22s, launched pid cpu 0.72s [that pid only; not its descendants])
