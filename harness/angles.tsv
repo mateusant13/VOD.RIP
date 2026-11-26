@@ -1,58 +1,337 @@
-# feature	angle	cmd	expect	neg	note	tier
-health	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/health	rc=0;out~=route /api/health registered	py -3 -c "import sys; sys.exit(1)"	owner liveness card; decorator in backend/routers/system.py	offline
-health	A2-handler-compiles	py -3 -m py_compile backend/routers/system.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file behind /api/health must compile	offline
-health	A3-live-answer	py -3 scripts/angles-probe.py http /api/health	rc=0;out~=status=200	py -3 scripts/angles-probe.py http /api/health --wrong	real GET against VODRIP_PORT (default 7897); rc 4 CANNOT-MEASURE when down	server
-health	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	wrong path must be judged a failure and its --wrong arm must refuse	server
-live-start	A1-route-registered	py -3 scripts/angles-probe.py route POST /api/preview/live	rc=0;out~=route /api/preview/live registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-live-start	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for live preview create; live HTTP arm moved to metric-journeys owner tier	offline
-live-start	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the live-create surface	server
-vod-open	A1-route-registered	py -3 scripts/angles-probe.py route POST /api/preview/session	rc=0;out~=route /api/preview/session registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-vod-open	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for VOD session create; real-VOD arm moved to metric-journeys owner tier	offline
-vod-open	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the VOD-open surface	server
-preview-seek	A1-route-registered	py -3 scripts/angles-probe.py route POST /api/preview/session/{session_id}/seek	rc=0;out~=route /api/preview/session/{session_id}/seek registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-preview-seek	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for seek; real-session arm moved to metric-journeys owner tier	offline
-preview-seek	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the seek surface	server
-preview-heatmap	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/preview/heatmap/{platform}/{video_id}	rc=0;out~=route /api/preview/heatmap/{platform}/{video_id} registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-preview-heatmap	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for heatmap; real-bins arm moved to metric-journeys owner tier	offline
-preview-heatmap	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the heatmap surface	server
-channel-switch	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/channels/live-status	rc=0;out~=route /api/channels/live-status registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/live.py under APIRouter prefix /api	offline
-channel-switch	A2-handler-compiles	py -3 -m py_compile backend/routers/live.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for the live-status batch	offline
-channel-switch	A3-live-answer	py -3 scripts/angles-probe.py http /api/channels/live-status	rc=0;out~=status=200	py -3 scripts/angles-probe.py http /api/channels/live-status --wrong	real GET, cached statuses, no upstream channel fetch	server
-channel-switch	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the channel-switch surface	server
-hls-playlist	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/preview/hls/{session_id}/master.m3u8	rc=0;out~=route /api/preview/hls/{session_id}/master.m3u8 registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-hls-playlist	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for the media proxy; real-master arm moved to metric-journeys owner tier	offline
-hls-playlist	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the playlist surface	server
-archive-search	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/archive/search	rc=0;out~=route /api/archive/search registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/archive.py	offline
-archive-search	A2-handler-compiles	py -3 -m py_compile backend/routers/archive.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for archive search	offline
-archive-search	A3-live-answer	py -3 scripts/angles-probe.py http "/api/archive/search?q=test&limit=1"	rc=0;out~=status=200	py -3 scripts/angles-probe.py http "/api/archive/search?q=test&limit=1" --wrong	real local archive search with limit=1 so the body stays small; no network	server
-archive-search	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for archive search	server
-archive-videos	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/archive/videos	rc=0;out~=route /api/archive/videos registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/archive.py	offline
-archive-videos	A2-handler-compiles	py -3 -m py_compile backend/routers/archive.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for the archive list	offline
-archive-videos	A3-live-answer	py -3 scripts/angles-probe.py http /api/archive/videos?limit=1	rc=0;out~=status=200	py -3 scripts/angles-probe.py http /api/archive/videos?limit=1 --wrong	real local archive list with limit=1 so the body stays small; no network	server
-archive-videos	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the archive list	server
-settings	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/settings	rc=0;out~=route /api/settings registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/settings.py	offline
-settings	A2-handler-compiles	py -3 -m py_compile backend/routers/settings.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for settings	offline
-settings	A3-live-answer	py -3 scripts/angles-probe.py http /api/settings	rc=0;out~=status=200	py -3 scripts/angles-probe.py http /api/settings --wrong	real GET; saved_channels excluded from this body	server
-settings	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for settings	server
-captions	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/live/captions/available	rc=0;out~=route /api/live/captions/available registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/live.py under APIRouter prefix /api	offline
-captions	A2-handler-compiles	py -3 -m py_compile backend/routers/live.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for the captions gate	offline
-captions	A3-live-answer	py -3 scripts/angles-probe.py http "/api/live/captions/available?platform=kick&channel=gaules"	rc=0;out~=status=200	py -3 scripts/angles-probe.py http "/api/live/captions/available?platform=kick&channel=gaules" --wrong	real gate probe; URL quoted so & stays in the query, answers available=false when the plugin is off	server
-captions	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for captions	server
-preview-panel	A1-route-registered	py -3 scripts/angles-probe.py route GET /api/preview/panel/{platform}/{video_id}	rc=0;out~=route /api/preview/panel/{platform}/{video_id} registered	py -3 -c "import sys; sys.exit(1)"	decorator in backend/routers/preview.py	offline
-preview-panel	A2-handler-compiles	py -3 -m py_compile backend/routers/preview.py	rc=0	py -3 -c "import sys; sys.exit(1)"	owner file for the preview card payload; real-VOD arm moved to metric-journeys owner tier	offline
-preview-panel	A5-false-green-arm	py -3 scripts/angles-probe.py http /api/angles-no-such-path	rc=1;out~=status=404	py -3 scripts/angles-probe.py http /api/angles-no-such-path --wrong	404 arm for the preview panel	server
-gate:revival	A1-route-registered	py -3 scripts/angles-probe.py shell "test -f scripts/revival-gate.py && echo registered"	rc=0;out~=registered	py -3 -c "import sys; sys.exit(1)"	repo gate entry point exists	offline
-gate:revival	A2-handler-compiles	py -3 -m py_compile scripts/revival-gate.py	rc=0	py -3 -c "import sys; sys.exit(1)"	gate handler must compile	offline
-gate:revival	A3-live-answer	py -3 scripts/revival-gate.py --selfcheck	rc=0;out~=revival-gate selfcheck: ok	py -3 -c "import sys; sys.exit(1)"	the gate's own assert-based check	offline
-gate:revival	A4-contract-test	py -3 scripts/revival-gate.py --help	rc=0;out~=revival-gate.py	py -3 -c "import sys; sys.exit(1)"	no pytest file owns this tool; --help is its callable contract surface	offline
-gate:revival	A5-false-green-arm	py -3 scripts/angles-probe.py shell "py -3 scripts/revival-gate.py --selfcheck"	rc=0;out~=revival-gate selfcheck: ok	py -3 scripts/angles-probe.py shell "py -3 scripts/revival-gate.py --selfcheck" --wrong	inverted arm must refuse the same selfcheck	offline
-gate:metric	A1-route-registered	py -3 scripts/angles-probe.py shell "test -f scripts/metric-gate.py && echo registered"	rc=0;out~=registered	py -3 -c "import sys; sys.exit(1)"	repo gate entry point exists	offline
-gate:metric	A2-handler-compiles	py -3 -m py_compile scripts/metric-gate.py	rc=0	py -3 -c "import sys; sys.exit(1)"	gate handler must compile	offline
-gate:metric	A3-live-answer	py -3 scripts/metric-gate.py --help	rc=0;out~=usage	py -3 -c "import sys; sys.exit(1)"	CLI contract answer, no load driver needed	offline
-gate:metric	A4-contract-test	py -3 scripts/angles-probe.py shell "py -3 scripts/metric-gate.py --base-url http://127.0.0.1:7897 --driver C:/nonexistent/load_driver.py"	rc=1;out~=REFUSED	py -3 -c "import sys; sys.exit(1)"	proves the gate refuses a missing driver (inner rc 3, probe rc 1) instead of passing	offline
-gate:metric	A5-false-green-arm	py -3 scripts/angles-probe.py shell "py -3 scripts/metric-gate.py --help"	rc=0	py -3 scripts/angles-probe.py shell "py -3 scripts/metric-gate.py --help" --wrong	inverted arm must refuse the same help answer; shell arm reports only its last line so no regex	offline
-gate:angles	A1-route-registered	py -3 scripts/angles-probe.py shell "test -f scripts/angles-harness.py && echo registered"	rc=0;out~=registered	py -3 -c "import sys; sys.exit(1)"	this harness is itself a repo gate	offline
-gate:angles	A2-handler-compiles	py -3 -m py_compile scripts/angles-harness.py	rc=0	py -3 -c "import sys; sys.exit(1)"	harness handler must compile	offline
-gate:angles	A3-live-answer	py -3 scripts/angles-harness.py --help	rc=0;out~=usage:	py -3 -c "import sys; sys.exit(1)"	assert-based mapper is exercised directly by --selfcheck; this row proves the CLI answers	offline
-gate:angles	A4-contract-test	py -3 scripts/angles-probe.py --selfcheck	rc=0;out~=angles-probe selfcheck: ok	py -3 -c "import sys; sys.exit(1)"	probe dispatcher selfcheck; no pytest file owns these tools	offline
-gate:angles	A5-false-green-arm	py -3 scripts/angles-probe.py shell "py -3 scripts/angles-harness.py --help"	rc=0	py -3 scripts/angles-probe.py shell "py -3 scripts/angles-harness.py --help" --wrong	inverted arm must refuse the same help answer; shell arm prints only its last line so no regex	offline
+feature	angle	cmd	expect	neg	note
+boot	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/health',timeout=8);print(r.status,r.read(160))"	200 b'{"ok":true	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/health/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live GET @7897 answered 200 in 16.8 ms (measured 2026-11-26 on this box)
+boot	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_health_probe_is_liveness_not_readiness.py -q	6 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_health_probe_is_liveness_not_readiness.py -q -k __no_such_test__	liveness probe must not be readiness; 6 passed in 26.6 s
+boot	A3-steady-state-decay	py -3 scripts/budget-probe.py --json	"health_localhost_p95_ms": 	py -3 scripts/budget-probe.py --json --selfcheck	20-sample p95 on both loopbacks; measured health_localhost_p95_ms 14.3, ipv6 13.1, app_reachable 1/1
+boot	A4-pause-resume				missing: no pause/resume instrument for this capability
+boot	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+boot	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+boot	A7-seek-jump				missing: no seek instrument for this capability
+boot	A8-source-switch				missing: no source-switch instrument for this capability
+boot	A9-stale-cache				missing: no stale-cache instrument for this capability
+boot	A10-slow-producer				missing: no stalled-producer instrument for this capability
+boot	A11-absent-dependency				missing: no absent-dependency arm for this capability
+boot	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+boot	A13-restart-recovery				missing: no restart arm for this capability
+boot	A14-config-change				missing: no config-change arm for this capability
+boot	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+boot	A16-resource-ceiling				missing: no ceiling arm for this capability
+boot	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+boot	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+boot	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+boot	A20-doc-vs-code				missing: doc-vs-code diff instrument
+boot	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+boot	A22-error-path-degradation				missing: no error-path arm for this capability
+boot	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+boot	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+live-preview	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/preview/cache/stats',timeout=8);print(r.status,r.read(160))"	200 b'{"sessions":	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/preview/cache/stats/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200, sessions=10 live_sessions=4 (measured today)
+live-preview	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_live_single_flight.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_live_single_flight.py -q -k __no_such_test__	one resolve per click; 3 passed in 2.9 s
+live-preview	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+live-preview	A4-pause-resume				missing: no pause/resume instrument for this capability
+live-preview	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+live-preview	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+live-preview	A7-seek-jump				missing: no seek instrument for this capability
+live-preview	A8-source-switch				missing: no source-switch instrument for this capability
+live-preview	A9-stale-cache				missing: no stale-cache instrument for this capability
+live-preview	A10-slow-producer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_twitch_fastfail.py -q	7 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_twitch_fastfail.py -q -k __no_such_test__	a stalled Twitch resolve fails fast instead of spinning; 7 passed in 2.4 s
+live-preview	A11-absent-dependency				missing: no absent-dependency arm for this capability
+live-preview	A12-concurrent-consumer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_rate_ceiling.py -q	3 passed	py -3 -m pytest backend/tests/test_preview_rate_ceiling.py -q -k no_such_arm	3 passed under heavy-lock on e4a882da (32.0 s wall); the 8.891 s > 2.8125 s reading was box contention, not the bucket
+live-preview	A13-restart-recovery				missing: no restart arm for this capability
+live-preview	A14-config-change				missing: no config-change arm for this capability
+live-preview	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+live-preview	A16-resource-ceiling				missing: rate-ceiling arm is RED — test_preview_rate_ceiling 1 failed 2 passed (8.891 s > 2.8125 s) on 2026-11-26
+live-preview	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+live-preview	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+live-preview	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+live-preview	A20-doc-vs-code				missing: doc-vs-code diff instrument
+live-preview	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+live-preview	A22-error-path-degradation				missing: no error-path arm for this capability
+live-preview	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+live-preview	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+vod-preview	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/previews/status',timeout=8);print(r.status,r.read(160))"	200 b'{"previews":	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/previews/status/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200, persisted previews listed (measured today)
+vod-preview	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_vod_resolve_single_flight.py -q	4 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_vod_resolve_single_flight.py -q -k __no_such_test__	a second caller joins the leader; 4 passed in 11.3 s
+vod-preview	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+vod-preview	A4-pause-resume				missing: no pause/resume instrument for this capability
+vod-preview	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+vod-preview	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+vod-preview	A7-seek-jump	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_seek_reuses_resolve.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_seek_reuses_resolve.py -q -k __no_such_test__	a seek reuses the resolved session; 3 passed in 1.8 s
+vod-preview	A8-source-switch				missing: no source-switch instrument for this capability
+vod-preview	A9-stale-cache				missing: no stale-cache instrument for this capability
+vod-preview	A10-slow-producer				missing: no stalled-producer instrument for this capability
+vod-preview	A11-absent-dependency				missing: no absent-dependency arm for this capability
+vod-preview	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+vod-preview	A13-restart-recovery				missing: no restart arm for this capability
+vod-preview	A14-config-change				missing: no config-change arm for this capability
+vod-preview	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+vod-preview	A16-resource-ceiling				missing: no ceiling arm for this capability
+vod-preview	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+vod-preview	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+vod-preview	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+vod-preview	A20-doc-vs-code				missing: doc-vs-code diff instrument
+vod-preview	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+vod-preview	A22-error-path-degradation				missing: no error-path arm for this capability
+vod-preview	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+vod-preview	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+download	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/downloads',timeout=8);print(r.status,r.read(160))"	200 b'["queue","recent","history"]	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/downloads/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200 in 6.4 ms, three buckets present
+download	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pool.py -q	10 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pool.py -q -k __no_such_test__	one pool per process, four workers; 10 passed in 32.5 s
+download	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+download	A4-pause-resume	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pause_deadlock.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pause_deadlock.py -q -k __no_such_test__	pause/resume does not deadlock; 3 passed in 11.7 s
+download	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+download	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+download	A7-seek-jump				missing: no seek instrument for this capability
+download	A8-source-switch				missing: no source-switch instrument for this capability
+download	A9-stale-cache				missing: no stale-cache instrument for this capability
+download	A10-slow-producer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_stall_budget.py -q	4 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_stall_budget.py -q -k __no_such_test__	a stalled chunk spends its budget; 4 passed in 1.0 s
+download	A11-absent-dependency				missing: no absent-dependency arm for this capability
+download	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+download	A13-restart-recovery				missing: no restart arm for this capability
+download	A14-config-change				missing: no config-change arm for this capability
+download	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+download	A16-resource-ceiling				missing: no ceiling arm for this capability
+download	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+download	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+download	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+download	A20-doc-vs-code				missing: doc-vs-code diff instrument
+download	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+download	A22-error-path-degradation	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_no_silent_trim.py -q	2 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_no_silent_trim.py -q -k __no_such_test__	a failed download never silently trims; 2 passed in 1.7 s
+download	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+download	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+archive-chat	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/archive/videos/twitch/2536167775/chat',timeout=8);print(r.status,r.read(160))"	200 b'{"messages":	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/archive/videos/twitch/2536167775/chat/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200 in 22 ms for a real twitch video_id
+archive-chat	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_chat_group.py -q	9 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_chat_group.py -q -k __no_such_test__	chat/for and slice keep platform+video_id; 9 passed in 2.1 s
+archive-chat	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+archive-chat	A4-pause-resume				missing: no pause/resume instrument for this capability
+archive-chat	A5-freeze-then-thaw	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_deep_pause.py -q	10 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_deep_pause.py -q -k __no_such_test__	a paused archive job thaws without losing rows; 10 passed in 6.5 s
+archive-chat	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+archive-chat	A7-seek-jump				missing: no seek instrument for this capability
+archive-chat	A8-source-switch				missing: no source-switch instrument for this capability
+archive-chat	A9-stale-cache				missing: no stale-cache instrument for this capability
+archive-chat	A10-slow-producer				missing: no stalled-producer instrument for this capability
+archive-chat	A11-absent-dependency				missing: no absent-dependency arm for this capability
+archive-chat	A12-concurrent-consumer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_dedupe.py -q	12 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_dedupe.py -q -k __no_such_test__	concurrent identical posts share one row; 12 passed in 2.1 s
+archive-chat	A13-restart-recovery				missing: no restart arm for this capability
+archive-chat	A14-config-change				missing: no config-change arm for this capability
+archive-chat	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+archive-chat	A16-resource-ceiling				missing: no ceiling arm for this capability
+archive-chat	A17-silent-failure	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_guard_stale_queued.py -q	6 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_guard_stale_queued.py -q -k __no_such_test__	a stale queued guard still flushes; 6 passed in 8.5 s
+archive-chat	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+archive-chat	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+archive-chat	A20-doc-vs-code				missing: doc-vs-code diff instrument
+archive-chat	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+archive-chat	A22-error-path-degradation				missing: no error-path arm for this capability
+archive-chat	A23-idempotency-ordering	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_dedupe.py -q	12 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_dedupe.py -q -k __no_such_test__	dedupe is idempotent over a time-ordered window; 12 passed in 2.1 s
+archive-chat	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+archive-transcript	A1-happy-path	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_transcribe.py -q	9 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_transcribe.py -q -k __no_such_test__	a transcript is stored once per position; 9 passed in 26.4 s
+archive-transcript	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcript_media_order_law.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcript_media_order_law.py -q -k __no_such_test__	transcript_for serves media order; 3 passed in 3.1 s
+archive-transcript	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+archive-transcript	A4-pause-resume				missing: no pause/resume instrument for this capability
+archive-transcript	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+archive-transcript	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+archive-transcript	A7-seek-jump				missing: no seek instrument for this capability
+archive-transcript	A8-source-switch				missing: no source-switch instrument for this capability
+archive-transcript	A9-stale-cache				missing: no stale-cache instrument for this capability
+archive-transcript	A10-slow-producer				missing: no stalled-producer instrument for this capability
+archive-transcript	A11-absent-dependency	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_failure_classes.py -q	12 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_failure_classes.py -q -k __no_such_test__	typed failure classes, not a bare exception; 12 passed in 5.4 s
+archive-transcript	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+archive-transcript	A13-restart-recovery				missing: no restart arm for this capability
+archive-transcript	A14-config-change				missing: no config-change arm for this capability
+archive-transcript	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+archive-transcript	A16-resource-ceiling				missing: no ceiling arm for this capability
+archive-transcript	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+archive-transcript	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+archive-transcript	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+archive-transcript	A20-doc-vs-code				missing: doc-vs-code diff instrument
+archive-transcript	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+archive-transcript	A22-error-path-degradation				missing: no error-path arm for this capability
+archive-transcript	A23-idempotency-ordering	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_transcript_position_unique.py -q	5 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_transcript_position_unique.py -q -k __no_such_test__	one row per media position, ordering stable; 5 passed in 4.2 s
+archive-transcript	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+archive-heatmap	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/preview/heatmap/twitch/2536167775',timeout=25);print(r.status,r.read(4096))"	200 b'{"platform":"twitch","video_id":"2536167775"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200, bucket_sec 10.0, total_rows 9, buckets[] from t=0 (measured today)
+archive-heatmap	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_heatmap.py -q	5 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_heatmap.py -q -k __no_such_test__	a burst is a moment and a flat chat is not; 5 passed in 12.2 s
+archive-heatmap	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+archive-heatmap	A4-pause-resume				missing: no pause/resume instrument for this capability
+archive-heatmap	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+archive-heatmap	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+archive-heatmap	A7-seek-jump				missing: no seek instrument for this capability
+archive-heatmap	A8-source-switch				missing: no source-switch instrument for this capability
+archive-heatmap	A9-stale-cache				missing: no stale-cache instrument for this capability
+archive-heatmap	A10-slow-producer				missing: no stalled-producer instrument for this capability
+archive-heatmap	A11-absent-dependency				missing: no absent-dependency arm for this capability
+archive-heatmap	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+archive-heatmap	A13-restart-recovery				missing: no restart arm for this capability
+archive-heatmap	A14-config-change				missing: no config-change arm for this capability
+archive-heatmap	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+archive-heatmap	A16-resource-ceiling				missing: no ceiling arm for this capability
+archive-heatmap	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+archive-heatmap	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+archive-heatmap	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+archive-heatmap	A20-doc-vs-code				missing: doc-vs-code diff instrument
+archive-heatmap	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+archive-heatmap	A22-error-path-degradation				missing: no error-path arm for this capability
+archive-heatmap	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+archive-heatmap	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+archive-search	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/archive/search?q=shaco&limit=3',timeout=25);print(r.status,r.read(4096))"	200 b'{"hits":[{"kind":"transcript"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200, a transcript hit for q=shaco (measured today)
+archive-search	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_search_relevance.py -q	9 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_search_relevance.py -q -k __no_such_test__	ranking is stable for a known query; 9 passed in 14.6 s
+archive-search	A3-steady-state-decay	py -3 -c "import urllib.request as u;t=u.urlopen('http://127.0.0.1:7897/api/archive/video-index',timeout=25).read().decode('utf-8','replace');print('canonical_key' in t, 'videos' in t)"	True True	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live index carries canonical_key on every row (order-independent projection)
+archive-search	A4-pause-resume				missing: no pause/resume instrument for this capability
+archive-search	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+archive-search	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+archive-search	A7-seek-jump				missing: no seek instrument for this capability
+archive-search	A8-source-switch				missing: no source-switch instrument for this capability
+archive-search	A9-stale-cache				missing: no stale-cache instrument for this capability
+archive-search	A10-slow-producer				missing: no stalled-producer instrument for this capability
+archive-search	A11-absent-dependency				missing: no absent-dependency arm for this capability
+archive-search	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+archive-search	A13-restart-recovery				missing: no restart arm for this capability
+archive-search	A14-config-change				missing: no config-change arm for this capability
+archive-search	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+archive-search	A16-resource-ceiling				missing: no ceiling arm for this capability
+archive-search	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+archive-search	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+archive-search	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+archive-search	A20-doc-vs-code				missing: doc-vs-code diff instrument
+archive-search	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+archive-search	A22-error-path-degradation				missing: no error-path arm for this capability
+archive-search	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+archive-search	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+channel-discovery	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/channels/live-status',timeout=25);print(r.status,r.read(4096))"	200 b'{"statuses":{"ch_probe"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200 for every discovered channel, statuses{} keyed by channel (measured today)
+channel-discovery	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_discovery.py -q	5 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_discovery.py -q -k __no_such_test__	discovery passes the channel id once; 5 passed in 3.7 s
+channel-discovery	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+channel-discovery	A4-pause-resume				missing: no pause/resume instrument for this capability
+channel-discovery	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+channel-discovery	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+channel-discovery	A7-seek-jump				missing: no seek instrument for this capability
+channel-discovery	A8-source-switch				missing: no source-switch instrument for this capability
+channel-discovery	A9-stale-cache				missing: no stale-cache instrument for this capability
+channel-discovery	A10-slow-producer				missing: no stalled-producer instrument for this capability
+channel-discovery	A11-absent-dependency				missing: no absent-dependency arm for this capability
+channel-discovery	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+channel-discovery	A13-restart-recovery				missing: no restart arm for this capability
+channel-discovery	A14-config-change				missing: no config-change arm for this capability
+channel-discovery	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+channel-discovery	A16-resource-ceiling				missing: no ceiling arm for this capability
+channel-discovery	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+channel-discovery	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+channel-discovery	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+channel-discovery	A20-doc-vs-code				missing: doc-vs-code diff instrument
+channel-discovery	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+channel-discovery	A22-error-path-degradation				missing: no error-path arm for this capability
+channel-discovery	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+channel-discovery	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+platform-switching	A1-happy-path	py -3 -c "import json,urllib.request as u;d=json.load(u.urlopen('http://127.0.0.1:7897/api/archive/videos?limit=50',timeout=25));print(sorted({v.get('platform') for v in (d.get('videos') or d.get('items') or [])}))"	['kick', 'twitch', 'youtube']	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live: three platforms in one list, set-compared so archive order cannot flake it
+platform-switching	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_avatars.py -q	8 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_avatars.py -q -k __no_such_test__	avatar mirrors the platform, never a stale photo; 8 passed in 4.8 s
+platform-switching	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+platform-switching	A4-pause-resume				missing: no pause/resume instrument for this capability
+platform-switching	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+platform-switching	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+platform-switching	A7-seek-jump				missing: no seek instrument for this capability
+platform-switching	A8-source-switch	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cross_platform_mirror.py -q	9 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cross_platform_mirror.py -q -k __no_such_test__	a simulcast sums its siblings and filters; 9 passed in 1.5 s
+platform-switching	A9-stale-cache				missing: no stale-cache instrument for this capability
+platform-switching	A10-slow-producer				missing: no stalled-producer instrument for this capability
+platform-switching	A11-absent-dependency				missing: no absent-dependency arm for this capability
+platform-switching	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+platform-switching	A13-restart-recovery				missing: no restart arm for this capability
+platform-switching	A14-config-change				missing: no config-change arm for this capability
+platform-switching	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+platform-switching	A16-resource-ceiling				missing: no ceiling arm for this capability
+platform-switching	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+platform-switching	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+platform-switching	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+platform-switching	A20-doc-vs-code				missing: doc-vs-code diff instrument
+platform-switching	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+platform-switching	A22-error-path-degradation				missing: no error-path arm for this capability
+platform-switching	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+platform-switching	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+settings	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/settings',timeout=8);print(r.status,r.read(160))"	200 b'{"download_folder":	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/settings/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200 in 4.8 ms; folder confirmed
+settings	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_secret_redaction.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_secret_redaction.py -q -k __no_such_test__	secrets are redacted on read; 3 passed in 2.1 s
+settings	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+settings	A4-pause-resume				missing: no pause/resume instrument for this capability
+settings	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+settings	A6-repeated-toggle	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_save_interleave.py -q	7 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_save_interleave.py -q -k __no_such_test__	a save interleaved with a read keeps the edit; 7 passed in 1.5 s
+settings	A7-seek-jump				missing: no seek instrument for this capability
+settings	A8-source-switch				missing: no source-switch instrument for this capability
+settings	A9-stale-cache				missing: no stale-cache instrument for this capability
+settings	A10-slow-producer				missing: no stalled-producer instrument for this capability
+settings	A11-absent-dependency				missing: no absent-dependency arm for this capability
+settings	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+settings	A13-restart-recovery				missing: no restart arm for this capability
+settings	A14-config-change				missing: no arm asserts a plugin toggle survives a process restart; `/api/settings/features` is GONE on purpose (backend/services/feature_registry.py — "the legacy routes had zero consumers"), so the replacement surface is `/api/info` opt-in state plus `plugin_registry`, and neither has a restart arm
+settings	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+settings	A16-resource-ceiling				missing: no ceiling arm for this capability
+settings	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+settings	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+settings	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+settings	A20-doc-vs-code				missing: doc-vs-code diff instrument
+settings	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+settings	A22-error-path-degradation	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_tmp_leak.py -q	1 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_tmp_leak.py -q -k __no_such_test__	a save never leaks into tmp; 1 passed in 11.4 s
+settings	A23-idempotency-ordering	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_save_interleave.py -q	7 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_settings_save_interleave.py -q -k __no_such_test__	two interleaved saves do not reorder each other; 7 passed in 1.5 s
+settings	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+cookies	A1-happy-path	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_browser_cookie_extract.py -q	24 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_browser_cookie_extract.py -q -k __no_such_test__	cookies extracted from a real browser profile shape; 24 passed in 28.2 s
+cookies	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_boot_warms_the_gql_cookie_bridge.py -q	1 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_boot_warms_the_gql_cookie_bridge.py -q -k __no_such_test__	boot warms the GQL bridge once; 1 passed in 42.1 s
+cookies	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+cookies	A4-pause-resume				missing: no pause/resume instrument for this capability
+cookies	A5-freeze-then-thaw	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cookie_keep_lists_mirror.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cookie_keep_lists_mirror.py -q -k __no_such_test__	the keep list mirrors after a thaw; 3 passed in 8.5 s
+cookies	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+cookies	A7-seek-jump				missing: no seek instrument for this capability
+cookies	A8-source-switch				missing: no source-switch instrument for this capability
+cookies	A9-stale-cache				missing: no stale-cache instrument for this capability
+cookies	A10-slow-producer				missing: no stalled-producer instrument for this capability
+cookies	A11-absent-dependency	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cookie_bridge_wakeup.py -q	6 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cookie_bridge_wakeup.py -q -k __no_such_test__	a sleeping bridge wakes instead of failing the call; 6 passed in 8.5 s
+cookies	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+cookies	A13-restart-recovery				missing: no restart arm for this capability
+cookies	A14-config-change				missing: no config-change arm for this capability
+cookies	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+cookies	A16-resource-ceiling				missing: no ceiling arm for this capability
+cookies	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+cookies	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+cookies	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+cookies	A20-doc-vs-code				missing: doc-vs-code diff instrument
+cookies	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+cookies	A22-error-path-degradation				missing: no error-path arm for this capability
+cookies	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+cookies	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+worker-transcribe	A1-happy-path				missing: no live/contract arm was run for this capability today
+worker-transcribe	A2-known-answer				missing: no test asserts this capability's known answer
+worker-transcribe	A3-steady-state-decay	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_memory_ceiling.py -q	4 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_memory_ceiling.py -q -k __no_such_test__	ceiling holds with age growing; 4 passed in 2.4 s
+worker-transcribe	A4-pause-resume	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_pause_gate.py -q	12 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_pause_gate.py -q -k __no_such_test__	the pause gate holds and releases; 12 passed in 3.4 s
+worker-transcribe	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+worker-transcribe	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+worker-transcribe	A7-seek-jump				missing: no seek instrument for this capability
+worker-transcribe	A8-source-switch				missing: no source-switch instrument for this capability
+worker-transcribe	A9-stale-cache				missing: no stale-cache instrument for this capability
+worker-transcribe	A10-slow-producer				missing: no stalled-producer instrument for this capability
+worker-transcribe	A11-absent-dependency				missing: no absent-dependency arm for this capability
+worker-transcribe	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+worker-transcribe	A13-restart-recovery	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_supervisor_restart_event.py -q	1 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_supervisor_restart_event.py -q -k __no_such_test__	restart does not stop the supervisor; 1 passed in 1.9 s
+worker-transcribe	A14-config-change				missing: no config-change arm for this capability
+worker-transcribe	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+worker-transcribe	A16-resource-ceiling	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_memory_ceiling.py -q	4 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_memory_ceiling.py -q -k __no_such_test__	the worker stays under its memory ceiling; 4 passed in 2.4 s
+worker-transcribe	A17-silent-failure	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_failure_classes.py -q	12 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_transcribe_failure_classes.py -q -k __no_such_test__	a failure is classified, never swallowed; 12 passed in 5.4 s
+worker-transcribe	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+worker-transcribe	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+worker-transcribe	A20-doc-vs-code				missing: doc-vs-code diff instrument
+worker-transcribe	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+worker-transcribe	A22-error-path-degradation				missing: no error-path arm for this capability
+worker-transcribe	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+worker-transcribe	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+ui-narrow-width	A1-happy-path				missing: verify-preview-ui-defects.mjs never reached a VERDICT here — heavy-lock REFUSED after 600 s waiting for pid 37584
+ui-narrow-width	A2-known-answer				missing: no test asserts this capability's known answer
+ui-narrow-width	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
+ui-narrow-width	A4-pause-resume				missing: no pause/resume instrument for this capability
+ui-narrow-width	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
+ui-narrow-width	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+ui-narrow-width	A7-seek-jump				missing: no seek instrument for this capability
+ui-narrow-width	A8-source-switch				missing: no source-switch instrument for this capability
+ui-narrow-width	A9-stale-cache				missing: no stale-cache instrument for this capability
+ui-narrow-width	A10-slow-producer				missing: no stalled-producer instrument for this capability
+ui-narrow-width	A11-absent-dependency				missing: no absent-dependency arm for this capability
+ui-narrow-width	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
+ui-narrow-width	A13-restart-recovery				missing: no restart arm for this capability
+ui-narrow-width	A14-config-change				missing: no config-change arm for this capability
+ui-narrow-width	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
+ui-narrow-width	A16-resource-ceiling				missing: no ceiling arm for this capability
+ui-narrow-width	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
+ui-narrow-width	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
+ui-narrow-width	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
+ui-narrow-width	A20-doc-vs-code				missing: the neg arm read the SAME constant from a second file, so it could not differ — a doc-vs-code arm needs an independent assertion, not a copy
+ui-narrow-width	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
+ui-narrow-width	A22-error-path-degradation				missing: no error-path arm for this capability
+ui-narrow-width	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
+ui-narrow-width	A24-owner-surface-parity				missing: the owner's own Chrome tab was never attached; only the built UI at :7897 was exercised

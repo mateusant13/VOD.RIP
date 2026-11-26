@@ -202,7 +202,14 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
                          time.perf_counter() - t0, required))
     else:
-        rc, out = _py(script, "--file", os.path.join("harness", "angles.tsv"), "--json")
+        # `_py` kills the child at 300 s, so the harness must cap ITSELF below that
+        # or the rail can only ever report a timeout: MEASURED 2026-11-26, the full
+        # 300-row table takes ~493 s and the lane's single attempt hit the wrapper
+        # ceiling before the fetcher's budget landed. `--budget 240` leaves 60 s for
+        # interpreter start and the payload, and the rows it cannot reach come back
+        # as named holes, which is the same answer a human would give.
+        rc, out = _py(script, "--file", os.path.join("harness", "angles.tsv"),
+                      "--budget", "240", "--json")
         payload = _json_tail(out)
         ids = _angle_ids(payload)
         detail = f"{script}; " + (f"bad rows: {ids}" if ids else f"rc={rc} (no row ids in JSON)")

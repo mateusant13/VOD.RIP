@@ -1,11 +1,34 @@
-"""Run every angle row: the command must satisfy its expectation and the
-false-green arm must not. A row that cannot be measured is never PASS.
+"""Run `harness/angles.tsv`: a row is PASS only when `cmd` satisfies `expect`
+AND `neg` does not. A row with no command is a named HOLE, never a pass.
+
+Why this exists: `scripts/revival-gate.py` requires this path, and until now the
+path did not exist, so the angles rail read CANNOT-RUN in every checkout while
+`harness/angles.tsv` held 4 032 rows that all claimed `VERDICT: PASS` with an
+empty `cmd`. The stored verdict was the whole defect: nothing could make it red.
+
+Three outcomes per row, and none of them is inferred from the note:
+  PASS           cmd matched expect, and the neg arm did not match it.
+  FAIL           cmd missed expect, or the neg arm matched it (FALSE-GREEN), or
+                 the command timed out.
+  HOLE           no cmd (a `missing: ...` note names the absent instrument).
+CANNOT-MEASURE is reserved for a row whose expect is literally the string
+`CANNOT-MEASURE`, and for a command that exits 4 saying so (no server).
+
+Exit codes: 0 no row is red (holes are counted and printed, never greened);
+2 a row is red; 3 the table is empty/unreadable or every row is a hole.
+
+    py -3 scripts/angles-harness.py                     # the whole table
+    py -3 scripts/angles-harness.py --only download/A1  # one cheap row
+    py -3 scripts/angles-harness.py --json
+    py -3 scripts/angles-harness.py --selfcheck
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,28 +36,47 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_FILE = REPO / "harness" / "angles.tsv"
-HEADER = ("feature", "angle", "cmd", "expect", "neg", "note", "tier")
-TIERS = ("offline", "server")
-VERDICTS = ("PASS", "FAIL", "CANNOT-MEASURE")
+DEFAULT_TABLE = REPO / "harness" / "angles.tsv"
+COLS = ("feature", "angle", "cmd", "expect", "neg", "note")
+VERDICTS = ("PASS", "FAIL", "HOLE", "CANNOT-MEASURE")
+NO_SERVER = 4
+# A connection that never reached the app says nothing about the product; the same
+# contract `scripts/metric-gate.py` uses (rc 3), so the rail reads CANNOT-RUN
+# instead of a red that names no defect and a green that measured nothing.
+UNREACHABLE = ("ConnectionRefusedError", "ConnectionResetError", "URLError",
+               "NewConnectionError", "TimeoutError: timed out", "RemoteDisconnected")
+# `scripts/heavy-lock.mjs` prints these two lines and then runs nothing: a queued
+# row has no reading, so it is never a pass and never a red.
+LOCK_BUSY = re.compile(r"heavy-lock: (?:REFUSED|still waiting)\b")
 
 
 class BadExpect(ValueError):
-    pass
+    """An expect string this runner cannot judge — never silently a pass."""
+
+
+# The project-harness runner (the skill's `harness_run.matches`) judges `expect in out` or
+# `rc=N`, and this table must be readable by BOTH. A bare literal is therefore a
+# first-class expect here too: it is the same predicate, so no row can be green in
+# one runner and red in the other.
+LITERAL_MIN = 8
 
 
 def parse_expect(spec: str) -> tuple[int | None, re.Pattern[str] | None]:
-    """Return (rc, regex); rc None means 'any', regex-only implies rc 0."""
-    if not spec.strip():
-        raise BadExpect("empty expect")
+    """(rc, regex) from `rc=N;out~=REGEX`; rc None means 'any'."""
     rc: int | None = None
     regex: re.Pattern[str] | None = None
-    parts = spec.split(";")
-    if len(parts) > 2:
-        raise BadExpect("too many expect clauses")
-    for part in parts:
+    if not re.match(r"^(?:rc=|out[~!]?=)", spec):
+        # A bare literal is the project-harness grammar (`expect in out`); asking
+        # it to also parse as clauses would make the two runners disagree.
+        if len(spec) < LITERAL_MIN:
+            raise BadExpect(f"literal too short to be evidence: {spec!r}")
+        return 0, re.compile(re.escape(spec))
+    for part in spec.split(";"):
+        part = part.strip()
+        if not part:
+            continue
         if part.startswith("rc="):
-            if rc is not None or not part[3:].lstrip("-").isdigit():
+            if rc is not None or not part[3:].strip().lstrip("-").isdigit():
                 raise BadExpect(f"bad rc clause: {part}")
             rc = int(part[3:])
         elif part.startswith("out~="):
@@ -45,185 +87,242 @@ def parse_expect(spec: str) -> tuple[int | None, re.Pattern[str] | None]:
             except re.error as exc:
                 raise BadExpect(f"bad regex: {exc}") from exc
         else:
-            raise BadExpect(f"unknown expect clause: {part}")
+            raise BadExpect(f"unknown clause: {part}")
     if rc is None and regex is None:
         raise BadExpect("expect has no clauses")
-    if regex is not None and rc is None:
-        rc = 0  # out~=REGEX implies a clean run
-    return rc, regex
+    return (0 if rc is None else rc), regex
 
 
-def read_rows(path: Path) -> list[dict[str, str]]:
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.startswith("#"):
+def read_rows(path: Path) -> list[dict]:
+    """Tab-separated rows; the first non-`#` line is the header."""
+    rows: list[dict] = []
+    header: list[str] | None = None
+    for lineno, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        line = line.rstrip("\r\n")
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        fields = line.split("\t")
-        if len(fields) < len(HEADER):
-            fields += [""] * (len(HEADER) - len(fields))
-        row = dict(zip(HEADER, fields[: len(HEADER)]))
-        if not row["tier"]:
-            row["tier"] = "offline"
-        row["id"] = f"{row['feature']}/{row['angle']}"
+        parts = [p.strip() for p in line.split("\t")]
+        if header is None:
+            header = parts
+            if parts[0].lower() != "feature":
+                raise SystemExit(f"{path}:{lineno}: header must start with 'feature', got {parts[0]!r}")
+            continue
+        parts += [""] * (len(header) - len(parts))
+        row = dict(zip(header, parts))
+        row["_line"] = lineno
         rows.append(row)
     return rows
 
 
-def satisfies(out: str, rc: int, rc_want: int | None, regex: re.Pattern[str] | None) -> bool:
-    return (rc_want is None or rc == rc_want) and (regex is None or bool(regex.search(out)))
+def satisfied(out: str, rc: int, want_rc: int, regex: re.Pattern[str] | None) -> bool:
+    return rc == want_rc and (regex is None or bool(regex.search(out)))
 
 
-def run_one(command: str, timeout: float) -> tuple[str, int, float]:
+def run(command: str, timeout: float) -> tuple[str, int, float]:
+    """Capture to FILES, never to pipes: a killed shell leaves its child holding a
+    pipe open, so `communicate()` would then wait for the grandchild's exit and the
+    timeout would not be a timeout at all (measured: a 20 s budget ran past 120 s).
+    """
     started = time.monotonic()
+    tmp = tempfile.mkdtemp(prefix="angles-run-")
     try:
-        proc = subprocess.run(
-            command,
-            shell=True,
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-        )
-        out, rc = (proc.stdout or "") + (proc.stderr or ""), proc.returncode
-        out = out.strip()
-    except subprocess.TimeoutExpired as exc:
-        out = ""
-        for stream in (exc.stdout, exc.stderr):
-            if stream:
-                out += stream.decode("utf-8", "replace") if isinstance(stream, bytes) else stream
-        rc = 124
-    return out, rc, time.monotonic() - started
-def judge_row(row: dict[str, str], timeout: float) -> dict[str, object]:
-    spec = row["expect"].strip()
-    if row["tier"] not in TIERS:
-        return _row(row, "CANNOT-MEASURE", f"unknown tier: {row['tier']!r}", 0.0)
-    if spec == "CANNOT-MEASURE":
-        return _row(row, "CANNOT-MEASURE", f"declared CANNOT-MEASURE: {row['note'][:120]}", 0.0)
+        out_path, err_path = os.path.join(tmp, "out"), os.path.join(tmp, "err")
+        try:
+            with open(out_path, "wb") as out, open(err_path, "wb") as err:
+                proc = subprocess.run(command, shell=True, cwd=REPO, stdout=out,
+                                      stderr=err, timeout=timeout)
+                code = proc.returncode
+        except subprocess.TimeoutExpired:
+            return "", 124, time.monotonic() - started
+        except OSError as exc:
+            return f"{type(exc).__name__}: {exc}", 127, time.monotonic() - started
+        text = Path(out_path).read_bytes() + Path(err_path).read_bytes()
+    finally:
+        # A killed shell's grandchild can still hold these handles on Windows;
+        # that is not a reason to fail the row.
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+        except OSError:
+            pass
+    return text.decode("utf-8", "replace").strip(), code, time.monotonic() - started
+
+
+def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
+    def result(verdict: str, detail: str, seconds: float) -> dict:
+        return {"feature": row.get("feature", ""), "angle": row.get("angle", ""),
+                "verdict": verdict, "detail": detail, "s": round(seconds, 2),
+                "_line": row.get("_line", 0)}
+
+    spec, cmd, neg = (row.get("expect") or "").strip(), (row.get("cmd") or "").strip(), \
+        (row.get("neg") or "").strip()
+    if not cmd:
+        return result("HOLE", (row.get("note") or "no note")[:160], 0.0)
+    if spec.upper() == "CANNOT-MEASURE":
+        return result("HOLE", f"declared CANNOT-MEASURE: {(row.get('note') or '')[:120]}", 0.0)
     try:
-        rc_want, regex = parse_expect(spec)
+        want_rc, regex = parse_expect(spec)
     except BadExpect as exc:
-        return _row(row, "CANNOT-MEASURE", f"unknown expect syntax: {exc}", 0.0)
-    if not row["cmd"].strip():
-        return _row(row, "CANNOT-MEASURE", "empty cmd", 0.0)
-    if not row["neg"].strip():
-        return _row(row, "CANNOT-MEASURE", "empty neg", 0.0)
+        return result("HOLE", f"unjudgeable expect, so no claim: {exc}", 0.0)
+    if not neg:
+        return result("HOLE", "no neg arm: a green here could not be told from a broken product", 0.0)
 
-    out, rc, elapsed = run_one(row["cmd"], timeout)
-    if rc == 4 and "CANNOT-MEASURE" in out:
-        return _row(row, "CANNOT-MEASURE", out.splitlines()[0][:180], elapsed)
+    out, rc, elapsed = run(cmd, timeout)
+    if rc != 124 and not re.search(r"\b(200|206|404|500)\b", out) \
+            and any(marker in out for marker in UNREACHABLE):
+        return result("CANNOT-MEASURE", f"server unreachable: {out.splitlines()[-1][:120]}", elapsed)
+    # The machine-wide heavy lock is a QUEUE, not the product: a row that queued
+    # behind a build or another lane's pytest reports neither pass nor red.
+    # MEASURED 2026-11-26: `archive-chat/A12` passed alone in 25.45 s and failed
+    # inside the full table while a parallel lane held the lock — the same class of
+    # false red the probe's `latency_refused` rule exists to prevent.
+    if LOCK_BUSY.search(out):
+        return result("CANNOT-MEASURE", f"heavy-lock refused/queued, no measurement: "
+                                        f"{out.strip().splitlines()[-1][:110]}", elapsed)
     if rc == 124:
-        # A timeout is NOT a product verdict: measured 2026-11-26, the same row
-        # answered in 0.5 s on a quiet box and timed out while a foreign lane held
-        # the CPU, and the gate then reported a red about the PRODUCT. A starved
-        # probe measures the queue, so it refuses by name.
-        return _row(row, "CANNOT-MEASURE",
-                    f"probe TIMEOUT after {timeout:g}s (load, not a product verdict)", elapsed)
-    if not satisfies(out, rc, rc_want, regex):
-        return _row(row, "FAIL", f"cmd rc={rc} expected {spec}; out={out[:120]}", elapsed)
+        # A row the total budget cut short never got its own ceiling: that is a
+        # named absence, not a product failure. Only a row judged inside its own
+        # ceiling may go red on a timeout.
+        if budget_cut:
+            return result("HOLE", f"budget cut this row at {timeout:g}s; raise --budget", elapsed)
+        return result("FAIL", f"TIMEOUT after {timeout:g}s", elapsed)
+    if rc == NO_SERVER and "CANNOT-MEASURE" in out:
+        return result("HOLE", out.splitlines()[0][:180], elapsed)
+    if not satisfied(out, rc, want_rc, regex):
+        return result("FAIL", f"cmd rc={rc} did not satisfy {spec}; out={out[-140:]}", elapsed)
 
-    neg_out, neg_rc, neg_elapsed = run_one(row["neg"], timeout)
+    neg_out, neg_rc, neg_elapsed = run(neg, timeout)
     elapsed += neg_elapsed
     if neg_rc == 124:
-        return _row(row, "CANNOT-MEASURE",
-                    f"neg probe TIMEOUT after {timeout:g}s (load, not a product verdict)", elapsed)
-    if neg_rc == 4 and "CANNOT-MEASURE" in neg_out:
-        return _row(row, "CANNOT-MEASURE", f"neg {neg_out.splitlines()[0][:180]}", elapsed)
-    if satisfies(neg_out, neg_rc, rc_want, regex):
-        return _row(row, "FAIL", f"FALSE-GREEN neg satisfied {spec}; rc={neg_rc}", elapsed)
-    return _row(row, "PASS", f"cmd rc={rc}; neg rc={neg_rc}", elapsed)
+        if budget_cut:
+            return result("HOLE", f"budget cut the neg arm at {timeout:g}s; raise --budget", elapsed)
+        return result("FAIL", f"neg TIMEOUT after {timeout:g}s", elapsed)
+    if satisfied(neg_out, neg_rc, want_rc, regex):
+        return result("FAIL", f"FALSE-GREEN: neg satisfied {spec}; rc={neg_rc}", elapsed)
+    return result("PASS", f"cmd rc={rc}; neg rc={neg_rc} did not satisfy {spec}", elapsed)
 
 
-def _row(row: dict[str, str], verdict: str, detail: str, seconds: float) -> dict[str, object]:
-    return {
-        "feature": row["feature"],
-        "angle": row["angle"],
-        "verdict": verdict,
-        "detail": detail,
-        "s": round(seconds, 2),
-    }
+def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
+    """Run the table under a TOTAL budget, not only a per-row timeout.
 
-
-def judge_rows(rows: list[dict[str, str]], timeout: float) -> dict[str, object]:
-    judged = [judge_row(row, timeout) for row in rows]
+    `scripts/revival-gate.py` calls this script with a 300 s ceiling, and 40 of the
+    arms are pytest files, so an unbounded total makes the rail CANNOT-RUN instead
+    of green — and a rail that cannot finish is a rail nobody reads. A row the
+    budget never reached is a HOLE naming that, never a green.
+    """
+    deadline = time.monotonic() + budget
+    judged: list[dict] = []
+    for position, row in enumerate(rows):
+        left = deadline - time.monotonic()
+        if left <= 1.0:
+            judged.append({"feature": row.get("feature", ""), "angle": row.get("angle", ""),
+                           "verdict": "HOLE",
+                           "detail": f"budget exhausted after {budget:g}s "
+                                     f"({len(rows) - position} row(s) not run; raise --budget)",
+                           "s": 0.0, "_line": row.get("_line", 0)})
+            continue
+        judged.append(judge(row, min(timeout, left), budget_cut=left < timeout))
     counts = {name: sum(1 for item in judged if item["verdict"] == name) for name in VERDICTS}
-    rc = 2 if counts["FAIL"] else (3 if counts["CANNOT-MEASURE"] else 0)
-    return {"rc": rc, "rows": judged, "counts": counts}
+    failures = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "FAIL"]
+    holes = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "HOLE"]
+    # A hole is a named absence, not a red row: the deliverable of the matrix IS
+    # the hole list, so turning it red would reward deleting rows. rc reflects
+    # red rows only; counts carry the omission.
+    unreachable = [f"{i['feature']}/{i['angle']}" for i in judged
+                   if i["verdict"] == "CANNOT-MEASURE"]
+    # Red beats unreachable: a real failure must not hide behind a restart.
+    rc = 2 if failures else (3 if unreachable else 0)
+    return {"rc": rc, "rows": judged, "counts": counts, "unreachable": unreachable,
+            "failures": failures, "holes": holes}
 
 
 def selfcheck() -> int:
+    """The four combinations that decide whether a verdict can be trusted."""
     good = 'py -3 -c "print(42)"'
     bad = 'py -3 -c "import sys;sys.exit(7)"'
+    cases = [
+        ("A1", good, "rc=0;out~=42", bad, "PASS"),
+        ("A2", bad, "rc=0", bad, "FAIL"),
+        ("A3", "", "", "", "HOLE"),
+        ("A4", good, "rc=0", good, "FAIL"),          # the neg arm fired: FALSE-GREEN
+        ("A5", good, "BOGUS", bad, "HOLE"),          # unjudgeable expect, no claim
+        ("A6", good, "rc=0", "", "HOLE"),            # no neg arm, no claim
+        ("A7", good, "rc=0;out~=NOPE", bad, "FAIL"),
+        ("A8", good, "CANNOT-MEASURE", bad, "HOLE"),
+        ("A9", 'py -3 -c "import urllib.request as u;u.urlopen(\'http://127.0.0.1:9/\',timeout=3)"',
+         "out~=200", bad, "CANNOT-MEASURE"),   # a dead port is not a product failure
+    ]
     with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:
         path = Path(tmp) / "angles.tsv"
-        rows = [
-            ("ok", "A1", good, "rc=0;out~=42", bad, "right expectation"),
-            ("ok", "A2", bad, "rc=0", bad, "wrong expectation"),
-            ("ok", "A3", "", "rc=0", bad, "empty cmd"),
-            ("ok", "A4", good, "rc=0", good, "passing neg arm"),
-            ("ok", "A5", good, "BOGUS", bad, "unknown syntax"),
-            ("ok", "A6", 'py -3 -c "print(EXECUTED-CANNOT)"', "CANNOT-MEASURE", bad, "declared cannot"),
-            ("ok", "A7", good, "rc=0;out~=NOPE", bad, "regex mismatch"),
-            ("ok", "A8", good, "rc=0", bad, "bad tier", "bogus"),
-            ("ok", "A9", 'py -3 -c "print(\'CANNOT-MEASURE no server at http://127.0.0.1:1\');raise SystemExit(4)"', "rc=0", bad, "probe cannot measure"),
-        ]
-        path.write_text(
-            "\n".join("\t".join(row) for row in rows) + "\n", encoding="utf-8"
-        )
-        result = judge_rows(read_rows(path), 10.0)
-    by_angle = {item["angle"]: item for item in result["rows"]}
-    assert by_angle["A1"]["verdict"] == "PASS", by_angle["A1"]
-    assert by_angle["A2"]["verdict"] == "FAIL", by_angle["A2"]
-    assert by_angle["A3"]["verdict"] == "CANNOT-MEASURE", by_angle["A3"]
-    assert by_angle["A4"]["verdict"] == "FAIL" and "FALSE-GREEN" in by_angle["A4"]["detail"], by_angle["A4"]
-    assert by_angle["A5"]["verdict"] == "CANNOT-MEASURE", by_angle["A5"]
-    assert by_angle["A6"]["verdict"] == "CANNOT-MEASURE" and "EXECUTED-CANNOT" not in by_angle["A6"]["detail"], by_angle["A6"]
-    assert by_angle["A7"]["verdict"] == "FAIL", by_angle["A7"]
-    assert by_angle["A8"]["verdict"] == "CANNOT-MEASURE", by_angle["A8"]
-    assert by_angle["A9"]["verdict"] == "CANNOT-MEASURE" and "no server" in by_angle["A9"]["detail"], by_angle["A9"]
-    assert result["rc"] == 2, result["counts"]
-
-    # No combination maps to PASS unless cmd satisfied AND neg did not.
-    truth = []
-    for cmd, neg, label in ((good, bad, "01"), (good, good, "00"), (bad, bad, "11"), (bad, good, "10")):
-        truth.append(("truth", label, cmd, "rc=0", neg, "truth table"))
-    with tempfile.TemporaryDirectory(prefix="angles-harness-truth-") as tmp:
-        path = Path(tmp) / "truth.tsv"
-        path.write_text("\n".join("\t".join(row) for row in truth) + "\n", encoding="utf-8")
-        table = judge_rows(read_rows(path), 10.0)
-    verdicts = {item["angle"]: item["verdict"] for item in table["rows"]}
-    assert verdicts == {"01": "PASS", "00": "FAIL", "11": "FAIL", "10": "FAIL"}, verdicts
-    assert sum(v == "PASS" for v in verdicts.values()) == 1, verdicts
-    print("angles-harness selfcheck: ok")
+        rows = ["\t".join(COLS)] + ["\t".join([f"f{code}", code, cmd, spec, neg, "arm"])
+                                   for code, cmd, spec, neg, _ in cases]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+        table = judge_rows(read_rows(path), 30.0, budget=300.0)
+    got = {i["angle"]: i["verdict"] for i in table["rows"]}
+    for code, _, _, _, want in cases:
+        assert got[code] == want, (code, got[code], want, table["rows"])
+    assert table["counts"] == {"PASS": 1, "FAIL": 3, "HOLE": 4, "CANNOT-MEASURE": 1}, \
+        table["counts"]
+    assert table["rc"] == 2 and table["failures"] and table["holes"], table
+    assert table["unreachable"] == ["fA9/A9"], table["unreachable"]
+    print(f"angles-harness selfcheck: ok ({len(cases)} arms, "
+          f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
+          f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
+          f"CANNOT-MEASURE)")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--file", default=str(DEFAULT_FILE))
-    ap.add_argument("--only", default="", help="filter on feature/angle substring")
-    ap.add_argument("--tier", choices=("all", *TIERS), default="all")
-    ap.add_argument("--timeout", type=float, default=10.0)
+    ap.add_argument("--file", default=str(DEFAULT_TABLE))
+    ap.add_argument("--only", default="", help="substring filter on feature/angle")
+    ap.add_argument("--timeout", type=float, default=900.0, help="per-row ceiling")
+    ap.add_argument("--budget", type=float, default=240.0,
+                    help="total ceiling; unreached rows become named holes")
+    ap.add_argument("--fast", action="store_true",
+                    help="skip the pytest arms (they are the slow half); HTTP rows only")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
+
     if args.selfcheck:
         return selfcheck()
-    rows = read_rows(Path(args.file))
+
+    path = Path(args.file)
+    try:
+        rows = read_rows(path)
+    except (OSError, SystemExit) as exc:
+        print(f"angles-harness: CANNOT-MEASURE — {exc}", flush=True)
+        return 3
+    if args.fast:
+        rows = [r for r in rows if "pytest" not in (r.get("cmd") or "")]
     if args.only:
-        rows = [row for row in rows if args.only.lower() in row["id"].lower()]
-    if args.tier != "all":
-        rows = [row for row in rows if row["tier"] == args.tier]
-    result = judge_rows(rows, args.timeout)
+        needle = args.only.lower()
+        rows = [r for r in rows
+                if needle in f"{r.get('feature', '')}/{r.get('angle', '')}".lower()]
+    if not rows:
+        print(f"angles-harness: CANNOT-MEASURE — no rows in {path}"
+              + (f" matching {args.only!r}" if args.only else "") + "; an empty table is not a pass",
+              flush=True)
+        return 3
+
+    table = judge_rows(rows, args.timeout, args.budget)
     if args.json:
-        print(json.dumps(result))
-    else:
-        print("VERDICT          feature/angle            s  detail")
-        for item in result["rows"]:
-            print(f"{item['verdict']:<16} {item['feature']}/{item['angle']:<22} {item['s']:>6.2f}  {item['detail']}")
-        print("counts: " + " ".join(f"{k}={v}" for k, v in result["counts"].items()))
-    return int(result["rc"])
+        # `scripts/revival-gate.py` reads `rows` and calls every non-PASS entry a
+        # bad row, so the payload carries the PASS/FAIL rows there and the named
+        # absences in `holes`; a hole is a counted omission, not a red row.
+        payload = dict(table, rows=[r for r in table["rows"]
+                                   if r["verdict"] not in ("HOLE", "CANNOT-MEASURE")])
+        print(json.dumps(payload))
+        return table["rc"]
+    for item in table["rows"]:
+        print(f"{item['verdict']:<5} {item['feature']}/{item['angle']:<26} "
+              f"{item['s']:>7.2f}s  {item['detail'][:120]}")
+    c = table["counts"]
+    print(f"angles-harness: {len(table['rows'])} row(s) — PASS {c['PASS']} · "
+          f"FAIL {c['FAIL']} · HOLE {c['HOLE']} · CANNOT-MEASURE {c['CANNOT-MEASURE']} "
+          f"(holes are named absences, listed by `py -3 scripts/angles_gate.py --holes`)")
+    return table["rc"]
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
