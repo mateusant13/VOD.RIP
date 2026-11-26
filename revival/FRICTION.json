@@ -1,0 +1,97 @@
+{
+  "schema": "revival.friction/v1",
+  "updated_at": "2026-11-26T20:18:27Z",
+  "default_inner_loop_target_s": 15.0,
+  "frictions": [
+    {
+      "id": "friction.youtube_live_dep",
+      "category": "external_wait",
+      "description": "Live external/page dependency (youtube_live_dep) detected in 5+ file(s).",
+      "evidence_files": [
+        "spec_helpers.py",
+        "vite.config.ts",
+        "backend/app.py",
+        "backend/background_server.py",
+        "backend/deps.py"
+      ],
+      "before_s": null,
+      "target_s": 15.0,
+      "solution_type": "offline_twin",
+      "solution_plan": "Depends on live YouTube page/network; record an offline replayable HTML/JSON/media twin under harness/twins/.",
+      "twin_or_script": "harness/twins/",
+      "verify_cmd": "",
+      "after_s": null,
+      "status": "OPEN"
+    },
+    {
+      "id": "friction.browser_live_wait",
+      "category": "external_wait",
+      "description": "Live external/page dependency (browser_live_wait) detected in 5+ file(s).",
+      "evidence_files": [
+        "vite.config.ts",
+        "backend/run.py",
+        "backend/utils.py",
+        "backend/routers/cookie_bridge.py",
+        "backend/scripts/cookie_extension_auto_install.ps1"
+      ],
+      "before_s": null,
+      "target_s": 15.0,
+      "solution_type": "offline_twin",
+      "solution_plan": "Browser/page event wait risk; capture DOM/event/HAR snapshot into harness/twins/ for <5s offline replay.",
+      "twin_or_script": "harness/twins/",
+      "verify_cmd": "",
+      "after_s": null,
+      "status": "OPEN"
+    },
+    {
+      "id": "friction.twitch_live_dep",
+      "category": "external_wait",
+      "description": "Live external/page dependency (twitch_live_dep) detected in 5+ file(s).",
+      "evidence_files": [
+        "backend/app.py",
+        "backend/utils.py",
+        "backend/routers/archive.py",
+        "backend/routers/channels.py",
+        "backend/routers/cookie_bridge.py"
+      ],
+      "before_s": null,
+      "target_s": 15.0,
+      "solution_type": "offline_twin",
+      "solution_plan": "Depends on live streaming platform; capture recorded manifest/chat/HTML twin under harness/twins/.",
+      "twin_or_script": "harness/twins/",
+      "verify_cmd": "",
+      "after_s": null,
+      "status": "OPEN"
+    },
+    {
+      "id": "friction.paid_or_live_api",
+      "category": "external_wait",
+      "description": "Live external/page dependency (paid_or_live_api) detected in 1+ file(s).",
+      "evidence_files": [
+        "backend/routers/ai.py"
+      ],
+      "before_s": null,
+      "target_s": 15.0,
+      "solution_type": "offline_twin",
+      "solution_plan": "Depends on live external LLM/API; add deterministic offline fixture + dry-run transport under harness/twins/.",
+      "twin_or_script": "harness/twins/",
+      "verify_cmd": "",
+      "after_s": null,
+      "status": "OPEN"
+    },
+    {
+      "id": "friction.inner_test_loop",
+      "category": "test",
+      "description": "Primary edit -> test -> verify inner loop must run incrementally/cached in <= 15s with zero owner dependency.",
+      "evidence_files": [],
+      "before_s": null,
+      "target_s": 15.0,
+      "solution_type": "incremental_cache",
+      "solution_plan": "Provide a single cached/filtered fast-loop command in revival/COMMANDS.md and pin its wall time here.",
+      "twin_or_script": "revival/COMMANDS.md",
+      "verify_cmd": "",
+      "after_s": null,
+      "status": "OPEN"
+    }
+  ]
+}

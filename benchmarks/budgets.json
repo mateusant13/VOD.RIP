@@ -1,0 +1,204 @@
+{
+  "schema": "revival.budgets/v1",
+  "regression_tolerance_pct": 15.0,
+  "_contract": "Every row runs in a few seconds (basic/subsystem) or is an opt-in e2e journey. A row that cannot measure returns CANNOT-MEASURE, never a green: scripts/budget-probe.py prints nulls when a surface is down and basic.api_reachable is the row that fails loudly instead. Ceilings come from measured p95s of 2026-11-26 (hex-session rows only): playlist serve p95 250-468 ms, segment serve p95 391-578 ms, stale age p95 8 839 ms (the code's own cap is 12 s), health 2-12 ms. The eight GET journeys already pinned in scripts/metric-journeys.tsv are NOT repeated here; e2e.metric_journeys runs that gate. A SELF-TIMING IS NOT A BUDGET: basic.budget_probe_wall_ms was removed on 2026-11-26 after it read REGRESSED twice for the same code (175 ms idle vs 429 ms with nine lanes at 83 % CPU); the probe prints its own wall time on every run and that number belongs in the receipt, not in a rail that cannot tell load from a regression.",
+  "metrics": [
+    {
+      "id": "basic.api_reachable",
+      "tier": "basic",
+      "input_desc": "GET /api/health over http://localhost:7897 (the URL the owner types)",
+      "output_desc": "app answers 200 at all",
+      "metric_name": "reachable",
+      "unit": "bool",
+      "direction": "higher_is_better",
+      "ceiling": 1.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "app_reachable",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/run.py",
+        "scripts/serve-built.mjs"
+      ],
+      "blast_radius_callers": [
+        "src/App.tsx"
+      ],
+      "red_arm_cmd": "py -3 -c \"import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:1/api/health', timeout=0.2); sys.exit(0)\"",
+      "note": "Measured latency for humans: p95 13.5 ms with five lanes running, 3-5 ms idle. It is NOT a gate row on purpose: a sub-10 ms metric swings 3x with machine load, and a 15 % regression tolerance on it fires on starvation (measured: 3.3 ms -> 3.8 ms read as a regression). The latency contract lives in e2e.metric_journeys, whose ceilings are 250-1000 ms and therefore load-independent at this scale."
+    },
+    {
+      "id": "basic.api_reachable_ipv6",
+      "tier": "basic",
+      "input_desc": "GET http://[::1]:7897/api/health",
+      "output_desc": "the IPv6 loopback answers 200 (Windows resolves localhost to ::1 first)",
+      "metric_name": "reachable",
+      "unit": "bool",
+      "direction": "higher_is_better",
+      "ceiling": 1.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "app_reachable_ipv6",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/run.py",
+        "scripts/serve-built.mjs"
+      ],
+      "blast_radius_callers": [
+        "src/App.tsx"
+      ],
+      "red_arm_cmd": "py -3 -c \"import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:1/api/health', timeout=0.2); sys.exit(0)\"",
+      "note": "The owner's `localhost` lookup tries ::1 first. A single-stack bind costs a ~200 ms refusal per request and, before the dual-stack fix, made every localhost call look slow. A boolean cannot flake on load; the measured p95 is 14.3 ms."
+    },
+    {
+      "id": "subsystem.playlist_serve_p95_ms",
+      "tier": "subsystem",
+      "input_desc": "a player's /api/preview/hls/<sid>/playlist request",
+      "output_desc": "playlist body served (fetched, join_hit, cache_hit or stale_rung)",
+      "metric_name": "p95_ms",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "ceiling": 600.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "playlist_serve_p95_ms",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/services/preview/hls.py",
+        "backend/services/preview/session.py"
+      ],
+      "blast_radius_callers": [
+        "src/previewPlayerUtils.ts",
+        "src/components/LivePlayerPopup.tsx"
+      ],
+      "red_arm_cmd": "",
+      "note": "Measured 2026-11-26: p50 93 ms, p95 468 ms over 382 real serves; ceiling is p95 + 28 %. Rows whose sid is not an 8-hex session are skipped (they are pytest arms) and counted."
+    },
+    {
+      "id": "subsystem.segment_serve_p95_ms",
+      "tier": "subsystem",
+      "input_desc": "a segment request through the HLS proxy",
+      "output_desc": "segment bytes",
+      "metric_name": "p95_ms",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "ceiling": 800.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "segment_serve_p95_ms",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/services/preview/hls.py"
+      ],
+      "blast_radius_callers": [
+        "src/livePlayerLevels.ts",
+        "src/previewPlayerUtils.ts"
+      ],
+      "red_arm_cmd": "",
+      "note": "Measured p50 188 ms, p95 578 ms, max 1 657 ms over 431 serves. This is the row behind 'live must never buffer': a segment slower than the segment duration starves the player."
+    },
+    {
+      "id": "subsystem.stale_rung_age_p95_ms",
+      "tier": "subsystem",
+      "input_desc": "a stale-while-revalidate playlist serve",
+      "output_desc": "how far behind the live edge the body was",
+      "metric_name": "p95_ms",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "ceiling": 12000.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "stale_age_p95_ms",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/services/preview/hls.py",
+        "backend/services/preview/session.py"
+      ],
+      "blast_radius_callers": [],
+      "red_arm_cmd": "",
+      "note": "The code's own bound is min(12 s, ttl + 3 x TARGETDURATION): measured p50 2 876 ms, p95 7 334 ms, max 8 839 ms. The ceiling is the contract, so a body served PAST the cap fails even when it is fast."
+    },
+    {
+      "id": "subsystem.ledger_heartbeat_age_s",
+      "tier": "subsystem",
+      "input_desc": "state/preview-timing.jsonl",
+      "output_desc": "age of the newest heartbeat row (written once a minute)",
+      "metric_name": "age_s",
+      "unit": "s",
+      "direction": "lower_is_better",
+      "ceiling": 180.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "ledger_heartbeat_age_s",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/services/preview_timing.py"
+      ],
+      "blast_radius_callers": [],
+      "red_arm_cmd": "",
+      "note": "Three missed beats is a dead writer, not a slow one. Without this row the ledger can silently stop and every other row in this file keeps reporting the last good numbers."
+    },
+    {
+      "id": "subsystem.ledger_rows",
+      "tier": "subsystem",
+      "input_desc": "state/preview-timing.jsonl tail",
+      "output_desc": "rows parsed from the tail window",
+      "metric_name": "rows",
+      "unit": "rows",
+      "direction": "higher_is_better",
+      "ceiling": 50.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "ledger_rows",
+      "timeout_s": 60,
+      "owner_paths": [
+        "backend/services/preview_timing.py"
+      ],
+      "blast_radius_callers": [],
+      "red_arm_cmd": "",
+      "note": "A percentile over an empty population is null, and null is CANNOT-MEASURE; this row is what turns 'the tail is empty' into a red instead of a green."
+    },
+    {
+      "id": "e2e.metric_journeys",
+      "tier": "e2e",
+      "input_desc": "scripts/metric-journeys.tsv replayed against the running app",
+      "output_desc": "every row at or above its sample floor and under its ceiling",
+      "metric_name": "wall_ms",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "ceiling": 600000.0,
+      "command": "py -3 scripts/metric-gate.py --base-url http://localhost:7897",
+      "parse_mode": "wall_ms",
+      "timeout_s": 900,
+      "owner_paths": [
+        "scripts/metric-gate.py",
+        "scripts/metric-journeys.tsv"
+      ],
+      "blast_radius_callers": [],
+      "red_arm_cmd": "py -3 scripts/metric-gate.py --base-url http://127.0.0.1:1",
+      "note": "The rc IS the verdict (0 clean, 2 breach, 3 no-sample/unreachable); the budget row only bounds its duration. Red arm = an unreachable app, which must exit non-zero."
+    },
+    {
+      "id": "e2e.live_vod_preview_3s",
+      "tier": "e2e",
+      "input_desc": "the owner's journeys: live click, hover, VOD open, 30 s of live playback",
+      "output_desc": "first frame inside 3 000 ms and zero rebuffers",
+      "metric_name": "wall_ms",
+      "unit": "ms",
+      "direction": "lower_is_better",
+      "ceiling": 600000.0,
+      "command": "node scripts/verify-live-preview-3s.mjs",
+      "parse_mode": "wall_ms",
+      "timeout_s": 900,
+      "owner_paths": [
+        "src/previewPlayerUtils.ts",
+        "src/livePlayerLevels.ts",
+        "backend/routers/preview.py"
+      ],
+      "blast_radius_callers": [
+        "src/components/LivePlayerPopup.tsx"
+      ],
+      "red_arm_cmd": "node scripts/verify-live-preview-3s.mjs --break-buffer",
+      "note": "The harness owns the 3 000 ms / rebuffer verdicts and exits non-zero on a breach; this row bounds how long the judge may take and runs its red arm (--break-buffer) to prove the judge can fail."
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+{
+  "schema": "revival.sliders/v1",
+  "updated_at": "2026-11-26T20:01:05Z",
+  "scale_0_100": [
+    {
+      "id": "delivery_balance",
+      "label": "Delivery Balance (Product vs Meta)",
+      "baseline": 58,
+      "current": 58,
+      "target": 85,
+      "counterpart": "Gate rigor & hygiene",
+      "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/landing_ratio_check.py\" --repo . --balance-score",
+      "evidence": "product_ratio 57.5 % over the last 40 commits (health window read 76.7 % by its own denominator); target 85"
+    },
+    {
+      "id": "observability",
+      "label": "Observability & Runtime Forensics",
+      "baseline": 30,
+      "current": 30,
+      "target": 90,
+      "counterpart": "Runtime overhead (<2%)",
+      "proof_cmd": "grep -c DEBUG backend/logs/background.log.1 ; grep -c '\"kind\"' backend/logs/errors.jsonl",
+      "evidence": "685 debug sites, 0 DEBUG lines in the file the operator reads; error ring held 1 line against 2 500+ API turns; 6 named silent-loss sites found, 0 fixed at scoring time"
+    },
+    {
+      "id": "inner_loop_speed",
+      "label": "Agentic Inner-Loop Speed (<15s + Offline Twins)",
+      "baseline": 25,
+      "current": 25,
+      "target": 90,
+      "counterpart": "Live calibration freshness",
+      "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
+      "evidence": "one test FILE 9.5 s under the lock (suite 76 s+ and serialised by conftest); harness/twins/ empty; fast-loop selector does not exist at scoring time"
+    },
+    {
+      "id": "architecture_coherence",
+      "label": "Architecture & Contradiction Elimination",
+      "baseline": 55,
+      "current": 55,
+      "target": 85,
+      "counterpart": "Migration blast radius",
+      "proof_cmd": "codeintel health . --panorama",
+      "evidence": "balance_score 55/100, 37 files >= 1 500 LOC (largest archive_db.py 12 456), 5 442 ruff findings, contradictions not yet enumerated"
+    },
+    {
+      "id": "metric_gate_coverage",
+      "label": "Per-I/O Metric Budgets & Blast-Radius Gates",
+      "baseline": 45,
+      "current": 45,
+      "target": 90,
+      "counterpart": "Gate wall time (<60s)",
+      "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/benchmark_history.py\" run --repo . --label gate --tier basic --gate",
+      "evidence": "9 rows in benchmarks/budgets.json (4 basic, 5 subsystem) pass in ~2 s, + 2 e2e journey rows; scripts/metric-journeys.tsv pins 8 GET rows; NO workflow runs either gate"
+    },
+    {
+      "id": "harness_falsifiers",
+      "label": "Feature x Angle Harness Falsifiers (with RED arms)",
+      "baseline": 0,
+      "current": 0,
+      "target": 85,
+      "counterpart": "Maintenance burden",
+      "proof_cmd": "",
+      "evidence": "UNMEASURED"
+    },
+    {
+      "id": "reversibility_safety",
+      "label": "Reversibility (Git Checkpoints + Worktrees + Rollback)",
+      "baseline": 70,
+      "current": 70,
+      "target": 95,
+      "counterpart": "Staging step friction",
+      "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/git_checkpoint.py\" snapshot --repo . --name pre-wave-1",
+      "evidence": "checkpoints.jsonl + per-lane worktrees + 37986006 landing with tests; no bundle snapshot yet; every lane patch re-applied by hand with numstat check"
+    },
+    {
+      "id": "autonomy_end_to_end",
+      "label": "Zero-Owner-Dependency Autonomy",
+      "baseline": 50,
+      "current": 50,
+      "target": 95,
+      "counterpart": "Safety boundary discipline",
+      "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
+      "evidence": "backend+frontend suites and the budget rail run without the owner; the live/VOD 3 s judgement needs a browser and refuses with NO-VERDICT when the owner has no tab on the app"
+    }
+  ],
+  "natural_unit_pairs": [
+    {
+      "id": "detectability",
+      "unit": "pct_faults_named",
+      "current": null,
+      "target": 95,
+      "counterpart_metric": "instrument_wall_ms",
+      "counterpart_value": null,
+      "proof_cmd": ""
+    },
+    {
+      "id": "inner_loop_wall",
+      "unit": "seconds",
+      "current": 9.5,
+      "target": 15,
+      "counterpart_metric": "twin_calibration_age_h",
+      "counterpart_value": null,
+      "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q"
+    },
+    {
+      "id": "e2e_correctness",
+      "unit": "pct_golden_pass",
+      "current": null,
+      "target": 100,
+      "counterpart_metric": "e2e_p95_ms",
+      "counterpart_value": null,
+      "proof_cmd": ""
+    }
+  ]
+}
