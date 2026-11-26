@@ -71,7 +71,7 @@ class ClipEventBody(BaseModel):
     src: 'app' (React UI), 'ext' (browser cookie extension content script) or
     'api' (this backend). Every step gets a server-side timestamp; the app and
     the extension POST their steps here so a clip attempt can be replayed end
-    to end from <data_dir>/clip-events.log (see GET /api/debug/clip-events).
+    to end from <data_dir>/clip-events.log.
     """
 
     src: str = "app"
@@ -321,22 +321,6 @@ def post_clip_event(body: ClipEventBody, response: Response) -> Dict[str, Any]:
         raise HTTPException(status_code=422, detail="data too large")
     _append_clip_event(body.src, body.event, body.data)
     return {"ok": True}
-
-
-@router.get("/api/debug/clip-events")
-def get_clip_events(limit: int = 200) -> List[Dict[str, Any]]:
-    """Read back the last N clip events (debugging helper)."""
-    try:
-        lines = (data_dir() / CLIP_EVENTS_FILE).read_text("utf-8").splitlines()
-    except FileNotFoundError:
-        return []
-    out: List[Dict[str, Any]] = []
-    for line in lines[-max(1, min(limit, CLIP_EVENTS_KEEP)):]:
-        try:
-            out.append(json.loads(line))
-        except Exception:
-            continue  # a corrupt line must not hide the rest
-    return out
 
 
 @router.post("/api/twitch/clips/record")

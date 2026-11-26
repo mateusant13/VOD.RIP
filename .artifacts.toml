@@ -13,6 +13,17 @@ cap_gib = 0.078125  # 80 MB — only the current build survives; build-copy prun
 # before copying; the build is one atomic unit, so no child-level reclaim.
 
 [[family]]
+name = "logs"
+roots = ["backend/logs"]
+producer = "backend/rotating_log.py (worker/background/server), scripts/serve-built.mjs (api-seat)"
+kind = "reclaimable"
+cap_gib = 0.05859375  # 60 MB — ~44 MB measured 2026-11-26 across 4 chains
+# retention: every chain rolls at 5 MB keeping 3 generations; api-seat.log rolls at
+# 8 MB keeping ONE (scripts/serve-built.mjs::rotateLogIfBig). The cap is a sum, so a
+# new chain must be named here in the same commit that starts writing it — measured
+# 2026-11-26: api-seat.log had no rotation at all while its three siblings rolled.
+
+[[family]]
 name = "state"
 roots = ["state"]
 producer = "backend/services/preview_timing.py, state/audit"
@@ -45,6 +56,16 @@ producer = "git worktree add"
 kind = "external"
 cap_gib = 2.0  # 2 GB — one worktree per active lane, retired on merge
 # retention: one worktree per active lane, removed by `git worktree remove` on merge.
+
+[[family]]
+name = "revival-worktrees"
+roots = ["G:/Temp/revival-wt"]
+producer = "git_checkpoint.py wt-new (project-revival skill; default pool outside the repo)"
+kind = "external"
+cap_gib = 1.0  # 1 GiB — one tree per wave lane; 90 MB with four lanes live measured 2026-11-26
+# retention: `wt-land --cleanup` retires a lane on merge. `wt-clean` takes only
+# `--all`, so never run it while lanes are live; retire one tree with
+# `git worktree remove <path> --force` + `git branch -D <branch>` instead.
 
 [[family]]
 name = "node-modules"
@@ -118,3 +139,15 @@ producer = "npm run build-asr-runtime (pyinstaller vod-rip-asr.spec + deploy-asr
 kind = "external"
 cap_gib = 3.0  # 3 GB — pinned CUDA onnxruntime venv
 # retention: replaced by the ASR build; live worker imports it, so no child-level reclaim.
+
+[[family]]
+name = "offline-twins"
+roots = ["harness/twins"]
+producer = "scripts/twins-record.py (urllib / yt-dlp against a public manifest)"
+kind = "tracked"
+cap_gib = 0.035  # 35 MB — 3 twins x <= 8 MB (master + one media playlist + 2 segments)
+# retention: fixtures, re-recorded not grown. Re-running the recorder REPLACES a
+# twin dir; retire one by deleting its directory and its manifest rows in the same
+# commit. Bodies are content-addressed (`bodies/<sha256>.bin`), so a duplicate
+# capture costs zero bytes, and `harness/twins/** -text -diff` keeps git from
+# eol-normalising an MPEG-TS body into a fixture that fails its own sha256.

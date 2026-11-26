@@ -99,9 +99,9 @@ reported per row, not silently dropped.
 red-input file missing | `NO_VERDICT` — "the red arm is absent" |
 red-input file unreadable | `NO_VERDICT` |
 clean arm never produced a verdict | `NO_VERDICT` |
-red arm never finished (killed, or failed to start) | `NO_VERDICT` — an arm nobody observed is not a mismatch (lawrunner.py:887-896) |
-red arm printed no verdict word | `NO_VERDICT` — red not evaluated (lawrunner.py:912-925) |
-red arm ran but the mutation did not reproduce | `MISMATCH` — the law is unfalsifiable, so its green is not evidence (lawrunner.py:936) |
+red arm never finished (killed, or failed to start) | `NO_VERDICT` — an arm nobody observed is not a mismatch (`lawrunner.py`, the red-arm timeout branch) |
+red arm printed no verdict word | `NO_VERDICT` — red not evaluated (`lawrunner.py`, the parse-the-red-word branch) |
+red arm ran but the mutation did not reproduce | `MISMATCH` — the law is unfalsifiable, so its green is not evidence (`lawrunner.py`, `VERDICT_MISMATCH`) |
 red word is `NO_VERDICT` | `NO_VERDICT` — "the red arm declined to measure, so this law's green is unearned" |
 the run window closed before an arm started | `NO_VERDICT` — `window_closed` (checked at the loop, lawrunner.py:1043, twice at the spawn seam: 701-706 and again immediately before Popen, 727-732) |
 unknown verdict word | `NOT_MEASURED` (fail-closed — never mapped to PASS) |
@@ -153,8 +153,8 @@ consulted.
 It loads `src/` (skipping `*.test.ts`, which are mirrors, not sources),
 classifies each occurrence of a deadline literal as orphan or table-arm, and
 requires `src/App.tsx` and `src/ChannelExplorePopup.tsx` to still arm the guard.
-Red fixture `red/deadline-call-site-literal.json` moves one arm at
-`check_preview_deadline_key.py:86` into a spelled-out literal.
+Red fixture `red/deadline-call-site-literal.json` moves one arm of the
+`ALLOWED` table in `check_preview_deadline_key.py` into a spelled-out literal.
 
 This is a law, not a test, because the failure mode it guards is a **string that
 looks right in code review**. The user-visible effect of the regression is that

@@ -91,8 +91,13 @@ def _angle_ids(payload: dict) -> str:
                 continue
             status = str(item.get("verdict") or item.get("status") or "")
             if status and status.upper() not in ("PASS", "OK"):
+                # `feature/angle`: the tiered harness rows carry both and no `id`,
+                # so a red used to name the FEATURE only ("archive-search") and
+                # lose the angle - un-actionable in a landing receipt.
                 ident = (item.get("id") or item.get("row_id") or item.get("row")
-                         or item.get("name") or item.get("feature"))
+                         or item.get("name")
+                         or (f"{item.get('feature')}/{item.get('angle')}"
+                             if item.get("feature") and item.get("angle") else item.get("feature")))
                 if ident:
                     ids.append(str(ident))
     return ", ".join(dict.fromkeys(ids))[:300]
@@ -151,7 +156,7 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
                 row = _row(gate, "CANNOT-RUN", 3, f"{script}: MISSING rail script", 0.0, required)
             else:
                 rc, out = _py(script, "run", "--repo", ".", "--label", "gate",
-                              "--tier", tier, "--gate")
+                              "--tier", tier, "--gate", "--no-record")
                 payload = _json_tail(out)
                 detail = "; ".join(payload.get("failures") or [])[:300] or f"{len(payload.get('results') or [])} row(s)"
                 row = _row(gate, _measured(rc),
@@ -232,7 +237,7 @@ def _selfcheck() -> None:
     print("revival-gate selfcheck: ok")
 
 
-KNOWN_FLAGS = ("--selfcheck", "--meta-only", "--json", "--help", "-h", "--repo", "--require")
+KNOWN_FLAGS = ("--selfcheck", "--meta-only", "--json", "--help", "-h", "--repo", "--require", "--add")
 
 
 def main(argv: list[str]) -> int:
@@ -241,6 +246,20 @@ def main(argv: list[str]) -> int:
     # and printed a verdict instead of the flags.
     global ROOT, RAILS
     names: list[str] | None = None
+    extra: list[str] = []
+    if "--add" in argv:
+        # `--add` EXTENDS the default set; `--require` REPLACES it. A caller that
+        # wants the cheap rails plus one expensive tier must not restate the list,
+        # because a restated list silently drops every rail added later.
+        i = argv.index("--add")
+        if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
+            print("refused: --add needs a comma-separated rail list")
+            return 3
+        extra = [n.strip() for n in argv[i + 1].split(",") if n.strip()]
+        if not extra:
+            print("refused: --add needs at least one rail name")
+            return 3
+        del argv[i:i + 2]
     if "--require" in argv:
         i = argv.index("--require")
         if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
@@ -261,13 +280,16 @@ def main(argv: list[str]) -> int:
         del argv[i:i + 2]
     unknown = [a for a in argv if a not in KNOWN_FLAGS]
     if unknown or any(a in ("--help", "-h") for a in argv):
-        print("usage: revival-gate.py [--repo PATH] [--json] [--meta-only] [--selfcheck] [--require LIST]")
+        print("usage: revival-gate.py [--repo PATH] [--json] [--meta-only] [--selfcheck] "
+              "[--require LIST] [--add LIST]")
         print(f"  rails: {', '.join(ALL_RAILS)}")
         print("  rc 0 every required rail green · 2 required REFUSED · 3 required CANNOT-RUN / unknown --require")
         if unknown:
             print(f"refused: unknown argument(s) {unknown}")
             return 3
         return 0
+    if extra:
+        names = sorted(set(names or ALL_RAILS) | set(extra))
     missing = _unknown_require(names or [])
     if missing:
         print(f"REFUSED unknown-rails: {', '.join(missing)} (known: {', '.join(ALL_RAILS)})")

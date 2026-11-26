@@ -1639,6 +1639,27 @@ def resolve_upstream(
             bool(getattr(session, "dash_window_hls", False)),
             len(session.resource_map),
         )
+        # COUNTED, NOT SILENT: the adversarial review of 2026-11-26 found 18 live
+        # segment 502s in api-seat.log and ZERO ledger rows for them, so every
+        # segment latency row measured survivors only. A dead resource is now its
+        # own event and `subsystem.segment_fail_rows` fails on the first one in
+        # the window - a failure is a rate, never a latency sample.
+        try:
+            from services.preview_timing import log_preview_timing
+
+            log_preview_timing(
+                platform=getattr(session, "platform", "") or "",
+                surface="server",
+                event="segment_fail",
+                server_ms=0.0,
+                session_id=session_id or "",
+                detail=(f"unregistered id={str(resource_id)[:24]} "
+                        f"kind={getattr(session, 'kind', '?')} "
+                        f"live={bool(getattr(session, 'is_live', False))} "
+                        f"window_hls={bool(getattr(session, 'dash_window_hls', False))}"),
+            )
+        except Exception:
+            pass  # the timing ledger never blocks a serve path
         raise ValueError(f"Unknown preview resource: {resource_id}")
     return upstream
 

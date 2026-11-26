@@ -297,7 +297,15 @@ def _run_loop(channels_provider, poll, sink_factory, poll_interval, restart_cool
         try:
             channels = channels_provider()
         except Exception as exc:
-            logger.debug("archive watchdog: channels unavailable: %s", exc)
+            # `channels = []` makes the pass reconcile ZERO channels, which can
+            # stop every live capture while the provider is broken — the loop
+            # then keeps running and looking healthy.
+            logger.warning(
+                "archive watchdog: channels unavailable — this pass reconciles 0 "
+                "channels and may stop live captures that should keep running: "
+                "%s: %s",
+                type(exc).__name__, exc,
+            )
             channels = []
         _run_pass(channels, poll, sink_factory, restart_cooldown)
         _stop.wait(poll_interval)

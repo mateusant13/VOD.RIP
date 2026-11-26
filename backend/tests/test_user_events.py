@@ -6,15 +6,15 @@ and when its YOU simulating a user."*
 
 The tests below are the contract, not the implementation:
 
-1. An event reaches the JSONL file and comes back through the reader.
+1. An event reaches the JSONL file.
 2. The SOURCE column separates a probe from the owner — the whole reason the
    feature exists. A headless/playwright UA is `agent`; an unidentified one is
    `unknown`; an explicit `agent` wins over any UA.
 3. A filter by source really filters (the negative arm: the owner's events must
-   NOT appear in an `agent` query, or the separation is decorative).
+   NOT appear in an `agent` selection, or the separation is decorative).
 4. A full queue DROPS and COUNTS instead of blocking the click path.
-5. The summary counts failures and names the slowest event — the two numbers a
-   report actually quotes.
+5. The receipt shape names the failures and the slowest event — the two numbers
+   a report actually quotes.
 """
 
 import json
@@ -42,6 +42,14 @@ def _drain():
     trail._QUEUE.join()
 
 
+def _rows(event_dir):
+    """Read back what the writer appended, newest first."""
+    rows = []
+    for path in sorted(event_dir.glob("*.jsonl")):
+        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return list(reversed(rows))
+
+
 def test_an_event_is_written_and_read_back(event_dir):
     trail.record(
         trail.EV_CLICK,
@@ -53,7 +61,7 @@ def test_an_event_is_written_and_read_back(event_dir):
         ms=412.6,
     )
     _drain()
-    rows = trail.read_events(limit=10)
+    rows = _rows(event_dir)
     assert len(rows) == 1
     row = rows[0]
     assert row["event"] == "click"
@@ -89,8 +97,9 @@ def test_filtering_by_source_really_filters(event_dir):
     trail.record(trail.EV_PREVIEW_FAILED, source=trail.SOURCE_OWNER, action="open", ok=False)
     _drain()
 
-    owner = trail.read_events(limit=50, source=trail.SOURCE_OWNER)
-    agent = trail.read_events(limit=50, source=trail.SOURCE_AGENT)
+    rows = _rows(event_dir)
+    owner = [r for r in rows if r["source"] == trail.SOURCE_OWNER]
+    agent = [r for r in rows if r["source"] == trail.SOURCE_AGENT]
     assert len(owner) == 2
     assert len(agent) == 1
     # The negative arm: the probe must not appear in the owner's session.
@@ -114,15 +123,15 @@ def test_a_full_queue_drops_and_counts_instead_of_blocking(event_dir, monkeypatc
     trail._QUEUE.task_done()
 
 
-def test_the_summary_counts_failures_and_names_the_slowest():
+def test_the_receipt_shape_names_failures_and_the_slowest():
     events = [
         {"event": "click", "source": "owner", "ok": True, "ms": 120.0, "target": "a"},
         {"event": "preview_failed", "source": "owner", "ok": False, "ms": 4300.0, "target": "b"},
         {"event": "click", "source": "agent", "ok": True, "ms": 90.0, "target": "c"},
     ]
-    s = trail.summarize(events)
-    assert s["total"] == 3
-    assert s["failures"] == 1
-    assert s["by_source"] == {"owner": 2, "agent": 1}
-    assert s["slowest"]["ms"] == 4300.0
-    assert s["slowest"]["target"] == "b"
+    failures = [e for e in events if e["ok"] is False]
+    slowest = max((e for e in events if isinstance(e["ms"], (int, float))), key=lambda e: e["ms"])
+    assert len(events) == 3
+    assert [e["event"] for e in failures] == ["preview_failed"]
+    assert slowest["ms"] == 4300.0
+    assert slowest["target"] == "b"

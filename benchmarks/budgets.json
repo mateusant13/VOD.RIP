@@ -104,7 +104,7 @@
       "metric_name": "p95_ms",
       "unit": "ms",
       "direction": "lower_is_better",
-      "ceiling": 12000.0,
+      "ceiling": 8000.0,
       "command": "py -3 scripts/budget-probe.py",
       "parse_mode": "json_key",
       "parse_pattern": "stale_age_p95_ms",
@@ -115,7 +115,7 @@
       ],
       "blast_radius_callers": [],
       "red_arm_cmd": "",
-      "note": "The code's own bound is min(12 s, ttl + 3 x TARGETDURATION): measured p50 2 876 ms, p95 7 334 ms, max 8 839 ms. The ceiling is the contract, so a body served PAST the cap fails even when it is fast."
+      "note": "The code's own bound is min(12 s, ttl + 3 x TARGETDURATION): measured p50 2 876 ms, p95 7 334 ms, max 8 839 ms. The ceiling is the contract, so a body served PAST the cap fails even when it is fast. LOWERED 12 000 -> 8 000 on 2026-11-26: the old ceiling EQUALLED the code's own stale-refusal threshold, so no sample could ever exceed it and the row could not fail. Measured p95 7 334 / max 8 839 at the time, so 8 000 is failable by a real tail."
     },
     {
       "id": "subsystem.ledger_heartbeat_age_s",
@@ -161,33 +161,34 @@
       "id": "e2e.metric_journeys",
       "tier": "e2e",
       "input_desc": "scripts/metric-journeys.tsv replayed against the running app",
-      "output_desc": "every row at or above its sample floor and under its ceiling",
+      "output_desc": "metric-gate breach count over every journey row, 0 = every row inside its own p95 ceiling",
       "metric_name": "wall_ms",
-      "unit": "ms",
+      "unit": "count",
       "direction": "lower_is_better",
-      "ceiling": 600000.0,
-      "command": "py -3 scripts/metric-gate.py --base-url http://localhost:7897",
-      "parse_mode": "wall_ms",
-      "timeout_s": 900,
+      "ceiling": 0.0,
+      "command": "py -3 scripts/e2e-budget.py --journeys",
+      "parse_mode": "json_key",
+      "timeout_s": 1200,
       "owner_paths": [
         "scripts/metric-gate.py",
         "scripts/metric-journeys.tsv"
       ],
       "blast_radius_callers": [],
       "red_arm_cmd": "py -3 scripts/metric-gate.py --base-url http://127.0.0.1:1",
-      "note": "The rc IS the verdict (0 clean, 2 breach, 3 no-sample/unreachable); the budget row only bounds its duration. Red arm = an unreachable app, which must exit non-zero."
+      "note": "Same defect class as e2e.live_vod_preview_3s: the old row measured the gate script's own wall time. It now reads metric-gate's breach count, so one breached journey is a non-zero value.",
+      "parse_pattern": "journey_breaches"
     },
     {
       "id": "e2e.live_vod_preview_3s",
       "tier": "e2e",
       "input_desc": "the owner's journeys: live click, hover, VOD open, 30 s of live playback",
-      "output_desc": "first frame inside 3 000 ms and zero rebuffers",
+      "output_desc": "the worst click->playable of the arms that measured one, inside 3 000 ms (null when no arm produced a number -> CANNOT-MEASURE)",
       "metric_name": "wall_ms",
       "unit": "ms",
       "direction": "lower_is_better",
-      "ceiling": 600000.0,
-      "command": "node scripts/verify-live-preview-3s.mjs",
-      "parse_mode": "wall_ms",
+      "ceiling": 3000.0,
+      "command": "py -3 scripts/e2e-budget.py --live",
+      "parse_mode": "json_key",
       "timeout_s": 900,
       "owner_paths": [
         "src/previewPlayerUtils.ts",
@@ -198,7 +199,56 @@
         "src/components/LivePlayerPopup.tsx"
       ],
       "red_arm_cmd": "node scripts/verify-live-preview-3s.mjs --break-buffer",
-      "note": "The harness owns the 3 000 ms / rebuffer verdicts and exits non-zero on a breach; this row bounds how long the judge may take and runs its red arm (--break-buffer) to prove the judge can fail."
+      "note": "Until 2026-11-26 this row parsed the VERIFIER WALL TIME with a 600 000 ms ceiling - a rail that could not fail. It now reads the journey number the verifier prints as BUDGET_JSON, and a run that makes no claim prints null so the rail refuses instead of greening.",
+      "parse_pattern": "first_playable_ms"
+    },
+    {
+      "id": "e2e.live_arms_failed",
+      "tier": "e2e",
+      "metric_name": "live verifier arms that failed or were skipped",
+      "unit": "count",
+      "direction": "lower_is_better",
+      "ceiling": 0.0,
+      "command": "py -3 scripts/e2e-budget.py --live",
+      "parse_mode": "json_key",
+      "parse_pattern": "arms_failed",
+      "timeout_s": 900,
+      "owner_paths": [
+        "scripts/verify-live-preview-3s.mjs",
+        "src/components/LivePlayerPopup.tsx"
+      ],
+      "blast_radius_callers": [
+        "src/lib/liveHlsConfig.ts",
+        "backend/routers/preview.py"
+      ],
+      "input_desc": "the live arm of the verifier",
+      "output_desc": "failed + skipped + invalid + unknown arms, 0 = every arm measured and held",
+      "red_arm_cmd": "node scripts/verify-live-preview-3s.mjs --break-buffer",
+      "note": "A rebuffer, a skipped arm or a class-invalid arm makes this non-zero. It exists because the 3 s row alone cannot see a rebuffer that happens after the first frame."
+    },
+    {
+      "id": "subsystem.segment_fail_rows",
+      "tier": "subsystem",
+      "metric_name": "segment/resource serves that failed in the ledger window",
+      "unit": "count",
+      "direction": "lower_is_better",
+      "ceiling": 0.0,
+      "command": "py -3 scripts/budget-probe.py",
+      "parse_mode": "json_key",
+      "parse_pattern": "segment_fail_rows",
+      "timeout_s": 120,
+      "owner_paths": [
+        "backend/services/preview/proxy.py",
+        "backend/services/preview/hls.py"
+      ],
+      "blast_radius_callers": [
+        "src/components/LivePlayerPopup.tsx",
+        "src/liveHlsConfig.ts"
+      ],
+      "input_desc": "state/preview-timing.jsonl tail (500 rows)",
+      "output_desc": "event=segment_fail count; any failed resource in the window is a red",
+      "red_arm_cmd": "py -3 -c \"print('{\\\"segment_fail_rows\\\": 1}')\"",
+      "note": "Added 2026-11-26 after the adversarial review found 18 live segment 502s in api-seat.log and 0 ledger rows: segment p95 was measuring survivors only. A failure is a COUNT, never a latency sample (a 0 ms failure inside a p95 would read as fast)."
     }
   ]
 }

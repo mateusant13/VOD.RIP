@@ -1,0 +1,54 @@
+         }
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "3)\\TESTE\\VOD.RIP\\e2e\\tests\\platform-badge.spec.ts",
+                            "column": 29,
+                            "line": 281
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: locator('div:has(> div > [data-platform-chip]) > img[data-channel-avatar-platform=\"kick\"]')\nExpected: visible\nTimeout: 15000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" locator('div:has(> div > [data-platform-chip]) > img[data-channel-avatar-platform=\"kick\"]') with timeout 15000ms\u001b[22m\n\u001b[2m  - waiting for locator('div:has(> div > [data-platform-chip]) > img[data-channel-avatar-platform=\"kick\"]')\u001b[22m\n\n    at C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\e2e\\tests\\platform-badge.spec.ts:281:29)\n    at C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\playwright\\lib\\worker\\workerProcessEntry.js:1646:9)\n    at C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\playwright\\lib\\worker\\workerProcessEntry.js:1135:11)\n    at C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\node_modules\\playwright\\lib\\worker\\workerProcessEntry.js:1644:7)"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-26T20:47:20.292Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP\\runs\\pwbadge\\results\\platform-badge-Platform-ba-4d85d-oto-twitch-badge-swaps-both-chromium\\error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "3)\\TESTE\\VOD.RIP\\e2e\\tests\\platform-badge.spec.ts",
+                        "column": 29,
+                        "line": 281
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "759cff11d81663729567-dd0496a2542ec11f575f",
+              "file": "platform-badge.spec.ts",
+              "line": 243,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-26T20:47:19.350Z",
+    "duration": 94313.733,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

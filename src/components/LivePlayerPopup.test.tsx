@@ -2021,7 +2021,13 @@ describe('LivePlayerPopup live latency config', () => {
     expect(hls.config.maxBufferLength).toBe(30);
     expect(hls.config.maxMaxBufferLength).toBe(60);
     expect(hls.config.backBufferLength).toBe(20);
-    expect(hls.config.liveDurationInfinity).toBe(false);
+    // THE LIVE ELEMENT MUST NOT HAVE A FINITE END. MEASURED 2026-11-26 (two
+    // Kick runs): with `false` hls.js sets `duration = details.edge`, so the
+    // frontier IS the element's end — `ct 37.47 / dur 37.5 / edge 37.52`,
+    // `media ended at ct 37.5 of 37.5s`, and the picture stayed dead for the
+    // rest of the window (`longest 30000 ms`). `ended` also resets hls.js's
+    // `startPosition` to 0 and a live element never restarts itself.
+    expect(hls.config.liveDurationInfinity).toBe(true);
 
     // Live mode auto-starts.
     expect(hls.config.autoStartLoad).toBe(true);

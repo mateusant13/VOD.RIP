@@ -1,0 +1,17 @@
+{
+  "url": "https://api.openai.com/v1/chat/completions",
+  "body": {
+    "model": "gpt-4o-mini",
+    "temperature": 0,
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a research assistant for a streamer's VOD archive. Answer the user's question using ONLY the archive context provided below. Cite which video(s) and date(s) your answer comes from (video title + date). If the context contains no information relevant to the question, say so plainly and do not invent or extrapolate. Be concise."
+      },
+      {
+        "role": "user",
+        "content": "Question: quem jogou de ornn?\n\nArchive context:\n[VOD de teste · 2026-11-20] user: vai de ornn ai"
+      }
+    ]
+  }
+}

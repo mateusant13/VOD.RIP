@@ -12,10 +12,6 @@
       "why": "cache key is one env override string; distinct keys <= number of env values ever set",
       "bound": "key space = distinct VODRIP translate-dir env values (1 per process in practice)"
     },
-    "MODEL-PER-CALL|backend/services/parakeet_onnx.py|_plan_with_probe": {
-      "why": "one-shot CUDA capability probe: loads a tiny graph, deletes the session, returns a plan that is cached by the caller",
-      "bound": "1 probe session per resolved plan (plans are memoised in _PROBE_CACHE / the caller's plan)"
-    },
     "SPAWN-NO-TIMEOUT|backend/run.py|main": {
       "why": "the app's own launcher hands the console to run.py; its exit code IS the process result",
       "bound": "interactive CLI: the user owns the lifetime"
@@ -111,14 +107,6 @@
     "QUEUE-UNBOUNDED|backend/routers/downloads.py|download_stream": {
       "why": "owner decision 2026-11-08 (verbatim: 'tira os caps que apenas sao os mais sem sentido'): a bounded queue with drop-oldest could discard the TERMINAL event and leave the UI loading forever; the SSE generator drains it",
       "bound": "one queue per open SSE connection, released when the stream ends"
-    },
-    "UNPACED-MEDIA|backend/services/parakeet_onnx.py|read_audio": {
-      "why": "decodes the WHOLE file on purpose: a -t ceiling truncated long VOD audio and produced an incomplete transcript (owner removed it)",
-      "bound": "media duration x 64 kbps (audio-only source); caller passes a local file"
-    },
-    "SPAWN-NO-TIMEOUT|backend/services/parakeet_onnx.py|read_audio": {
-      "why": "the ffmpeg wall timeout was removed together with the truncation cap; a completed decode is the requirement",
-      "bound": "bounded by the media file's own duration"
     },
     "SPAWN-PER-TICK|tools/perf_probe.py|cmd_ab": {
       "why": "an A,B,B,A benchmark: four runs of a user-supplied command by design",

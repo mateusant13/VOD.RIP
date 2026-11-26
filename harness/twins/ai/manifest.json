@@ -1,0 +1,27 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "ai",
+  "recorded_at": "2026-11-26T20:50:17Z",
+  "recorder": "py -3 harness/twins/replay.py record ai",
+  "note": "FIXTURE RESPONSE (no provider 200 obtainable: OpenRouter 429 daily limit, AgentRouter 401, api.b.ai insufficient_user_quota on 5 keys). request.json is the product's own `_ask_llm` payload captured through a dry-run `_post_chat_completion`; case.json pins the RAG property.",
+  "files": [
+    {
+      "name": "request.json",
+      "url": "https://api.openai.com/v1/chat/completions",
+      "method": "POST",
+      "status": 0,
+      "content_type": "application/json",
+      "bytes": 711,
+      "sha256": "9f9cc1e7addaaf6b3bcc1f4dbaab0cc3d170b0e5bdfa6e397d98546da106530b"
+    },
+    {
+      "name": "chat_completions.json",
+      "url": "https://api.openai.com/v1/chat/completions",
+      "method": "POST",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 439,
+      "sha256": "12388cf341e714830004f1c58d3ef3ee3634e9c286609a24547d6633cf16da9e"
+    }
+  ]
+}

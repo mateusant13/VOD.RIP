@@ -433,7 +433,16 @@ class LawsRunnerCheck(Check):
     error the gate treats as the runner failing to run.
     """
 
-    USABLE_EXIT_CODES = (0, 1, 4)
+    USABLE_EXIT_CODES = (0, 1)
+    # laws.md: "3 and 4 fold into the gate as FAILED, not as anything softer: a
+    # gate whose law step cannot be read does not get to look green."  3 is a
+    # usage/contract violation, 4 is a report the runner itself refuses to
+    # trust.  Measured 2026-11-26: the gate folded BOTH to not_measured, and
+    # gate_exit_code() returns 0 for not_measured unless --strict, so a law
+    # suite that never ran left the gate green - the exact false green the law
+    # contract exists to refuse.  Any other exit (2, a timeout, no process) is
+    # the runner not starting at all, which stays not_measured.
+    CONTRACT_FAILURE_EXIT_CODES = (3, 4)
 
     def __init__(self, name, repo: Path, report: Path,
                  laws_file: str | None = None, run_timeout_s: float | None = None):
@@ -499,6 +508,16 @@ class LawsRunnerCheck(Check):
         """
         detail = {k: self.detail.get(k) for k in (
             "report", "report_error", "law_summary")}
+
+        if self.exit_code in self.CONTRACT_FAILURE_EXIT_CODES:
+            why = ("the runner refused its own report (exit 4)" if self.exit_code == 4
+                   else "the runner could not run the suite (exit 3)")
+            return law_check_shape(
+                self.name, core.FAIL,
+                f"failed: {why}, so no law in {self.laws_file or LAWS_REGISTRY_REL} "
+                f"was measured and the laws.md contract folds that as failed - "
+                f"see {self.detail.get('log')}",
+                "not_run", 0, 0, **detail)
 
         return law_check_shape(
             self.name, core.NOT_MEASURED,

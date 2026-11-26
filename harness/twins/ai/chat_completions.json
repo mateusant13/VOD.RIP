@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-twin-fixture",
+  "object": "chat.completion",
+  "created": 0,
+  "model": "gpt-4o-mini",
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "Pelo contexto, em [VOD de teste · 2026-11-20] o autor fala \"vai de ornn ai\"."
+      }
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  }
+}

@@ -1,11 +1,11 @@
 {
   "schema": "revival.goal/v1",
   "created_at": "2026-11-26T19:51:52Z",
-  "updated_at": "2026-11-26T19:51:52Z",
+  "updated_at": "2026-11-26T20:27:15+00:00",
   "status": "active",
   "horizon": "multi-day",
   "statement": "VOD.RIP is a Windows desktop app that downloads Twitch, Kick and YouTube VODs, clips, highlights and live streams: paste a link, preview it fast (under 3 s, live never buffers), trim, and save an editor-ready file, with a local archive that keeps chat, transcripts and a heatmap so everything works offline and nothing is re-fetched twice.",
-  "charter": "MULTI-DAY EXECUTION CHARTER: Never doubt yourself or declare the mission impossible. It is ALWAYS possible to achieve this goal \u2014 when blocked, shift angles, invent a tool or offline twin, decompose into smaller verifiable slices, snapshot with git, and keep advancing continuously across sessions until 100% of acceptance criteria carry real receipts.",
+  "charter": "MULTI-DAY EXECUTION CHARTER: Never doubt yourself or declare the mission impossible. It is ALWAYS possible to achieve this goal — when blocked, shift angles, invent a tool or offline twin, decompose into smaller verifiable slices, snapshot with git, and keep advancing continuously across sessions until 100% of acceptance criteria carry real receipts.",
   "model_policy": {
     "audits_and_scouts": "cheapest capable model (prefer DeepSeek)",
     "implementations_and_orchestration": "DeepSeek or higher (prefer DeepSeek)"
@@ -15,7 +15,7 @@
     {
       "id": "ACC-01",
       "text": "Observability, baseline benchmark, and 0-100 paired sliders recorded BEFORE drastic refactors",
-      "receipt": null
+      "receipt": "benchmarks/history.jsonl row label=baseline (git_head 37986006): basic 4/4 PASS (+ budget_probe_wall 332 ms), subsystem 5/5 PASS (playlist p95 250, segment 391, stale 8 839, heartbeat 34 s, rows 366). benchmarks/sliders.json scored BEFORE: overall 41.6 (delivery 58, observability 30, inner_loop 25, architecture 55, metric_gate 45, falsifiers UNMEASURED, reversibility 70, autonomy 50) via slider_scorecard.py report rc 0. Evidence committed in revival/COMMANDS.md."
     },
     {
       "id": "ACC-02",
@@ -25,7 +25,7 @@
     {
       "id": "ACC-03",
       "text": "Macro feature map synced in features/INDEX.md + AGENTS.md Universal Workflow, linked into project gate",
-      "receipt": null
+      "receipt": "feature_map_sync.py --repo . -> SYNCED 15 features; --gate -> PASS (1.1-16 s). AGENTS.md carries the Universal Problem-Handling Workflow + Macro Feature Map between the REVIVAL markers (1886 lines). scripts/verify.ps1 STEP 1 runs scripts/revival-gate.py, which calls feature_map_sync.py --gate: before this, rg feature_map_sync|metric-gate|budget-probe|revival-gate over verify.ps1 returned 0 lines, so the gate wiring is new and measurable."
     },
     {
       "id": "ACC-04",

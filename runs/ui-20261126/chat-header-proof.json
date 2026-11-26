@@ -1,0 +1,15 @@
+{
+  "surface": "http://127.0.0.1:5199/",
+  "log": [
+    "surface=http://127.0.0.1:5199/ title=VOD.RIP 🪦 | Kick & Twitch Downloader",
+    "live tiles=8 chat buttons=11",
+    "opened via LIVE NOW strip thumbnail",
+    "BEFORE {\"chatPanels\":1,\"visibleChatPanels\":0,\"video\":{\"src\":\"blob:http://127.0.0.1:5199/f0966c25-93e3-4c4f-8c67-a09541022e41\",\"readyState\":0},\"pressed\":\"false\",\"toggleText\":\"\",\"glyphPaths\":[\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\",\"M7 11h10\",\"M7 15h6\",\"M7 7h8\"]}",
+    "iconClip={\"x\":906.515625,\"y\":146.78125,\"width\":105.5625,\"height\":40}",
+    "AFTER {\"chatPanels\":1,\"visibleChatPanels\":1,\"sameVideo\":true,\"pressed\":\"true\",\"title\":\"Fechar chat ao vivo\",\"chatWrapHidden\":\"false\"}",
+    "openClip={\"x\":906.515625,\"y\":146.78125,\"width\":207.203125,\"height\":40}",
+    "CLOSED {\"visibleChatPanels\":0,\"sameVideo\":true}",
+    "pageErrors=[]",
+    "VERDICT PASS"
+  ]
+}

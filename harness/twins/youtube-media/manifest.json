@@ -1,0 +1,58 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "youtube-media",
+  "recorded_at": "2026-11-26T21:16:43Z",
+  "recorder": "py -3 harness/twins/media.py record youtube-media",
+  "note": "Public YouTube live https://www.youtube.com/@lofigirl/live (video 4t4AQ15yj1M), resolved by yt-dlp (manifest_url) -> hls_variant -> media playlist -> 2 segment(s), byte-exact. URLs redacted (googlevideo carries the client IP as a path segment); `route` is a sha256 of the real path.",
+  "recorded_variant_height": 360,
+  "files": [
+    {
+      "name": "master.m3u8",
+      "kind": "playlist",
+      "route": "/t/8534078c84c8007cc4f8bed9",
+      "url": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1795749400/ei/uKEIa5jTEJuS-LAPhqXG2QE/ip/REDACTED/id/4t4AQ15yj1M.1/source/yt_live_broadcast/requiressl/yes/xpc/EgVo2aDSNQ%3D%3D/hfr/1/playlist_duration/3600/manifest_duration/3600/demuxed/1/maudio/1/bui/REDACTED/spc/REDACTED/vprv/1/go/1/rqh/5/reg/0/pacing/0/epbp/1/nvgoi/1/short_key/1/ncsapi/1/keepalive/yes/fexp/51565115/dover/13/itag/0/playlist_type/DVR/sparams/REDACTED/sig/REDACTED/file/index.m3u8",
+      "origin_url_sha256": "c53f46b485018f221d2786bc65dc640e7c546030b2a35685c47d03b8e9410c50",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "bytes": 12213,
+      "sha256": "2d59744e9ff74fb0f976eab187680515e6ba6db8204178cfbde9fd2bf53d9c47"
+    },
+    {
+      "name": "media.m3u8",
+      "kind": "playlist",
+      "route": "/t/1eb36e96a9b2ad04a0ba2a2a",
+      "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1795749400/ei/uKEIa5jTEJuS-LAPhqXG2QE/ip/REDACTED/id/4t4AQ15yj1M.1/itag/230/source/yt_live_broadcast/requiressl/yes/ratebypass/yes/live/1/sgovp/gir%3Dyes%3Bitag%3D134/rqh/1/hls_chunk_host/REDACTED/xpc/EgVo2aDSNQ%3D%3D/playlist_duration/3600/manifest_duration/3600/bui/REDACTED/spc/REDACTED/vprv/1/reg/0/playlist_type/DVR/initcwndbps/2465625/met/1795727801,/mh/dP/mm/44/mn/sn-oxunxg8pjvn-o8ued/ms/lva/mv/m/mvi/2/pl/48/rms/lva,lva/dover/13/pacing/0/epbp/1/short_key/1/keepalive/yes/fexp/51565115/mt/1795727334/sparams/expire,ei,ip,id,itag,source,requiressl,ratebypass,live,sgovp,rqh,xpc,playlist_duration,manifest_duration,bui,spc,vprv,reg,playlist_type/sig/REDACTED/lsparams/hls_chunk_host,initcwndbps,met,mh,mm,mn,ms,mv,mvi,pl,rms/lsig/REDACTED/playlist/index.m3u8",
+      "origin_url_sha256": "51264f295b113cad8ad26a8a45386f0651461e8268badde41cd150729d7e43fc",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "bytes": 913466,
+      "sha256": "e35a85a4aa59a7aa111ba45a533a257c527868a5b24a1570cb4af18485916543"
+    },
+    {
+      "name": "seg0.bin",
+      "kind": "media",
+      "route": "/t/c72f677b13ff60afc04f0b06",
+      "url": "https://rr2---sn-oxunxg8pjvn-o8ued.googlevideo.com/videoplayback/id/4t4AQ15yj1M.1/itag/230/source/yt_live_broadcast/expire/1795749400/ei/uKEIa5jTEJuS-LAPhqXG2QE/ip/REDACTED/requiressl/yes/ratebypass/yes/live/1/sgovp/gir%3Dyes%3Bitag%3D134/rqh/1/hls_chunk_host/REDACTED/xpc/EgVo2aDSNQ%3D%3D/playlist_duration/3600/manifest_duration/3600/bui/REDACTED/spc/REDACTED/vprv/1/reg/0/playlist_type/DVR/initcwndbps/2465625/met/1795727801,/mh/dP/mm/44/mn/sn-oxunxg8pjvn-o8ued/ms/lva/mv/m/mvi/2/pl/48/rms/lva,lva/epbp/1/keepalive/yes/fexp/51565115/mt/1795727334/sparams/expire,ei,ip,id,itag,source,requiressl,ratebypass,live,sgovp,rqh,xpc,playlist_duration,manifest_duration,bui,spc,vprv,reg,playlist_type/sig/REDACTED/lsparams/hls_chunk_host,initcwndbps,met,mh,mm,mn,ms,mv,mvi,pl,rms/lsig/REDACTED/playlist/index.m3u8/sq/399078/govp/lmt%3D147/dur/5.000/file/seg.ts",
+      "origin_url_sha256": "5e7cc97a232a451806f18dfdc38dfc3aed2634408c1dc3aa9420eecea761e0f5",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "bytes": 201912,
+      "sha256": "f8271edea019f8153f41cc78ff999b71d08926f3f3432eac31c6995a8e013226"
+    },
+    {
+      "name": "seg1.bin",
+      "kind": "media",
+      "route": "/t/2bc0cd1e748bc16e00459669",
+      "url": "https://rr2---sn-oxunxg8pjvn-o8ued.googlevideo.com/videoplayback/id/4t4AQ15yj1M.1/itag/230/source/yt_live_broadcast/expire/1795749400/ei/uKEIa5jTEJuS-LAPhqXG2QE/ip/REDACTED/requiressl/yes/ratebypass/yes/live/1/sgovp/gir%3Dyes%3Bitag%3D134/rqh/1/hls_chunk_host/REDACTED/xpc/EgVo2aDSNQ%3D%3D/playlist_duration/3600/manifest_duration/3600/bui/REDACTED/spc/REDACTED/vprv/1/reg/0/playlist_type/DVR/initcwndbps/2465625/met/1795727801,/mh/dP/mm/44/mn/sn-oxunxg8pjvn-o8ued/ms/lva/mv/m/mvi/2/pl/48/rms/lva,lva/epbp/1/keepalive/yes/fexp/51565115/mt/1795727334/sparams/expire,ei,ip,id,itag,source,requiressl,ratebypass,live,sgovp,rqh,xpc,playlist_duration,manifest_duration,bui,spc,vprv,reg,playlist_type/sig/REDACTED/lsparams/hls_chunk_host,initcwndbps,met,mh,mm,mn,ms,mv,mvi,pl,rms/lsig/REDACTED/playlist/index.m3u8/sq/399079/govp/lmt%3D147/dur/5.000/file/seg.ts",
+      "origin_url_sha256": "af92c92fc47f2a3b7108f7d0fbe143224c132417f656aacce0346b3ae3581154",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "bytes": 186872,
+      "sha256": "37bf4cf41cb10c2eadbf30948bd8e84d7bf7171c17386e78a80a9cff21b557ab"
+    }
+  ]
+}

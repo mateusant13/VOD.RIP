@@ -1,0 +1,58 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "kick",
+  "recorded_at": "2026-11-26T21:16:30Z",
+  "recorder": "py -3 harness/twins/media.py record kick",
+  "note": "Public Kick channel 'edwiingt': channel API -> IVS master -> one variant playlist -> 2 segment(s), captured byte-exact. URLs redacted (no query, IP/token segments replaced by REDACTED); `route` is a sha256 of the real path and is the only key the server and verifier use.",
+  "recorded_variant_height": 360,
+  "files": [
+    {
+      "name": "master.m3u8",
+      "kind": "playlist",
+      "route": "/t/3bef56fa4d3714e7c77314ab",
+      "url": "https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/REDACTED",
+      "origin_url_sha256": "b7f9c04fb40c7c1536b962fd971a78de7c9599b88b6a4d20d88ecbd4897085f7",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "bytes": 10387,
+      "sha256": "27bc142e8e3c09916cab50f1405f473da64e6ba11a106bd973a1072a512fd27d"
+    },
+    {
+      "name": "media.m3u8",
+      "kind": "playlist",
+      "route": "/t/f61e11e93a159508a7d6263f",
+      "url": "https://fa723fc1b171.sae11.playlist.live-video.net/v1/playlist/REDACTED",
+      "origin_url_sha256": "97413df877089705558c92f9525805843ca086d02f2888df07cb729abf819eca",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "bytes": 14502,
+      "sha256": "c53604ab22e7ac775fdaf3c15bffa05015d9993e0e2cf3cbd00605a1b8574189"
+    },
+    {
+      "name": "seg0.bin",
+      "kind": "media",
+      "route": "/t/e3befc17c58b735a52ba3c38",
+      "url": "https://fa723fc1b171.4ce388b1cf28.j.cloudfront.hls.live-video.net/v1/segment/REDACTED",
+      "origin_url_sha256": "2a17677af094c64fc73fe4ccc2403113a79d0e72427472fe2ddd3e9c81a639c3",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "bytes": 152280,
+      "sha256": "c7e896ba7b5c12b622528597dc20ff7d25605ace52aa2a2671bbedb8ceea9a84"
+    },
+    {
+      "name": "seg1.bin",
+      "kind": "media",
+      "route": "/t/a0bd6d150d8bfbf0bd48fa78",
+      "url": "https://fa723fc1b171.4ce388b1cf28.j.cloudfront.hls.live-video.net/v1/segment/REDACTED",
+      "origin_url_sha256": "d6f5f334ed61d2c7e1a945d83817c0d02a1d4139e91839441d71212257e0c8b9",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "bytes": 208680,
+      "sha256": "34cd65e70454ecac9bccee7b0cc47969bb6c2b81af85e2ba1e417d9ae8a2575e"
+    }
+  ]
+}

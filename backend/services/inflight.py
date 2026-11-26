@@ -7,10 +7,9 @@ py-spy on the API during a run found ZERO threads inside `archive_db`/sqlite3 in
 and a server-held one look identical from the page, so the number that decides "who is
 holding this" has to come FROM the server.
 
-Two surfaces, one counter:
-  * `X-Vodrip-Inflight` on every response — the count at the moment that request was
-    being served, so a client can attribute a slow fetch without a second call;
-  * `GET /api/preview/inflight` — the same number plus the per-prefix breakdown.
+One surface: `X-Vodrip-Inflight` on every response — the count at the moment that
+request was being served, so a client can attribute a slow fetch without a second
+call. (The `GET /api/preview/inflight` reader was unreachable and is gone.)
 
 The cost is two dict operations per request (enter/exit) and one header. It is a
 counter, not a span: no clock is read, nothing is allocated per request beyond the

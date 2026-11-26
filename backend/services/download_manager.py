@@ -601,6 +601,17 @@ class DownloadManager:
                 info = self._cleanup_info.get(download_id)
                 if info is not None:
                     info["pp_state"] = state
+            if info is None:
+                # Not cosmetic: the cleanup pass reads `pp_state` off this entry
+                # to kill the postprocessor's children. With the entry gone, a
+                # cancel leaves ffmpeg/yt-dlp PP processes running past the
+                # download, holding the process-wide yt-dlp lock.
+                logger.warning(
+                    "download_manager: pp_state for %s not registered — its "
+                    "postprocessor children will outlive the download and keep "
+                    "the yt-dlp lock: cleanup entry missing",
+                    download_id[:8],
+                )
             _start_poller()
 
         def _stall_watchdog_loop() -> None:

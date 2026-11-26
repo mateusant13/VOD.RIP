@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "37986006",
-  "generated_at": "2026-11-26T19:53:32Z",
-  "total_tracked_files": 1662,
+  "git_head": "663cdcdb",
+  "generated_at": "2026-11-26T21:22:40Z",
+  "total_tracked_files": 1687,
   "feature_count": 15,
   "features": [
     {
@@ -578,6 +578,7 @@
         "backend/tests/test_segment_extinf_audit.py",
         "backend/tests/test_segment_index_for_time.py",
         "backend/tests/test_session_cache_evict_amortised.py",
+        "backend/tests/test_session_cache_stat_count.py",
         "backend/tests/test_session_lru_e2e.py",
         "backend/tests/test_settings_no_loop_block.py",
         "backend/tests/test_settings_save_interleave.py",
@@ -592,6 +593,7 @@
         "backend/tests/test_slow_extract_alignment.py",
         "backend/tests/test_slow_query_diagnostic.py",
         "backend/tests/test_snapshot_key_unify.py",
+        "backend/tests/test_snapshot_store_index.py",
         "backend/tests/test_span_pass_pool_gate.py",
         "backend/tests/test_ssrf_guard.py",
         "backend/tests/test_stale_transcribe_reclaim_cap_gate.py",
@@ -767,13 +769,14 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 755,
-      "recent_commit_touches": 514,
+      "file_count": 757,
+      "recent_commit_touches": 463,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "persist title fold map in a bounded npy sidecar",
-        "revert: drop the title-fold prewarm - it made the first search 47 s, not faster"
+        "revert: drop the title-fold prewarm - it made the first search 47 s, not faster",
+        "perf(preview): scan both cache sweeps once instead of stat-per-file"
       ],
       "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -814,16 +817,19 @@
         "e2e/tests/frame-mode.spec.ts",
         "e2e/tests/frame-popup-snap.spec.ts",
         "e2e/tests/live-badge.spec.ts",
+        "e2e/tests/narrow-panel.spec.ts",
+        "e2e/tests/platform-badge.spec.ts",
         "e2e/tests/preview-mse-direct.spec.ts",
         "e2e/tests/preview-stress.spec.ts",
         "e2e/tests/preview-user-latency.spec.ts",
         "e2e/tests/request-storm.spec.ts",
         "e2e/tests/search-flows.spec.ts"
       ],
-      "file_count": 12,
-      "recent_commit_touches": 4,
+      "file_count": 14,
+      "recent_commit_touches": 6,
       "recent_commit_subjects": [
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "feat(live): replay our own recording from the rail, and say what the delay number means"
       ],
       "how_it_works": "Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
@@ -855,11 +861,10 @@
         "vite.config.ts"
       ],
       "file_count": 3,
-      "recent_commit_touches": 4,
+      "recent_commit_touches": 2,
       "recent_commit_subjects": [
         "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
-        "watcher: ignore the API-written trees in the dev server's watch list",
-        "feat(search+transcribe): fix 7 audit-proven defects, each watched red then green"
+        "watcher: ignore the API-written trees in the dev server's watch list"
       ],
       "how_it_works": "Macro subsystem owning 3 tracked code file(s) under `root-entrypoints`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
       "inputs": [
@@ -929,9 +934,11 @@
         "runs/tmp-probe/yt_live_search.py"
       ],
       "file_count": 36,
-      "recent_commit_touches": 36,
+      "recent_commit_touches": 7,
       "recent_commit_subjects": [
-        "feat(search+transcribe): fix 7 audit-proven defects, each watched red then green"
+        "feat: legibility picker, disk-burden warning, background pause, streaming archive search, real avatars",
+        "Clue-bag moments that jump to the exact stretch, and stop the clips spinner deadlock",
+        "chore: wire the legibility, disk-warning and pause settings through the backend schema"
       ],
       "how_it_works": "Macro subsystem owning 36 tracked code file(s) under `runs`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each watched red then green",
       "inputs": [
@@ -970,10 +977,13 @@
         "scripts/_web_watchdog_test.mjs",
         "scripts/agent-elevated-kill-broker.ps1",
         "scripts/agent-kill.ps1",
+        "scripts/angles-harness.py",
+        "scripts/angles-probe.py",
         "scripts/archive-author-index.py",
         "scripts/archive-census.py",
         "scripts/archive-ingest-yt.py",
         "scripts/autoresearch-loop.sh",
+        "scripts/budget-probe.py",
         "scripts/build-asr-runtime.ps1",
         "scripts/build-bgutil-bundle.ps1",
         "scripts/build-capped.py",
@@ -1050,6 +1060,7 @@
         "scripts/prockill.py",
         "scripts/prove_warm_refresher.py",
         "scripts/repair-embed-fingerprint.py",
+        "scripts/revival-gate.py",
         "scripts/scan.py",
         "scripts/selftest-cookie-bridge.mjs",
         "scripts/serve-built.mjs",
@@ -1089,16 +1100,17 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 128,
-      "recent_commit_touches": 33,
+      "file_count": 132,
+      "recent_commit_touches": 38,
       "recent_commit_subjects": [
-        "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
-        "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
-        "feat(verify): measure the warm-to-cold handover instead of asserting it",
-        "fix(verify): the CDP attach handshake needs more than 20 s on a busy box",
+        "feat(gates): tier the metric journeys and pin ceilings to measured p95",
         "gate: refuse to measure latency on a box another project owns",
+        "perf-gate: register the two bounded findings and drop the stale live.py one",
+        "gate: default to 20 samples per row (p95 is the max below that)",
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
+        "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
         "test: calibrate the loop-stall budget against the machine's own noise",
-        "fix(census): a warm session is warm -- `ready` asks for a rendition YouTube refuses"
+        "fix(revival): portable neg arms and CANNOT-MEASURE mapper selfcheck"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1263,12 +1275,13 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 145,
+      "recent_commit_touches": 142,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "split(saved_channels): serve channels from their own endpoint",
         "Remove dead feature-flag layer; wire user-event trail at openPreview",
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "fix(live): platform icons, no transport in chat-only, compact watch chrome"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1390,14 +1403,14 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 91,
-      "recent_commit_touches": 124,
+      "recent_commit_touches": 123,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "fix(live): platform icons, no transport in chat-only, compact watch chrome",
         "Live: honest TARGETDURATION, 1.6 s first frame, 5-8 s delay, index-first YouTube VODs",
         "panelGeometry: break the primitive/consumer import cycle",
-        "feat(ui): real channel photos everywhere and local clock for every displayed time"
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly"
       ],
       "how_it_works": "Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1621,10 +1634,8 @@
         "state/work/TC-20261025-cross-project-continuity/vodrip-lane/scratch/make_source_manifest.py"
       ],
       "file_count": 3,
-      "recent_commit_touches": 3,
-      "recent_commit_subjects": [
-        "feat(search+transcribe): fix 7 audit-proven defects, each watched red then green"
-      ],
+      "recent_commit_touches": 0,
+      "recent_commit_subjects": [],
       "how_it_works": "Macro subsystem owning 3 tracked code file(s) under `state`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each watched red then green",
       "inputs": [
         "CLI args / stdin"
@@ -1654,11 +1665,9 @@
         "tools/perf_probe.py"
       ],
       "file_count": 6,
-      "recent_commit_touches": 3,
+      "recent_commit_touches": 1,
       "recent_commit_subjects": [
-        "feat(bend): law family 21 -- the admission is the media adjacency, not a counter",
-        "feat(warm+observability): warm-tier laws, user-event trail, and the problem doc",
-        "feat(search+transcribe): fix 7 audit-proven defects, each watched red then green"
+        "feat(bend): law family 21 -- the admission is the media adjacency, not a counter"
       ],
       "how_it_works": "Macro subsystem owning 6 tracked code file(s) under `tools`; recent evolution: feat(bend): law family 21 -- the admission is the media adjacency, not a counter",
       "inputs": [
@@ -1747,10 +1756,9 @@
         "vendor/kick-overlay/yt-route-test.cjs"
       ],
       "file_count": 59,
-      "recent_commit_touches": 67,
+      "recent_commit_touches": 9,
       "recent_commit_subjects": [
-        "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
-        "feat(search+transcribe): fix 7 audit-proven defects, each watched red then green"
+        "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out"
       ],
       "how_it_works": "Macro subsystem owning 59 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
       "inputs": [

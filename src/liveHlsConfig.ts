@@ -114,10 +114,34 @@ export function buildLiveHlsConfig(opts: LiveHlsOptions): Record<string, unknown
     // Measured 2026-11-15: six corrections pushed targetLatency 5 → 11 s, i.e.
     // the recovery itself widened the delay the owner complains about.
     liveSyncOnStallIncrease: 0,
-    // false → a FINITE live timeline (duration = buffered end) so setting
-    // currentTime can seek into the retained back-buffer; Infinity forbids the
-    // arrow-seek window entirely.
-    liveDurationInfinity: false,
+    // THE LIVE ELEMENT MUST NEVER REACH A FINITE END.
+    //
+    // MEASURED 2026-11-26 (guest-headless, `scripts/verify-live-preview-3s.mjs`,
+    // two consecutive Kick runs on `lubumr20018614` and `lubumr19618214`): with
+    // `false`, hls.js sets `mediaSource.duration = details.edge` (see
+    // `getDurationAndRange`), so the published live frontier IS the element's
+    // end. Both runs died the same way, and neither ever recovered:
+    //   #1 waiting at +13341 ms  lasted open 30000 ms  FAIL
+    //   ct 37.47  dur 37.5  hls edge 37.52  ahead 0.03s  rate 1x
+    //   live#1:hold  PLAYED THROUGH (media ended at ct 37.5 of 37.5s)
+    // The playhead walks to the frontier (it has no reason not to: the governor
+    // only pushes FORWARD), touches `duration`, the element fires `ended`, and
+    // hls.js's `onMediaEnded` answers by resetting `startPosition` to 0 — a live
+    // element does not restart itself. So one frontier contact freezes the
+    // picture for the rest of the session, which is exactly the `longest
+    // 30000 ms` both runs printed.
+    //
+    // `true` makes the duration Infinity and hands the seekable window to
+    // `setLiveSeekableRange(fragmentStart, edge)`, so the element has no end to
+    // reach. The arrow-seek back-buffer is NOT lost: Chrome's MSE implements
+    // `setLiveSeekableRange`, and hls.js only takes that branch when
+    // `details.fragments.length` and the method both exist — the seekable range
+    // then starts at the playlist's first fragment, which is behind the
+    // playhead, so a backward `currentTime` write still lands. This is what the
+    // two other live players in this repo already configure (`App.tsx` preview
+    // and `twitchAdBlockHlsConfig` both set it `true`); the popup was the
+    // outlier.
+    liveDurationInfinity: true,
     // Inert here (see the lowLatencyMode invariant) — kept as the documented
     // ceiling for the catch-up the popup drives itself.
     maxLiveSyncPlaybackRate: 1.15,

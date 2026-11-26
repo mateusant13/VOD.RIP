@@ -652,8 +652,16 @@ def main() -> int:
         while not stop.wait(HEARTBEAT_EVERY_S):
             try:
                 archive_db.worker_heartbeat(TAG, pid=os.getpid())
-            except Exception:
-                _log.debug("heartbeat failed", exc_info=True)
+            except Exception as exc:
+                # A dropped beat is not cosmetic: `worker_live(age_s=90)` is what
+                # tells the next app boot that this daemon is alive, and once the
+                # 90 s window lapses the boot spawns a duplicate (2026-11-09).
+                _log.warning(
+                    "background heartbeat write failed — this daemon stops proving "
+                    "liveness in 90 s, so the next app boot may spawn a duplicate "
+                    "daemon: %s: %s",
+                    type(exc).__name__, exc,
+                )
 
     threading.Thread(target=_heartbeat, daemon=True, name="background-hb").start()
     _log.info("background daemon watching (will take over when app closes)")

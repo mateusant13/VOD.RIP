@@ -19,11 +19,32 @@ import os
 import pathlib
 import queue
 import sys
+import tempfile
 import threading
 import time
 from typing import Optional
 
 _TIMING_LEDGER = pathlib.Path(__file__).resolve().parent.parent.parent / "state" / "preview-timing.jsonl"
+
+# A TEST MUST NOT WRITE THE PRODUCT'S LEDGER (measured 2026-11-26). The pytest
+# arms `sid=live0001` / `sid=live-hed` appended their synthetic serves to
+# `state/preview-timing.jsonl`, so every ledger-derived number described the
+# SUITE, not the product: the budget rail read a `playlist_serve p95 = 3 000 ms`
+# that was a test's own timeout (`fp=9b812c38 path=fetched segs=0`), and a
+# fingerprint hunt spent a minute on a row only the suite emits.
+# `PYTEST_CURRENT_TEST` is set by pytest for the duration of a test and absent
+# outside it; the path is therefore resolved PER WRITE, never at import (the
+# import happens during collection, when the variable does not exist yet).
+# An explicit `VODRIP_PREVIEW_TIMING_LEDGER` still wins, for a probe that wants
+# the real file while it runs under pytest.
+def _ledger_path() -> pathlib.Path:
+    explicit = os.environ.get("VODRIP_PREVIEW_TIMING_LEDGER", "").strip()
+    if explicit:
+        return pathlib.Path(explicit)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return pathlib.Path(tempfile.gettempdir()) / f"vodrip-preview-timing-test-{os.getpid()}.jsonl"
+    return _TIMING_LEDGER
+
 _TIMING_LEDGER_MAX_BYTES = 2 * 1024 * 1024
 _TIMING_LEDGER_LOCK = threading.Lock()
 
@@ -207,7 +228,7 @@ def _warn_ledger_write_failure(exc: BaseException) -> None:
             "suppressed since the last warning) at %s: %s: %s",
             _LEDGER_WRITE_FAILURES,
             suppressed,
-            _TIMING_LEDGER,
+            _ledger_path(),
             type(exc).__name__,
             exc,
             exc_info=True,
@@ -233,7 +254,8 @@ def _rotate_ledger_once_due() -> None:
     if time.monotonic() < _ROTATE_RETRY_AT:
         return
     try:
-        if _TIMING_LEDGER.stat().st_size <= _TIMING_LEDGER_MAX_BYTES:
+        ledger = _ledger_path()
+        if ledger.stat().st_size <= _TIMING_LEDGER_MAX_BYTES:
             return
     except FileNotFoundError:
         return
@@ -242,7 +264,7 @@ def _rotate_ledger_once_due() -> None:
         _ROTATE_RETRY_AT = time.monotonic() + _ROTATE_RETRY_S
         return
     try:
-        os.replace(_TIMING_LEDGER, _TIMING_LEDGER.with_suffix(".jsonl.1"))
+        os.replace(ledger, ledger.with_suffix(".jsonl.1"))
         _ROTATE_RETRY_AT = 0.0
     except OSError:
         # Somebody holds it open (the normal case: a live reader). The file just
@@ -255,9 +277,10 @@ def _append_ledger(record: dict) -> bool:
     global _LEDGER_WRITES_OK, _LEDGER_WRITE_FAILURES
     try:
         with _TIMING_LEDGER_LOCK:
-            _TIMING_LEDGER.parent.mkdir(parents=True, exist_ok=True)
+            ledger = _ledger_path()
+            ledger.parent.mkdir(parents=True, exist_ok=True)
             _rotate_ledger_once_due()
-            with _TIMING_LEDGER.open("a", encoding="utf-8") as fh:
+            with ledger.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         _LEDGER_WRITES_OK += 1
         return True

@@ -82,23 +82,7 @@ def test_audio_codec_selects_the_extension_and_refuses_unknown():
     assert audio_postprocessor(None)["preferredcodec"] == "m4a"
     assert audio_postprocessor(None).get("preferredquality") is None
 
-    # The catalog is enumerable and marks exactly one default.
-    from services.audio_format import (
-        AUDIO_CODEC_EXT,
-        DEFAULT_AUDIO_CODEC,
-        audio_formats_catalog,
-        audio_output_ext,
-        resolve_audio_codec,
-    )
-
-    catalog = audio_formats_catalog()
-    assert [row["id"] for row in catalog] == [
-        "copy", "aac", "opus", "mp3", "flac",
-    ]
-    assert [row["id"] for row in catalog if row["default"]] == [DEFAULT_AUDIO_CODEC] == ["copy"]
-    for row in catalog:
-        assert row["ffmpeg"].startswith("-vn ")
-        assert AUDIO_CODEC_EXT[row["id"]] == row["container"]
+    from services.audio_format import audio_output_ext, resolve_audio_codec
 
     # Every option's ffmpeg shape (the yt-dlp postprocessor spelling that
     # produces it), pinned so a future edit cannot silently re-encode into the
@@ -146,15 +130,3 @@ def test_audio_codec_selects_the_extension_and_refuses_unknown():
         pass
     else:  # pragma: no cover - mp3 cannot live in an MP4-family container
         raise AssertionError("mp3 into .m4a must be refused before ffmpeg runs")
-
-    # The wire: the catalog route answers the same list, default included.
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from routers.downloads import router as downloads_router
-
-    app = FastAPI()
-    app.include_router(downloads_router)
-    body = TestClient(app).get("/api/audio_formats").json()
-    assert body["default"] == "copy"
-    assert [row["id"] for row in body["formats"]] == [row["id"] for row in catalog]
-    assert all("tradeoff" in row and row["tradeoff"] for row in body["formats"])

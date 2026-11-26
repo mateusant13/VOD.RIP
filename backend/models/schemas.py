@@ -29,8 +29,8 @@ class DownloadRequest(BaseModel):
     crop_start: Optional[float] = None
     crop_end: Optional[float] = None
     audio_only: bool = False
-    # Audio-only encoding, resolved by services.audio_format (catalog:
-    # GET /api/audio_formats). Default is `copy` — the platform's own AAC,
+    # Audio-only encoding, resolved by services.audio_format. Default is
+    # `copy` — the platform's own AAC,
     # stream-copied into .m4a, ZERO generations; every other option is a
     # re-encode. Omitted means the default, and the download state echoes which
     # one it resolved to so a caller cannot silently receive a re-encode.
@@ -344,10 +344,9 @@ class SettingsUpdate(BaseModel):
     experimental_ai_enabled: Optional[bool] = None
     ai_api_key: Optional[str] = None
     caption_low_latency: Optional[bool] = None
-    # NO `features` here either, same shape and same reason one level down:
-    # PUT /api/settings/features is the writer, and it routes a plugin-owned
-    # id to `plugins` through feature_registry._feature_keys(). Accepting the
-    # map on the whole-object save let it write the legacy key directly
+    # NO `features` here, ever: the plugin map (`plugins`) is the only writer
+    # of a toggle. Accepting the map on the whole-object save let it write the
+    # legacy key directly
     # (measured 2026-11-10: features["live-preview"] false on disk while
     # plugins["plugin_live_preview"] was true — dead state that cost a
     # diagnosis because two maps disagreed).

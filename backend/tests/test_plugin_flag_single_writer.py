@@ -69,7 +69,7 @@ def test_a_stale_plugin_map_in_a_settings_save_cannot_flip_the_flag(isolated) ->
 
 
 def test_the_update_model_does_not_accept_a_features_map() -> None:
-    """The legacy features map has one writer too: PUT /api/settings/features.
+    """The legacy features map has exactly one writer: the plugin map.
 
     Measured 2026-11-10 on the owner's disk: `plugins["plugin_live_preview"]`
     was true while the legacy `features["live-preview"]` was false. The read

@@ -1,0 +1,29 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "cdp",
+  "recorded_at": "2026-11-26T20:50:00Z",
+  "recorder": "py -3 harness/twins/replay.py record cdp",
+  "note": "Owner Chrome debug port. /json/list keeps only non-page targets (extension service workers); page titles/URLs are the owner's browsing and are never recorded.",
+  "files": [
+    {
+      "name": "version.json",
+      "url": "http://127.0.0.1:9222/json/version",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 455,
+      "sha256": "534956808749d218e9d214584a3e2e751187e63e7d37a69fd76e4ebd17e3e52e"
+    },
+    {
+      "name": "list.json",
+      "url": "http://127.0.0.1:9222/json/list",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/json",
+      "redacted_from": 17,
+      "kept": 14,
+      "bytes": 8960,
+      "sha256": "8d29831e90fb75d9311c851c6f69713a67f27c451e9a888b9f6e2958ffae062f"
+    }
+  ]
+}

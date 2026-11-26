@@ -52,7 +52,8 @@ Two owner sentences keep recurring, and both are about the SAME two defects:
   uncomparable. State the resolved `archive_db._db_path()` in the receipt when a measurement touches the
   archive, and set the variable explicitly, per arm, to a fresh file.
 - **Re-check by SLICE, never by re-running the whole suite.** `scripts/suite-gate.py` runs every check under a
-  declared CPU ceiling (12 % by default) and returns the child's exit code; six uncapped full-suite runs in one
+  declared CPU ceiling (20 % by default — `DEFAULT_CPU` at `scripts/suite-gate.py:53`, whose docstring argues
+  for 20 over 12) and returns the child's exit code; six uncapped full-suite runs in one
   day put ~1.9 cores and 14.5 MB/s on the I: volume and the owner's interactive work waited behind it. A heavy
   job with no ceiling named in the command is a stutter in advance.
 - **Correctness is `suite-gate`; budget is `metric-gate`.** `scripts/metric-gate.py --base-url <running app>`

@@ -1,0 +1,58 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "twitch-media",
+  "recorded_at": "2026-11-26T21:16:37Z",
+  "recorder": "py -3 harness/twins/media.py record twitch-media",
+  "note": "Public anonymous Twitch VOD 2935500902, resolved by yt-dlp (manifest_url) -> Usher master -> variant playlist -> 2 segment(s), byte-exact. URLs redacted; `route` is a sha256 of the real path.",
+  "recorded_variant_height": 360,
+  "files": [
+    {
+      "name": "master.m3u8",
+      "kind": "playlist",
+      "route": "/t/46af8a69a9c9c63899856f63",
+      "url": "https://usher.ttvnw.net/vod/2935500902.m3u8",
+      "origin_url_sha256": "673ac12ba22ece9993b22cd0e64a97bb5bcc6365a678e86fa59d6fc0fce81afc",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "bytes": 2149,
+      "sha256": "35f30c0107ff82134a3d83477089dca7cfb486683360788817b6a073ff8e1d67"
+    },
+    {
+      "name": "media.m3u8",
+      "kind": "playlist",
+      "route": "/t/228834ba120cb2c171651534",
+      "url": "https://d1m7jfoe9zdc1j.cloudfront.net/REDACTED/360p30/REDACTED",
+      "origin_url_sha256": "68eb4d6e9e690e1ca8debb3cab64f9ce2001a37ea2511592ef27807086f2c53e",
+      "method": "GET",
+      "status": 200,
+      "content_type": "binary/octet-stream",
+      "bytes": 4653,
+      "sha256": "0abf4d7dd233899b6907925eddb98789b76a4344b1abb37c3ca03a5a51c37a5f"
+    },
+    {
+      "name": "seg0.bin",
+      "kind": "media",
+      "route": "/t/eb64c5f0a031ab022da3d1a6",
+      "url": "https://d1m7jfoe9zdc1j.cloudfront.net/REDACTED/360p30/2935500902v0-2748.ts",
+      "origin_url_sha256": "f4a191360728910083b0204f64f72560a2d578fbf70378c0fe08bd65239217e7",
+      "method": "GET",
+      "status": 200,
+      "content_type": "binary/octet-stream",
+      "bytes": 26884,
+      "sha256": "969e5c8810276ce53aeaa28b653e67004d711232f738457e580713891a514edb"
+    },
+    {
+      "name": "seg1.bin",
+      "kind": "media",
+      "route": "/t/19f5bbdc33c1055e0a110c28",
+      "url": "https://d1m7jfoe9zdc1j.cloudfront.net/REDACTED/360p30/2749.ts",
+      "origin_url_sha256": "7d3bbd6c18489c9eb643ebc6df76576ad9855d9c2647944d30690a698ec7fa40",
+      "method": "GET",
+      "status": 200,
+      "content_type": "video/MP2T",
+      "bytes": 895068,
+      "sha256": "43fcd5d23fd791591d8180a269ab027759e1925c3e6ef9220fb922bac74567dd"
+    }
+  ]
+}

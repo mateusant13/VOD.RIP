@@ -125,14 +125,6 @@ def resolve_audio_codec(audio_codec: "str | None") -> str:
     return codec if codec in _SPECS_BY_ID else DEFAULT_AUDIO_CODEC
 
 
-def audio_formats_catalog() -> list:
-    """The list a client enumerates instead of hardcoding a string."""
-    return [
-        {**spec, "default": spec["id"] == DEFAULT_AUDIO_CODEC}
-        for spec in AUDIO_FORMAT_SPECS
-    ]
-
-
 def audio_output_ext(audio_only: bool, audio_codec: "str | None") -> str:
     """Extension an audio-only download writes; 'mp4' for a video download."""
     if not audio_only:

@@ -1069,9 +1069,43 @@ def _claim_pid_file(port: int) -> None:
         logger.exception("api pid file not written - one instance is unproven")
 
 
+def _prewarm_platform_version() -> None:
+    """Pay `platform.win32_ver()` once, here, instead of inside the event loop.
+
+    `platform.win32_ver()` shells out to `cmd /c ver` through
+    `subprocess.check_output`, and the startup path calls it while the loop is
+    running: measured 2026-11-26, two boot events held the loop for 1 250 ms and
+    6 266 ms with the stack in `platform.win32_ver`
+    (`backend/logs/api-seat.log:20330`, `:20390`) - 6.3 s of dead API before the
+    first request.  Nothing here can remove the subprocess (stdlib owns it), so
+    the fix is to pay it before anything is waiting and memoise it, which is why
+    the loop's later calls return the cached tuple instead of spawning.
+    """
+    import platform
+
+    memo: dict[tuple, tuple] = {}
+    original = platform.win32_ver
+
+    def _memoised(*args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        if key not in memo:
+            memo[key] = original(*args, **kwargs)
+        return memo[key]
+
+    try:
+        started = time.perf_counter()
+        platform.win32_ver = _memoised
+        _memoised()
+        logger.info("run: platform version pre-warmed in %.0f ms (off the event loop)",
+                    (time.perf_counter() - started) * 1000.0)
+    except Exception:
+        logger.debug("run: platform pre-warm skipped", exc_info=True)
+
+
 def main():
     _install_fatal_hooks()
     _install_logging()
+    _prewarm_platform_version()
     _install_shutdown_hook()
     # Truthful log ordering: when stdout is a PIPE (dev supervisor, Tee-Object,
     # `| tee`) Python block-buffers it, so the banner and uvicorn's own lines

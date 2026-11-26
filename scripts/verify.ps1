@@ -49,6 +49,13 @@
   Do not run the task-record gate. That step becomes not_measured - it is NOT
   a pass, and -Strict turns it into exit 3.
 
+.PARAMETER E2e
+  Also run the e2e budget tier (the 3 s live/VOD journey and the metric journeys).
+  Off by default because it drives a real browser for ~4 minutes; every landing still
+  runs the six cheap rails. Measured 2026-11-26: the e2e rows used to parse the
+  harness's own wall time against a 600 000 ms ceiling, so nothing ever ran them and
+  the headline claim had no gate. They now read the journey number.
+
 .PARAMETER Strict
   not_measured exits 3 instead of 0.
 
@@ -85,6 +92,8 @@ param(
   [switch]$SkipProbe,
   [switch]$SkipLaws,
   [switch]$SkipRecords,
+  [switch]$SkipRevival,
+  [switch]$E2e,
   [string]$Repo = '',
   [string]$Verdict = '',
   [string]$Api = 'http://127.0.0.1:7897',
@@ -205,6 +214,45 @@ if ($SkipRecords) {
 }
 
 # --------------------------------------------------------------------------
+# STEP 1 - the revival rails. metric budgets (basic + subsystem), the feature
+# map, the loop-friction ledger, the codeintel balance. AGENTS.md has claimed
+# since 2026-11-26 that "the project gate runs metric budgets, blast-radius
+# checks and feature_map_sync --gate", and until this block NOTHING invoked
+# them: `rg -n 'feature_map_sync|metric-gate|budget-probe|revival-gate'
+# scripts/verify.ps1` answered 0. A prose gate is the false green the owner's
+# rules forbid, so the rails now run HERE, before the expensive gate, and a
+# breach exits 2 without spending the preview probe.
+# --------------------------------------------------------------------------
+$revivalNotMeasured = $false
+if ($SkipRevival) {
+  Write-Output 'STEP 1 revival rails: NOT_MEASURED (-SkipRevival). A skipped step is not a pass.'
+  $revivalNotMeasured = $true
+} else {
+  $revivalGate = Join-Path $here 'revival-gate.py'
+  if (-not (Test-Path $revivalGate)) {
+    Write-Output 'STEP 1 revival rails: NOT_MEASURED (scripts/revival-gate.py is missing).'
+    $revivalNotMeasured = $true
+  } else {
+    $revivalLog = Join-Path (Split-Path -Parent $verdictFile) 'revival-gate.out'
+    $revivalArgs = @($revivalGate, '--repo', $repoRoot)
+    if ($E2e) { $revivalArgs += @('--add', 'budgets:e2e') }
+    $revivalRun = Invoke-HiddenNative -FilePath $python -Arguments $revivalArgs
+    Set-Content -LiteralPath $revivalLog -Value (@($revivalRun.Out, $revivalRun.Err) -join "`n") -Encoding UTF8
+    $revivalExit = $revivalRun.Exit
+    Get-Content $revivalLog
+    if ($revivalExit -eq 0) {
+      Write-Output 'STEP 1 revival rails: PASS'
+    } elseif ($revivalExit -eq 2) {
+      Write-Output ("STEP 1 revival rails: RED - a rail is red (log {0})" -f $revivalLog)
+      exit 2
+    } else {
+      Write-Output ("STEP 1 revival rails: NOT_MEASURED (rc={0}, a rail could not be judged; log {1})." -f $revivalExit, $revivalLog)
+      $revivalNotMeasured = $true
+    }
+  }
+}
+
+# --------------------------------------------------------------------------
 # RUN the gate. Output to a file, exit code from the helper. Never pipe.
 # --------------------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $verdictFile) | Out-Null
@@ -242,8 +290,8 @@ Write-Output ("verify.ps1: gate exit code {0} (stdout {1}, stderr {2})" -f $gate
 
 # A not_measured record gate is never a pass. -Strict turns it into exit 3, the
 # same code every other not_measured step produces.
-if ($Strict -and $recordsNotMeasured -and $gateExit -eq 0) {
-  Write-Output 'verify.ps1: NOT_MEASURED - the task-record gate did not judge the records; -Strict exits 3.'
+if ($Strict -and ($recordsNotMeasured -or $revivalNotMeasured) -and $gateExit -eq 0) {
+  Write-Output 'verify.ps1: NOT_MEASURED - a step did not judge its surface (task records or revival rails); -Strict exits 3.'
   exit 3
 }
 

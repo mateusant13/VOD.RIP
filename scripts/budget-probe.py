@@ -81,6 +81,37 @@ def _ledger_rows() -> list[dict]:
     return rows[-LEDGER_ROWS:]
 
 
+# 25 %, the same standard metric-gate uses for a latency claim. Measured
+# 2026-11-26: at 59.6 % CPU (12 of 20 cores busy) the event-loop watchdog printed
+# "EVENT LOOP LAG 1125 ms" with its stack parked in GetQueuedCompletionStatus -
+# the OS had not scheduled the process, no Python frame was running - and the
+# playlist p95 read 1 500 ms against a 468 ms quiet-window reading. A ceiling of
+# 60 judged that queue as a product regression.
+LOAD_CEILING_PCT = 25.0
+
+
+def box_load() -> float:
+    """CPU percent over a 1 s window; 0.0 when psutil is unavailable."""
+    try:
+        import psutil
+    except ImportError:
+        return 0.0
+    return float(psutil.cpu_percent(interval=1.0))
+
+
+def latency_refused(load_pct: float) -> bool:
+    """A latency read on a saturated box describes the QUEUE, not the product.
+
+    Measured 2026-11-26: the same subsystem rail read playlist p95 468 ms in a
+    quiet window, 782 ms with 15 lanes live, and 11 343 ms while a foreign lane
+    held 10 GiB and the box sat at 88 % CPU. Those are three instruments, not
+    three regressions, so the probe refuses the latency rows above the ceiling
+    and says so: the gate then reports CANNOT-MEASURE (never green) instead of
+    blaming the product for the queue.
+    """
+    return load_pct > LOAD_CEILING_PCT
+
+
 def _heartbeat_age_s(rows: list[dict]) -> float | None:
     for row in reversed(rows):
         if str(row.get("event")) != "heartbeat":
@@ -111,7 +142,9 @@ def probe() -> dict:
     samples = [[v for v in (_get(h + "/api/health") for _ in range(HEALTH_SAMPLES)) if v is not None]
                for h in HOSTS]
     health = [s[0] if s else None for s in samples]
-    return {
+    load = box_load()
+    refused = latency_refused(load)
+    out = {
         "app_reachable": 1 if health[0] is not None else 0,
         "app_reachable_ipv6": 1 if health[1] is not None else 0,
         "health_localhost_ms": health[0],
@@ -123,11 +156,25 @@ def probe() -> dict:
         "segment_serve_p95_ms": _pct(segment_ms, 0.95),
         "segment_serve_rows": len(segment_ms),
         "stale_age_p95_ms": _pct(stale_ages, 0.95),
+        "segment_fail_rows": sum(1 for r in rows if str(r.get("event")) == "segment_fail"),
         "stale_rows": len(stale_ages),
         "ledger_heartbeat_age_s": heartbeat_age,
         "ledger_rows": len(rows),
         "ledger_skipped_non_session_rows": len(skipped),
+        "box_load_pct": round(load, 1),
+        "latency_refused": refused,
     }
+    if refused:
+        # Reachability booleans and row counts survive: they do not depend on the
+        # queue. Every millisecond does, so it becomes null with the reason attached.
+        for key in ("health_localhost_ms", "health_ipv6_ms", "health_localhost_p95_ms",
+                    "health_ipv6_p95_ms", "playlist_serve_p95_ms", "segment_serve_p95_ms",
+                    "stale_age_p95_ms"):
+            out[key] = None
+        out["latency_refused_reason"] = (
+            f"box at {load:.0f}% CPU (ceiling {LOAD_CEILING_PCT:.0f}%); a latency row read now "
+            f"describes the queue, not the product - re-read in a quiet window")
+    return out
 
 
 def _selfcheck() -> None:
@@ -138,6 +185,9 @@ def _selfcheck() -> None:
     assert _pct([5.0], 0.5) == 5.0
     assert _STALE_AGE.search("path=stale_rung age_ms=5011 seq=9").group(1) == "5011"
     assert _STALE_AGE.search("path=cache_hit fp=1") is None
+    # Both directions: a quiet box is judged, a saturated one refuses.
+    assert latency_refused(88.0) and not latency_refused(12.0)
+    assert latency_refused(LOAD_CEILING_PCT + 0.1) and not latency_refused(LOAD_CEILING_PCT)
     assert _SESSION_SID.match("e7e2dabb") and not _SESSION_SID.match("live0001")
     assert not _SESSION_SID.match("live-hedge-2")
     assert _heartbeat_age_s([]) is None

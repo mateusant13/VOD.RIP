@@ -44,7 +44,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Optional
 
 # The event vocabulary. Named constants rather than string literals at the call
 # sites, so a typo is a NameError instead of a silently unqueryable row.
@@ -156,8 +156,8 @@ def record(
 
     A FULL QUEUE DROPS AND COUNTS. Blocking here would put the logger on the
     click path, and a full queue means the disk writer is behind -- losing an
-    observation is the lesser harm, and `dropped` in `/api/user-events/recent`
-    makes the loss visible instead of silent.
+    observation is the lesser harm; `dropped_count()` makes the loss visible to a
+    caller that asks, instead of silent.
     """
     global _DROPPED
     _ensure_writer()
@@ -185,53 +185,3 @@ def record(
 
 def dropped_count() -> int:
     return _DROPPED
-
-
-def read_events(limit: int = 200, source: str = "", day: str = "") -> List[dict]:
-    """The most recent `limit` events, newest first. Reads today (or `day`) only.
-
-    Reads the file FORWARD and keeps the tail: the file is append-only and a
-    day's file can be large, so `readlines()` on it would cost memory in
-    proportion to the session's length for a response that only needs the end.
-    """
-    root = _data_root()
-    path = root / f"{day}.jsonl" if day else _today_file(root)
-    if not path.exists():
-        return []
-    keep: List[dict] = []
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except Exception:  # noqa: BLE001 - a torn line is not a reason to fail
-                    continue
-                if source and row.get("source") != source:
-                    continue
-                keep.append(row)
-                if len(keep) > limit * 2:
-                    del keep[: len(keep) - limit]
-    except Exception:  # noqa: BLE001
-        return []
-    return list(reversed(keep[-limit:]))
-
-
-def summarize(events: Iterable[dict]) -> Dict[str, Any]:
-    """Counts a report can quote: per source, per event, and the slowest win."""
-    out: Dict[str, Any] = {"total": 0, "by_source": {}, "by_event": {}, "failures": 0, "slowest": None}
-    for e in events:
-        out["total"] += 1
-        s = e.get("source") or SOURCE_UNKNOWN
-        out["by_source"][s] = out["by_source"].get(s, 0) + 1
-        ev = e.get("event") or "?"
-        out["by_event"][ev] = out["by_event"].get(ev, 0) + 1
-        if e.get("ok") is False:
-            out["failures"] += 1
-        ms = e.get("ms")
-        if isinstance(ms, (int, float)):
-            if out["slowest"] is None or ms > out["slowest"]["ms"]:
-                out["slowest"] = {"ms": ms, "event": ev, "target": (e.get("target") or "")[:80]}
-    return out

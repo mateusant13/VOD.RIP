@@ -43,7 +43,12 @@ $ErrorActionPreference = 'Stop'
 $gate = 'I:\!manager\tools\closure-gate.mjs'
 
 if (-not (Test-Path $gate)) {
-    Write-Host "MISSING gate: $gate" -ForegroundColor Red
+    # $gate lives in the manager repo (I:/!manager), not in this one, so a
+    # checkout or worktree without that drive cannot run the anti-stale-green
+    # step at all. Name the missing path AND its owner: an exit that says only
+    # "missing" sends the reader looking in the wrong repository.
+    Write-Host ("MISSING gate: {0} — it is owned by I:/!manager/tools (not part of this repo); " -f $gate) -NoNewline -ForegroundColor Red
+    Write-Host "run this from a host that has the I: drive, or skip the closure check." -ForegroundColor Red
     exit 3
 }
 $doc = Join-Path $Dir '.opencode/complaints-closure.md'

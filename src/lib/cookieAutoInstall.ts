@@ -26,7 +26,12 @@ export interface BridgeStatusWithInstall {
 }
 
 const INSTALL_CHECK_DELAY_MS = 1000;
-const INSTALL_MAX_CHECKS = 3;
+// The installer is a browser-driving subprocess with a 180 s timeout of its own
+// (backend/routers/cookie_bridge.py:906). A three-check window (~3 s) answered
+// "started" for essentially every real install, so the caller never learned the
+// outcome. The loop is bounded by the SAME budget the backend gives the
+// subprocess, and by elapsed time rather than a check count.
+const INSTALL_SETTLE_BUDGET_MS = 180_000;
 
 export type CookieExtensionInstallState = 'installed' | 'not_installed' | 'unknown';
 
@@ -65,7 +70,8 @@ export async function runSilentCookieExtensionInstall(): Promise<{
   }
 
   let last: BridgeStatusWithInstall | null = null;
-  for (let check = 0; check < INSTALL_MAX_CHECKS; check++) {
+  const deadline = Date.now() + INSTALL_SETTLE_BUDGET_MS;
+  for (;;) {
     try {
       last = await apiGet<BridgeStatusWithInstall>('/api/session/cookies/status');
     } catch {
@@ -73,10 +79,9 @@ export async function runSilentCookieExtensionInstall(): Promise<{
     }
     const state = last?.auto_install?.state;
     if (!state || state !== 'running') break;
-    if (check < INSTALL_MAX_CHECKS - 1) {
-      // executor form — tsconfig lib predates ES2024 Promise.withResolvers
-      await new Promise((r) => setTimeout(r, INSTALL_CHECK_DELAY_MS));
-    }
+    if (Date.now() + INSTALL_CHECK_DELAY_MS > deadline) break;
+    // executor form — tsconfig lib predates ES2024 Promise.withResolvers
+    await new Promise((r) => setTimeout(r, INSTALL_CHECK_DELAY_MS));
   }
 
   const st = last?.auto_install;

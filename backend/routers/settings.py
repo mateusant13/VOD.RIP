@@ -469,10 +469,9 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
             logger.debug("settings: swallowed in a best-effort path", exc_info=True)
     if update.caption_low_latency is not None:
         current.caption_low_latency = bool(update.caption_low_latency)
-    # The features map is NOT writable here: PUT /api/settings/features is its
-    # writer, and feature_registry._feature_keys() routes a plugin-owned id to
-    # `plugins` so the two maps cannot disagree on disk. Accepting the map on
-    # the whole-object save wrote the legacy key raw (measured 2026-11-10:
+    # The features map is NOT writable here, ever: a plugin-owned toggle is
+    # written to `plugins` only, so the two maps cannot disagree on disk.
+    # Accepting the map on the whole-object save wrote the legacy key raw (measured 2026-11-10:
     # features["live-preview"] false while plugins["plugin_live_preview"] was
     # true). See SettingsUpdate — pydantic drops what a client still sends.
     # The plugin map is NOT writable here: POST /api/plugins is its only
@@ -486,46 +485,6 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
     download_mgr.apply_settings(settings_mgr)
     return current
 
-
-@router.get("/api/settings/features")
-async def get_features():
-    from services.feature_registry import get_enabled_map, get_manifest
-    # The map is derived from plugin_registry, which reads settings via
-    # settings_mgr.get() (in-memory copy under the manager lock, which can
-    # queue behind a concurrent save's disk write, and may probe ffmpeg) —
-    # worker thread.
-    return {"features": await asyncio.to_thread(get_enabled_map), "manifest": get_manifest()}
-
-
-@router.put("/api/settings/features")
-async def put_features(body: dict):
-    from services.feature_registry import set_features_bulk, get_manifest, get_enabled_map
-    feats = body.get("features") if isinstance(body, dict) else None
-    if not isinstance(feats, dict):
-        from fastapi import HTTPException
-        raise HTTPException(status_code=400, detail="features dict required")
-    # set_features_bulk() is settings_mgr.get() + save() — blocking IO.
-    updated = await asyncio.to_thread(set_features_bulk, {k: bool(v) for k, v in feats.items()})
-    # THE SETTING MUST TAKE EFFECT WITHOUT A RESTART. Measured 2026-11-15:
-    # enabling `transcribe-vod` here flipped the flags and left 50 queued jobs
-    # untouched (`running: 0`, no `worker_pid`) because app.py's boot gate is the
-    # only starter and it runs once at startup. A restart re-reads 1.65 GB of
-    # models, so the cheap answer is to start the consumer on the same request
-    # that switched it on. Off is deliberately NOT handled: stopping a worker
-    # mid-job would abandon a half-written transcript, and the loop already
-    # exits on its own when the flag goes false at the next claim.
-    if updated.get("transcribe-vod") or updated.get("chat-live"):
-        try:
-            from services.archive_transcribe import ensure_worker_running
-
-            await asyncio.to_thread(ensure_worker_running)
-        except Exception:  # noqa: BLE001 - the flag write already succeeded
-            import logging
-
-            logging.getLogger(__name__).debug(
-                "worker hot-start after feature enable failed", exc_info=True
-            )
-    return {"features": updated, "manifest": get_manifest()}
 
 def _plugins_payload() -> dict:
     """GET/POST /api/plugins response shape — the contract the UI codes against.

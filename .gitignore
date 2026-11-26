@@ -103,6 +103,9 @@ backend/AGENTS.md
 # Test impact analysis cache (backend/tests/impact_plugin.py)
 backend/.impact-cache.json
 
+# Parsed import-edge cache for scripts/fast-loop.py (sha256-keyed; advisory)
+backend/.import-graph.json
+
 # Generated audit reports / AI agent artifacts
 report/
 audit_report*.md

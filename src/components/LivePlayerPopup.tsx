@@ -2387,10 +2387,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         return;
       }
       if (errorPaintTimerRef.current != null) window.clearTimeout(errorPaintTimerRef.current);
-      console.log('DEBUG schedule paint delay=' + ERROR_PAINT_DELAY_MS);
       errorPaintTimerRef.current = window.setTimeout(() => {
         errorPaintTimerRef.current = null;
-        console.log('DEBUG timer fired advancing=' + isAdvancingNow());
         if (isAdvancingNow()) {
           console.warn('[live-player] fatal self-healed inside the paint delay - overlay suppressed');
           return;
@@ -3971,8 +3969,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // does not reattach on every timeupdate. WITHOUT an archive the rail stays
   // disabled/undraggable (user asked for KEYBOARD seek only), so the arrows
   // seek inside the retained ~20s live back-buffer. hls.js retains
-  // LIVE_BACK_BUFFER_SEC behind the playhead and the finite live timeline
-  // (liveDurationInfinity false) makes currentTime seeks land in it. The
+  // LIVE_BACK_BUFFER_SEC behind the playhead, and the live timeline stays
+  // seekable without a finite end (`liveDurationInfinity: true` publishes
+  // `setLiveSeekableRange(fragmentStart, edge)`, so a backward `currentTime`
+  // write lands in the retained range instead of the element firing `ended`). The
   // listener is window-level, so it keeps working while the auto-hidden
   // controls are pointer-events-none.
   useEffect(() => {

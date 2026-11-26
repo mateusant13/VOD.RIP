@@ -1,0 +1,29 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "twitch",
+  "recorded_at": "2026-11-26T20:50:06Z",
+  "recorder": "py -3 harness/twins/replay.py record twitch",
+  "note": "Public anonymous VOD 2918670556. The Usher URL embeds Twitch's `nauth` token, which is an expiring playback grant for an already-public VOD, not a credential — replay routes on host+path, so the expiry cannot poison it. Re-record if Twitch refuses it.",
+  "files": [
+    {
+      "name": "gql_playback_token.json",
+      "url": "https://gql.twitch.tv/gql",
+      "method": "POST",
+      "status": 200,
+      "content_type": "application/json",
+      "vod_id": "2918670556",
+      "bytes": 797,
+      "sha256": "74a195bbbc251797825403adc400082f2cb29ffe8aef02f42c3ccaff23951dd3"
+    },
+    {
+      "name": "usher_master.m3u8",
+      "url": "https://usher.ttvnw.net/vod/v2/2918670556.m3u8?allow_source=true&allow_audio_only=true&playlist_include_framerate=true&supported_codecs=h264&platform=web&p=1&nauth=%7B%22authorization%22%3A%7B%22forbidden%22%3Afalse%2C%22reason%22%3A%22%22%7D%2C%22chansub%22%3A%7B%22restricted_bitrates%22%3A%5B%5D%7D%2C%22device_id%22%3Anull%2C%22expires%22%3A1795798206%2C%22https_required%22%3Atrue%2C%22privileged%22%3Afalse%2C%22user_id%22%3Anull%2C%22version%22%3A3%2C%22vod_id%22%3A2918670556%2C%22maximum_resolution%22%3A%22FULL_HD%22%2C%22maximum_video_bitrate_kbps%22%3A12500%2C%22maximum_resolution_reasons%22%3A%7B%22QUAD_HD%22%3A%5B%22AUTHZ_NOT_LOGGED_IN%22%5D%2C%22ULTRA_HD%22%3A%5B%22AUTHZ_NOT_LOGGED_IN%22%5D%7D%2C%22maximum_video_bitrate_kbps_reasons%22%3A%5B%22AUTHZ_DISALLOWED_BITRATE%22%5D%2C%22channel_name%22%3A%22titiltei%22%2C%22is_dvr%22%3Afalse%7D&nauthsig=a6acee7a4af2b11fca74fa12502001716e55c224",
+      "method": "GET",
+      "status": 200,
+      "content_type": "application/vnd.apple.mpegurl",
+      "vod_id": "2918670556",
+      "bytes": 2229,
+      "sha256": "5c00da3e6e9df66c5d66de3238cb3da0774fa9d0a8dd995b91cad1671996c0de"
+    }
+  ]
+}

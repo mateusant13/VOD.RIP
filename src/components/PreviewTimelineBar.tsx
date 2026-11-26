@@ -95,7 +95,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
       style={panelHeight > 0 ? { height: panelHeight + 'px' } : undefined}
     >
       {vodDurationSec > 0 && (
-        <div className="flex items-stretch gap-2 flex-1 min-h-0">
+        <div className="flex items-stretch gap-2 flex-1 min-h-0 flex-wrap">
           <span
             className={`text-[8px] font-mono uppercase w-11 shrink-0 tracking-wider self-center ${
               fullscreen ? 'text-zinc-400' : 'text-zinc-600'
@@ -113,7 +113,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
           </span>
           <div
             ref={needleEndpoints.rail}
-            className={`preview-needle-rail relative flex-1 ${
+            className={`preview-needle-rail relative flex-1 min-w-[120px] ${
               fullscreen ? 'bg-white/10' : 'bg-zinc-800/80'
             }`}
             // index.css sets .preview-needle-rail min-height AFTER Tailwind,

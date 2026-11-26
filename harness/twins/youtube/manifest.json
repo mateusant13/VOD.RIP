@@ -1,0 +1,20 @@
+{
+  "schema": "vodrip.twin/v1",
+  "twin": "youtube",
+  "recorded_at": "2026-11-26T20:50:01Z",
+  "recorder": "py -3 harness/twins/replay.py record youtube",
+  "note": "InnerTube player answer for ANDROID / dQw4w9WgXcQ. Replayed through innertube_extract_info with only requests.Session.post patched.",
+  "files": [
+    {
+      "name": "player_android.json",
+      "url": "https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
+      "method": "POST",
+      "status": 200,
+      "content_type": "application/json; charset=UTF-8",
+      "client": "ANDROID",
+      "video_id": "dQw4w9WgXcQ",
+      "bytes": 232958,
+      "sha256": "9a72f62507e24a551f5ca45cd8df9e0e7fe25e0902c01b95c2e7fc3fc52cdbd8"
+    }
+  ]
+}

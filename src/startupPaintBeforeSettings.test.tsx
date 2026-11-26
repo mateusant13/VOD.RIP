@@ -57,8 +57,9 @@ function installTap() {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    // EXACT paths, not prefixes: `/api/settings/features` and the new
-    // `/api/settings/saved-channels` are separate reads other surfaces own.
+    // EXACT paths, not prefixes: `/api/settings/saved-channels` is a separate
+    // read other surfaces own. (`/api/settings/features` was deleted with the
+    // ghost-surface sweep; it was unreachable from any shipped component.)
     const path = url.split('?')[0];
     if (path === '/api/settings/saved-channels') {
       tap.savedChannels += 1;

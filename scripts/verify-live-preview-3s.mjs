@@ -4225,6 +4225,30 @@ if (instrumentFaults.length > 0) {
 }
 
 console.log(`SURFACE (this verdict belongs to this surface alone): ${SURFACE}`);
+// One machine line for `benchmarks/budgets.json`, because until 2026-11-26 the
+// e2e row parsed this script's WALL TIME and carried a 600 000 ms ceiling - a
+// rail that could not fail (an adversarial review called it decorative, and it
+// was right). The numbers below are the journey itself: the worst click->playable
+// of the arms that measured one (null when no arm produced a number, which the
+// budget folds as CANNOT-MEASURE, never as a pass) and the count of arms that
+// failed, so a rebuffer or a skipped arm is a non-zero value rather than prose.
+const playableValues = attempted
+  .filter((r) => r.value !== null && typeof r.value === 'number' && !r.arm.includes(':'))
+  .map((r) => r.value);
+const firstPlayable = playableValues.length ? Math.max(...playableValues) : null;
+const exitCode =
+  failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
+    unknown.length === 0 && attempted.length >= 1
+    ? 0
+    : 1;
+const budgetJson = {
+  first_playable_ms: firstPlayable,
+  arms_failed:
+    attempted.filter((r) => !r.ok).length + skipped.length + invalid.length + unknown.length,
+  surface: SURFACE,
+  rc: exitCode,
+};
+console.log(`BUDGET_JSON ${JSON.stringify(budgetJson)}`);
 process.exit(
   failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
     unknown.length === 0 && attempted.length >= 1

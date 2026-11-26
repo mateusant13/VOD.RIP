@@ -22,3 +22,7 @@
 # right and the WORKTREE was wrong, which no reader catches. The arm in
 # tests/test_bend_gate_files.py is what catches it now.
 *.bend text eol=lf
+
+# Recorded provider bytes under harness/twins are re-hashed against their
+# manifest at replay time, so git must never rewrite their line endings.
+harness/twins/** -text

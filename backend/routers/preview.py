@@ -202,8 +202,15 @@ def _preview_archive_capabilities(session) -> tuple[bool, bool]:
             archive_db.transcript_available(platform, video_id),
             archive_db.has_chat(platform, video_id),
         )
-    except Exception:
-        # A DB hiccup must never fail the preview session response.
+    except Exception as exc:
+        # A DB hiccup must never fail the preview session response — but the
+        # badges then claim "no transcript / no chat" for a video that has both,
+        # and nothing else records that. One line per failing read.
+        logger.warning(
+            "preview: archive badge read failed — this session reports "
+            "transcript_available=False, has_chat=False for %s/%s: %s: %s",
+            platform, video_id, type(exc).__name__, exc,
+        )
         return False, False
 def _preview_channel_language(session) -> str:
     """Stored channel language of the previewed archived video ('' = none).
@@ -271,7 +278,14 @@ def _preview_caps_warm(session) -> None:
     try:
         has_transcript, has_chat = _preview_archive_capabilities(session)
         channel_language = _preview_channel_language(session)
-    except Exception:  # noqa: BLE001 - a badge must never fail a preview
+    except Exception as exc:  # noqa: BLE001 - a badge must never fail a preview
+        # Benign skip, but it must be visible: no entry is written, so the panel
+        # serves an empty badge until a later warm succeeds.
+        logger.info(
+            "preview: badge warm skipped — no cache entry written, this session "
+            "shows empty transcript/chat/language badges: %s: %s",
+            type(exc).__name__, exc,
+        )
         return
     with _preview_caps_lock:
         if len(_preview_caps) > _PREVIEW_CAPS_MAX:

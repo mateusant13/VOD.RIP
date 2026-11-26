@@ -21,8 +21,13 @@ so backend drift cannot explain the gap.
 
 ## What is the same in both
 
-  * the committed code: LIVE_POLL_MAX_IN_FLIGHT = 2 (App.tsx:442), the lane is
-    created at :2298 and the poll wave is routed through it at :2363
+  * the committed code: the channel wave in `src/lib/channelWave.ts` — one FIFO
+    queue, `CHANNEL_WAVE_MAX_IN_FLIGHT = 2`, a per-channel start interval and an
+    `abortInFlight()` — created as `channelWaveRef` (`src/App.tsx`) and held by
+    `holdingForPreview()` / `previewPriorityActive()`. The competing mechanism is
+    the BATCH live-status poll in `src/hooks/useChannelLiveStatus.ts`, which
+    returns early on `previewOpen` (`src/App.tsx:435`), so a preview does not
+    share the lane with 39 channels' `/api/live-status` reads
   * the browser seeds localStorage vodrip.plugins to all-true and aborts
     /api/plugins, because the preview surfaces are disabled on this box
   * 39 saved channels (measured through GET /api/settings)

@@ -30,7 +30,6 @@ A desktop app for downloading Twitch, Kick, and YouTube VODs, clips, highlights,
 - **A searchable archive** - downloaded content is indexed locally, with search filters, dedupe, and transcripts for what you save
 - **Built-in ad-blocking for Twitch** - the annoying parts are filtered out while you preview
 - **Disk management** - see what is taking space and clean it up without leaving the app
-- **Import local media** - open a video file you already have, trim it, and export like anything else
 - **Comfort features** - resizable panels that remember your layout, keyboard shortcuts, adjustable UI scale, GPU-aware settings
 - **Private by default** - everything runs on your machine, nothing is uploaded, no account, no telemetry
 
@@ -108,11 +107,20 @@ VOD.RIP ships with a small companion browser extension — a modified, MIT-licen
 - If VOD.RIP is closed when a push happens, there is nothing to worry about: the next push (up to 10 minutes later, or immediately at your next download after opening the app) catches up automatically. No files are written anywhere.
 - **Kill switch:** you can disable the bridge at any time from **Settings → Cookie Bridge** in the app. While disabled, the app refuses cookie data.
 
-### Why this is a manual step (and not automatic)
+### Why this is still a browser-side step (and how the app helps)
 
-Modern Chrome and Edge deliberately refuse to auto-install extensions that are not published on the official Chrome Web Store — that restriction exists to stop malware, and no flag, policy, or script can bypass it on an unmanaged computer. Publishing the fork on the Web Store would remove the manual step, but it costs a one-time developer registration and is only worth it if the bridge becomes a common need. Until then, the manual install above is the safe, free fallback.
+Modern Chrome and Edge only accept an unpacked extension through their own extensions page — the developer-mode
+**Load unpacked** flow, or a Web Store listing. No flag, policy or script bypasses that on an unmanaged computer,
+and a policy-managed machine can refuse it outright.
 
-The upcoming WebView2 desktop shell does not change any of this: the bridge lives in your browser, not in the app window, and keeps working regardless of how the app itself is hosted.
+VOD.RIP offers to do the clicking for you: the first-run offer (and **Settings → Cookie Bridge**) starts a guided
+installer that drives your browser's own extensions page and loads the unpacked folder, then reports back whether
+the extension actually paired. The install still happens in the browser, under the browser's rules — the app
+automates the steps, it does not bypass them. Publishing the fork on the Web Store would remove the step
+entirely, but it costs a one-time developer registration and is only worth it if the bridge becomes a common need.
+
+The WebView2 desktop shell does not change any of this: the bridge lives in your browser, not in the app window,
+and keeps working regardless of how the app itself is hosted.
 
 ---
 

@@ -155,6 +155,12 @@ _WRITER: Optional[threading.Thread] = None
 _WRITER_LOCK = threading.Lock()
 _LAST_FLUSH_TS = 0.0
 _FLUSH_URGENT = False
+# One receipt a minute for a persistently failing flush: the writer retries
+# every _WRITE_MIN_INTERVAL, so an unwritable file would otherwise write a
+# line per 0.75 s and bury the log it is trying to explain. The first failure
+# after a successful flush always writes (reset in the success branch).
+_WRITE_FAIL_WARN_EVERY_S = 60.0
+_WRITE_FAIL_WARNED_AT = 0.0
 
 _STATS = {"calls": 0, "max_ms": 0.0, "total_ms": 0.0, "over_budget": 0, "last_ms": 0.0}
 _STATS_LOCK = threading.Lock()
@@ -241,6 +247,7 @@ def _write_batch(batch: "list[dict]") -> None:
 
 def _writer_loop() -> None:
     global _IN_FLIGHT, _WRITTEN, _WRITE_FAILURES, _LAST_FLUSH_TS, _FLUSH_URGENT
+    global _WRITE_FAIL_WARNED_AT
     while True:
         try:
             with _PENDING_CV:
@@ -270,9 +277,21 @@ def _writer_loop() -> None:
                 _write_batch(batch)
                 _WRITTEN += len(batch)
                 _LAST_FLUSH_TS = time.monotonic()
-            except Exception:
+                _WRITE_FAIL_WARNED_AT = 0.0
+            except Exception as exc:
                 _WRITE_FAILURES += len(batch)
                 _LAST_FLUSH_TS = time.monotonic()
+                # `errors.jsonl` holding 1 line against 2 500 API turns only
+                # shows up in this counter — say it where the file is read.
+                now = time.monotonic()
+                if now - _WRITE_FAIL_WARNED_AT >= _WRITE_FAIL_WARN_EVERY_S:
+                    _WRITE_FAIL_WARNED_AT = now
+                    logger.warning(
+                        "error_log: flush of %d record(s) lost — the retained "
+                        "errors.jsonl is now stale while error_log_stats() reports "
+                        "write_failures=%d: %s: %s",
+                        len(batch), _WRITE_FAILURES, type(exc).__name__, exc,
+                    )
             finally:
                 with _PENDING_LOCK:
                     _IN_FLIGHT -= len(batch)
@@ -449,6 +468,7 @@ def get_error_ring(limit: int = 50) -> list[dict]:
 
 def clear_error_ring_for_tests() -> None:
     global _ERROR_FILE_LINES, _DROPPED, _WRITTEN, _WRITE_FAILURES, _IN_FLIGHT
+    global _WRITE_FAIL_WARNED_AT
     with _ERROR_RING_LOCK:
         _ERROR_RING.clear()
     with _PENDING_LOCK:
@@ -460,6 +480,7 @@ def clear_error_ring_for_tests() -> None:
     with _STATS_LOCK:
         for k in _STATS:
             _STATS[k] = 0 if k != "max_ms" else 0.0
+    _WRITE_FAIL_WARNED_AT = 0.0
     # Force the next write to re-hydrate the on-disk line count (tests
     # seed/overwrite the JSONL directly between cases).
     _ERROR_FILE_LINES = None

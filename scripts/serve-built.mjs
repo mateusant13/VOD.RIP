@@ -25,7 +25,7 @@
  *   node scripts/serve-built.mjs [--port 7897] [--log backend/logs/api-seat.log]
  */
 import { spawn, execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,6 +38,25 @@ const arg = (name, fallback) => {
 const PORT = Number(arg('--port', '7897'));
 const LOG = resolve(ROOT, arg('--log', 'backend/logs/api-seat.log'));
 const MAX_RESTARTS = 5;
+// The durable log had no rotation at all (measured 2026-11-26: 3.2 MB and
+// climbing while every sibling log rolls at 5 MB x 3). One generation is
+// enough for a supervisor log; the stat runs at most once a minute, because a
+// log write is on the path of every restart line and caching that check is
+// cheaper than 8 MB of dead bytes on a volume the owner's work waits behind.
+const LOG_MAX_BYTES = 8 * 1024 * 1024;
+const LOG_ROTATE_CHECK_MS = 60_000;
+let logRotateCheckedAt = 0;
+function rotateLogIfBig() {
+  const now = Date.now();
+  if (now - logRotateCheckedAt < LOG_ROTATE_CHECK_MS) return;
+  logRotateCheckedAt = now;
+  try {
+    if (statSync(LOG).size <= LOG_MAX_BYTES) return;
+    renameSync(LOG, LOG + '.1');
+  } catch {
+    /* a missing log or a held handle is not a reason to fail a restart line */
+  }
+}
 const BUDGET_MS = 10 * 60 * 1000;
 
 mkdirSync(dirname(LOG), { recursive: true });
@@ -53,6 +72,7 @@ process.stderr.on('error', () => {});
 const say = (line) => {
   const stamped = `${new Date().toISOString()} [serve-built] ${line}`;
   try {
+    rotateLogIfBig();
     appendFileSync(LOG, stamped + '\n');
   } catch {
     /* the log is a convenience; never fail the supervisor over it */

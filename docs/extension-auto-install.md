@@ -60,8 +60,11 @@ POST /api/session/cookies/auto-install          (cookie_bridge.py:985)
 ```
 
 Frontend: `runSilentCookieExtensionInstall()` in `src/lib/cookieAutoInstall.ts`
-POSTs the route and polls `GET /api/session/cookies/status` every 2 s until
-`auto_install.state` is no longer `running` (120 s timeout).
+POSTs the route and polls `GET /api/session/cookies/status` every 1 s until
+`auto_install.state` is no longer `running`, bounded by `INSTALL_SETTLE_BUDGET_MS`
+(180 s — the same budget the backend gives the installer subprocess). A three-check
+window answered `started: true` for essentially every real install, so the caller
+never learned the outcome; that was the defect this budget replaced.
 
 `_materialize_ext_src()` extracts the zip payload of the shipped `.crx` into the
 staging folder, drops `_metadata/` (Chrome's own bookkeeping), guards against

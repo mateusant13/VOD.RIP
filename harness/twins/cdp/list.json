@@ -1,0 +1,132 @@
+[
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/B46001EB6BE1120F8A2BDF1C67043675",
+    "id": "B46001EB6BE1120F8A2BDF1C67043675",
+    "title": "Omnibox Popup",
+    "type": "browser_ui",
+    "url": "chrome://omnibox-popup.top-chrome/",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/B46001EB6BE1120F8A2BDF1C67043675"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/DFFE0892922316ECA7074230A354FB66",
+    "id": "DFFE0892922316ECA7074230A354FB66",
+    "title": "Novo separador",
+    "type": "page",
+    "url": "chrome://newtab/",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/DFFE0892922316ECA7074230A354FB66"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/4596DA6AE958AACACFD807FADEEFC964",
+    "id": "4596DA6AE958AACACFD807FADEEFC964",
+    "parentId": "DFFE0892922316ECA7074230A354FB66",
+    "title": "chrome-untrusted://new-tab-page/custom_background_image?url=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&amp;url2x=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%402x%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&amp;size=initial&amp;repeatX=repeat&amp;repeatY=repeat&amp;positionX=center&amp;positionY=center",
+    "type": "iframe",
+    "url": "chrome-untrusted://new-tab-page/custom_background_image?url=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&url2x=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%402x%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&size=initial&repeatX=repeat&repeatY=repeat&positionX=center&positionY=center",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/4596DA6AE958AACACFD807FADEEFC964"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/0AD7E71BD62F68DA7E926483E95BBAC2",
+    "id": "0AD7E71BD62F68DA7E926483E95BBAC2",
+    "parentId": "DFFE0892922316ECA7074230A354FB66",
+    "title": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+    "type": "iframe",
+    "url": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/0AD7E71BD62F68DA7E926483E95BBAC2"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/7907FC4564B1464ECABCCD044A3D2F55",
+    "id": "7907FC4564B1464ECABCCD044A3D2F55",
+    "title": "Histórico de transferências",
+    "type": "page",
+    "url": "chrome://downloads/",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/7907FC4564B1464ECABCCD044A3D2F55"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/0A1E0306A7E0D42D6B9C7C57C15B4E6F",
+    "id": "0A1E0306A7E0D42D6B9C7C57C15B4E6F",
+    "title": "Novo separador",
+    "type": "page",
+    "url": "chrome://newtab/",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/0A1E0306A7E0D42D6B9C7C57C15B4E6F"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/1FC81A820C03CC31BD16B4AAE55CCD9B",
+    "id": "1FC81A820C03CC31BD16B4AAE55CCD9B",
+    "parentId": "0A1E0306A7E0D42D6B9C7C57C15B4E6F",
+    "title": "chrome-untrusted://new-tab-page/custom_background_image?url=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&amp;url2x=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%402x%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&amp;size=initial&amp;repeatX=repeat&amp;repeatY=repeat&amp;positionX=center&amp;positionY=center",
+    "type": "iframe",
+    "url": "chrome-untrusted://new-tab-page/custom_background_image?url=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&url2x=chrome-untrusted%3A%2F%2Ftheme%2FIDR_THEME_NTP_BACKGROUND%402x%3Fahifcnpnjgbadkjdhagpfjfkmlapfoel&size=initial&repeatX=repeat&repeatY=repeat&positionX=center&positionY=center",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1FC81A820C03CC31BD16B4AAE55CCD9B"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/FD2D12E5E9029F02A13DFCD9F09881B0",
+    "id": "FD2D12E5E9029F02A13DFCD9F09881B0",
+    "parentId": "0A1E0306A7E0D42D6B9C7C57C15B4E6F",
+    "title": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+    "type": "iframe",
+    "url": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/FD2D12E5E9029F02A13DFCD9F09881B0"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/inspector.html?ws=127.0.0.1:9222/devtools/page/436A6EFA88BD9CCC298349698FC533F2",
+    "id": "436A6EFA88BD9CCC298349698FC533F2",
+    "title": "Omnibox Popup",
+    "type": "browser_ui",
+    "url": "chrome://omnibox-popup.top-chrome/omnibox_popup_aim.html",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/436A6EFA88BD9CCC298349698FC533F2"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/worker_app.html?ws=127.0.0.1:9222/devtools/page/14D18ED63BBABAB9913A7224853A515B",
+    "id": "14D18ED63BBABAB9913A7224853A515B",
+    "title": "Service Worker chrome-extension://jdphdacdpdgbfdcolnnlangmpfajejno/background.js",
+    "type": "service_worker",
+    "url": "chrome-extension://jdphdacdpdgbfdcolnnlangmpfajejno/background.js",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/14D18ED63BBABAB9913A7224853A515B"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/worker_app.html?ws=127.0.0.1:9222/devtools/page/32447B2E64507258951BE45D08A82098",
+    "id": "32447B2E64507258951BE45D08A82098",
+    "title": "Service Worker chrome-extension://dhigalkfljfbfhakdbimadcamcmeimon/background.bundle.js",
+    "type": "service_worker",
+    "url": "chrome-extension://dhigalkfljfbfhakdbimadcamcmeimon/background.bundle.js",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/32447B2E64507258951BE45D08A82098"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/worker_app.html?ws=127.0.0.1:9222/devtools/page/DA6694CEB3261ADEA6C91D73A19AC55B",
+    "id": "DA6694CEB3261ADEA6C91D73A19AC55B",
+    "title": "Service Worker chrome-extension://eimadpbcbfnmbkopoojfekhnkhdbieeh/background/index.js",
+    "type": "service_worker",
+    "url": "chrome-extension://eimadpbcbfnmbkopoojfekhnkhdbieeh/background/index.js",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/DA6694CEB3261ADEA6C91D73A19AC55B"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/worker_app.html?ws=127.0.0.1:9222/devtools/page/D23CCF14264F86D31D58D15803F26225",
+    "id": "D23CCF14264F86D31D58D15803F26225",
+    "title": "Service Worker chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/background.js",
+    "type": "service_worker",
+    "url": "chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/background.js",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/D23CCF14264F86D31D58D15803F26225"
+  },
+  {
+    "description": "",
+    "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@b8c2be851f62f6a394ec57955d7f31335d7cb6d4/worker_app.html?ws=127.0.0.1:9222/devtools/page/D4E9F47AEC5AE95A4006CBE90BB99952",
+    "id": "D4E9F47AEC5AE95A4006CBE90BB99952",
+    "title": "Service Worker chrome-extension://cgmeihodekigaanlkmoojdmaeankaodl/background.js",
+    "type": "service_worker",
+    "url": "chrome-extension://cgmeihodekigaanlkmoojdmaeankaodl/background.js",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/D4E9F47AEC5AE95A4006CBE90BB99952"
+  }
+]

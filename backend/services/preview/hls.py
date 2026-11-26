@@ -2878,6 +2878,19 @@ def proxy_segment(
         # fragment promptly; before this, the caller waited out the full body
         # deadline (measured 5.8-6.5 s per stalled segment).
         _note_seg("upstream_ttfb_timeout")
+        try:
+            from services.preview_timing import log_preview_timing
+
+            log_preview_timing(
+                platform=getattr(session, "platform", "") or "",
+                surface="server",
+                event="segment_fail",
+                server_ms=0.0,
+                session_id=session_id or "",
+                detail=f"upstream_ttfb_timeout key={str(key)[:24]}",
+            )
+        except Exception:
+            pass  # the timing ledger never blocks a serve path
         raise RuntimeError(f"Upstream segment stalled: {exc}") from exc
     finally:
         if event is not None:

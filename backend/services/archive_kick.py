@@ -294,6 +294,7 @@ def ingest_channel(
     max_download_sec: float = _DEFAULT_BUDGET_SEC,
     quality: Optional[str] = "720",
     archive_dir: Optional[str] = None,
+    groups: Optional[list[dict]] = None,
 ) -> list[dict]:
     """List the channel's recent VODs, upsert metadata, apply the dedupe
     rule, then best-effort download kick-exclusive ones.
@@ -301,6 +302,11 @@ def ingest_channel(
     quality defaults to 720p so a budget-capped run archives
     useful footage without pulling a multi-GB 1080p60 stream; pass
     quality=None for the top variant when the budget allows.
+
+    ``groups`` is the caller's :func:`archive_db.dedupe_view()` result —
+    same contract as :func:`archive_twitch.ingest_channel_vods` (the
+    scheduler loads ONE view per pass, archive_scheduler.py `_run_pass`).
+    None means "load it here", one view per channel batch.
     """
     slug = (slug or "").strip().lower()
     if not slug:
@@ -312,7 +318,8 @@ def ingest_channel(
     # thread) one call was 4 898 ms at 23 097 videos, so a 20-stream channel spent
     # ~98 s of it. The Twitch leg has always loaded it once per channel
     # (`archive_twitch.ingest_channel_vods`); this is the same shape.
-    groups = archive_db.dedupe_view()
+    if groups is None:
+        groups = archive_db.dedupe_view()
     return [
         _ingest_one(v, slug, download=download, max_download_sec=max_download_sec,
                     quality=quality, archive_dir=archive_dir, groups=groups)

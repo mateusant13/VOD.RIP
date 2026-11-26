@@ -207,15 +207,24 @@ if __name__ == "__main__" and "--once" in sys.argv:
 # MB private before a single window is decoded. A ceiling that no idle process
 # can meet does not catch a leak, it just prints forever (the 9 904/9 914 MB
 # warnings in worker.log were real; the line they were judged against was not).
-# The declared number is now the measured tenants plus a bounded batch pool:
+# The declared number is the measured plateau plus a bounded batch pool, and
+# every term is a measurement:
 #   fixed tenants           4 500 MB  (worst measured arm with SED resident)
-#   batch pool              3 500 MB  (up to 2 concurrent 60 s windows at the
-#                                     measured 1 200 MB host cost, plus margin
-#                                     — batch=2 measured 2 352 MB over floor)
-# Anything above 8 000 MB on this cmdline is a leak. The batch itself is sized
-# against this number by _parakeet_host_batch_cap(), so the ceiling BINDS the
-# decode instead of only reporting it: the VRAM-only sizing that produced
-# batch=32 and 40 277 MB of commit cannot happen while this line holds.
+#   ORT arena residue         980 MB  (survives the first batch's release,
+#                                     measured 2026-11-26; it is NOT pool)
+#   batch pool              2 352 MB  (2 concurrent 60 s windows — batch=2
+#                                     measured 2 352 MB over the floor)
+#                           ────────
+#                           7 832 MB  ← the plateau the bound must hold
+# 8 000 is that plateau with 168 MB of slack. It is NOT the 40 277 MB the
+# VRAM-only sizing reached: this line BINDS the decode instead of only
+# reporting it — _parakeet_host_batch_cap() sizes the batch from this number,
+# and _commit_ceiling_check() samples it at every chunk boundary, drops the
+# retained buffers when the process is over, and clamps to ONE window for the
+# rest of the run. Both halves are needed: the cap stops the batch from being
+# sized wrong, the boundary guard catches a ceiling the batch cannot see
+# (MEASURED 2026-11-26: 3 789 → 23 764 MB inside one 60 s sampling interval
+# while the sampler only printed).
 CHILD_PRIVATE_COMMIT_CEILING_MB = 8000
 
 # The child's own commit ceiling, sampled — the number above is a MEASUREMENT, and
@@ -2965,6 +2974,186 @@ def _private_commit_mb() -> Optional[float]:
         return None
 
 
+# --- the chunk boundary's own commit guard ---------------------------------
+# `memory_ceiling.sample()` REPORTS the declared ceiling (one 60 s daemon) and
+# returns `over`; nothing acted on it, so a child that crossed the ceiling kept
+# transcribing until the next sample. MEASURED 2026-11-26 in
+# backend/logs/worker.log (pid 59956, one 10.7 h episode): 3 789 MB at 16:47:24,
+# then 23 764 MB at 16:48:24 — +20 GB inside ONE sampling interval. Reporting a
+# number is not a bound. These helpers make the refusal act: at every chunk
+# boundary the process samples itself, and when it is over its own declared
+# ceiling it NAMES what it is holding (MB per retainer), drops those buffers,
+# re-samples to prove the drop, and clamps the decode to one window for the rest
+# of the process — the same "clamp to ONE lane" the RAM governor already does.
+#
+# The retainers are exactly the buffers a batch builds and stops needing:
+#   "batch_audio"  the concatenated clip buffer `_clips_to_audio` returns
+#   "decode"       the in-flight OfflineStream set of `_decode_streams_safe`
+# The registry is PER THREAD because the hybrid path decodes chunks on several
+# chunk-worker threads at once; a shared dict would let one lane's release drop
+# another lane's live batch. Each lane's boundary sees only its own retainers.
+_retainer_tls = threading.local()
+# Set once by `_commit_ceiling_check` when the process is caught over its own
+# declared ceiling, and never cleared: `_parakeet_host_batch_cap` reads it, so
+# the batch that blew the ceiling cannot be sized again in this process.
+_commit_ceiling_clamped = False
+_CEILING_OWNER = "the transcribe child (services/archive_transcribe.py)"
+
+
+def _buffer_mb(buf: Any) -> float:
+    """MB a retainer provably holds, 0.0 when Python cannot see it.
+
+    A numpy buffer answers `nbytes` exactly. A sherpa `OfflineStream` is a
+    native object whose feature buffers are invisible from Python: reporting
+    its `__sizeof__` (a few dozen bytes for the wrapper) would UNDER-report the
+    retainer that mattered, so it is accounted as 0.0 MB and NAMED by count
+    instead — see `_retainers_report`."""
+    n = getattr(buf, "nbytes", None)
+    if n is None:
+        return 0.0
+    return round(float(n) / 1e6, 1)
+
+
+def _retainer_label(buf: Any) -> str:
+    """How a retainer appears in the over-ceiling log line."""
+    if getattr(buf, "nbytes", None) is not None:
+        return f"{_buffer_mb(buf):.1f} MB"
+    try:
+        n = len(buf)
+    except Exception:  # noqa: BLE001 - a probe must never raise
+        n = 1
+    return f"{n} native object(s), footprint opaque to Python"
+
+
+def _retained_chunk_buffers() -> dict[str, Any]:
+    """This thread's retainer registry (created on first use)."""
+    held = getattr(_retainer_tls, "held", None)
+    if held is None:
+        held = {}
+        _retainer_tls.held = held
+    return held
+
+
+def _retain_chunk_buffer(name: str, buf: Any) -> Any:
+    """Track a buffer that outlives the call that built it, and return it.
+
+    Tracking is what lets the over-ceiling branch NAME its retainers instead
+    of guessing, and drop them without the caller remembering to."""
+    _retained_chunk_buffers()[name] = buf
+    return buf
+
+
+def _release_retained_chunk_buffers() -> float:
+    """Drop this thread's tracked buffers; return the MB it claimed to hold.
+
+    The caller keeps no reference to a released buffer, so clearing the
+    registry is the whole release: the figure returned is what it stops
+    pinning."""
+    held = _retained_chunk_buffers()
+    dropped = sum(_buffer_mb(b) for b in held.values())
+    held.clear()
+    return round(dropped, 1)
+
+
+def _retainers_report() -> dict[str, str]:
+    """Retainer name -> how much it holds, for the over-ceiling log line and
+    for the per-boundary row."""
+    return {
+        name: _retainer_label(buf)
+        for name, buf in _retained_chunk_buffers().items()
+    }
+
+
+def _empty_cuda_cache() -> None:
+    """Return the CUDA driver's cached blocks, when torch is the tenant.
+
+    Guarded by `sys.modules`: this child's CUDA tenant is normally
+    onnxruntime's CUDA EP (an empty cache round-trip measured 2026-11-26
+    returns only ~874 of 1 423 MB), and importing torch just to call
+    `empty_cache` would load 1.6 GB of weights to free nothing."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    try:
+        torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001 - freeing memory must never fail a job
+        logger.debug("cuda empty_cache failed", exc_info=True)
+
+
+def _commit_ceiling_check(*, where: str = "") -> dict:
+    """Sample this process's commit at a chunk boundary and ACT when it is over.
+
+    Returns {"over", "private_mb", "ceiling_mb", "retainers", "dropped_mb",
+    "after_mb", "clamped"}. `over` with the buffers dropped and the batch
+    clamped is the difference between a number in a log and a bound."""
+    global _commit_ceiling_clamped
+    verdict: dict = {
+        "over": False, "private_mb": None, "ceiling_mb": float(CHILD_PRIVATE_COMMIT_CEILING_MB),
+        "retainers": {}, "dropped_mb": 0.0, "after_mb": None,
+        "clamped": _commit_ceiling_clamped, "where": where,
+    }
+    try:
+        if _memory_ceiling is not None:
+            sample = _memory_ceiling.sample(
+                CHILD_PRIVATE_COMMIT_CEILING_MB, owner=_CEILING_OWNER,
+            )
+        else:
+            # No sampler module: the same judgement from one direct read, so a
+            # stub-free child still bounds itself (this is the arm the tests
+            # drive — the real child always has the module).
+            here = _private_commit_mb()
+            sample = {
+                "private_mb": here,
+                "ceiling_mb": float(CHILD_PRIVATE_COMMIT_CEILING_MB),
+                "over": here is not None and here > CHILD_PRIVATE_COMMIT_CEILING_MB,
+            }
+    except Exception:  # noqa: BLE001 - a probe must never fail a chunk
+        logger.debug("commit ceiling sample failed at %s", where, exc_info=True)
+        return verdict
+    verdict["private_mb"] = sample.get("private_mb")
+    verdict["ceiling_mb"] = sample.get("ceiling_mb", verdict["ceiling_mb"])
+    verdict["over"] = bool(sample.get("over"))
+    if not verdict["over"]:
+        # THE BOUNDARY ROW: one line per chunk, so a 20-boundary plateau is a
+        # reading and not a claim. INFO, not DEBUG: the child configures the
+        # root logger at INFO (both the __main__ guard and the preflights), so a
+        # debug row is a row nobody can read in worker.log — and a plateau
+        # nobody can read is the same unfalsifiable prose this replaces. The
+        # row is ~70 bytes; a 4 370-chunk episode is ~300 KB of them.
+        logger.info(
+            "%s private_mb=%s ceiling_mb=%.0f retained=%s",
+            where or "chunk boundary",
+            "?" if verdict["private_mb"] is None else f"{verdict['private_mb']:.0f}",
+            verdict["ceiling_mb"],
+            _retainers_report() or "none",
+        )
+        return verdict
+    # OVER: name what is held, drop it, prove the drop, then stop sizing a
+    # batch from a number this process has already exceeded.
+    verdict["retainers"] = _retainers_report()
+    verdict["dropped_mb"] = _release_retained_chunk_buffers()
+    gc.collect()
+    _empty_cuda_cache()
+    logger.warning(
+        "commit ceiling %s: private %.0f MB is over the declared %.0f MB ceiling — "
+        "retainers %s; dropped %.1f MB of buffer + gc + cuda empty_cache; "
+        "clamping the decode batch to ONE window for the rest of this process",
+        where or "chunk boundary", verdict["private_mb"] or 0.0,
+        verdict["ceiling_mb"], verdict["retainers"] or "none", verdict["dropped_mb"],
+    )
+    _commit_ceiling_clamped = True
+    verdict["clamped"] = True
+    after = _private_commit_mb()
+    verdict["after_mb"] = after
+    logger.warning(
+        "commit ceiling %s: private %s MB -> %s MB after the drop",
+        where or "chunk boundary",
+        "?" if verdict["private_mb"] is None else f"{verdict['private_mb']:.0f}",
+        "?" if after is None else f"{after:.0f}",
+    )
+    return verdict
+
+
 def _parakeet_host_batch_cap() -> int:
     """How many windows the process's PRIVATE COMMIT allows in flight at once.
 
@@ -2987,6 +3176,12 @@ def _parakeet_host_batch_cap() -> int:
     batch=2 arm measured 2 352 MB over the floor, so this is the measured
     pair and batch=3 would cross the ceiling.
     """
+    if _commit_ceiling_clamped:
+        # Once this process has been caught over its own ceiling, the batch
+        # that did it is not sized again: the arithmetic below reads a commit
+        # that is already past the ceiling and would happily return 1 by luck,
+        # not by intent.
+        return 1
     here = _private_commit_mb()
     if here is None:
         logger.debug("host batch cap: commit probe unavailable")
@@ -3730,6 +3925,11 @@ def _transcribe_batch_parakeet(
                 stream = rec.create_stream()
                 stream.accept_waveform(SAMPLE_RATE, audio[s0:s1])
                 streams.append(stream)
+            # THE BATCH'S IN-FLIGHT RETAINER, named for the ceiling guard: these
+            # streams (and the features/audio they pin) are what one batch is
+            # still holding when the process is sampled over its ceiling. They
+            # are released by the `finally` below, on every exit path.
+            _retain_chunk_buffer("decode", streams)
             try:
                 with transcription_cpu_limiter(_parakeet_threads()):
                     rec.decode_streams(streams)
@@ -3749,10 +3949,21 @@ def _transcribe_batch_parakeet(
                     batch_size, len(sub),
                 )
                 # Release the failed batch's streams (features/audio pin VRAM)
-                # BEFORE the halved retries allocate fresh ones.
-                del streams, stream
+                # BEFORE the halved retries allocate fresh ones. The list is
+                # their only holder, so clearing it drops the features/audio -
+                # and `finally` below clears an already-empty list, so both
+                # paths release and neither double-frees a name.
+                streams.clear()
                 mid = len(sub) // 2
                 return _decode_streams_safe(sub[:mid], offset) + _decode_streams_safe(sub[mid:], offset + mid)
+            finally:
+                # A CHUNK OWNS NOTHING PAST ITS DECODE: the results are already
+                # strings by the time this runs, so the batch must not keep
+                # pinning the previous window set while the next one builds.
+                streams.clear()
+                held = _retained_chunk_buffers()
+                if held.get("decode") is streams:
+                    del held["decode"]
 
         for i in range(0, len(chunks), batch_size):
             sub = chunks[i:i + batch_size]
@@ -4216,6 +4427,14 @@ def _shard_sample_bounds(i: int, shard_sec: float) -> tuple[int, int]:
     return int(i * shard_sec * SAMPLE_RATE), int((i + 1) * shard_sec * SAMPLE_RATE)
 
 
+#: Bytes of int16 PCM read per `_ShardedAudio.read` block: 256 KiB = 131 072
+#: samples = 8.2 s of 16 kHz audio. MEASURED 2026-11-26, a 60 s window's peak
+#: over the returned array: 2.00x pre-fix, 1.50x at a 1 MiB block, 1.14x here.
+#: Smaller buys fractions of a percent at the cost of more read syscalls, and a
+#: 60 s window is the largest a chunk ever asks for (`_MAX_CHUNK_SEC`).
+_READ_BLOCK_BYTES = 1 << 18
+
+
 class _ShardedAudio:
     """Fixed-duration int16 PCM shards on disk plus absolute range reads.
 
@@ -4263,39 +4482,51 @@ class _ShardedAudio:
         e0 = min(self.total_samples, int(end_sec * SAMPLE_RATE))
         if e0 <= s0:
             return np.zeros(0, dtype=np.float32)
-        parts: list[Any] = []
+        # ONE DESTINATION, FILLED IN PLACE. The window's float32 array is
+        # allocated once at its exact length and each shard's samples are
+        # written at their own absolute offset, so:
+        #   * pads itself — a gap outside the decoded span (suffix decode) stays
+        #     zeros at the right offset, which is why the old
+        #     concat-then-remap-into-a-padded-copy branch is gone;
+        #   * never copies — the old path held the int16 read, the float32
+        #     astype, the /32768 temp AND the concatenate result at once
+        #     (MEASURED 2026-11-26: ~3.5x the returned array's size).
+        # Peak is now the destination plus one shard's int16 temp (1.5x), and
+        # the temp is dropped per shard rather than across the whole window.
+        out = np.zeros(e0 - s0, dtype=np.float32)
         for i, fpath in enumerate(self.files):
             fs, fe = _shard_sample_bounds(i + self.first_shard_index, self.shard_sec)
-            if e0 <= fs or s0 >= fe:
+            lo = max(s0, fs)
+            hi = min(e0, fe)
+            if hi <= lo:
                 continue
-            lo = max(s0, fs) - fs
-            hi = min(e0, fe) - fs
-            parts.append(
-                np.fromfile(fpath, dtype=np.int16, count=hi - lo, offset=lo * 2)
-                .astype(np.float32)
-                / 32768.0
-            )
-        if not parts:
-            # A window entirely OUTSIDE the decoded span (suffix decode): the
-            # caller asked for these samples, so answer with silence of the
-            # RIGHT LENGTH. An empty array would shift every later sample and
-            # silently mistime the transcript.
-            return np.zeros(e0 - s0, dtype=np.float32)
-        out = np.concatenate(parts)
-        if out.size != e0 - s0:
-            padded = np.zeros(e0 - s0, dtype=np.float32)
-            start_off = 0
-            # Place the decoded part at its true offset inside the window.
-            for i, fpath in enumerate(self.files):
-                fs, fe = _shard_sample_bounds(i + self.first_shard_index, self.shard_sec)
-                overlap_lo = max(s0, fs)
-                overlap_hi = min(e0, fe)
-                if overlap_hi <= overlap_lo:
-                    continue
-                take = overlap_hi - overlap_lo
-                padded[overlap_lo - s0:overlap_lo - s0 + take] = out[start_off:start_off + take]
-                start_off += take
-            return padded
+            # BLOCKED, SO THE TEMP IS A BLOCK AND NOT THE WINDOW. Reading the
+            # shard in one `fromfile` would hold a whole 60 s int16 buffer
+            # beside the destination — half a window, MEASURED 2026-11-26 at
+            # exactly 1.50x. 1 MiB blocks put the transient at 1.27x while
+            # still doing one open/read/close per block and no per-sample
+            # Python work.
+            with open(fpath, "rb") as fh:
+                fh.seek((lo - fs) * 2)
+                pos = lo - s0
+                remaining = hi - lo
+                while remaining > 0:
+                    nbytes = min(remaining * 2, _READ_BLOCK_BYTES)
+                    buf = fh.read(nbytes)
+                    if not buf:
+                        break
+                    raw = np.frombuffer(buf, dtype=np.int16)
+                    take = min(raw.size, remaining)
+                    # int16 -> float32/[0,1] STRAIGHT INTO THE DESTINATION.
+                    # `dst[:] = raw` then `dst /= 32768.0` costs an int16->float
+                    # temp the size of the block (MEASURED 1.50x the window at
+                    # 60 s); one casting ufunc has no temp at all.
+                    np.multiply(
+                        raw[:take], np.float32(1.0 / 32768.0),
+                        out=out[pos:pos + take], casting="unsafe",
+                    )
+                    pos += take
+                    remaining -= take
         return out
 
 
@@ -4763,21 +4994,47 @@ def _clips_to_audio(
 
     Batched inference sees the same per-clip windows as the full-audio path
     (clip-local mel extraction), while peak RAM is bounded by the batch's
-    speech seconds."""
+    speech seconds. The destination is allocated ONCE at the exact size: a
+    `parts` list plus `np.concatenate(parts)` holds 2x the batch (every part
+    alive while the copy is written) and the batch is a committed retainer for
+    the whole decode, so the copy is not a temporary."""
     import numpy as np
 
-    parts: list[Any] = []
+    # ONE WINDOW IS THE READ ITSELF. A copy here would be a 3rd copy of the
+    # same samples (the read already converts int16 -> float32 and rescales),
+    # so a single-clip batch hands the read's array straight back: MEASURED
+    # 2026-11-26, copying it made batch=1 peak at 3.00x instead of 2.00x.
+    if len(run) == 1:
+        _, (cs, ce) = run[0]
+        part = sharded_audio.read(cs, ce)
+        clips = [(0.0, part.size / SAMPLE_RATE)]
+        return _retain_chunk_buffer("batch_audio", part), clips, [cs]
+
     clips: list[tuple[float, float]] = []
     offsets: list[float] = []
-    pos = 0
+    sizes: list[int] = []
     for _, (cs, ce) in run:
+        size = max(0, min(
+            sharded_audio.total_samples, int(ce * SAMPLE_RATE)
+        ) - max(0, int(cs * SAMPLE_RATE)))
+        sizes.append(size)
+    audio = np.empty(sum(sizes), dtype=np.float32)
+    pos = 0
+    for (_, (cs, ce)), size in zip(run, sizes):
         part = sharded_audio.read(cs, ce)
-        parts.append(part)
-        clips.append((pos / SAMPLE_RATE, (pos + part.size) / SAMPLE_RATE))
+        take = min(size, int(part.size))
+        audio[pos:pos + take] = part[:take]
+        # THE CHUNK'S OWN RELEASE: `part` is this clip's float32 copy and the
+        # destination now owns those samples, so the clip's buffer must not
+        # outlive the loop iteration that read it. Without this, a batch of N
+        # clips pins N parts AND the destination (the 2x measured above).
+        del part
+        clips.append((pos / SAMPLE_RATE, (pos + take) / SAMPLE_RATE))
         offsets.append(cs)
-        pos += part.size
-    audio = parts[0] if len(parts) == 1 else np.concatenate(parts)
-    return audio, clips, offsets
+        pos += take
+    if pos != audio.size:
+        audio = audio[:pos]
+    return _retain_chunk_buffer("batch_audio", audio), clips, offsets
 
 
 # --- VAD pre-pass ---------------------------------------------------------
@@ -5582,9 +5839,16 @@ def _transcribe_chunks_hybrid(
         _chunk_worker_init(plan, pin)
         local_model = _parakeet_model()
         use_cuda = pin[0] == "cuda"
-        engine_batch = _parakeet_batch_size() if use_cuda else 1
-        engine_kwargs = {"batch_size": engine_batch}
         for ci in assignments[slot_idx]:
+            # Per-CHUNK batch size on the GPU lane. Computed once per worker it
+            # was stale for the whole run: the first batch's ORT arena stays
+            # resident (MEASURED 2026-11-26 ~980 MB after release) and the
+            # ceiling guard can clamp mid-run, so the number that was right for
+            # chunk 0 over-commits for chunk 40. The sequential loop already
+            # re-read per batch; this path did not.
+            engine_kwargs = {
+                "batch_size": (_parakeet_batch_size() if use_cuda else 1)
+            }
             if state.twin_won:
                 continue
             cs, ce = chunks[ci]
@@ -5613,6 +5877,13 @@ def _transcribe_chunks_hybrid(
                         use_cuda=use_cuda, **engine_kwargs,
                     )
                 (chunk_segs, detected) = batch_out[0]
+                # Per-chunk release + ceiling sample: this lane's own buffers
+                # (the registry is thread-local, so a sibling chunk worker's
+                # live batch is untouched) and this process's commit, which the
+                # guard bounds by clamping the batch for every lane via
+                # `_commit_ceiling_clamped`.
+                _release_retained_chunk_buffers()
+                _commit_ceiling_check(where=f"chunk {ci}/{n_chunks}")
                 _commit_chunk_rows(
                     state,
                     platform=platform,
@@ -7944,6 +8215,13 @@ def _transcribe_audio_source(
                     model, audio, [c for _, c in run], language,
                     use_cuda=use_cuda, batch_size=engine_batch,
                 )
+            # THE BATCH IS OVER: its audio/clip buffers are not inputs to the
+            # rows below, so release them before the ceiling is sampled — a
+            # retainer that outlives its chunk is what a leak looks like.
+            _release_retained_chunk_buffers()
+            _commit_ceiling_check(where=f"chunk {ci}/{n_chunks}")
+            if _commit_ceiling_clamped:
+                engine_batch = 1
             for (ci2, _), (chunk_segs, detected) in zip(run, batch_out):
                 # _transcribe_batch_parakeet echoes the requested language back
                 # (parakeet has no detection); first non-None wins.
@@ -11445,37 +11723,6 @@ def start_worker(**kwargs: Any) -> threading.Thread:
         _worker_thread = thread
     thread.start()
     return thread
-
-
-def ensure_worker_running() -> bool:
-    """Start the in-process worker if the queue has no consumer. True when one runs.
-
-    ENABLING THE FEATURE MUST START THE CONSUMER, NOT ONLY ALLOW IT. Measured
-    2026-11-15: `features["transcribe-vod"]` was turned on through
-    `PUT /api/settings/features`, the flags showed true, and the queue stayed at
-    `{"queued": 50}` with `running: 0` and no `worker_pid` -- because the boot
-    gate in app.py is the ONLY caller of `start_worker()` for an unfrozen build,
-    and it runs once at startup. The user's own setting (`archive_auto_transcribe:
-    true`, sidecar SRT on, 50 jobs queued by the scheduler) therefore described
-    work that could never start without restarting the app, and a restart costs a
-    1.65 GB model re-read. Callers that flip the flag call this instead.
-
-    Idempotent: a live thread is left alone, so polling it is cheap.
-    """
-    with _worker_lock:
-        thread = _worker_thread
-    if thread is not None and thread.is_alive():
-        return True
-    try:
-        start_worker()
-        return True
-    except Exception:  # noqa: BLE001 - never fail the setting write
-        import logging
-
-        logging.getLogger(__name__).debug(
-            "ensure_worker_running could not start the worker", exc_info=True
-        )
-        return False
 
 
 def stop_worker(*, timeout: float = 6.0) -> None:

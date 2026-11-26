@@ -1,10 +1,9 @@
 """User-event trail routes — what the person did, not what the server received.
 
 See `services/user_events.py` for why this exists (owner order, 2026-11-15:
-"log what events happen that the USER did"). Two endpoints:
+"log what events happen that the USER did"). One endpoint:
 
-  POST /api/user-events      -- the client reports one user-caused event
-  GET  /api/user-events/recent -- the last N events, with a counted summary
+  POST /api/user-events -- the client reports one user-caused event
 
 The POST is fire-and-forget on the client and answers immediately: an event
 must never be on the click path, or observing the click changes what it costs.
@@ -12,9 +11,9 @@ must never be on the click path, or observing the click changes what it costs.
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from services import user_events as trail
@@ -72,22 +71,3 @@ async def post_user_event(request: Request):
         detail=req.detail,
     )
     return {"recorded": True, "source": src}
-
-
-@router.get("/api/user-events/recent")
-async def get_user_events(
-    limit: int = Query(default=100, ge=1, le=2000),
-    source: str = Query(default=""),
-    day: str = Query(default=""),
-):
-    """The last `limit` events, newest first, plus the counted summary.
-
-    `source=owner` is the query that matters: it is the owner's own session, with
-    every probe of mine filtered out by the column the probes stamp.
-    """
-    events: List[dict] = trail.read_events(limit=limit, source=source, day=day)
-    return {
-        "events": events,
-        "summary": trail.summarize(events),
-        "dropped": trail.dropped_count(),
-    }

@@ -36,7 +36,8 @@ Rules that follow, and that outrank any "fast enough" judgement:
    answer-changing input, resume incrementally, reuse one process instead of spawning per item. A cap comes
    only after the work itself got cheaper.
 4. **No unbounded loop, fan-out, or in-memory accumulation.** Every walk has a row/byte ceiling and a refusal
-   path (`_SPAN_MAX_POOL`, `_CHAT_DEDUPE_WINDOW_MAX_ROWS`, `heavy_ticket.py --why-long` are the models).
+   path (`_SPAN_MAX_POOL` and `_CHAT_DEDUPE_WINDOW_MAX_ROWS` in
+   `backend/services/archive_db.py` are the models).
 5. **Batch tool calls and children.** K spawns of a one-shot process is a creation storm by construction;
    loop inside one process, or ask the index once.
 6. **Never move stored data off I:** — the I: cost is reads/writes, so delete, batch, cache or make the I/O
@@ -148,6 +149,29 @@ foreign project.
   and a build all go through `heavy-lock.mjs`, including the seat's merge batch, and a chained
   `a; b` is ONE lock acquisition around the chain, not two unprotected runs.**
 
+## A ceiling is declared before the job and measured after it, never "we will be careful"
+
+Assume this box is **10x weaker than it looks**: it runs the owner's game, browser, messenger and this
+fleet at once, and measured 2026-11-26 at 62-92 % CPU and 82-90 % physical RAM while an archive
+transcribe child held a **23.7 GB private commit** against a declared 2 600 MB.
+
+- **Declare, in the command's own receipt, before launching**: CPU (% of one core or threads),
+  private commit (MiB), I/O (MB/s), worker count, and the time window. A limit nobody measured is not a
+  limit — quote the reading or say `UNMEASURED`.
+- **One heavy workload at a time**, fleet-wide; `scripts/heavy-lock.mjs` is the mechanism and
+  `I:/!watcher/tools/traffic-wait.py --group heavy` is the governor's admission queue.
+- **Throttling is the LAST move, never the first.** Every preferable approach is a real optimization:
+  do less work, do it once, batch it, reuse it, cache it, resume it, make it incremental, drop the
+  duplicate. A cap only comes after the work itself got cheaper (`node scripts/heavy-lock.mjs` vs
+  `--jobs 1`; `scripts/measure-boot-io.py --existing-ceiling` vs a read-rate cap).
+- **No unbounded loop, fan-out or in-memory accumulation ships**: a scan carries a per-pass budget plus
+  resumable state and a typed `CANNOT-MEASURE` when it runs out, never a silently truncated walk that
+  reads as clean. A collection that exists only to be counted is a streaming fold.
+- **Never re-run unchanged work.** Cache keyed by the content of every answer-changing input, resume
+  incrementally, and name the cache hit/miss in the receipt.
+- **A store declares four facts or it is a defect**: root, producer, byte cap, retention rule. Measured
+  today in this tree: `tmp/` sat 15 MB from a 600 MB cap with a "manual" retention nobody ran, and
+  `backend/logs/api-seat.log` grew with no rotation at all while every sibling log rolls.
 
 ## A search names the directory that holds the answer, never a shared scratch root (measured 2026-11-26)
 
@@ -1473,10 +1497,6 @@ scripts/hash-artifacts.ps1          # proposed: writes *.sha256; reuse scripts/s
 
 
 
-
-
-
-
 ## Owner amendment — worker model routing (2026-10-25)
 
 Agent/reviewer fallback (mandatory): free routes first; then DeepSeek V4.1 Flash through OpenCode Go 1–6 in order, then MiniMax M3.1 through provider `minimax` only. Group similar review tickets; after free reviewers exhaust, use one paid reviewer per distinct subject. Model quota never leaves a lane idle or blocked; reroute and keep other work moving. Full rules: `.agents/skills/task-resolver/references/model-routing.md`.
@@ -1833,3 +1853,53 @@ client can.
 - **`ceiling = NONE PROVED IN ARGV` on the dev API is correct and there is nothing to fix**: it is a
   long-lived service, not a job. A Job Object cap on it would make the owner's own clicks slower.
   The levers are: do not drive it from a probe loop, and do not leave a tab polling it.
+
+<!-- REVIVAL:WORKFLOW:START -->
+## Universal Problem-Handling Workflow (All Models: Small -> Frontier)
+
+Follow this exact decision tree on **every** user message before touching code:
+
+1. **Classify the Request First (pick ONE primary type):**
+   - **Question / Explanation** (*"how does X work?", "why did Y happen?"*) -> Read `features/INDEX.md` first, then jump directly to the named owning `file:line`. Never scan the whole repo blindly.
+   - **Proposal / Design / Trade-off** -> Read `features/INDEX.md` + `benchmarks/budgets.json` + `benchmarks/sliders.json`. State current behavior, target shape, blast radius, and metric impact before writing code.
+   - **Bug / Defect / Regression** -> Check `features/INDEX.md` (inputs/outputs & interlinks) + `harness/angles.tsv` + `codeintel trace` / runtime logs. Reproduce with a failing RED test or offline twin in `harness/twins/` **before** editing.
+   - **Feature / Improvement** -> Check `features/INDEX.md` + `revival/COMMANDS.md` + `benchmarks/budgets.json`. Plan the smallest vertical slice (`<=400` LOC), isolate in a git worktree, wire into real entrypoints (zero unwired ghosts).
+   - **Performance / Slow Loop / Refactor** -> Run `codeintel health` + `codeintel trace` + `benchmarks/budgets.json` + `revival/FRICTION.json`. Measure BEFORE on the real target, optimize, prove AFTER on the same instrument.
+
+2. **Mandatory Fast-Lookup Order (Save Tokens, Prevent Drift):**
+   1. `features/INDEX.md` — macro architecture, inputs, outputs, and feature interlinks.
+   2. `revival/COMMANDS.md` — verified build, fast-test (`<15s`), offline twin, and gate commands.
+   3. `benchmarks/budgets.json` — required metrics & ceilings (basic -> E2E) that MUST NOT regress.
+   4. `harness/angles.tsv` & `harness/twins/` — falsifiers and offline replayable twins.
+   5. `revival/GOAL.json` & `revival/MILESTONES.json` — durable multi-day goal and active wave.
+
+3. **Execution & Landing Contract (Non-Negotiable):**
+   - Never guess runtime behavior from reading code alone; prove with a runnable command + RED/GREEN arm.
+   - Work in an isolated git worktree for non-trivial edits; snapshot with `git_checkpoint.py` before drastic refactors.
+   - Run the project gate (which runs **metric budgets**, **blast-radius checks**, and **`feature_map_sync.py --gate`**) before claiming done.
+   - Never leave `AGENTS.md` or `features/INDEX.md` stale after adding/renaming a macro feature.
+<!-- REVIVAL:WORKFLOW:END -->
+
+<!-- REVIVAL:FEATURES:START -->
+## Macro Feature Map (Gate-Synced — Details in `features/INDEX.md`)
+
+| Feature | Files | Inputs -> Outputs | Interlinks |
+|---|---:|---|---|
+| `backend` | 757 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
+| `e2e` | 14 | Environment variables / config -> Structured stdout / logs | backend, runs, src |
+| `root-entrypoints` | 3 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, scripts |
+| `runs` | 36 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
+| `scripts` | 132 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
+| `src` | 134 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
+| `src/components` | 91 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
+| `src/hooks` | 18 | Caller arguments / internal API -> Structured stdout / logs | backend, runs, scripts |
+| `src/lib` | 13 | Caller arguments / internal API -> Return values / side effects | backend, runs, src |
+| `src/panels` | 5 | Caller arguments / internal API -> Return values / side effects | backend, runs, scripts |
+| `src/styles` | 1 | Caller arguments / internal API -> Return values / side effects | src |
+| `src/utils` | 2 | Caller arguments / internal API -> Return values / side effects | runs, state |
+| `state` | 3 | CLI args / stdin -> Persisted files / DB state, Structured stdout / logs | runs, scripts |
+| `tools` | 6 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, runs, scripts |
+| `vendor` | 59 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, scripts |
+
+Full macro contracts, verify commands, and file ownership live in `features/INDEX.md` and `features/features.json` (enforced on every gate by `feature_map_sync.py --gate`).
+<!-- REVIVAL:FEATURES:END -->

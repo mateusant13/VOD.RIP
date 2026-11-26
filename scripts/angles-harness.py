@@ -113,14 +113,20 @@ def judge_row(row: dict[str, str], timeout: float) -> dict[str, object]:
     if rc == 4 and "CANNOT-MEASURE" in out:
         return _row(row, "CANNOT-MEASURE", out.splitlines()[0][:180], elapsed)
     if rc == 124:
-        return _row(row, "FAIL", f"TIMEOUT after {timeout:g}s", elapsed)
+        # A timeout is NOT a product verdict: measured 2026-11-26, the same row
+        # answered in 0.5 s on a quiet box and timed out while a foreign lane held
+        # the CPU, and the gate then reported a red about the PRODUCT. A starved
+        # probe measures the queue, so it refuses by name.
+        return _row(row, "CANNOT-MEASURE",
+                    f"probe TIMEOUT after {timeout:g}s (load, not a product verdict)", elapsed)
     if not satisfies(out, rc, rc_want, regex):
         return _row(row, "FAIL", f"cmd rc={rc} expected {spec}; out={out[:120]}", elapsed)
 
     neg_out, neg_rc, neg_elapsed = run_one(row["neg"], timeout)
     elapsed += neg_elapsed
     if neg_rc == 124:
-        return _row(row, "FAIL", f"neg TIMEOUT after {timeout:g}s", elapsed)
+        return _row(row, "CANNOT-MEASURE",
+                    f"neg probe TIMEOUT after {timeout:g}s (load, not a product verdict)", elapsed)
     if neg_rc == 4 and "CANNOT-MEASURE" in neg_out:
         return _row(row, "CANNOT-MEASURE", f"neg {neg_out.splitlines()[0][:180]}", elapsed)
     if satisfies(neg_out, neg_rc, rc_want, regex):

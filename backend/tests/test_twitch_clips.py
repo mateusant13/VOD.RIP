@@ -7,7 +7,7 @@ extension. The backend only:
 - POST /api/twitch/clips/record — extension posts the published clip URL so
   the clip lands in history with a download button (idempotent by slug).
 - GET/DELETE /api/twitch/clips/history — read / batch-remove history rows.
-- POST/GET /api/debug/clip-events — append-only event-sequence sink.
+- POST /api/debug/clip-events — append-only event-sequence sink.
 
 Tests isolate VODRIP_DATA_DIR so the real user history is never touched.
 """
@@ -206,26 +206,6 @@ async def test_delete_history_requires_ids(_isolated_data_dir):
 # --- clip-events sink -----------------------------------------------------
 
 @pytest.mark.anyio
-async def test_clip_events_roundtrip(_isolated_data_dir):
-    """App/ext steps POSTed to the sink come back in order via GET."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for src, event in (("app", "editor_open"), ("ext", "title_filled"), ("ext", "save_clicked")):
-            res = await client.post(
-                "/api/debug/clip-events",
-                json={"src": src, "event": event, "data": {"clip_url": "https://clips.twitch.tv/CuteSlothOMG1"}},
-            )
-            assert res.status_code == 200
-            assert res.json() == {"ok": True}
-
-        res = await client.get("/api/debug/clip-events")
-        assert res.status_code == 200
-        events = res.json()
-        assert [e["event"] for e in events] == ["editor_open", "title_filled", "save_clicked"]
-        assert all(e["src"] in ("app", "ext") for e in events)
-        assert all(e["ts"] for e in events)
-
-
-@pytest.mark.anyio
 async def test_clip_events_validation(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         res = await client.post("/api/debug/clip-events", json={"src": "nope", "event": "x"})
@@ -269,22 +249,6 @@ async def test_clip_event_echoes_to_logger(caplog, _isolated_data_dir):
     messages = [rec.message for rec in caplog.records]
     assert any("CLIP ext ext_start" in msg and "startSec=12" in msg for msg in messages)
     assert not any("trace_dom" in msg for msg in messages)
-
-
-@pytest.mark.anyio
-async def test_record_appends_clip_event(_isolated_data_dir):
-    """Recording a clip writes an 'api' event line so the flow is replayable."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await _record(client, {
-            "url": "https://clips.twitch.tv/CuteSlothOMG1",
-            "channel": "surtepi",
-            "vod_id": "2536167775",
-            "offset_sec": 434,
-            "duration_sec": 30,
-        })
-        assert res.status_code == 200
-        events = (await client.get("/api/debug/clip-events")).json()
-        assert any(e.get("event") == "api_clip_recorded" and e.get("id") == "CuteSlothOMG1" for e in events)
 
 
 @pytest.mark.anyio

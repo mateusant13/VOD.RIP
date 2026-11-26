@@ -1519,3 +1519,47 @@ class TestTheShippedWrapper:
             assert "--skip-laws" not in line, line
             assert "SkipLaws" not in line, line
 
+
+
+class TestTheGateFoldsAnUnreadableRunnerAsFailed:
+    """laws.md: 3 and 4 fold into the gate as FAILED, not as anything softer.
+
+    Measured 2026-11-26: both folded to NOT_MEASURED, and gate_exit_code()
+    returns 0 for NOT_MEASURED unless --strict, so a law suite that never ran
+    left the gate green.  The arms below pin both directions: 3 and 4 are red,
+    and a runner that never started is still honestly not_measured.
+    """
+
+    def _check(self, tmp_path, exit_code):
+        chk = gate.LawsRunnerCheck("laws", tmp_path, tmp_path / "report.json")
+        chk.exit_code = exit_code
+        return chk
+
+    def test_runner_exit_4_is_failed_and_reds_the_gate(self, tmp_path):
+        v = self._check(tmp_path, 4).verdict()
+        assert v["verdict"] == core.FAIL
+        assert core.gate_exit_code([v]) == 1
+
+    def test_runner_exit_3_is_failed_and_reds_the_gate(self, tmp_path):
+        v = self._check(tmp_path, 3).verdict()
+        assert v["verdict"] == core.FAIL
+        assert core.gate_exit_code([v]) == 1
+
+    def test_a_runner_that_never_started_stays_not_measured(self, tmp_path):
+        # exit 2 is a Python usage error, and None is "no process": neither is
+        # evidence about a law, so neither may be reported as a failed law.
+        for code in (2, None):
+            v = self._check(tmp_path, code).verdict()
+            assert v["verdict"] == core.NOT_MEASURED, code
+            assert core.gate_exit_code([v]) == 0
+            assert core.gate_exit_code([v], strict=True) == 3
+
+
+class TestVerifyPs1RunsTheRevivalRails:
+    """STEP 1 is the wiring that makes 'the gate runs the budgets' true."""
+
+    def test_the_gate_invokes_the_revival_rails(self):
+        text = VERIFY_PS1.read_text(encoding="utf-8")
+        assert "revival-gate.py" in text
+        assert "$SkipRevival" in text
+        assert "exit 2" in text  # a red rail refuses before the expensive probe

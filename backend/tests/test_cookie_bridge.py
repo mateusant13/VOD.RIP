@@ -447,40 +447,6 @@ def _make_crx_and_pem(tmp: Path) -> tuple[Path, Path, str]:
     return crx, pem, ext_id
 
 
-_RSA_N = bytes.fromhex("00" + "ab" * 32)
-_RSA_E = b"\x01\x00\x01"
-
-
-def _rsa_spki_der() -> bytes:
-    """SPKI DER for the tiny RSA key used by the PKCS#8 tests."""
-    from routers.cookie_bridge import _der_len
-
-    def tlv(tag: int, body: bytes) -> bytes:
-        return bytes([tag]) + _der_len(len(body)) + body
-
-    rsa_inner = tlv(0x02, _RSA_N) + tlv(0x02, _RSA_E)
-    oid = bytes.fromhex("2a864886f70d010101")
-    algo = tlv(0x30, tlv(0x06, oid) + tlv(0x05, b""))
-    return tlv(0x30, algo + tlv(0x03, b"\x00" + tlv(0x30, rsa_inner)))
-
-
-def _rsa_pkcs8_pem() -> str:
-    """PKCS#8 "BEGIN PRIVATE KEY" pem (the format chrome --pack-extension
-    actually writes) wrapping the same RSA key as _rsa_spki_der()."""
-    from routers.cookie_bridge import _der_len
-
-    def tlv(tag: int, body: bytes) -> bytes:
-        return bytes([tag]) + _der_len(len(body)) + body
-
-    oid = bytes.fromhex("2a864886f70d010101")
-    algo = tlv(0x30, tlv(0x06, oid) + tlv(0x05, b""))
-    pkcs1 = tlv(0x30, tlv(0x02, b"\x00") + tlv(0x02, _RSA_N) + tlv(0x02, _RSA_E))
-    pkcs8 = tlv(0x30, tlv(0x02, b"\x00") + algo + tlv(0x04, pkcs1))
-    b64 = base64.b64encode(pkcs8).decode("ascii")
-    lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
-    return "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
-
-
 @pytest.fixture(autouse=True)
 def _isolated_state(monkeypatch, tmp_path):
     """Temp settings file + temp cookie DB + temp crx/pem for every test."""
@@ -509,60 +475,10 @@ def _isolated_state(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def ext_state(tmp_path):
-    pem = (tmp_path / "extension.pem").read_text(encoding="utf-8")
-    b64 = "".join(
-        pem.split("-----BEGIN PUBLIC KEY-----", 1)[-1]
-        .split("-----END PUBLIC KEY-----", 1)[0]
-        .split()
-    )
-    der = base64.b64decode(b64)
-    digest = hashlib.sha256(der).digest()[:16]
-    return "".join(ALPHABET[b >> 4] + ALPHABET[b & 0xF] for b in digest)
-
-
-@pytest.fixture
 async def client():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as ac:
         yield ac
-
-
-async def test_extension_id_from_pkcs8_pem(client, tmp_path):
-    """Real chrome --pack-extension keys are PKCS#8 private keys — the id
-    endpoint must derive the same id as from the SPKI public key."""
-    expected = "".join(
-        ALPHABET[b >> 4] + ALPHABET[b & 0xF]
-        for b in hashlib.sha256(_rsa_spki_der()).digest()[:16]
-    )
-    (tmp_path / "extension.pem").write_text(_rsa_pkcs8_pem(), encoding="utf-8")
-    resp = await client.get("/api/session/cookies/extension/id")
-    assert resp.status_code == 200
-    assert resp.json()["extension_id"] == expected
-
-
-async def test_extension_crx_served(client):
-    resp = await client.get("/api/session/cookies/extension/extension.crx")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("application/x-chrome-extension")
-    assert resp.content[:4] == b"Cr24"
-
-
-async def test_extension_id(client, ext_state):
-    resp = await client.get("/api/session/cookies/extension/id")
-    assert resp.status_code == 200
-    assert resp.json() == {"extension_id": ext_state}
-
-
-async def test_extension_endpoints_404_without_artifacts(client, tmp_path):
-    (tmp_path / "extension.crx").unlink()
-    (tmp_path / "extension.pem").unlink()
-    for path in (
-        "/api/session/cookies/extension/extension.crx",
-        "/api/session/cookies/extension/id",
-    ):
-        resp = await client.get(path)
-        assert resp.status_code == 404
 
 
 async def test_kill_switch_blocks_ingest(client):

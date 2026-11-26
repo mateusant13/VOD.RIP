@@ -666,6 +666,10 @@ _schema_ready = False
 # worker_heartbeats gained a pid column for daemon take-over detection
 # (ALTER applied lazily on first heartbeat with a pid).
 _HB_PID_COL = False
+# Last time worker_heartbeat() told a reader its stamp was skipped. Workers
+# stamp per poll iteration, so the receipt is rate-limited to one line a
+# minute — the first skip is always written.
+_HB_SKIP_WARN_AT = 0.0
 # Per-thread READ connections. query() uses one connection per thread so a long
 # read (search, _phrase_span_rows full-table scan, chat_window) neither
 # serializes against other readers nor blocks on the write path's _lock. The
@@ -6314,6 +6318,7 @@ def worker_heartbeat(tag: str, pid: Optional[int] = None) -> None:
         # `execute` already waits busy_timeout=10 s per attempt, so a SECOND
         # attempt is the whole retry budget: 20 s of a poll iteration is
         # already generous, and the next poll stamps it anyway.
+        global _HB_SKIP_WARN_AT
         for attempt in range(2):
             try:
                 execute(sql, params)
@@ -6322,9 +6327,18 @@ def worker_heartbeat(tag: str, pid: Optional[int] = None) -> None:
                 if "locked" not in str(e).lower():
                     raise
                 if attempt:
-                    logger.debug(
-                        "archive_db: heartbeat %r skipped after 2 locked attempts", tag
-                    )
+                    # This write is skipped on purpose; its ABSENCE is not benign.
+                    # Bounded to one line a minute: workers stamp every poll
+                    # iteration, so a long lock would bury the log it belongs to.
+                    now = time.monotonic()
+                    if now - _HB_SKIP_WARN_AT >= 60.0:
+                        _HB_SKIP_WARN_AT = now
+                        logger.warning(
+                            "archive_db: heartbeat %r skipped after 2 locked attempts — "
+                            "readers of this tag see a stale heartbeat and report "
+                            "'Indexing…' until a later poll re-stamps it: %s: %s",
+                            tag, type(e).__name__, e,
+                        )
                     return
                 time.sleep(0.2)
 

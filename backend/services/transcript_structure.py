@@ -5,9 +5,8 @@ vodrip implementar essa melhora de transcricao igual o sotto faz"). The
 behaviour and its numbers come from
 ``H:\\sotto\\worker\\models\\parakeet-redux-onnx-int4\\transcribe.py:132-149``
 (sentence segmentation) and ``H:\\sotto\\worker\\_prefix_audioflag.py:1785-1792``
-(the readable-line constants). They are reused by both engines in this app:
+(the readable-line constants). The one engine in this app:
 
-* :mod:`services.parakeet_onnx` - the ONNX int4 engine (Sotto's model);
 * :mod:`services.archive_transcribe` - the sherpa-onnx engine, which already has
   word-level timestamps and used to emit ONE segment per VAD chunk (up to 60 s,
   several sentences glued together).

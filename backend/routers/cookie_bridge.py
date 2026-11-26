@@ -14,8 +14,6 @@ GET  /api/session/cookies/status — {paired, enabled, platforms:{platform:{coun
     these; youtube_authenticated distinguishes "no YouTube session configured" from "session rejected")
 GET  /api/session/cookies/token  — the paired token (Settings diagnostics).
 POST /api/session/cookies/enable|disable — kill switch (consent toggle).
-GET  /api/session/cookies/extension/extension.crx — the packed extension.
-GET  /api/session/cookies/extension/id — extension id from the packed key.
 
 Zero-window version reload (no browser window or tab ever):
 GET  /api/extension/status — {ok, version (the app's staged copy), reloadTo
@@ -47,7 +45,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 
 from deps import settings_mgr
 from services import browser_cookie_cdp, browser_cookie_extract, cookie_store, hidden_spawn
@@ -1007,35 +1005,6 @@ def _start_auto_install(
         name="cookie-auto-install",
     ).start()
     return True
-
-
-@router.get("/api/session/cookies/extension/extension.crx")
-async def session_cookies_extension_crx():
-    crx = _ext_crx_path()
-    if not crx.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="cookie extension crx not installed — restart the app to refresh the drag-drop folder in Settings",
-        )
-    return FileResponse(crx, media_type="application/x-chrome-extension")
-
-
-@router.get("/api/session/cookies/extension/id")
-async def session_cookies_extension_id():
-    ext_id = _ext_id()
-    if not ext_id:
-        raise HTTPException(
-            status_code=404,
-            detail="cookie extension key not installed — restart the app to refresh the drag-drop folder in Settings",
-        )
-    # An UNPACKED load gets its id from the folder path unless the manifest
-    # carries a `key`, and the staged one does not — so the id Chrome actually
-    # assigned (recorded by the install driver) is the answer, and `_ext_id()`
-    # (derived from the packed crx key) is only the fallback for an install
-    # that shipped that key.
-    with _AUTO_INSTALL_LOCK:
-        recorded = str(_AUTO_INSTALL_STATE.get("extension_id") or "")
-    return {"extension_id": recorded or ext_id}
 
 
 @router.get("/api/session/cookies/extension/source")

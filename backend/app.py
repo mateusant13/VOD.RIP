@@ -48,7 +48,6 @@ from routers import (
     downloads,
     entities,
     info,
-    inflight,
     live,
     preview,
     previews,
@@ -2180,7 +2179,6 @@ app.include_router(preview.router)
 app.include_router(previews.router)
 app.include_router(channels.router)
 app.include_router(info.router)
-app.include_router(inflight.router)
 app.include_router(live.router)
 app.include_router(downloads.router)
 app.include_router(system.router)
