@@ -4050,6 +4050,15 @@ try {
           if (vodMs !== null) {
             pushResult({ arm: 'vod', attempted: true, ok: vodMs < LIMIT_MS, value: vodMs, note: vodLabel });
             line('vod', `${vodMs} ms to playing  ${vodLabel}`);
+            if (vodMs >= LIMIT_MS) {
+              // A RED VOD ARM IS NOT A VERDICT BY ITSELF. Measured 2026-11-27:
+              // this arm read 3 330-4 647 ms while the same route answered the
+              // same warm head in 35 ms through the probe below, and the server
+              // logged `EVENT LOOP LAG 1140 ms` inside the arm's own window.
+              // Run the probe on the row's URL before blaming the product.
+              console.log('  vod control: node scripts/probe-vod-warm-miss.mjs <row url>'
+                + '  (same route, same warm head, no six-arm load)');
+            }
             // A VOD PREVIEW THAT PAINTS AND DIES AT +7 s IS NOT A PREVIEW.
             //
             // The warm snapshot only covers the first 6 s (YouTube) / 10 s (Kick,
