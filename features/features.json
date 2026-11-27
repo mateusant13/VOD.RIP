@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "2e2ba381",
-  "generated_at": "2026-11-27T21:48:07Z",
-  "total_tracked_files": 1792,
+  "git_head": "d9ac314c",
+  "generated_at": "2026-11-27T22:56:51Z",
+  "total_tracked_files": 1793,
   "feature_count": 15,
   "features": [
     {
@@ -806,15 +806,15 @@
         "backend/worker_server.py"
       ],
       "file_count": 793,
-      "recent_commit_touches": 556,
+      "recent_commit_touches": 558,
       "recent_commit_subjects": [
+        "transcribe: a finished live with no audio now shows up instead of vanishing",
         "transcribe: a finished live becomes a candidate, and a held owner refuses in 30 s",
         "clips: the heaviest weight in the detector now has a feed",
         "fix(db): release the write lock between backfill chunks",
-        "fix(archive): rank moment FTS rows before joining wide tables",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
-        "transcribe: a finished live with no audio says so instead of reporting done",
         "moments: the detector now reports what it threw away, and why",
+        "transcribe: a finished live with no audio says so instead of reporting done",
         "fix(loop): take the archive, AI and settings reads off the event loop"
       ],
       "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1127,6 +1127,7 @@
         "scripts/verify-agent-elevation.ps1",
         "scripts/verify-click-5s.mjs",
         "scripts/verify-closures.ps1",
+        "scripts/verify-control-panel.mjs",
         "scripts/verify-deep-row-1s.mjs",
         "scripts/verify-heatmap-waves.mjs",
         "scripts/verify-live-chat-header.mjs",
@@ -1157,8 +1158,8 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 153,
-      "recent_commit_touches": 123,
+      "file_count": 154,
+      "recent_commit_touches": 125,
       "recent_commit_subjects": [
         "fix(verify): let the pin wait outlast one strip paint",
         "fix(verify): measure an open stall instead of charging it the whole window",
@@ -1166,7 +1167,8 @@
         "Wire fail-fast rail into suite-gate and bound live execFileSync sites",
         "fix(live): recover a dry playhead below the hls load frontier",
         "test: make four false greens state their own claim; make the scratch sweep see every creation",
-        "fix(rails): the angles rail now runs the table it judges, and a refusal carries its reason"
+        "fix(rails): the angles rail now runs the table it judges, and a refusal carries its reason",
+        "fix(gate): name starved angle rows instead of \"no row ids in JSON\""
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1331,14 +1333,14 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 82,
+      "recent_commit_touches": 72,
       "recent_commit_subjects": [
-        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
-        "Live: honest TARGETDURATION, 1.6 s first frame, 5-8 s delay, index-first YouTube VODs",
         "split(saved_channels): serve channels from their own endpoint",
-        "fix(live): platform icons, no transport in chat-only, compact watch chrome"
+        "Remove dead feature-flag layer; wire user-event trail at openPreview",
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
+        "fix(live): keep the hls.js load target inside the governor aim"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1459,13 +1461,13 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 91,
-      "recent_commit_touches": 90,
+      "recent_commit_touches": 72,
       "recent_commit_subjects": [
-        "audit: every skip states its expiry, and a disabled plugin stops looking like a broken model",
-        "fix(live): retry a recovery move that did not end the freeze",
-        "fix(live): recover a dry playhead below the hls load frontier",
-        "fix(live): keep a 4 s playhead-to-edge floor",
         "live: the enable prompt stops being gated on the flag it enables",
+        "test(live): judge the arrow-seek clamp against the configured sync lag",
+        "fix(live): keep the hls.js load target inside the governor aim",
+        "fix(live): keep a 4 s playhead-to-edge floor",
+        "audit: every skip states its expiry, and a disabled plugin stops looking like a broken model",
         "panel: the regions the detector left out are now visible and ranked",
         "panelGeometry: break the primitive/consumer import cycle"
       ],
@@ -1516,12 +1518,12 @@
         "src/hooks/useSettingsSync.ts"
       ],
       "file_count": 18,
-      "recent_commit_touches": 11,
+      "recent_commit_touches": 10,
       "recent_commit_subjects": [
         "Live: honest TARGETDURATION, 1.6 s first frame, 5-8 s delay, index-first YouTube VODs",
         "feat(live): context join cut, caption replay, DVR seek, neutral chrome",
-        "fix(ui,background): lives inside the URL card, visible waves, a pause every process honours",
-        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects"
+        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
+        "split(saved_channels): serve channels from their own endpoint"
       ],
       "how_it_works": "Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek, neutral chrome",
       "inputs": [
@@ -1603,11 +1605,10 @@
         "src/panels/channelSort.test.ts"
       ],
       "file_count": 6,
-      "recent_commit_touches": 8,
+      "recent_commit_touches": 7,
       "recent_commit_subjects": [
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "feat(ui): real channel photos everywhere and local clock for every displayed time",
-        "fix(ui,background): lives inside the URL card, visible waves, a pause every process honours",
         "test(harness): fill channel-discovery and platform-switching angle holes"
       ],
       "how_it_works": "Macro subsystem owning 5 tracked code file(s) under `src/panels`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
