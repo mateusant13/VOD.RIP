@@ -241,6 +241,14 @@ _EXTRACT_CACHE_TTL_SEC = 6 * 3600
 # Startup warms ~40 VODs; a 32-slot cache evicted those entries mid-wave and
 # forced a re-extract on every 2-min channel-rail re-warm (observed storm).
 _EXTRACT_CACHE_MAX = 128
+# 128 ENTRIES is not a memory bound: a YouTube info dict is ~6 MB (tracemalloc
+# on this app, 2026-11-27: two live `yt_dlp/extractor/common.py:1032` objects
+# totalled 11.8 MB), so the entry cap alone permits ~768 MB of retained parse
+# trees. The live-status poll writes these at ~2/min on a 66-channel app, which
+# is why private commit kept climbing. Bound by retained bytes as well:
+# oldest-first eviction drops a stale resolve, not work, and live entries inside
+# the budget still answer without a re-extract.
+_EXTRACT_CACHE_MAX_BYTES = 320 * 1024 * 1024
 _EXTRACT_WAIT_SEC = 120
 # Stale-while-revalidate window for the extract cache (routers/live.py's
 # _LIVE_STATUS_MAX_STALE_SEC pattern, applied to VOD metadata).
@@ -1538,6 +1546,43 @@ def _cache_prune_bounded(cache: dict, *, now: float, ttl: float) -> None:
         cache.pop(min(cache, key=lambda k: cache[k][0]), None)
 
 
+def _extract_info_retained_bytes(info: dict) -> int:
+    """Shallow-but-dominant byte estimate of a cached yt-dlp info dict.
+
+    `formats` and their long signed URLs are nearly all of the retained size;
+    walking the top level plus one level of formats costs a few thousand
+    `getsizeof` calls per write (writes are ~2/min), far less than one extract.
+    """
+    total = sys.getsizeof(info)
+    for value in info.values():
+        total += sys.getsizeof(value)
+    for fmt in info.get("formats") or ():
+        if isinstance(fmt, dict):
+            total += sys.getsizeof(fmt)
+            for value in fmt.values():
+                total += sys.getsizeof(value)
+    return total
+
+
+def _enforce_extract_cache_bytes() -> None:
+    """Oldest-first eviction until the cache fits its byte budget.
+
+    Caller holds ``_EXTRACT_CACHE_LOCK``. Recomputing from the live cache (not
+    a running total) keeps the other direct ``pop`` sites correct for free.
+    """
+    total = sum(
+        _extract_info_retained_bytes(info)
+        for _ts, info in _EXTRACT_INFO_CACHE.values()
+    )
+    while (
+        len(_EXTRACT_INFO_CACHE) > 1
+        and total > _EXTRACT_CACHE_MAX_BYTES
+    ):
+        oldest = min(_EXTRACT_INFO_CACHE.items(), key=lambda item: item[1][0])
+        total -= _extract_info_retained_bytes(oldest[1][1])
+        _EXTRACT_INFO_CACHE.pop(oldest[0], None)
+
+
 def _cache_extract_result(key: str, info: dict) -> None:
     now = time.time()
     # Degenerate YouTube extracts (bot-wall with ≤1 format) get 60s TTL
@@ -1549,6 +1594,7 @@ def _cache_extract_result(key: str, info: dict) -> None:
             oldest = min(_EXTRACT_INFO_CACHE.items(), key=lambda item: item[1][0])
             _EXTRACT_INFO_CACHE.pop(oldest[0], None)
         _EXTRACT_INFO_CACHE[key] = (now, info)
+        _enforce_extract_cache_bytes()
         # A resolve that WORKED ends the strike history: leaving it behind made
         # a recovered video inherit up to 900 s of stale "unavailable" on its
         # next transient failure (review 2026-11-08).

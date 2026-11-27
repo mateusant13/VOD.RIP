@@ -15,6 +15,16 @@ from typing import Any, Optional
 log = logging.getLogger("VOD.RIP.youtube")
 
 _LAST_EXTRACT_SOURCE: dict[str, str] = {}
+# Every successful YouTube extract writes one video id here, and the live
+# status poll extracts on a channel cadence (measured 2026-11-27 on a fresh
+# 66-channel API: 136 entries after five minutes, monotonically rising). The
+# dict used to be unbounded: one 11-character key per video forever, for the
+# lifetime of the process. The value is only a diagnostic "which extractor
+# won" hint for the preview panel (`routers/preview._session_extract_source`),
+# so oldest-insertion eviction loses no product state. 512 is well above one
+# channel's recent VODs; it bounds the map without throttling extracts.
+_LAST_EXTRACT_SOURCE_MAX = 512
+_LAST_EXTRACT_SOURCE_LOCK = threading.Lock()
 
 
 def auth_hint(session: Any = None) -> str:
@@ -57,8 +67,17 @@ def last_extract_source(video_id: str) -> str:
     return _LAST_EXTRACT_SOURCE.get(video_id, "")
 
 
+def _remember_extract_source(video_id: str, source: str) -> None:
+    """Record the winning extractor without retaining every video id forever."""
+    with _LAST_EXTRACT_SOURCE_LOCK:
+        _LAST_EXTRACT_SOURCE.pop(video_id, None)  # refresh insertion order
+        _LAST_EXTRACT_SOURCE[video_id] = source
+        while len(_LAST_EXTRACT_SOURCE) > _LAST_EXTRACT_SOURCE_MAX:
+            _LAST_EXTRACT_SOURCE.pop(next(iter(_LAST_EXTRACT_SOURCE)))
+
+
 def log_extract_ok(video_id: str, source: str, info: dict, session: Any = None) -> None:
-    _LAST_EXTRACT_SOURCE[video_id] = source
+    _remember_extract_source(video_id, source)
     log.info(
         "extract ok video=%s source=%s auth=%s %s",
         video_id,
@@ -291,7 +310,8 @@ def _pot_rehydrate() -> None:
         try:
             pp = _pot_event_path()
             raw = pp.read_text(encoding="utf-8", errors="replace").splitlines() if pp.exists() else []
-        except Exception:
+        except Exception as exc:
+            log.debug("POT rehydrate read failed: %s", exc)
             return
         for line in raw[-_POT_RING_MAX:]:
             try:
@@ -304,7 +324,8 @@ def _pot_rehydrate() -> None:
                         "detail": str(rec.get("detail") or ""),
                     }
                 )
-            except Exception:
+            except Exception as exc:
+                log.debug("POT event line skipped: %s", exc)
                 continue
 
 
@@ -398,7 +419,8 @@ def structured_playability(url: Optional[str]) -> Optional[tuple[str, str]]:
         if kind == "retry":
             return ("gate", reason or "")
         return None
-    except Exception:
+    except Exception as exc:
+        log.debug("structured playability probe failed: %s", exc)
         return None
 
 
