@@ -178,6 +178,7 @@ async function waitPortFree(port, timeoutMs = 12000) {
 }
 
 function getWinPortPids(port) {
+  // fail-fast-ok: timeout= 8000 is in the options object below; the rule reads the call line only
   const result = spawnSync(
     "powershell",
     [
