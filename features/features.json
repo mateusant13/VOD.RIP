@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "c529c085",
-  "generated_at": "2026-11-26T23:07:36Z",
-  "total_tracked_files": 1733,
+  "git_head": "c274173f",
+  "generated_at": "2026-11-27T01:02:44Z",
+  "total_tracked_files": 1734,
   "feature_count": 15,
   "features": [
     {
@@ -626,6 +626,7 @@
         "backend/tests/test_transcribe_plan_watch_debounce.py",
         "backend/tests/test_transcribe_pull_drain.py",
         "backend/tests/test_transcribe_queue_starvation.py",
+        "backend/tests/test_transcribe_resume_decodes_only_the_tail.py",
         "backend/tests/test_transcribe_resume_offset_is_monotone.py",
         "backend/tests/test_transcribe_scratch_reaper.py",
         "backend/tests/test_transcribe_scratch_reclaim.py",
@@ -770,8 +771,8 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 758,
-      "recent_commit_touches": 501,
+      "file_count": 759,
+      "recent_commit_touches": 498,
       "recent_commit_subjects": [
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1109,14 +1110,16 @@
         "scripts/wt-restore.sh"
       ],
       "file_count": 136,
-      "recent_commit_touches": 54,
+      "recent_commit_touches": 56,
       "recent_commit_subjects": [
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
+        "fix(angles-harness): a budget cut reports CANNOT-MEASURE, and rows spawn console-hidden",
         "feat(gates): tier the metric journeys and pin ceilings to measured p95",
-        "Replace the angles fiction with a 336-row matrix that can go red"
+        "Replace the angles fiction with a 336-row matrix that can go red",
+        "fix(serve-built): a live-but-not-serving child is restarted, and a boot-time death is logged"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1281,7 +1284,7 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 140,
+      "recent_commit_touches": 137,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
@@ -1553,7 +1556,7 @@
         "src/panels/channelSort.test.ts"
       ],
       "file_count": 5,
-      "recent_commit_touches": 17,
+      "recent_commit_touches": 15,
       "recent_commit_subjects": [
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "feat(ui): real channel photos everywhere and local clock for every displayed time",

@@ -1906,11 +1906,11 @@ Follow this exact decision tree on **every** user message before touching code:
 
 | Feature | Files | Inputs -> Outputs | Interlinks |
 |---|---:|---|---|
-| `backend` | 757 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
+| `backend` | 759 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
 | `e2e` | 14 | Environment variables / config -> Structured stdout / logs | backend, runs, src |
 | `root-entrypoints` | 3 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, scripts |
-| `runs` | 36 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
-| `scripts` | 132 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
+| `runs` | 38 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
+| `scripts` | 136 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
 | `src` | 134 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
 | `src/components` | 91 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
 | `src/hooks` | 18 | Caller arguments / internal API -> Structured stdout / logs | backend, runs, scripts |
@@ -1919,7 +1919,7 @@ Follow this exact decision tree on **every** user message before touching code:
 | `src/styles` | 1 | Caller arguments / internal API -> Return values / side effects | src |
 | `src/utils` | 2 | Caller arguments / internal API -> Return values / side effects | runs, state |
 | `state` | 3 | CLI args / stdin -> Persisted files / DB state, Structured stdout / logs | runs, scripts |
-| `tools` | 6 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, runs, scripts |
+| `tools` | 7 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, runs, scripts |
 | `vendor` | 59 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, scripts |
 
 Full macro contracts, verify commands, and file ownership live in `features/INDEX.md` and `features/features.json` (enforced on every gate by `feature_map_sync.py --gate`).

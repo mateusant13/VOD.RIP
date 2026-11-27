@@ -234,8 +234,12 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
     for position, row in enumerate(rows):
         left = deadline - time.monotonic()
         if left <= 1.0:
+            # A row the budget never REACHED is not a missing row: it exists
+            # and was starved. MEASURED 2026-11-26: a 240 s budget on this 336-row
+            # table ran ONE row and one partial one, and the other 334 were
+            # reported as HOLE -- so the rail greened a table it never finished.
             judged.append({"feature": row.get("feature", ""), "angle": row.get("angle", ""),
-                           "verdict": "HOLE",
+                           "verdict": "CANNOT-MEASURE",
                            "detail": f"budget exhausted after {budget:g}s "
                                      f"({len(rows) - position} row(s) not run; raise --budget)",
                            "s": 0.0, "_line": row.get("_line", 0)})
@@ -284,7 +288,9 @@ def selfcheck() -> int:
         pathb.write_text("\n".join(rowsb) + "\n", encoding="utf-8", newline="\n")
         tableb = judge_rows(read_rows(pathb), 2.0, budget=1.2)
     gotb = {i["angle"]: i["verdict"] for i in tableb["rows"]}
-    assert gotb == {"B1": "CANNOT-MEASURE", "B2": "HOLE"}, (gotb, tableb["rows"])
+    assert gotb == {"B1": "CANNOT-MEASURE", "B2": "CANNOT-MEASURE"}, (gotb, tableb["rows"])
+    assert "not run" in tableb["rows"][1]["detail"], tableb["rows"][1]
+    assert tableb["counts"]["HOLE"] == 0, "a starved row is not a missing row"
     assert tableb["rc"] == 3, tableb
 
     with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:

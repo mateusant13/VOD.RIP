@@ -123,6 +123,27 @@ def _extract_value(spec: dict, out: str, wall_ms: float) -> float | None:
     return wall_ms
 
 
+def _null_reason(spec: dict, out: str) -> str:
+    """WHY a null-valued metric carries no number: the instrument's own words.
+
+    MEASURED 2026-11-27: `scripts/budget-probe.py` emits
+    `"playlist_serve_p95_ms": null` beside `latency_refused: true` and
+    `latency_refused_reason: "box at 64% CPU (ceiling 25%); ... re-read in a quiet
+    window"`, and this rail folded that to `parse failed` -- which names the WRONG
+    cause (nothing failed to parse) and hides the instrument's verdict.
+    """
+    key = str(spec.get("parse_pattern") or "").strip()
+    try:
+        data = json.loads(out)
+    except (ValueError, TypeError):
+        return "parse failed: no JSON in the output"
+    if not isinstance(data, dict):
+        return "parse failed: JSON is not an object"
+    for name, value in data.items():
+        if name.endswith("_reason") and isinstance(value, str) and value.strip() and data.get(key) is None:
+            return f"null with the instrument's reason -- {name}: {value.strip()}"
+    return f"parse failed: {key} absent or null" if key else "parse failed: no parse_pattern"
+
 def _meets_ceiling(value: float, ceiling: float, direction: str) -> bool:
     if direction == "higher_is_better":
         return value >= ceiling
@@ -211,7 +232,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         val = _extract_value(spec, out, wall_ms)
         if val is None:
             results.append({"id": mid, "tier": spec.get("tier"), "verdict": "CANNOT-MEASURE", "value": None, "ceiling": ceiling})
-            failures.append(f"{mid}: CANNOT-MEASURE (parse failed)")
+            failures.append(f"{mid}: CANNOT-MEASURE ({_null_reason(spec, out)})")
             continue
 
         over_ceiling = not _meets_ceiling(val, ceiling, direction)

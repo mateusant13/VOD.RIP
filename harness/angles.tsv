@@ -191,7 +191,7 @@ archive-search	A21-data-growth				missing: no growth arm — no long-run archive
 archive-search	A22-error-path-degradation				missing: no error-path arm for this capability
 archive-search	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
 archive-search	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
-channel-discovery	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/channels/live-status',timeout=25);print(r.status,r.read(4096))"	200 b'{"statuses":{"ch_probe"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200 for every discovered channel, statuses{} keyed by channel (measured today)
+channel-discovery	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/channels/live-status',timeout=25);print(r.status,r.read(4096))"	200 b'{"statuses":{"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200 for every discovered channel, statuses{} keyed by channel (measured today)
 channel-discovery	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_discovery.py -q	5 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_channel_discovery.py -q -k __no_such_test__	discovery passes the channel id once; 5 passed in 3.7 s
 channel-discovery	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
 channel-discovery	A4-pause-resume				missing: no pause/resume instrument for this capability

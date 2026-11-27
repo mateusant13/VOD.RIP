@@ -43,11 +43,22 @@ ALL_RAILS = ("budgets:basic", "budgets:subsystem", "feature_map", "loop_friction
              "codeintel_balance", "angles")
 
 
+# console-hidden children: a console-less parent that spawns paints a window on the
+# owner's screen (AGENTS.md law 10; impl-gate SUBPROCESS-NO-CONSOLE).
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+if os.name == "nt":
+    _SI = subprocess.STARTUPINFO()
+    _SI.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    _SI.wShowWindow = subprocess.SW_HIDE
+else:
+    _SI = None
+
 def _py(script: str, *args: str, timeout: float = 300.0) -> tuple[int, str]:
     cmd = [sys.executable, script, *args]
     try:
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+                              encoding="utf-8", errors="replace", timeout=timeout,
+                              creationflags=CREATE_NO_WINDOW, startupinfo=_SI)
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 3, f"{type(exc).__name__}: {exc}"
@@ -184,7 +195,8 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(["codeintel", "health", ".", "--panorama", "--json"], cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300.0)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300.0,
+                              creationflags=CREATE_NO_WINDOW, startupinfo=_SI)
         payload = _json_tail((proc.stdout or "") + (proc.stderr or ""))
         balance = payload.get("balance_score")
         ok = isinstance(balance, (int, float)) and balance >= MIN_BALANCE
@@ -202,14 +214,15 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
                          time.perf_counter() - t0, required))
     else:
-        # `_py` kills the child at 300 s, so the harness must cap ITSELF below that
-        # or the rail can only ever report a timeout: MEASURED 2026-11-26, the full
-        # 300-row table takes ~493 s and the lane's single attempt hit the wrapper
-        # ceiling before the fetcher's budget landed. `--budget 240` leaves 60 s for
-        # interpreter start and the payload, and the rows it cannot reach come back
-        # as named holes, which is the same answer a human would give.
+        # The budget must cover the table it claims to judge, and the wrapper ceiling
+        # must sit above the budget: MEASURED 2026-11-27, all 50 executable rows run
+        # in 490 s of row time, and the old `--budget 240` let the FIRST lock-taking
+        # row (it re-entered `heavy-lock`, a deadlock until that lock became
+        # re-entrant) eat the whole window -- so 334 rows were never reached and came
+        # back as holes, and this rail greened a table it never finished. A starved
+        # row is now CANNOT-MEASURE, which refuses instead of greening.
         rc, out = _py(script, "--file", os.path.join("harness", "angles.tsv"),
-                      "--budget", "240", "--json")
+                      "--budget", "700", "--json", timeout=780.0)
         payload = _json_tail(out)
         ids = _angle_ids(payload)
         detail = f"{script}; " + (f"bad rows: {ids}" if ids else f"rc={rc} (no row ids in JSON)")
