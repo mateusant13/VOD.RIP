@@ -142,3 +142,98 @@ def test_pre_fix_shape_filter_is_caught_red(scratch_db):
     }
     assert LIVE not in pre_fix, "pre-fix filter: live rows were never candidates"
     assert LIVE in fixed, "fixed filter: finished live with audio is a candidate"
+
+
+def _tempdir_as(scratch):
+    """Keep every scratch audio path inside the test's own temp directory."""
+    archive_db.tempfile.gettempdir = lambda: str(scratch)
+
+
+def test_finished_live_with_scratch_audio_adopts_without_a_fetch(scratch_db, monkeypatch):
+    """The worker half of the finished-live promise: real audio, no VOD id."""
+    _tempdir_as(scratch_db)
+    _seed(scratch_db, LIVE, kind="live", duration=40432.7, audio_path=None)
+    scratch = archive_db.transcribe_scratch_path("twitch", LIVE)
+    scratch.mkdir(parents=True, exist_ok=True)
+    audio = scratch / archive_db.LIVE_AUDIO_NAME
+    audio.write_bytes(b"fLaC" + b"\x00" * 32)
+
+    assert archive_db.finished_live_eligible("twitch", LIVE)
+    assert archive_transcribe._live_audio_refusal(
+        "twitch", LIVE, eligible=True,
+    ) is None
+
+    def _no_network(*_args, **_kwargs):
+        raise AssertionError("finished live tried to resolve a VOD with audio on disk")
+
+    monkeypatch.setattr(archive_transcribe, "_fetch_remote_audio", _no_network)
+    stash = {}
+    adopted = archive_transcribe._prefetch_twitch_kick_audio(
+        "twitch", LIVE, stash,
+    )
+    assert adopted == audio and stash["wav"] == audio
+
+
+def test_finished_live_without_audio_is_a_typed_refusal(scratch_db):
+    """The silent skip becomes a reason on the job, naming the exact path."""
+    _tempdir_as(scratch_db)
+    _seed(scratch_db, LIVE_NO_AUDIO, kind="live", duration=40432.7,
+          audio_path=None)
+    expected = (archive_db.transcribe_scratch_path("twitch", LIVE_NO_AUDIO)
+                / archive_db.LIVE_AUDIO_NAME)
+    assert not expected.exists()
+    job_id = f"transcribe-twitch-{LIVE_NO_AUDIO}"
+    archive_db.execute(
+        """INSERT INTO archive_jobs
+           (id, kind, platform, video_id, status, priority, created_at, updated_at, heartbeat)
+           VALUES (?, 'transcribe', 'twitch', ?, 'queued', 0, ?, ?, ?)""",
+        (job_id, LIVE_NO_AUDIO, STAMP, STAMP, STAMP),
+    )
+
+    result = archive_transcribe._process_job({
+        "id": job_id, "kind": "transcribe", "platform": "twitch",
+        "video_id": LIVE_NO_AUDIO,
+    })
+    assert result["refused"] == "missing-live-audio"
+    assert result["path"] == str(expected), (
+        f"the refusal must name the file it looked for: {result}"
+    )
+    row = archive_db.query(
+        "SELECT status, error FROM archive_jobs WHERE id=?", (job_id,),
+    )[0]
+    assert row["status"] == "failed", "a skipped live must not masquerade as done"
+    assert str(expected) in row["error"], (
+        "/api/archive/jobs must carry the missing path in error"
+    )
+
+
+def test_in_progress_live_keeps_the_captioner_skip(scratch_db):
+    """Negative control: the untouched branch still speaks the old verdict."""
+    vid = "twitch-live-in-progress-1"
+    archive_db.execute(
+        """INSERT INTO videos
+           (platform, video_id, channel, title, duration_sec, archive_path,
+            status, kind, created_at, updated_at)
+           VALUES ('twitch', ?, 'cellbit', ?, NULL, NULL, 'ready', 'live', ?, ?)""",
+        (vid, f"fixture {vid}", STAMP, STAMP),
+    )
+    archive_db.execute(
+        """INSERT INTO messages
+           (platform, video_id, offset_sec, username, text)
+           VALUES ('twitch', ?, 1.0, 'viewer', 'hello')""",
+        (vid,),
+    )
+    job_id = f"transcribe-twitch-{vid}"
+    archive_db.execute(
+        """INSERT INTO archive_jobs
+           (id, kind, platform, video_id, status, priority, created_at, updated_at, heartbeat)
+           VALUES (?, 'transcribe', 'twitch', ?, 'queued', 0, ?, ?, ?)""",
+        (job_id, vid, STAMP, STAMP, STAMP),
+    )
+    result = archive_transcribe._process_job({
+        "id": job_id, "kind": "transcribe", "platform": "twitch",
+        "video_id": vid,
+    })
+    assert result["skipped"] == "live-stream", (
+        "an OPEN live is still the captioner's, not a missing-audio refusal"
+    )

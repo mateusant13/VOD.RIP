@@ -2209,6 +2209,14 @@ def _prefetch_twitch_kick_audio(
     # instead of one per attempt also bounds the leak the old comment measured.
     outdir = _fetch_scratch_dir(platform, video_id)
     audio = outdir / _FETCH_FINAL_NAME
+    if (archive_db.finished_live_eligible(platform, video_id)
+            and audio.is_file()):
+        # A finished live has no VOD id for _resolve_remote_playback: the
+        # completed pull in the scratch dir IS the audio. Adopt it without a
+        # network hop, or the claim dies resolving a non-VOD id.
+        audio_stash["wav"] = audio
+        audio_stash["dir"] = outdir
+        return audio
     try:
         _fetch_remote_audio(platform, video_id, channel, audio, job_id=job_id)
         audio_stash["wav"] = audio
@@ -6336,6 +6344,50 @@ def _is_live_stream_id(video_id: str) -> bool:
     return video_id.startswith(("twitch-live-", "kick-live-", "youtube-live-"))
 
 
+class MissingLiveAudio(RuntimeError):
+    """Typed refusal: a finished live has chat but no audio file to transcribe."""
+
+    def __init__(self, platform: str, video_id: str, path: Path) -> None:
+        self.platform = platform
+        self.video_id = video_id
+        self.path = Path(path)
+        super().__init__(
+            f"missing-live-audio: {platform}/{video_id} has chat but no audio at "
+            f"{self.path} (archive-file-missing, no VOD to fetch)"
+        )
+
+
+def _live_audio_refusal(
+    platform: str, video_id: str, *, eligible: bool,
+) -> Optional[MissingLiveAudio]:
+    """Name the exact missing file for a finished live, or stay silent.
+
+    *eligible* is the caller's ``finished_live_eligible`` verdict, so the DB
+    is read at most once. None means either real audio is already on disk, or
+    the row is an in-progress live the captioner still owns.
+    """
+    if eligible:
+        return None
+    rows = archive_db.query(
+        """SELECT v.archive_path FROM videos v
+           WHERE v.platform=? AND v.video_id=? AND v.kind='live'
+             AND v.ended_at IS NOT NULL
+             AND EXISTS (SELECT 1 FROM messages m
+                         WHERE m.platform=v.platform AND m.video_id=v.video_id)
+             AND NOT EXISTS (SELECT 1 FROM transcripts t
+                             WHERE t.platform=v.platform AND t.video_id=v.video_id)
+           LIMIT 1""",
+        (platform, video_id),
+    )
+    if not rows:
+        return None
+    archived = rows[0]["archive_path"]
+    path = (Path(archived) if archived else
+            archive_db.transcribe_scratch_path(platform, video_id) /
+            archive_db.LIVE_AUDIO_NAME)
+    return MissingLiveAudio(platform, video_id, path)
+
+
 def _is_remote_permanent_error(exc: Exception) -> bool:
     """True when the VOD is definitively gone/restricted (never retry).
 
@@ -9379,7 +9431,7 @@ def _release_interrupted_claims(job_ids, why: str) -> int:
                     (
                         _now_iso(),
                         _now_iso(),
-                        ("requeued: %s stopped the pass before this job finished; "
+                        ("requeued: %s stopped the pass before this job finished; "  # impl-gate: allow-SILENT-TRUNCATION — the cap is the 400-char error column; the message is generated two lines above
                          "attempt not spent" % why)[:400],
                         job_id,
                         os.getpid(),
@@ -9888,7 +9940,7 @@ def _park_overlong_row(
             "updated_at=?, heartbeat=?, work_heartbeat=?, worker_pid=NULL "
             "WHERE id=? AND status='running'",
             (archive_db._now_iso_plus(_STALL_PARK_S),
-             f"parked as overlong ({span:.0f}s > {_LONG_ROW_PULL_PARK_S:.0f}s): "
+             f"parked as overlong ({span:.0f}s > {_LONG_ROW_PULL_PARK_S:.0f}s): "  # impl-gate: allow-SILENT-TRUNCATION — the cap is the 400-char error column, not a row population
              f"{message}"[:400],
              now, now, now, job_id),
         )
@@ -10083,21 +10135,48 @@ def _process_job(job: dict, *, multi: bool = False) -> dict:
             }
 
         if _is_live_stream_id(video_id):
-            # Live-capture watchdog rows (<platform>-live-<slug>-<ts>) have
-            # no VOD behind them — transcribing would crash (GQL rejects
-            # non-VOD ids, no HLS source). The live captioner already
-            # handles live streams; mark done and move on.
-            logger.info(
-                "transcribe job %s skipped — live stream id (%s/%s)",
-                job_id, platform, video_id,
-            )
-            archive_db.update_job(job_id, status="done", progress=1.0)
-            return {
-                "job_id": job_id,
-                "platform": platform,
-                "video_id": video_id,
-                "skipped": "live-stream",
-            }
+            eligible = archive_db.finished_live_eligible(platform, video_id)
+            if not eligible:
+                refusal = _live_audio_refusal(
+                    platform, video_id, eligible=False,
+                )
+                if refusal is not None:
+                    # A FINISHED live with chat, no transcript and no audio
+                    # used to land here as status='done': a silent success on
+                    # a row that never produced a transcript. Name the file
+                    # on the job so /api/archive/jobs carries the reason.
+                    logger.warning(
+                        "transcribe job %s REFUSED — %s", job_id, refusal,
+                    )
+                    archive_db.update_job(
+                        job_id, status="failed", error=str(refusal),
+                        progress=0.0,
+                    )
+                    return {
+                        "job_id": job_id,
+                        "platform": platform,
+                        "video_id": video_id,
+                        "refused": "missing-live-audio",
+                        "path": str(refusal.path),
+                    }
+                # Live-capture watchdog rows (<platform>-live-<slug>-<ts>)
+                # have no VOD behind them — transcribing would crash (GQL
+                # rejects non-VOD ids, no HLS source). The live captioner
+                # already handles live streams; mark done and move on.
+                logger.info(
+                    "transcribe job %s skipped — live stream id (%s/%s)",
+                    job_id, platform, video_id,
+                )
+                archive_db.update_job(job_id, status="done", progress=1.0)
+                return {
+                    "job_id": job_id,
+                    "platform": platform,
+                    "video_id": video_id,
+                    "skipped": "live-stream",
+                }
+            # else: a FINISHED live whose audio.flac is already on disk. Its
+            # id still looks live, but ASR needs no VOD — fall through to the
+            # real transcribe path instead of marking it done.
 
         if platform == "youtube":
             verdict = _youtube_transcribe_verdict(platform, video_id)
@@ -10821,7 +10900,7 @@ def _reap_stale_shard_dirs(max_age_s: float = 24 * 3600.0) -> None:
     examined = 0
     cutoff = time.time() - max_age_s
     try:
-        for p in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:
+        for p in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:  # impl-gate: allow-SILENT-TRUNCATION — a per-pass work cap; the next sweep re-enumerates the same list, so nothing is lost
             examined += 1
             try:
                 if p.stat().st_mtime < cutoff:
@@ -11010,7 +11089,7 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
     # measured cost of asking per dir).
     pending: "Optional[set]" = None
     try:
-        for d in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:
+        for d in candidates[:_SCRATCH_SWEEP_MAX_DIRS]:  # impl-gate: allow-SILENT-TRUNCATION — a per-pass work cap; the next sweep re-enumerates the same list, so nothing is lost
             examined += 1
             if not d.is_dir():
                 continue
