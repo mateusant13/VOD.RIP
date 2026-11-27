@@ -2230,6 +2230,81 @@ describe('LivePlayerPopup auto-hide controls', () => {
     expect(trace).toContain('master.m3u8');
   });
 
+describe('LivePlayerPopup replay snapshot is rail state, not a fatal', () => {
+  async function waitForTransport() {
+    for (let i = 0; i < 30 && !document.querySelector('[data-live-transport]'); i += 1) {
+      await act(async () => {});
+    }
+    expect(document.querySelector('[data-live-transport]')).toBeTruthy();
+  }
+
+  it('a replay-playlist 404 never paints the fatal overlay or a Retry button', async () => {
+    // The rail probe is optional by contract (proxy.py:1596-1630). Before the
+    // guard, any fatal carrying this id fell through to paintPlaybackError —
+    // the owner saw "Falha na reprodução ao vivo — tente novamente / Retry"
+    // over a live picture on a channel with no archive. The playhead must
+    // keep going and the rail stays off.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await waitForTransport();
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    await act(async () => {
+      hls!.trigger('error', {
+        type: 'otherError',
+        details: 'other',
+        fatal: true,
+        response: { code: 404 },
+        url: '/api/preview/hls/s1/resource?id=replay-playlist&t=1780000000000',
+        frag: { url: '' },
+      });
+    });
+    // Longer than ERROR_PAINT_DELAY_MS: a suppression that only delayed the
+    // paint by a tick would pass this arm wrongly.
+    const paint = Promise.withResolvers<void>();
+    setTimeout(paint.resolve, 1600);
+    await act(async () => { await paint.promise; });
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+    expect(screen.queryByTitle('Retry this live stream')).toBeNull();
+    expect(dumpDiag()).toContain('rail off, not a playback fatal');
+  });
+
+  it('still paints the fatal overlay for a real segment failure', async () => {
+    // Two-directional arm: a segment id with a 502 must STILL land in the
+    // bounded ladder and paint. Excising the guard changes only the first
+    // arm; this one refuses a blanket "ignore 404/network errors" fix.
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await waitForTransport();
+    const hls = (window as unknown as { __livePopupHls?: { trigger: (e: string, ...a: unknown[]) => void } }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    const segUrl = '/api/preview/hls/s1/resource?id=seg-17';
+    for (let i = 0; i < 6; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => {
+        hls!.trigger('error', {
+          type: 'networkError',
+          details: 'fragLoadError',
+          fatal: true,
+          response: { code: 502 },
+          url: segUrl,
+          frag: { url: segUrl },
+        });
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const retry = Promise.withResolvers<void>();
+      setTimeout(retry.resolve, 400);
+      await act(async () => { await retry.promise; });
+    }
+    await waitFor(
+      () => expect(document.querySelector('[data-preview-error]')).toBeTruthy(),
+      { timeout: 3000, interval: 50 },
+    );
+    const overlay = document.querySelector('[data-preview-error]');
+    expect(overlay?.textContent).toContain('Live playback failed');
+  });
+});
+
   it('takes the error overlay DOWN once the video is playing again', async () => {
     // Measured 2026-11-01 (tmp/soak-live2.mjs, real Chromium, 45 s): the hls
     // fatal painted "Live playback failed — try again" at +6.8 s and never

@@ -2048,6 +2048,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // A failed live open lands as a ledger row with the trace under it, the
     // same shape the clip/preview surfaces emit.
     timingRef.current?.markFailed(serverReason ? `first_frame_watchdog:${serverReason}` : 'first_frame_watchdog');
+    noteDiag('note', 'overlay=first_frame_watchdog');
+    timingRef.current?.mark('overlay_paint', 'first_frame_watchdog');
     const base = t('Live playback failed — try again');
     setError(serverReason ? `${base} — ${serverReason}` : base);
     setLoading(false);
@@ -2420,6 +2422,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           console.warn('[live-player] fatal self-healed inside the paint delay - overlay suppressed');
           return;
         }
+        noteDiag('note', 'overlay=hls_fatal');
+        timingRef.current?.mark('overlay_paint', 'hls_fatal');
         setError(t('Live playback failed — try again'));
         setLoading(false);
         markPreviewError();
@@ -2445,6 +2449,16 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             } catch { return '-'; }
           })()}`,
       );
+      // THE OPTIONAL REPLAY SNAPSHOT IS NOT MEDIA. The popup probes this URL
+      // itself after the first frame; a channel with no in-progress archive
+      // answers 404 BY CONTRACT and the rail stays off. An hls.js error that
+      // carries this id must never enter the fatal ladder: it is not a
+      // segment, so it must not paint "Live playback failed" or offer Retry
+      // while the live clock keeps advancing.
+      if (String(data?.url || data?.frag?.url || '').includes('id=replay-playlist')) {
+        noteDiag('note', 'replay snapshot error - rail off, not a playback fatal');
+        return;
+      }
       // Confirmed-missing channel (Kick/YouTube): the live master URL proxies
       // to a 404 when the channel id/slug has no playable stream — the channel
       // doesn't exist, not a transient blip. Surface the centered channel-name
@@ -2844,7 +2858,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         if (archiveProbeStarted || isCancelled) return;
         archiveProbeStarted = true;
         fetch(replaySnapshotUrl(res.session_id))
-          .then((r) => (r.ok ? r.text() : ''))
+          .then((r) => { noteDiag('note', `replay_probe http=${r.status}`); return r.ok ? r.text() : ''; })
           .then((text) => {
             if (isCancelled) return;
             const total = parsePlaylistTotalSec(text);
