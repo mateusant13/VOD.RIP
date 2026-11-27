@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -75,9 +76,19 @@ def cache_root() -> Optional[Path]:
 # are that single unsynchronised window, so both are closed here: the window is
 # serialised by a per-file OS lock, and the replace retries the transient
 # sharing violation a non-cooperating reader (AV scanner) still causes.
-_SETTINGS_LOCK_TIMEOUT_SEC = 2.0
-_SETTINGS_REPLACE_RETRY_SEC = 0.5
-_LOCK_FALLBACK_REPORTED = False  # one log line per process, not per save
+# 15 s, not 2 s, because of which failure is worse. The per-file OS lock is released by the OS when its holder
+# exits, so waiting on it is bounded by the holder's real critical section: a read of this file plus a replace,
+# tens of milliseconds. Giving up at 2 s therefore bought no liveness -- and it let the save run UNSERIALISED,
+# which is exactly the window where two writers both read before either replaces and one edit is lost.
+# Measured 2026-11-26 03:39:51-53, two saves during a preview warm storm: `PermissionError: [WinError 5]
+# 'settings_kug_bonl.tmp' -> 'settings.json'` (26 rows in api-seat.log.1, 55 in background.log.3).
+_SETTINGS_LOCK_TIMEOUT_SEC = 15.0
+# 2 s with a jittered backoff: the remaining competitor for the target handle is a NON-cooperating reader (an AV
+# scanner holding settings.json open), and a replace that retried for only 0.5 s gave up while that scanner was
+# still mid-file.
+_SETTINGS_REPLACE_RETRY_SEC = 2.0
+_LOCK_FALLBACK_WARNED_AT = 0.0  # rate-limited: a once-per-process flag hides every later event behind the first
+_LOCK_FALLBACK_COUNT = 0
 
 
 def _try_os_lock(fh) -> bool:  # type: ignore[no-untyped-def]
@@ -131,16 +142,20 @@ def _settings_write_lock(directory: Path):
         else:  # the while-else runs only when no break happened: the lock is ours
             locked = True
     try:
-        global _LOCK_FALLBACK_REPORTED
-        if not locked and not _LOCK_FALLBACK_REPORTED:
-            # Never silent: an unserialised save can lose a concurrent write,
-            # and a guard that degrades quietly reads as "protected" when it is
-            # not — the failure mode this log line exists to make visible.
-            _LOCK_FALLBACK_REPORTED = True
-            logger.warning(
-                "settings lock not held (%s) — save runs unserialised",
-                "no lock file" if fh is None else "deadline %.1fs" % _SETTINGS_LOCK_TIMEOUT_SEC,
-            )
+        global _LOCK_FALLBACK_WARNED_AT, _LOCK_FALLBACK_COUNT
+        if not locked:
+            # Never silent, and never just once per process: an unserialised save can lose a concurrent write,
+            # and a flag latched by the first event reports every later one as protected. One line per minute
+            # carries the count so a storm is visible without flooding the log.
+            _LOCK_FALLBACK_COUNT += 1
+            now = time.monotonic()
+            if now - _LOCK_FALLBACK_WARNED_AT >= 60.0:
+                _LOCK_FALLBACK_WARNED_AT = now
+                logger.warning(
+                    "settings lock not held (%s) — %d save(s) ran unserialised",
+                    "no lock file" if fh is None else "deadline %.1fs" % _SETTINGS_LOCK_TIMEOUT_SEC,
+                    _LOCK_FALLBACK_COUNT,
+                )
         yield
     finally:
         if fh is not None:
@@ -158,14 +173,18 @@ def _replace_with_retry(src: str, dst: Path) -> None:
     milliseconds. Bounded so a real failure still reaches the caller.
     """
     deadline = time.monotonic() + _SETTINGS_REPLACE_RETRY_SEC
+    delay = 0.01
     while True:
         try:
             os.replace(src, str(dst))
             return
         except PermissionError:
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise
-            time.sleep(0.02)
+            # Jitter matters: two writers retrying on the same fixed cadence collide again on every attempt.
+            time.sleep(min(remaining, delay) * (0.5 + random.random()))
+            delay = min(delay * 1.6, 0.08)
 
 
 _legacy_pause_checked: set[str] = set()
@@ -303,7 +322,12 @@ class SettingsManager:
             return self._normalize_loaded(
                 json.loads(self._settings_file.read_text(encoding="utf-8"))
             )
-        except Exception:
+        except Exception as exc:
+            # A failed read must not be indistinguishable from "there is no disk state": returning None makes
+            # save() write the caller's payload WHOLESALE over a file we could not read, which is how a locked or
+            # half-written settings.json loses every key the caller did not touch. It still returns None (the merge
+            # has nothing to diff against), but the line is what turns a lost write into a trace.
+            logger.warning("settings: %s unreadable (%s) - a save now writes wholesale", self._settings_file, exc)
             return None
 
     @staticmethod
