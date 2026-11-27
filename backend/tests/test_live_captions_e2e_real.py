@@ -83,7 +83,15 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-async def _run() -> None:
+async def _run() -> dict:
+    """Drive the REAL captioner loop over real HLS over a real HTTP server.
+
+    Returns the OBSERVED content (every emitted caption block, the playlist
+    jump delta, the segment fetches actually made) so the pytest arm states
+    its own claim. The ASR TEXT is stubbed by design (deterministic); the
+    transport, the HLS parse, the ffmpeg decode of real TS segments and the
+    whole poll/trim/ingest/flush loop are real.
+    """
     # One REAL ffmpeg encode; the other 14 playlist segments are byte-identical
     # copies. Encoding 15 sines costs ~20 s EACH on this host (measured
     # 2026-11-24: ffmpeg -version 11.6 s, 1 s sine 20.0 s), which alone exceeds
@@ -110,6 +118,11 @@ async def _run() -> None:
             segment_fetches.append(url.rsplit("/", 1)[-1])
         return real_fetch(url, headers)
 
+    blocks: list[dict] = []
+    saved = {name: getattr(live_captions, name) for name in (
+        "_fetch", "_warm_asr", "_warm_translate", "_resolve_evidence",
+        "_maybe_translate", "_resolve_live_master", "_transcribe_window",
+    )}
     try:
         live_captions._fetch = recording_fetch
         # e2e drives the LOOP, not the engine — never load the real model.
@@ -144,6 +157,7 @@ async def _run() -> None:
 
             # Steady state: seg1+seg2 fill the 1.5s window.
             b1 = await next_event()
+            blocks.append(b1)
             assert b1["start"] == 0.0, b1
             assert b1["text"] == "text-1", b1
 
@@ -154,6 +168,7 @@ async def _run() -> None:
 
             b2 = await next_event()
             b3 = await next_event()
+            blocks += [b2, b3]
             # Resynced to the live edge: the first post-stall window starts
             # at 10.0 (3s ingested + 7s dropped), NOT at the gap head (3.0).
             assert b2["start"] == 10.0, b2
@@ -169,6 +184,11 @@ async def _run() -> None:
     finally:
         server.shutdown()
         server.server_close()
+        # Restore every patched module global: this e2e rebinds the captioner's
+        # fetch/ASR/translate hooks, and leaving them bound would poison any
+        # later test in the same pytest process.
+        for name, value in saved.items():
+            setattr(live_captions, name, value)
 
     # The gap head (seg4..seg10) must never have been fetched/transcribed.
     fetched = sorted(segment_fetches)
@@ -180,6 +200,7 @@ async def _run() -> None:
     shutil.rmtree(_TMP, ignore_errors=True)
     print("live captions e2e OK — steady captions, stale backlog dropped, "
           "transcript resynced to live edge after the jump.")
+    return {"blocks": blocks, "fetched": fetched}
 
 # --- bundled known-answer probe (one run, all five contract claims) ----------
 
@@ -399,11 +420,38 @@ if __name__ == "__main__":
 # --- pytest wrapper (opt-in `real` marker) -----------------------------------
 
 def test_live_captions_e2e_real():
+    """Captions from REAL HLS over real HTTP, decoded by real ffmpeg.
+
+    The claim is on the produced caption blocks: text is non-empty, times are
+    monotonic across the run, the post-stall blocks anchor at the live edge
+    (not at the dropped gap head), and the stale-gap segments were never
+    fetched. ASR text is the documented stub; everything else is real."""
     try:
-        _resolve_ffmpeg_exe()
-    except Exception as exc:
-        pytest.skip(f"ffmpeg unavailable: {exc}")
-    asyncio.run(_run())
+        ffmpeg = _resolve_ffmpeg_exe()
+    except Exception as exc:  # noqa: BLE001 - absent binary is the skip reason
+        pytest.skip(  # skip-until: 2027-06-30 <owner: install ffmpeg on PATH>
+            f"ffmpeg unavailable ({exc})"
+        )
+    assert ffmpeg, ffmpeg
+
+    obs = asyncio.run(_run())
+    blocks = obs["blocks"]
+    assert len(blocks) == 3, blocks
+    assert all(isinstance(b["text"], str) and b["text"].strip() for b in blocks), blocks
+    starts = [b["start"] for b in blocks]
+    assert starts == [0.0, 10.0, 12.0], starts
+    assert starts == sorted(starts), f"caption times must be monotonic: {starts}"
+    assert all(b["end"] > b["start"] >= 0.0 for b in blocks), blocks
+    assert all(b["words"] for b in blocks), blocks
+
+    # The stale head (seg4..seg10) was never fetched: the loop resynced to
+    # the live edge instead of transcribing audio the player already passed.
+    fetched = obs["fetched"]
+    assert "seg4.ts" not in fetched and "seg10.ts" not in fetched, fetched
+    assert fetched == [
+        "seg1.ts", "seg11.ts", "seg12.ts", "seg13.ts",
+        "seg14.ts", "seg15.ts", "seg2.ts", "seg3.ts",
+    ], fetched
 
 
 test_live_captions_e2e_real = pytest.mark.real(test_live_captions_e2e_real)
