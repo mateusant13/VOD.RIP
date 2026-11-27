@@ -633,6 +633,35 @@ def _quantile(values: Sequence[float], pct: float) -> float:
     return ordered[idx]
 
 
+def span_thresholds(
+    scores: Sequence[float],
+    growth: Sequence[float] | None = None,
+    tuning: Mapping[str, float] | None = None,
+) -> tuple[float, float]:
+    """The two marks `seed_spans` uses, exported so a report can say how close
+    a dropped region came to one of them.
+
+    Both are percentiles of THIS broadcast's own score distribution, not
+    constants. A constant cannot work across a quiet 40-minute VOD and an
+    11-hour one whose chat never stops: measured 2026-11-27, a fixed floor left
+    43 % of an 11 h broadcast above it and the result tiled the VOD in
+    30-minute blocks.
+    """
+    # A percentile alone is not enough: on a broadcast where most bins carry
+    # the same baseline, the 85th percentile IS the baseline, and growth then
+    # never stops (measured: one seed grew from 200 s to the end of the VOD).
+    # The floor is therefore also required to beat the typical bin by a margin.
+    cfg = resolve_tunables(tuning)
+    typical = statistics.median(scores) if scores else 0.0
+    hi_mark = max(_quantile(scores, cfg["z_high_pct"]), typical * 2.0)
+    # The end of a span is judged on the growth series (surprise) when one is
+    # given: the combined score stays high for as long as the chat is busy.
+    grow = scores if growth is None else growth
+    g_typical = statistics.median(grow) if grow else 0.0
+    lo_mark = max(_quantile(grow, cfg["z_low_pct"]), g_typical * 1.25)
+    return hi_mark, lo_mark
+
+
 def seed_spans(
     scores: Sequence[float],
     high: float | None = None,
@@ -642,26 +671,14 @@ def seed_spans(
 ) -> list[tuple[int, int]]:
     """Grow a span from every peak until the score drops out of the top band.
 
-    Both thresholds are percentiles of THIS broadcast's own score distribution,
-    not constants. A constant cannot work across a quiet 40-minute VOD and an
-    11-hour one whose chat never stops: measured 2026-11-27, a fixed floor left
-    43 % of an 11 h broadcast above it and the result tiled the VOD in
-    30-minute blocks.
+    The marks come from `span_thresholds`, so the audit of what was dropped
+    measures against the same numbers the selector used.
     """
-    # A percentile alone is not enough: on a broadcast where most bins carry
-    # the same baseline, the 85th percentile IS the baseline, and growth then
-    # never stops (measured: one seed grew from 200 s to the end of the VOD).
-    # The floor is therefore also required to beat the typical bin by a margin.
-    typical = statistics.median(scores) if scores else 0.0
     cfg = resolve_tunables(tuning)
-    hi_mark = _quantile(scores, cfg["z_high_pct"]) if high is None else high
-    hi_mark = max(hi_mark, typical * 2.0)
-    # The end of a span is judged on the growth series (surprise) when one is
-    # given: the combined score stays high for as long as the chat is busy.
     grow = scores if growth is None else growth
-    g_typical = statistics.median(grow) if grow else 0.0
-    lo_mark = _quantile(grow, cfg["z_low_pct"]) if low is None else low
-    lo_mark = max(lo_mark, g_typical * 1.25)
+    hi_auto, lo_auto = span_thresholds(scores, grow, tuning=cfg)
+    hi_mark = hi_auto if high is None else high
+    lo_mark = lo_auto if low is None else low
     spans: list[tuple[int, int]] = []
     n = len(scores)
     covered_until = -1
@@ -871,6 +888,101 @@ def link_by_rare_tokens(
     return merged
 
 
+#: A reason that can carry a span on its own. A clip is a human's verdict, but
+#: it is a strong prior and NOT sufficient alone: a clip with no audience signal
+#: behind it is a misplaced mark, not a moment.
+_STRONG_REASONS = frozenset({"burst", "novelty", "caps", "profanity", "fear", "acoustic"})
+
+
+def _select_spans(
+    bins: Sequence[Bin],
+    scores: Sequence[float],
+    surprise: Sequence[float],
+    cfg: Mapping[str, float],
+) -> tuple[list[Span], list[dict[str, Any]], list[tuple[int, int]]]:
+    """Every seed becomes a span or a REFUSAL, and a refusal says why.
+
+    `detect_from_rows` keeps only the spans; `audit_dropped` replays the same
+    decisions and reports the refusals, so the two cannot disagree about what
+    was left out. The seed list is returned too: it is what tells the audit
+    which seconds a rule already looked at, so a second is reported once.
+    """
+    total_msgs = sum(b.n_msgs for b in bins)
+    spans: list[Span] = []
+    refused: list[dict[str, Any]] = []
+    seeds = list(seed_spans(scores, growth=surprise, tuning=cfg))
+    for lo, hi in seeds:
+        reasons, evidence = _span_reasons(bins, lo, hi, total_msgs)
+        decision = ""
+        if (hi - lo + 1) * BIN_SEC < cfg["min_span_sec"]:
+            decision = "shorter than min_span_sec"
+        elif not any(b.total() or b.acoustic for b in bins[lo: hi + 1]):
+            # Measured on a real VOD: a 10 h seed with 0 messages.
+            decision = "no messages, no transcript, no sound"
+        elif not _STRONG_REASONS & set(reasons):
+            # Filler: louder than usual but carrying nothing distinctive is
+            # exactly the "qualquer coisa filler" the request says must go.
+            decision = "filler: louder than usual, nothing distinctive"
+        if decision:
+            refused.append(
+                {
+                    "start_sec": lo * BIN_SEC,
+                    "end_sec": (hi + 1) * BIN_SEC,
+                    "decision": decision,
+                    "reasons": reasons,
+                    "evidence": evidence,
+                }
+            )
+            continue
+        spans.append(
+            Span(
+                start_sec=lo * BIN_SEC,
+                end_sec=(hi + 1) * BIN_SEC,
+                score=sum(scores[lo: hi + 1]),
+                reasons=reasons,
+                evidence=evidence,
+            )
+        )
+    return spans, refused, seeds
+
+
+def _coalesce_refusals(
+    refused: Sequence[dict[str, Any]], max_regions: int
+) -> list[dict[str, Any]]:
+    """Adjacent seeds refused by the same rule are ONE region.
+
+    A broadcast whose score never rises gives `seed_spans` a zero floor, and
+    then every second looks like a seed: measured 2026-11-27 on a clip-only
+    fixture, that produced 600 single-second refusals — a report nobody can
+    read, and the same information as one row saying "600 s, nothing behind it".
+    """
+    merged: list[dict[str, Any]] = []
+    for row in sorted(refused, key=lambda r: r["start_sec"]):
+        last = merged[-1] if merged else None
+        if (
+            last is not None
+            and last["decision"] == row["decision"]
+            and row["start_sec"] - last["end_sec"] <= BIN_SEC
+        ):
+            last["end_sec"] = max(last["end_sec"], row["end_sec"])
+            last["regions"] += 1
+            last["messages"] += int(row["evidence"].get("messages") or 0)
+            last["reasons"] = sorted(set(last["reasons"]) | set(row["reasons"]))
+            continue
+        merged.append(
+            {
+                "start_sec": row["start_sec"],
+                "end_sec": row["end_sec"],
+                "decision": row["decision"],
+                "regions": 1,
+                "messages": int(row["evidence"].get("messages") or 0),
+                "reasons": list(row["reasons"]),
+                "evidence": row["evidence"],
+            }
+        )
+    return merged[:max_regions]
+
+
 def detect_from_rows(
     messages: Sequence[Any],
     transcripts: Sequence[Any],
@@ -892,32 +1004,131 @@ def detect_from_rows(
     bins = build_bins(messages, transcripts, events, clips, duration_sec)
     scores = score_bins(bins, cfg)
     surprise = surprise_series()
-    total_msgs = sum(b.n_msgs for b in bins)
-    spans: list[Span] = []
-    for lo, hi in seed_spans(scores, growth=surprise, tuning=cfg):
-        if (hi - lo + 1) * BIN_SEC < cfg["min_span_sec"]:
-            continue
-        if not any(b.total() or b.acoustic for b in bins[lo: hi + 1]):
-            continue  # measured on a real VOD: a 10 h span with 0 messages
-        reasons, evidence = _span_reasons(bins, lo, hi, total_msgs)
-        # Filler: louder than usual but carrying nothing distinctive is exactly
-        # the "qualquer coisa filler" the request says must be removed.
-        # A clip is a human's verdict, but the request is explicit that it is a
-        # strong prior and NOT sufficient alone: a clip with no audience signal
-        # behind it is a misplaced mark, not a moment. Every other reason can
-        # stand on its own.
-        if not {"burst", "novelty", "caps", "profanity", "fear", "acoustic"} & set(reasons):
-            continue
-        spans.append(
-            Span(
-                start_sec=lo * BIN_SEC,
-                end_sec=(hi + 1) * BIN_SEC,
-                score=sum(scores[lo: hi + 1]),
-                reasons=reasons,
-                evidence=evidence,
-            )
-        )
+    spans, _refused, _seeds = _select_spans(bins, scores, surprise, cfg)
     return _annotate_spans(link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg))
+
+
+_MISSING_SIGNAL = "no messages, no transcript, no sound"
+
+
+def _gap_why(peak_score: float, peak_growth: float, hi_mark: float, lo_mark: float,
+             has_signal: bool) -> str:
+    """Why these bins are not a moment, in the selector's own vocabulary."""
+    if not has_signal:
+        return _MISSING_SIGNAL
+    if peak_growth < lo_mark:
+        return "growth never reached the end-of-span floor"
+    if peak_score < hi_mark:
+        return "score never peaked above the seed floor"
+    return "no peak: the score never turned down inside this region"
+
+
+def _dropped_report(
+    messages: Sequence[Any],
+    transcripts: Sequence[Any],
+    events: Sequence[Any],
+    clips: Sequence[Any],
+    duration_sec: float,
+    *,
+    tuning: Mapping[str, float] | None = None,
+    platform: str | None = None,
+    channel: str | None = None,
+    max_regions: int = 120,
+) -> dict[str, Any]:
+    """What the detector KEPT, what it REFUSED, and what no seed reached.
+
+    The "un-chew" pass: after the pipeline compresses a broadcast into a handful
+    of moments, the material that was left out is what a fine-tuning decision
+    needs. Every number here is measured against the same marks the selector
+    used, so a region reported as 0.93 of the seed floor is a real candidate and
+    one at 0.10 is filler with a score.
+    """
+    cfg = resolve_tunables(tuning, platform=platform, channel=channel)
+    bins = build_bins(messages, transcripts, events, clips, duration_sec)
+    scores = score_bins(bins, cfg)
+    surprise = surprise_series()
+    kept, refused, seeds = _select_spans(bins, scores, surprise, cfg)
+    linked = _annotate_spans(link_by_rare_tokens(kept, bins, duration_sec, tuning=cfg))
+    hi_mark, lo_mark = span_thresholds(scores, surprise, tuning=cfg)
+    total_msgs = sum(b.n_msgs for b in bins)
+    n = len(bins)
+
+    # A second is reported once: kept, refused by a named rule, or untouched by
+    # any seed. Without this, a zero floor seeds every bin and the same 600 s
+    # appear both as a refusal and as a gap.
+    seen = bytearray(n)
+    for lo_bin, hi_bin in seeds:
+        for i in range(max(0, lo_bin), min(n, hi_bin + 1)):
+            seen[i] = 1
+    covered = bytearray(n)
+    for span in linked:
+        lo = max(0, int(round(span.start_sec / BIN_SEC)))
+        hi = min(n, int(round(span.end_sec / BIN_SEC)))
+        for i in range(lo, hi):
+            covered[i] = 1
+            seen[i] = 1
+
+    gaps: list[dict[str, Any]] = []
+    i = 0
+    while i < n:
+        if seen[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and not seen[j + 1]:
+            j += 1
+        if (j - i + 1) * BIN_SEC >= cfg["min_span_sec"]:
+            reasons, evidence = _span_reasons(bins, i, j, total_msgs)
+            has_signal = any(b.total() or b.acoustic for b in bins[i: j + 1])
+            peak_score = max(scores[i: j + 1])
+            peak_growth = max(surprise[i: j + 1])
+            gaps.append(
+                {
+                    "start_sec": i * BIN_SEC,
+                    "end_sec": (j + 1) * BIN_SEC,
+                    "why": _gap_why(peak_score, peak_growth, hi_mark, lo_mark, has_signal),
+                    # Both ratios are "how close to becoming a moment", so the
+                    # list sorts by the one a fine-tuning decision can move.
+                    "score_vs_seed_floor": round(peak_score / hi_mark, 3) if hi_mark else 0.0,
+                    "growth_vs_end_floor": round(peak_growth / lo_mark, 3) if lo_mark else 0.0,
+                    "reasons": reasons,
+                    "evidence": evidence,
+                }
+            )
+        i = j + 1
+
+    gaps.sort(key=lambda g: (-g["score_vs_seed_floor"], g["start_sec"]))
+    refused_regions = _coalesce_refusals(refused, max_regions)
+    covered_sec = sum(s.end_sec - s.start_sec for s in linked)
+    return {
+        "kept": [s.as_dict() for s in linked],
+        "refused_seeds": refused_regions,
+        "gaps": gaps[:max_regions],
+        "thresholds": {"seed_floor": round(hi_mark, 4), "end_floor": round(lo_mark, 4)},
+        "summary": {
+            "bins": n,
+            "kept_spans": len(linked),
+            "refused_seeds": len(refused),
+            "refused_regions": len(refused_regions),
+            "seen_by_a_rule_sec": round(BIN_SEC * sum(seen), 1),
+            "gap_regions": len(gaps),
+            "covered_sec": round(covered_sec, 1),
+            "dropped_sec": round(max(0.0, duration_sec - covered_sec), 1),
+            "covered_pct": round(100.0 * covered_sec / duration_sec, 2) if duration_sec else 0.0,
+        },
+    }
+
+
+def audit_dropped(
+    messages: Sequence[Any],
+    transcripts: Sequence[Any],
+    events: Sequence[Any],
+    clips: Sequence[Any],
+    duration_sec: float,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """`_dropped_report` over rows. Pure, like `detect_from_rows`."""
+    return _dropped_report(messages, transcripts, events, clips, duration_sec, **kwargs)
 
 
 # --- database entry point ---------------------------------------------------
@@ -1006,8 +1217,15 @@ def calibrate_channel(platform: str, channel: str, *, conn=None) -> dict[str, An
     return {"tuning": tuning, "reason": ""}
 
 
-def detect(platform: str, video_id: str, duration_sec: float | None = None) -> dict[str, Any]:
-    """Detect moments for one archived broadcast, reading archive.db only."""
+def _fetch_rows(
+    platform: str, video_id: str, duration_sec: float | None
+) -> dict[str, Any]:
+    """Every row the detector reads, in the order its queries return it.
+
+    `detect` and `detect_dropped` must see the same rows, so the SQL lives here
+    once. `duration_sec` of 0 means the broadcast is unknown: the callers refuse
+    rather than bucket a VOD at second zero.
+    """
     from services import archive_db as db
 
     video = db.query(
@@ -1017,8 +1235,7 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
     dur = float(duration_sec or (video[0][0] if video and video[0][0] else 0.0))
     channel = str(video[0][1] or "") if video else ""
     if dur <= 0:
-        return {"platform": platform, "video_id": video_id, "moments": [],
-                "note": "duration unknown: nothing to bucket"}
+        return {"duration_sec": 0.0, "channel": channel, "rows": {}}
 
     messages = db.query(
         "SELECT offset_sec, text, emotes FROM messages "
@@ -1044,27 +1261,77 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
 
     # Tuples come back in the SELECT order, so re-shape them into mappings: the
     # column order is a detail of the query, not of the detector.
-    msg_rows = [{"offset_sec": r[0], "text": r[1], "emotes": r[2]} for r in messages]
-    tr_rows = [{"start_sec": r[0], "end_sec": r[1], "text": r[2]} for r in transcripts]
-    ev_rows = [{"start_sec": r[0], "end_sec": r[1], "event": r[2], "score": r[3]}
-               for r in events]
-    clip_rows = [{"offset_sec": r[0]} for r in clips]
+    return {
+        "duration_sec": dur,
+        "channel": channel,
+        "rows": {
+            "messages": [{"offset_sec": r[0], "text": r[1], "emotes": r[2]} for r in messages],
+            "transcripts": [{"start_sec": r[0], "end_sec": r[1], "text": r[2]}
+                            for r in transcripts],
+            "audio_events": [{"start_sec": r[0], "end_sec": r[1], "event": r[2], "score": r[3]}
+                             for r in events],
+            "clips": [{"offset_sec": r[0]} for r in clips],
+        },
+    }
 
+
+def detect(platform: str, video_id: str, duration_sec: float | None = None) -> dict[str, Any]:
+    """Detect moments for one archived broadcast, reading archive.db only."""
+    fetched = _fetch_rows(platform, video_id, duration_sec)
+    dur = fetched["duration_sec"]
+    if dur <= 0:
+        return {"platform": platform, "video_id": video_id, "moments": [],
+                "note": "duration unknown: nothing to bucket"}
+
+    rows = fetched["rows"]
     spans = detect_from_rows(
-        msg_rows, tr_rows, ev_rows, clip_rows, dur, platform=platform, channel=channel
+        rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
+        platform=platform, channel=fetched["channel"],
     )
     return {
         "platform": platform,
         "video_id": video_id,
         "duration_sec": dur,
         "counts": {
-            "messages": len(msg_rows),
-            "transcripts": len(tr_rows),
-            "audio_events": len(ev_rows),
-            "clips": len(clip_rows),
+            "messages": len(rows["messages"]),
+            "transcripts": len(rows["transcripts"]),
+            "audio_events": len(rows["audio_events"]),
+            "clips": len(rows["clips"]),
         },
         "moments": [s.as_dict() for s in spans],
     }
+
+
+def detect_dropped(
+    platform: str, video_id: str, duration_sec: float | None = None
+) -> dict[str, Any]:
+    """`detect`'s kept spans plus every refusal and every uncovered region."""
+    fetched = _fetch_rows(platform, video_id, duration_sec)
+    dur = fetched["duration_sec"]
+    if dur <= 0:
+        return {"platform": platform, "video_id": video_id, "kept": [], "gaps": [],
+                "refused_seeds": [],
+                "note": "duration unknown: nothing to bucket"}
+
+    rows = fetched["rows"]
+    report = audit_dropped(
+        rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
+        platform=platform, channel=fetched["channel"],
+    )
+    report.update(
+        {
+            "platform": platform,
+            "video_id": video_id,
+            "duration_sec": dur,
+            "counts": {
+                "messages": len(rows["messages"]),
+                "transcripts": len(rows["transcripts"]),
+                "audio_events": len(rows["audio_events"]),
+                "clips": len(rows["clips"]),
+            },
+        }
+    )
+    return report
 
 
 def _table_exists(name: str) -> bool:

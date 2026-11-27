@@ -1602,6 +1602,30 @@ async def preview_moments(
     return await loop.run_in_executor(PANEL_EXECUTOR, _detect)
 
 
+@router.get("/api/preview/moments/{platform}/{video_id}/dropped")
+async def preview_moments_dropped(
+    platform: str,
+    video_id: str,
+    duration_sec: Optional[float] = Query(None, ge=0),
+):
+    """What the detector left out, and how close each region came.
+
+    The "un-chew" pass: `kept` is exactly what the moments route returns, so the
+    two can be compared row by row; `gaps` are uncovered regions sorted by
+    their ratio to the seed floor; `refused_seeds` names the rule that dropped
+    each seed. `moments.detect_dropped` owns every number.
+    """
+    p = (platform or "").strip().lower()
+    if p not in archive_db.PLATFORMS:
+        raise HTTPException(status_code=400, detail="Unknown platform")
+    if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
+        raise HTTPException(status_code=400, detail="Invalid video ID")
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        PANEL_EXECUTOR, moments.detect_dropped, p, video_id, duration_sec
+    )
+
+
 @router.get("/api/preview/heatmap/{platform}/{video_id}/chat")
 async def preview_heatmap_chat(
     platform: str,

@@ -477,3 +477,70 @@ def test_calibrate_route_stores_channel_map_through_settings_save(tmp_path, monk
     finally:
         db.close_connections()
         db.invalidate_db_path_cache()
+
+
+# --- the un-chew pass: what was left out, and how close it came ---------------
+
+def _storms_fixture():
+    return _uneven_storms()
+
+
+def test_the_audit_keeps_exactly_what_the_detector_keeps():
+    """Mutation: refuse a reason-carrying span in `_select_spans` only for the
+    audit path — the two lists then differ and this arm fails.
+
+    The audit exists to explain the detector, so it must not have a second
+    opinion about what a moment is: `kept` IS `detect_from_rows`.
+    """
+    msgs = _storms_fixture()
+    report = moments.audit_dropped(msgs, [], [], [], 3600.0)
+    assert report["kept"] == [s.as_dict() for s in moments.detect_from_rows(msgs, [], [], [], 3600.0)]
+    assert report["kept"], "the fixture must produce moments, or the comparison is empty"
+
+
+def test_a_region_no_seed_reached_is_reported_with_its_distance_to_the_floor():
+    """Mutation: mark every bin as seen (drop the gap scan) — `gaps` goes empty.
+
+    The quiet storms in the fixture are real audience events that the floor
+    rejected; a fine-tuning decision needs them ranked, not silently absent.
+    """
+    report = moments.audit_dropped(_storms_fixture(), [], [], [], 3600.0)
+    gaps = report["gaps"]
+    assert gaps, "three storms sit below the seed floor: they must be reported"
+    ratios = [g["score_vs_seed_floor"] for g in gaps]
+    assert ratios == sorted(ratios, reverse=True), ratios
+    kept = [(s["start_sec"], s["end_sec"]) for s in report["kept"]]
+    for gap in gaps:
+        assert gap["why"].strip(), gap
+        assert 0.0 <= gap["score_vs_seed_floor"] < 1.0, gap
+        for lo, hi in kept:
+            assert not (gap["start_sec"] < hi and lo < gap["end_sec"]), (gap, lo, hi)
+
+
+def test_a_clip_with_no_audience_is_refused_by_name_not_by_a_hundred_rows():
+    """Mutation: stop coalescing refusals — 598 rows of one second come back.
+
+    A clip is a prior, not a moment: on a broadcast with nothing else in it the
+    seed floor is zero, every second looks like a seed, and the useful report is
+    ONE row saying so.
+    """
+    report = moments.audit_dropped([], [], [], [{"offset_sec": 300.0}], 600.0)
+    assert report["kept"] == []
+    refused = report["refused_seeds"]
+    assert len(refused) == 1, [(r["start_sec"], r["end_sec"], r["decision"]) for r in refused[:5]]
+    assert refused[0]["start_sec"] == 0.0 and refused[0]["end_sec"] == 600.0, refused[0]
+    assert refused[0]["regions"] > 1, refused[0]
+    assert refused[0]["decision"].strip(), refused[0]
+    assert report["gaps"] == []
+
+
+def test_the_summary_accounts_for_every_second_once():
+    """Mutation: report `covered_sec` from the seeds instead of the kept spans —
+    the kept share then equals the broadcast and `covered_pct` reads 100."""
+    report = moments.audit_dropped(_storms_fixture(), [], [], [], 3600.0)
+    summary = report["summary"]
+    assert summary["covered_sec"] > 0
+    assert summary["covered_sec"] + summary["dropped_sec"] == pytest.approx(3600.0, abs=1.0)
+    assert summary["seen_by_a_rule_sec"] <= 3600.0
+    assert summary["covered_sec"] <= summary["seen_by_a_rule_sec"]
+    assert 0.0 < summary["covered_pct"] < 100.0
