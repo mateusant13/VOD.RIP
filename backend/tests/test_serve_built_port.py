@@ -64,8 +64,9 @@ def stub_tree(tmp_path: Path):
     return tmp_path / supervisor
 
 
-def test_supervisor_port_reaches_the_child(stub_tree: Path):
+def test_supervisor_port_reaches_the_child(stub_tree: Path, monkeypatch):
     requested = _free_port()
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(stub_tree.parent / "lane-data"))
     proc = subprocess.Popen(
         ["node", str(stub_tree), "--port", str(requested)],
         cwd=str(stub_tree.parent),
@@ -96,3 +97,38 @@ def _drain(proc: subprocess.Popen) -> str:
         proc.kill()
         out, _ = proc.communicate(timeout=5)
     return out or ""
+
+
+def test_a_lane_port_is_refused_without_its_own_data_dir(stub_tree: Path, monkeypatch):
+    """A non-default port without VODRIP_DATA_DIR must refuse, not take the owner's claim.
+
+    Measured 2026-11-27: a lane bound :7961 correctly and the OWNER's app still
+    could not boot, because both resolved the same `data_dir()` and the lane took
+    the `api.pid` single-instance claim -> the owner's child exited 75 five times.
+    """
+    monkeypatch.delenv("VODRIP_DATA_DIR", raising=False)
+    port = _free_port()
+    proc = subprocess.run(
+        ["node", str(stub_tree), "--port", str(port)],
+        cwd=str(stub_tree.parent),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 2, (
+        f"expected the no-data-dir refusal (rc 2), got rc={proc.returncode}\n"
+        f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert "VODRIP_DATA_DIR" in (proc.stderr or proc.stdout), proc.stderr
+    assert not _listening(port), "a refused lane surface bound its port anyway"
+
+
+def test_the_primary_port_needs_no_override(stub_tree: Path, monkeypatch):
+    """`:7897` is the owner's surface: no VODRIP_DATA_DIR required there."""
+    monkeypatch.delenv("VODRIP_DATA_DIR", raising=False)
+    source = stub_tree.read_bytes().decode("utf-8")
+    assert "PORT !== 7897" in source, (
+        "the data-dir guard must exempt the primary port, or the owner's own "
+        "surface would refuse to start"
+    )

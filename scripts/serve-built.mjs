@@ -36,6 +36,24 @@ const arg = (name, fallback) => {
   return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 };
 const PORT = Number(arg('--port', '7897'));
+/* A NON-DEFAULT PORT IS A LANE SURFACE, AND A LANE MUST NOT SHARE THE OWNER'S
+ * DATA DIR. MEASURED 2026-11-27: a lane asked for `--port 7961`, its child bound
+ * 7961 correctly, and the OWNER's app still could not boot -- both resolved the
+ * same `data_dir()` (services/disk_hygiene.py: VODRIP_DATA_DIR -> settings.data_dir
+ * -> fastest drive), so the lane took the `api.pid` single-instance claim and the
+ * owner's child exited 75 five times into `REFUSED: 5 restarts inside 10 min`.
+ * A separate port is not isolation; refusing here makes the missing env a startup
+ * verdict instead of a silent ownership takeover.
+ */
+if (PORT !== 7897 && !(process.env.VODRIP_DATA_DIR || '').trim()) {
+  console.error(
+    `serve-built: refusing --port ${PORT} without VODRIP_DATA_DIR. A non-default port is a\n` +
+    `lane surface, and the default data dir belongs to the primary app (api.pid single-instance\n` +
+    `claim). Set VODRIP_DATA_DIR=<your worktree>/tmp/lane-data (plus VODRIP_ARCHIVE_DB and\n` +
+    `VODRIP_COOKIE_DB under it) and start again.`,
+  );
+  process.exit(2);
+}
 const LOG = resolve(ROOT, arg('--log', 'backend/logs/api-seat.log'));
 const MAX_RESTARTS = 5;
 // The durable log had no rotation at all (measured 2026-11-26: 3.2 MB and
