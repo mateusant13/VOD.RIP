@@ -110,6 +110,24 @@ def test_no_async_route_calls_a_blocking_leaf_inline(module: str):
     )
 
 
+def test_ast_predicate_flags_on_loop_call(tmp_path):
+    """Negative control: the predicate flags the direct call, not the to_thread one."""
+    snippet = tmp_path / "on_loop.py"
+    snippet.write_text(
+        "import asyncio\n"
+        "import archive_db\n"
+        "\n"
+        "async def off_loop():\n"
+        "    return await asyncio.to_thread(archive_db.search, 'q')\n"
+        "\n"
+        "async def on_loop():\n"
+        "    return archive_db.search('q')\n",
+        encoding="utf-8",
+    )
+    bad = _blocking_calls_in_async_routes(snippet)
+    assert bad == [(8, "on_loop", "archive_db.search")], bad
+
+
 async def _health_while(client, started: asyncio.Event, budget: float):
     """One health probe issued the instant `started` is set."""
     await started.wait()

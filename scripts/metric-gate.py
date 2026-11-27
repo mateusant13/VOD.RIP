@@ -38,9 +38,17 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_DRIVER = Path(
-    os.environ.get("METRIC_LOAD_DRIVER", "")
-    or r"C:/Users/Administrador/.agents/skills/_packs/performance/metric-load-audit/scripts/load_driver.py"
+# The driver lives in THIS repo (scripts/metric-load-driver.py, same CLI) and the
+# skill-pack copy is the fallback, not the other way round: measured 2026-11-27,
+# the pack path does not exist on this box, so every metric run refused with
+# "driver not found" and the budget rail answered CANNOT-MEASURE for weeks while
+# the instrument it needed sat in the tree.
+_DRIVER_CANDIDATES = (
+    HERE / "metric-load-driver.py",
+    Path(r"C:/Users/Administrador/.agents/skills/_packs/performance/metric-load-audit/scripts/load_driver.py"),
+)
+DEFAULT_DRIVER = Path(os.environ.get("METRIC_LOAD_DRIVER", "")) if os.environ.get("METRIC_LOAD_DRIVER") else next(
+    (p for p in _DRIVER_CANDIDATES if p.is_file()), _DRIVER_CANDIDATES[0]
 )
 
 
