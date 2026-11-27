@@ -87,10 +87,19 @@ def _json_tail(out: str) -> dict:
     return found
 
 
+def _capped(text: str) -> str:
+    """Cap a rail detail at 300 chars while NAMING what was dropped."""
+    if len(text) <= 300:
+        return text
+    omitted = len(text) - 300
+    return f"{text[:300]} (+{omitted} chars omitted)"
+
+
 def _angle_ids(payload: dict) -> str:
-    """Failing/unknown row ids from an angles-harness JSON payload."""
+    """Failing/unknown/starved row ids from an angles-harness JSON payload."""
     ids: list[str] = []
-    for key in ("failures", "failed", "unknown", "unknown_rows", "cannot_measure"):
+    for key in ("failures", "failed", "unknown", "unknown_rows",
+                "cannot_measure", "unreachable"):
         item = payload.get(key)
         if isinstance(item, list):
             ids += [str(x) for x in item if isinstance(x, (str, int))]
@@ -111,7 +120,27 @@ def _angle_ids(payload: dict) -> str:
                              if item.get("feature") and item.get("angle") else item.get("feature")))
                 if ident:
                     ids.append(str(ident))
-    return ", ".join(dict.fromkeys(ids))[:300]
+    joined = ", ".join(dict.fromkeys(ids))
+    return _capped(joined)
+
+
+def _angle_detail(script: str, rc: int, out: str, payload: dict) -> str:
+    """Name the rows the rail could not judge, or the child's last words without JSON.
+
+    MEASURED 2026-11-27: the 336-row table starved 50 rows at ``--budget 700`` and
+    the gate printed ``rc=3 (no row ids in JSON)`` because the starved names live
+    under ``unreachable``, which ``_angle_ids`` did not read -- a refusal naming
+    nothing. A child killed at the process ceiling prints no JSON at all; its own
+    last line is the only evidence of why the rail could not be judged.
+    """
+    ids = _angle_ids(payload)
+    if ids:
+        return f"{script}; bad rows: {ids}"
+    if payload:
+        return f"{script}; rc={rc} (no row ids in JSON)"
+    tail = (out or "").strip().splitlines()
+    last = tail[-1] if tail else "no output"
+    return f"{script}; rc={rc} ({last})"
 
 
 def _measured(rc: int) -> str:
@@ -185,10 +214,10 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rc, out = _py(script, *args)
         payload = _json_tail(out)
         if gate == "feature_map":
-            detail = "; ".join(str(p) for p in (payload.get("problems") or []))[:300] or payload.get("verdict", "")
+            detail = _capped("; ".join(str(p) for p in (payload.get("problems") or []))) or payload.get("verdict", "")
         else:
             open_rows = [f.get("id") for f in (payload.get("frictions") or []) if f.get("status") == "OPEN"]
-            detail = (f"{len(open_rows)} OPEN: " + ", ".join(open_rows))[:300] if open_rows else payload.get("verdict", "")  # impl-gate: allow-SILENT-TRUNCATION — gate detail string for a one-line rail report; the OPEN count is printed untruncated beside it
+            detail = _capped(f"{len(open_rows)} OPEN: " + ", ".join(open_rows)) if open_rows else payload.get("verdict", "")
         rows.append(_row(gate, _measured(rc),
                          rc, f"{script}; {detail}", time.perf_counter() - t0, required))
 
@@ -214,18 +243,21 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
                          time.perf_counter() - t0, required))
     else:
-        # The budget must cover the table it claims to judge, and the wrapper ceiling
-        # must sit above the budget: MEASURED 2026-11-27, all 50 executable rows run
-        # in 490 s of row time, and the old `--budget 240` let the FIRST lock-taking
-        # row (it re-entered `heavy-lock`, a deadlock until that lock became
-        # re-entrant) eat the whole window -- so 334 rows were never reached and came
-        # back as holes, and this rail greened a table it never finished. A starved
-        # row is now CANNOT-MEASURE, which refuses instead of greening.
+        # The table has 336 executable rows now; the "50 rows / 490 s" note was
+        # written before the empty angle rows were filled with real arms. The 98
+        # rows wrapped in `heavy-lock` serialise on a machine-wide lock: 24 boot
+        # rows measured 51.25 s with their one locked row at 26.75 s, and the two
+        # slowest locked rows measured 84.72 s and 41.17 s alone. A 780 s ceiling
+        # therefore cannot judge this table; parallel workers would only queue
+        # locked rows into "still waiting" CANNOT-MEASURE refusals. Starved rows
+        # must be NAMED by the detail below, never reported as "no row ids".
+        # The ceiling is left at 700/780 until a measured raise lands: the table
+        # is ~2900 s serial, so that raise is a scheduling decision, not a number
+        # to bump. This repo's matrix file is `harness/angulos.tsv`.
         rc, out = _py(script, "--file", os.path.join("harness", "angulos.tsv"),
                       "--budget", "700", "--json", timeout=780.0)
         payload = _json_tail(out)
-        ids = _angle_ids(payload)
-        detail = f"{script}; " + (f"bad rows: {ids}" if ids else f"rc={rc} (no row ids in JSON)")
+        detail = _angle_detail(script, rc, out, payload)
         rows.append(_row("angles", _measured(rc),
                          rc, detail, time.perf_counter() - t0, required))
 
@@ -249,6 +281,11 @@ def _selfcheck() -> None:
     assert _unknown_require(["angles", "budgets:basic"]) == []
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "FAIL"}], "unknown": ["u2"]}) == "u2, r1"
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
+    assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
+    assert _angle_detail("s", 3, "{}", {"unreachable": ["f/A1"]}) == "s; bad rows: f/A1"
+    assert _angle_detail("s", 3, "TimeoutExpired: 780s", {}) == "s; rc=3 (TimeoutExpired: 780s)"
+    assert _capped("short") == "short"
+    assert _capped("x" * 305).endswith("(+5 chars omitted)")
     assert _json_tail('noise\n{"a": 1}\ntrailer')["a"] == 1
     assert _json_tail('{"a": 1}\n{"b": 2}')["b"] == 2
     assert _json_tail("nothing here") == {}
