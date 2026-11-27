@@ -189,6 +189,7 @@ def _open_local_mux_if_ready(
     try:
         ready = deps.mux_file_if_ready(session)
     except Exception:  # noqa: BLE001 - a lookup must never be the failure
+        logger.debug("proxy: mux readiness lookup failed", exc_info=True)
         return None
     if not ready:
         return None
@@ -1071,6 +1072,10 @@ def open_segment_proxy(
         ttfb: Optional[float] = None
         sent = 0
         completed = False
+        # Identity of the bytes actually handed to the player. The verifier
+        # hashes the response body on the browser side; without this hash on the
+        # server side a byte gap can only be blamed on a guess.
+        digest = hashlib.sha256()
         try:
             # Wall-clock watchdog: 0 B/s upstream (stalled usher/CDN) aborts
             # after 15s instead of pinning a PREVIEW_EXECUTOR worker for the
@@ -1091,6 +1096,7 @@ def open_segment_proxy(
             ):
                 if not chunk:
                     continue
+                digest.update(chunk)
                 if ttfb is None:
                     ttfb = time.monotonic()
                 sent += len(chunk)
@@ -1121,7 +1127,7 @@ def open_segment_proxy(
                 # click logged here with no `fp=` to compare against the warm's
                 # `sync_fp=`.
                 + f" fp={_segment_url_fp(upstream_url)}"
-                + ("" if ttfb is not None else " no_first_byte=1")
+                + f" sha={digest.hexdigest()[:16]} url={upstream_url[:60]}"
                 # A body that stopped early (upstream deadline, reset, client
                 # hangup) used to log exactly like a complete one: `status=200
                 # bytes=102400` for a 1 MB segment. The line exists to catch a
@@ -1538,6 +1544,7 @@ def _fetch_and_rewrite_playlist_streaming(
                 # byte size does not settle it either (a VOD master and its
                 # picked variant differ by 100 KB+ without differing in kind).
                 f"fp={_playlist_url_fp(upstream_url)} "
+                f"sha={hashlib.sha256(out).hexdigest()[:16]} "
                 f"{_playlist_motion(trimmed)} "
                 f"url={upstream_url[:60]}"
             ),
@@ -1686,7 +1693,7 @@ def resolve_upstream(
                         f"window_hls={bool(getattr(session, 'dash_window_hls', False))}"),
             )
         except Exception:
-            pass  # the timing ledger never blocks a serve path
+            logger.debug("proxy: swallowed in a best-effort path", exc_info=True)
         raise ValueError(f"Unknown preview resource: {resource_id}")
     return upstream
 

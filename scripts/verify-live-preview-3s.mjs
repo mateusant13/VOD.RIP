@@ -74,6 +74,12 @@ import os from 'node:os';
 // Declared here, not beside cpuSeed(): the seed runs at module top level and a
 // `let` in a function-scoped block below would be in its temporal dead zone.
 let CPU_SNAPSHOT = null;
+// Declared above selfTest(): --self-test runs at module top level, so a `const`
+// below it would still be in its temporal dead zone when the fake response is
+// built (measured 2026-11-27: ReferenceError on MEDIA_URL_RE).
+const FETCH_SHA_CHARS = 16;
+const fetchSha = (body) => crypto.createHash('sha256').update(body).digest('hex').slice(0, FETCH_SHA_CHARS);
+const MEDIA_URL_RE = /\/api\/preview\/hls\/([0-9a-f]+)\/(?:resource\?id=([0-9a-f]+)|([^/?]+\.m3u8))/;
 import { supervisorRestartsBetween } from './devall_resources.mjs';
 
 /* THE PORT IS AN INPUT, AND A DEAD DEFAULT IS A LAUNCH DEFECT (2026-11-27).
@@ -547,6 +553,54 @@ async function selfTest() {
     const vPostOnly = waterfallVerdict({ POST: OVER, master: 10, 'first frame': 10 });
     ok(vPostOnly.ok === false && vPostOnly.over.length === 1 && vPostOnly.over[0].stage === 'POST',
       `verdict: a ${OVER} ms POST alone fails - the stages printed-and-ignored before now gate`);
+    // ---- media fetch attribution: a fake response, no browser, no network ----
+    const fakeUrl = 'http://localhost:7897/api/preview/hls/abcd1234/resource?id=12345678cafebabe';
+    const fakeRes = {
+      url: () => fakeUrl,
+      status: () => 200,
+      request: () => ({ method: () => 'GET', sizes: () => ({ responseBodySize: 7 }) }),
+    };
+    const fakeBody = Buffer.from('MEDIA!!');
+    const realNow = Date.now;
+    let fakeNow = 20_000;
+    Date.now = () => fakeNow;
+    let fakeFetch;
+    try {
+      fakeFetch = fetchRecordFromResponse(fakeRes, 5_000, fakeBody, 5_000);
+    } finally {
+      Date.now = realNow;
+    }
+    ok(
+      fakeFetch.status === 200 && fakeFetch.bytes === 7 && fakeFetch.sha === fetchSha(fakeBody) &&
+        fakeFetch.url === fakeUrl && fakeFetch.dtMs === 15_000,
+      'a fake response yields URL/status/bytes/sha/delta with no browser or network',
+    );
+    const gapL = {
+      ...stats, frameAt: 600, timeOrigin: 1_000_000, windowMs: 30_000, longestMs: 30_000, rebuffers: 1,
+      stalls: [{
+        i: 1, kind: 'waiting', kinds: ['waiting'], at: 2_000, endAt: 32_000, relAt: 1_400,
+        durInWindow: 30_000, progress: 0, byteGap: true, ct0: 10, endCt: 10, buf0: 30, endBuf: 30,
+        rs0: 3, endRs: 3, ahead: 30, endAhead: 30, next: -1, edge: 0, rate: 1, hls: null,
+        seeks: 0, stopped: true,
+      }],
+      ticks: [], playlists: [], errors: [],
+    };
+    const frameEpoch = 1_000_600;
+    const emptyGap = captureLine('live#1:gap', gapL, { fetches: [] });
+    ok(emptyGap.rows.join('\n').includes('gap-not-attributable'),
+      'a synthetic 30 s byte gap with no fetch prints gap-not-attributable');
+    ok(!/proxy fault|CDN fault/.test(emptyGap.rows.join('\n')),
+      'and never calls the proxy or the CDN the fault without a fetch record');
+    const attributed = {
+      ...fakeFetch, atEpoch: frameEpoch + 2_400, endAt: frameEpoch + 2_500, dtMs: 2_500, from: 'upstream',
+      server: { event: 'segment_serve', path: 'upstream', status: 200, bytes: 7, sha: fetchSha(fakeBody) },
+    };
+    const withFetch = captureLine('live#1:gap', gapL, { fetches: [attributed] });
+    ok(withFetch.rows.join('\n').includes(fakeUrl) && withFetch.rows.join('\n').includes('app=segment_serve'),
+      'a fetch inside the gap prints URL/status/bytes/sha/delta and its app-side counterpart');
+    console.log(`  ${emptyGap.rows.find((r) => r.includes('fetch attribution:')) || 'MISSING gap-attribution row'}`);
+    console.log(`  ${withFetch.rows.find((r) => r.includes('fetch attribution:')) || 'MISSING gap-attribution row'}`);
+    printFetchRecords('live#1:self-test', [attributed], frameEpoch);
   } finally {
     g.window = saved.window;
     g.document = saved.document;
@@ -558,7 +612,7 @@ async function selfTest() {
     console.error(`\nSELF-TEST FAILED: ${fail.length} check(s) - the ledger cannot certify a stream it cannot count.`);
     process.exit(1);
   }
-  console.log('\nself-test: PASS - the probe, the ledger, the waterfall and the red arm all answer correctly.');
+  console.log('\nself-test: PASS - the probe, the ledger, the waterfall, fetch attribution and the red arm all answer correctly.');
   process.exit(0);
 }
 
@@ -1867,7 +1921,8 @@ async function watchBufferLedger(page, windowMs, reachMs = REACH_MS) {
 }
 
 /** The one-line verdict plus the per-stall table and, over the line, its timeline. */
-function printLedger(name, L, { forced } = {}) {
+function printLedger(name, L, { forced, fetches } = {}) {
+  const fetchRows = fetches || [];
   const bad = L.longestMs > STALL_FAIL_MS;
   const verdict = forced
     ? L.rebuffers >= 1
@@ -1946,6 +2001,7 @@ function printLedger(name, L, { forced } = {}) {
         `      fetches: ${frag.length ? frag.map((r) => `sn${r.sn}@+${Math.round(r.t - L.frameAt)}`).join(' | ') : 'none in 4 s'}`,
       );
     }
+    console.log(`      fetch attribution: ${fetchAttribution(L, s, fetchRows, L.frameEpoch)}`);
     // Only a stall that broke the line gets the timeline: printing 12 ticks for
     // every 40 ms blip makes the table unreadable exactly when it matters.
     if (s.durInWindow == null || s.durInWindow > STALL_FAIL_MS) {
@@ -2288,67 +2344,220 @@ async function forceRebuffer(page, ctx, log) {
  */
 function createSegmentLabeler(sids) {
   const paths = new Map();
+  // App-side counterpart of a browser fetch, keyed by session + segment fp and
+  // by session + body sha (a playlist has no resource id in the browser URL).
+  const appRows = new Map();
   return {
     paths,
+    appRows,
     refresh() {
       try {
-        const file = path.join(REPO_ROOT, 'state', 'preview-timing.jsonl');
+        // The backend resolves the same variable: pointing a lane at a scratch
+        // surface's ledger must move BOTH sides of the join, not one.
+        const file = process.env.VODRIP_PREVIEW_TIMING_LEDGER || path.join(REPO_ROOT, 'state', 'preview-timing.jsonl');
         const size = fs.statSync(file).size;
         const start = Math.max(0, size - 128 * 1024);
         const buf = Buffer.alloc(size - start);
         const fd = fs.openSync(file, 'r');
         try { fs.readSync(fd, buf, 0, buf.length, start); } finally { fs.closeSync(fd); }
         for (const raw of buf.toString('utf8').split('\n')) {
-          if (!raw || raw.indexOf('segment_serve') < 0) continue;
+          if (!raw || (raw.indexOf('segment_serve') < 0 && raw.indexOf('upstream_playlist') < 0)) continue;
           let rec;
           try { rec = JSON.parse(raw); } catch { continue; } /* a half-written last line */
-          if (rec.event !== 'segment_serve') continue;
-          if (sids.size && !sids.has(String(rec.sid || ''))) continue;
+          if (rec.event !== 'segment_serve' && rec.event !== 'upstream_playlist') continue;
+          const sid = String(rec.sid || '').slice(0, 8);
+          if (sids.size && !sids.has(sid)) continue;
           const detail = String(rec.detail || '');
           const p = /path=([a-z_]+)/.exec(detail);
           const f = /fp=([0-9a-f]{8})/.exec(detail);
-          if (p && f) paths.set(f[1], p[1]);
+          const h = /sha=([0-9a-f]{16})/.exec(detail);
+          const s = /status=(\d{3})/.exec(detail);
+          const b = /bytes=(\d+)/.exec(detail);
+          const app = {
+            event: rec.event, path: p ? p[1] : null, fp: f ? f[1] : null,
+            sha: h ? h[1] : null, status: s ? Number(s[1]) : null,
+            bytes: b ? Number(b[1]) : null, ts: rec.ts || null,
+            serverMs: rec.server_ms == null ? null : rec.server_ms,
+          };
+          if (f && p) paths.set(f[1], p[1]);
+          if (sid && (app.fp || app.sha)) {
+            if (app.fp) appRows.set(`${sid}:${app.fp}`, app);
+            if (app.sha) appRows.set(`${sid}:${app.sha}`, app);
+          }
         }
-      } catch { /* no ledger: requests stay unlabeled */ }
-      return paths;
+      } catch { /* no ledger: requests stay unlabeled and unmatched */ }
+      return { paths, appRows };
     },
   };
 }
 
+
 /**
- * Attach the segment recorder BEFORE the click. Media requests start within
- * milliseconds of the click, and the ordering of those requests IS the
- * measurement, so an arm that attaches afterwards loses the only evidence.
- *
- * Returns a handle: `media` collects `{ rid, at, from }` in arrival order (`at`
- * relative to `clickAt`), `label()` refreshes the ledger map and stamps every
- * record, and `stop()` detaches the listener.
+ * One browser-side media fetch record. Pure given its inputs, so `--self-test`
+ * drives it with a fake response and a Buffer: no browser and no network.
+ * `prevEndAt` is the previous fetch's last byte (the click for the first one),
+ * which makes `dtMs` the idle hole a byte gap has to explain.
+ */
+function fetchRecordFromResponse(res, clickAt, body, prevEndAt = clickAt) {
+  let url = '';
+  let sizes = null;
+  try { url = res.url(); sizes = res.request().sizes(); } catch { /* a listener must never break the arm */ }
+  const m = MEDIA_URL_RE.exec(url);
+  const now = Date.now();
+  const size = sizes && Number.isFinite(sizes.responseBodySize) ? sizes.responseBodySize : null;
+  return {
+    at: now - clickAt, atEpoch: now, endAt: now, url,
+    status: res.status(),
+    sid: m ? m[1].slice(0, 8) : null,
+    rid: m && m[2] ? m[2].slice(0, 8) : null,
+    bytes: body ? body.length : size,
+    sha: body ? fetchSha(body) : null,
+    dtMs: Math.max(0, now - prevEndAt),
+    from: null, server: null, failure: null,
+  };
+}
+
+/** A request that never answered is still a media fetch and still owns its gap. */
+function fetchRecordFromFailure(req, clickAt, failure, prevEndAt) {
+  let url = '';
+  try { url = req.url(); } catch { /* keep the record */ }
+  const now = Date.now();
+  const m = MEDIA_URL_RE.exec(url);
+  return {
+    at: now - clickAt, atEpoch: now, endAt: now, url, status: null,
+    sid: m ? m[1].slice(0, 8) : null, rid: m && m[2] ? m[2].slice(0, 8) : null,
+    bytes: 0, sha: null, dtMs: Math.max(0, now - prevEndAt),
+    from: null, server: null, failure: String(failure || 'requestfailed').slice(0, 80),
+  };
+}
+
+/**
+ * Attach the segment recorder BEFORE the click: media requests start within
+ * milliseconds of it. `media` keeps `{rid, at, from}` for the handover arm;
+ * every record also carries URL, status, bytes, sha, delta and (when the ledger
+ * has it) the app-side upstream row. `snapshot()` joins both sides on the same
+ * timeline before a gap is attributed.
  */
 function startMediaRecorder(page, clickAt) {
   const media = [];
   const sids = new Set();
   const labeler = createSegmentLabeler(sids);
-  const onResponse = (res) => {
-    const m = /\/api\/preview\/hls\/([^/]+)\/resource\?id=([0-9a-f]{8,32})/.exec(res.url());
-    if (!m) return;
-    sids.add(m[1].slice(0, 8));
-    media.push({ rid: m[2].slice(0, 8), at: Date.now() - clickAt, from: null });
+  let lastEndAt = clickAt;
+  const onRequest = (req) => {
+    try {
+      const m = MEDIA_URL_RE.exec(req.url());
+      if (m) sids.add(m[1].slice(0, 8));
+    } catch { /* a listener must never break the arm */ }
   };
+  const onResponse = (res) => {
+    try {
+      if (!MEDIA_URL_RE.test(res.url())) return;
+      const rec = fetchRecordFromResponse(res, clickAt, null, lastEndAt);
+      lastEndAt = rec.endAt;
+      if (rec.sid) sids.add(rec.sid);
+      media.push(rec);
+      // Read-only: Playwright asks the browser for the completed body; the
+      // page's own fetch is untouched. A body read failure leaves sizes() data.
+      res.body()
+        .then((body) => { rec.bytes = body.length; rec.sha = fetchSha(body); rec.endAt = Date.now(); })
+        .catch((err) => {
+          rec.bodyError = String(err && err.message || err).split('\n')[0].slice(0, 80);
+          rec.endAt = Date.now();
+        });
+    } catch { /* a listener must never break the arm */ }
+  };
+  const onRequestFailed = (req) => {
+    try {
+      if (!MEDIA_URL_RE.test(req.url())) return;
+      const rec = fetchRecordFromFailure(req, clickAt, req.failure(), lastEndAt);
+      lastEndAt = rec.endAt;
+      if (rec.sid) sids.add(rec.sid);
+      media.push(rec);
+    } catch { /* a listener must never break the arm */ }
+  };
+  page.on('request', onRequest);
   page.on('response', onResponse);
+  page.on('requestfailed', onRequestFailed);
+  const join = () => {
+    const { paths, appRows } = labeler.refresh();
+    for (const rec of media) {
+      if (rec.from === null) rec.from = rec.rid ? paths.get(rec.rid) || null : null;
+      if (rec.server === null) {
+        rec.server = (rec.rid && appRows.get(`${rec.sid}:${rec.rid}`)) ||
+          (rec.sha && appRows.get(`${rec.sid}:${rec.sha}`)) || null;
+      }
+    }
+    return media;
+  };
   return {
     media,
-    label() {
-      labeler.refresh();
-      for (const rec of media) if (rec.from === null) rec.from = labeler.paths.get(rec.rid) || null;
-      return media;
-    },
-    stop() {
-      page.off('response', onResponse);
-      this.label();
+    label: join,
+    // The handover arm ends at ~20 s but the ledger watches 30 s: name the
+    // unknowns WITHOUT detaching, so later fetches are still observed.
+    finalize() {
+      join();
       for (const rec of media) if (rec.from === null) rec.from = 'unlabeled';
       return media;
     },
+    async snapshot() {
+      join();
+      let prev = clickAt;
+      for (const rec of media.slice().sort((a, b) => a.endAt - b.endAt)) {
+        rec.dtMs = Math.max(0, rec.endAt - prev);
+        prev = rec.endAt;
+      }
+      return media;
+    },
+    stop() {
+      page.off('request', onRequest);
+      page.off('response', onResponse);
+      page.off('requestfailed', onRequestFailed);
+      return this.finalize();
+    },
   };
+}
+
+/** One fetch on the SAME `+ms` timeline as the waterfall and the ledger. */
+function fetchRecordLine(name, r, origin) {
+  const at = Math.round((r.endAt == null ? r.atEpoch : r.endAt) - origin);
+  const app = r.server
+    ? ` app=${r.server.event} path=${r.server.path || '?'} status=${r.server.status ?? '?'}` +
+      ` bytes=${r.server.bytes ?? '?'} sha=${r.server.sha || '?'}`
+    : ' app=none';
+  return (
+    `${name} +${at}ms ${r.url} status=${r.status == null ? 'FAILED' : r.status}` +
+    ` bytes=${r.bytes == null ? '?' : r.bytes} sha=${r.sha || '?'}` +
+    ` dt=${r.dtMs == null ? '?' : `+${r.dtMs}ms`}` +
+    (r.failure ? ` failure=${r.failure}` : '') +
+    (r.from ? ` from=${r.from}` : '') + app
+  );
+}
+
+/** Print every fetch the recorder observed; `origin` is the click epoch. */
+function printFetchRecords(name, rows, origin) {
+  for (const r of rows || []) console.log(`  ${fetchRecordLine(name, r, origin)}`);
+}
+
+/**
+ * Join a byte gap to the fetches around it. With no fetch in the interval the
+ * honest verdict is `gap-not-attributable`: blaming the proxy or the CDN would
+ * be a guess, and this record exists to stop making that guess.
+ */
+function fetchAttribution(L, s, fetches, origin) {
+  // Stall stamps are on the PAGE clock (ms from timeOrigin); fetch stamps are
+  // Date.now() epochs. Convert through frameEpoch or every fetch lands outside
+  // the interval and the honest "no fetch" verdict hides a real one.
+  const base = origin == null ? 0 : origin;
+  const from = base + s.at - 500;
+  const to = base + (s.endAt == null ? s.at + L.windowMs : s.endAt) + 500;
+  const inside = (fetches || []).filter((r) => {
+    const t = r.endAt == null ? r.atEpoch : r.endAt;
+    return t >= from && t <= to;
+  });
+  if (!inside.length) {
+    return `gap-not-attributable (no media fetch between +${Math.round(from - base)} and +${Math.round(to - base)} ms; proxy-vs-CDN undecidable)`;
+  }
+  return inside.map((r) => fetchRecordLine('fetch', r, origin)).join(' | ');
 }
 
 /** A segment whose path is unknown cannot be claimed as either side of the swap. */
@@ -2423,7 +2632,7 @@ async function measureWarmWindow(page, rec, windowMs = 20000, rootSel = 'video')
   }
   if (bufSince !== null) bufPainted += windowMs - bufSince;
   if (bufNearSwapSince !== null) bufNearSwap += windowMs - bufNearSwapSince;
-  const media = rec.stop();
+  const media = rec.finalize();
   const warmLast = [...media].reverse().find((x) => x.from && x.from !== 'upstream' && x.from !== 'unlabeled');
   const coldFirst = coldSegment(media);
   return {
@@ -2928,6 +3137,8 @@ try {
     if (rep === 0) {
       const ledger = await ledgerP;
       if (!ledger || !ledger.reached) {
+        printFetchRecords('live#1', await liveRec.snapshot(), clickAt);
+        liveRec.stop();
         const why = (ledger && ledger.reason) || 'the buffer probe produced no ledger';
         // THREE causes, and only one of them is the product's buffering:
         //   - the probe was never installed, or no <video> ever mounted: the
@@ -2949,7 +3160,10 @@ try {
           pushResult({ arm: 'live#1:buffer', attempted: true, ok: false, value: null, note: why });
         }
       } else {
-        printLedger('live#1:buffer', ledger);
+        const fetchRows = await liveRec.snapshot();
+        printLedger('live#1:buffer', ledger, { fetches: fetchRows });
+        printFetchRecords('live#1', fetchRows, clickAt);
+        liveRec.stop();
         const ledgerOk = bufferRowOk(ledger);
         pushResult({
           arm: 'live#1:buffer',
@@ -3748,7 +3962,8 @@ try {
             // The soak's word "handed over" was an assumption until this line:
             // it printed "PLAYED THROUGH" for a window in which nobody had asked
             // whose bytes were on the wire. This asks.
-            console.log(`  ${handoverLine('vod:warm', await vodWarmP)}`);
+            printFetchRecords('vod:warm', await vodRec.snapshot(), clickAt);
+            vodRec.stop();
           } else if (vodFailFast !== null) {
             // A fast, explicit failure is the right answer for a platform the app cannot
             // serve - but it is NOT a preview, so the arm stays red and says which it was.
