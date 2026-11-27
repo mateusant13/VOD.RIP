@@ -8,6 +8,8 @@ import VodHeatmap, {
   type HeatmapBucket,
   type HeatmapMessage,
   type HeatmapPayload,
+  type KeptSpan,
+  type MomentSpan,
 } from './VodHeatmap';
 import * as apiClient from '../hooks/useApiClient';
 
@@ -592,5 +594,58 @@ describe('hover count vs the drawn wave', () => {
     expect(await screen.findByText('137 messages')).toBeTruthy();
     // 137 rows over the LOCAL 30 s window → 274/min, not 137 * (60/70).
     expect(container.textContent).toContain('274/min');
+  });
+});
+
+/** The control panel the owner asked for: every detector span is visible, and
+ *  cut/restore is reflected in the selection the host reads out of state.
+ *  Payload shapes are the real `/api/preview/moments` envelope (`spans`). */
+describe('moment spans on the heatmap', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('renders N spans, exports kept spans, and leaves an empty-reason span visible', async () => {
+    const spans: MomentSpan[] = [
+      { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst', 'shout'], evidence: {}, bridged: [] },
+      { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: [], evidence: {}, bridged: [] },
+      { start_sec: 240, end_sec: 320, duration_sec: 80, score: 2.7, reasons: ['rare tokens'], evidence: {}, bridged: [] },
+    ];
+    const heat = busy();
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+      if (String(url).includes('/api/preview/moments/')) return { spans };
+      if (String(url).includes('/chat?')) return { messages: [] };
+      return heat;
+    }) as never);
+    const selections: KeptSpan[][] = [];
+    const { container } = render(
+      <VodHeatmap
+        platform="twitch"
+        videoId="v1"
+        durationSec={400}
+        height={14}
+        onKeptSpansChange={(kept) => { selections.push(kept); }}
+      />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3));
+    expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([30, 120, 240]);
+    // An empty reason set is a valid detector result, not a reason to hide it.
+    const noReasons = container.querySelector('[data-moment-span][data-start-sec="120"]') as HTMLElement;
+    expect(noReasons).toBeTruthy();
+    expect(noReasons.textContent).toContain('no reasons');
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(3));
+
+    (noReasons.querySelector('button[data-action="cut"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([30, 240]));
+    expect(noReasons.getAttribute('data-kept')).toBe('false');
+    expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3); // restorable
+    expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(2);
+
+    (noReasons.querySelector('button[data-action="restore"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([30, 120, 240]));
+    expect(vi.mocked(apiClient.apiGet).mock.calls.some(
+      ([url]) => String(url).includes('/api/preview/moments/twitch/v1'),
+    )).toBe(true);
   });
 });

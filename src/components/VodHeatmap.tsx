@@ -45,6 +45,24 @@ export interface HeatmapMoment {
   peak_users: number;
 }
 
+/** One kept moment from GET /api/preview/moments/{platform}/{video_id}. */
+export interface MomentSpan {
+  start_sec: number;
+  end_sec: number;
+  duration_sec: number;
+  score: number;
+  reasons: string[];
+  evidence?: Record<string, unknown>;
+  bridged?: unknown[];
+}
+
+/** The exported selection: spans the owner has not cut. */
+export type KeptSpan = MomentSpan;
+
+function spanKey(span: MomentSpan): string {
+  return `${span.start_sec}:${span.end_sec}`;
+}
+
 export interface HeatmapBucket {
   t: number;
   n: number;
@@ -91,6 +109,8 @@ interface VodHeatmapProps {
    *  second under it. The strip never listens to the mouse itself so the
    *  slider keeps its drag/click behaviour. */
   hover?: { x: number; sec: number } | null;
+  /** Current kept spans, reported on load and after every cut/restore. */
+  onKeptSpansChange?: (spans: KeptSpan[]) => void;
 }
 
 const BAR_MIN_PX = 1;
@@ -176,6 +196,7 @@ export default function VodHeatmap({
   onSeek,
   height = 14,
   hover,
+  onKeptSpansChange,
 }: VodHeatmapProps) {
   const { t } = useI18n();
   const [data, setData] = useState<HeatmapPayload | null>(null);
@@ -213,6 +234,48 @@ export default function VodHeatmap({
       });
     return () => ac.abort();
   }, [platform, videoId, durationSec]);
+
+  // ── Detector spans: cut/restore selection ────────────────────────────────
+  // The heatmap's own `moments` are peak bumps, not spans, so the detector
+  // gets its own request and its own state. A malformed answer leaves the
+  // panel empty instead of throwing during render (same rule as `data`).
+  const [detected, setDetected] = useState<MomentSpan[]>([]);
+  const [cutKeys, setCutKeys] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setDetected([]);
+    setCutKeys(new Set());
+    if (!platform || !videoId) return;
+    const ac = new AbortController();
+    apiGet<{ spans?: MomentSpan[] }>(
+      `/api/preview/moments/${platform}/${encodeURIComponent(videoId)}`,
+      { signal: ac.signal },
+    )
+      .then((p) => {
+        if (ac.signal.aborted) return;
+        const rows = Array.isArray(p?.spans) ? p.spans : [];
+        setDetected(rows.map((s) => ({
+          start_sec: Number(s?.start_sec) || 0,
+          end_sec: Number(s?.end_sec) || 0,
+          duration_sec: Number(s?.duration_sec) || 0,
+          score: Number(s?.score) || 0,
+          reasons: Array.isArray(s?.reasons) ? s.reasons : [],
+          evidence: s?.evidence ?? {},
+          bridged: Array.isArray(s?.bridged) ? s.bridged : [],
+        })));
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setDetected([]);
+      });
+    return () => ac.abort();
+  }, [platform, videoId]);
+
+  const kept = useMemo(
+    () => detected.filter((s) => !cutKeys.has(spanKey(s))),
+    [detected, cutKeys],
+  );
+  const onKeptRef = useRef(onKeptSpansChange);
+  onKeptRef.current = onKeptSpansChange;
+  useEffect(() => { onKeptRef.current?.(kept); }, [kept]);
 
   // ── Hover text: WHAT the chat was saying at that second ──────────────────
   // Debounced and abortable: dragging the cursor along the slider must not fire
@@ -368,13 +431,12 @@ export default function VodHeatmap({
       data-vod-heatmap="inline"
       className="pointer-events-none absolute inset-x-0 bottom-0"
       style={{ height }}
-      aria-hidden="true"
     >
       {drawable && (
       // No `gap-px`: measured on a 114 px host, 114 one-pixel bars plus 114
       // pixel gaps cannot fit, so flex shrank every bar to 0 and the strip
       // painted nothing.
-      <div className="absolute inset-0 flex items-end overflow-hidden">
+      <div aria-hidden="true" className="absolute inset-0 flex items-end overflow-hidden">
         {shown.map((b, i) => {
           // HEIGHT IS A PERCEPTUAL SHARE OF THE BUSIEST BUCKET, drawn across
           // the strip's OWN measured height. Owner, 2026-11-24 → 2026-11-26:
@@ -403,8 +465,33 @@ export default function VodHeatmap({
         })}
       </div>
       )}
+      {drawable && kept.length > 0 && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-full">
+          {kept.map((s) => {
+            const total = (durationSec && durationSec > 0 ? durationSec : data?.duration_sec) || 0;
+            if (!(total > 0)) return null;
+            const left = Math.max(0, Math.min(100, (s.start_sec / total) * 100));
+            const width = Math.max(0, Math.min(100, (s.end_sec / total) * 100) - left);
+            return (
+              <div
+                key={spanKey(s)}
+                data-moment-marker
+                className="absolute top-0 h-full"
+                style={{
+                  left: `${left}%`,
+                  width: `${width}%`,
+                  borderLeft: '1px solid var(--warning, #e8a33d)',
+                  borderRight: '1px solid var(--warning, #e8a33d)',
+                  background: 'color-mix(in srgb, var(--warning, #e8a33d) 18%, transparent)',
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
       {hover && drawable && (
         <div
+          aria-hidden="true"
           data-heatmap-popup
           // Follows the pointer: pinned to the hovered px and clamped inside the
           // host so a popup at either end still reads.
@@ -436,6 +523,51 @@ export default function VodHeatmap({
               <span className="text-zinc-100 truncate">{m.text}</span>
             </div>
           ))}
+        </div>
+      )}
+      {detected.length > 0 && (
+        <div
+          data-moment-panel
+          className="pointer-events-auto absolute bottom-full right-0 mb-1 z-30 max-h-40 w-[280px] overflow-y-auto border border-zinc-700 bg-zinc-950/95 p-1 text-[10px] font-mono shadow-lg"
+        >
+          <div className="pb-0.5 text-zinc-400">{t('moments')} · {kept.length}/{detected.length}</div>
+          {detected.map((s) => {
+            const isKept = !cutKeys.has(spanKey(s));
+            return (
+              <div
+                key={spanKey(s)}
+                data-moment-span
+                data-kept={isKept}
+                data-start-sec={s.start_sec}
+                className="flex items-center gap-1 border-t border-zinc-800 py-0.5"
+              >
+                <span className="shrink-0 text-zinc-200">
+                  {formatHmsFull(s.start_sec)}–{formatHmsFull(s.end_sec)}
+                </span>
+                <span className="shrink-0 text-zinc-500">{s.score.toFixed(2)}</span>
+                <span className="truncate text-zinc-500">
+                  {s.reasons.length ? s.reasons.join(', ') : t('no reasons')}
+                </span>
+                <button
+                  type="button"
+                  data-action={isKept ? 'cut' : 'restore'}
+                  aria-label={`${isKept ? t('cut') : t('restore')} ${formatHmsFull(s.start_sec)}`}
+                  onClick={() => {
+                    const key = spanKey(s);
+                    setCutKeys((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    });
+                  }}
+                  className="ml-auto shrink-0 border border-zinc-600 px-1 text-zinc-200 hover:border-zinc-300"
+                >
+                  {isKept ? t('cut') : t('restore')}
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

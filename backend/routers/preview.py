@@ -77,7 +77,7 @@ from services.preview_timing import log_preview_timing
 # with "name WINDOW_HLS_MARKER is not defined", so the player spun forever and
 # finally errored (live report 2026-10-12 04:02 local, errors.jsonl http_502 x8).
 from services.preview import WINDOW_HLS_MARKER
-from services import archive_db, queue_policy
+from services import archive_db, moments, queue_policy
 from services.kick_api_service import KickNotFound
 
 logger = logging.getLogger(__name__)
@@ -1558,6 +1558,34 @@ async def preview_heatmap(
     return await loop.run_in_executor(
         PANEL_EXECUTOR, _heatmap
     )
+
+
+
+@router.get("/api/preview/moments/{platform}/{video_id}")
+async def preview_moments(
+    platform: str,
+    video_id: str,
+    duration_sec: Optional[float] = Query(None, ge=0),
+):
+    """The detector's kept spans, with reasons and score, for the cut panel.
+
+    Same validation envelope as the heatmap route above; `moments.detect` owns
+    every threshold. The one rename is deliberate: the heatmap's `moments` are
+    peak/per-minute bumps, while `spans` here are the detector's time ranges.
+    """
+    p = (platform or "").strip().lower()
+    if p not in archive_db.PLATFORMS:
+        raise HTTPException(status_code=400, detail="Unknown platform")
+    if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
+        raise HTTPException(status_code=400, detail="Invalid video ID")
+    loop = asyncio.get_running_loop()
+
+    def _detect() -> dict:
+        payload = moments.detect(p, video_id, duration_sec)
+        payload["spans"] = payload.pop("moments", [])
+        return payload
+
+    return await loop.run_in_executor(PANEL_EXECUTOR, _detect)
 
 
 @router.get("/api/preview/heatmap/{platform}/{video_id}/chat")
@@ -3333,7 +3361,8 @@ async def preview_delete_session(session_id: str):
 
         try:
             live_dvr.forget(sess)
-        except Exception:  # noqa: BLE001 - teardown must never fail a delete
+        # Teardown must never fail a delete; the marker records the argument.
+        except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT
             pass
     await loop.run_in_executor(PREVIEW_EXECUTOR, delete_session, session_id)
     if sess is not None:
