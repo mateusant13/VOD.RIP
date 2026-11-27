@@ -318,6 +318,15 @@ export function captionMergeLines(prev: CaptionCue[], due: CaptionCue[]): Captio
 const REPLAY_RESNAPSHOT_MS = 30_000;
 /** Live popup start ceiling, including session creation and first frame. */
 const FIRST_FRAME_STALL_MS = 60_000;
+/** LIVE FREEZE WATCHDOG — hls.js may drop every buffered range mid-playback
+ *  (a full SourceBuffer flush) without emitting an ERROR the stall recovery
+ *  listens to. Measured 2026-11-27: `buffered 40s -> -1` between two 100ms
+ *  ticks, rs 4 -> 2, clock stuck for 30s, no seeks and no hls errors. When a
+ *  dry element stays dry this long, restart the loader AT the playhead so the
+ *  fragment tracker re-fetches instead of waiting for a fragment it believes
+ *  it already appended. A rebuffer that refills clears the timer first. */
+const LIVE_FREEZE_RESTART_MS = 1500;
+const LIVE_FREEZE_RESTART_GAP_MS = 5_000;
 /** Owner rule (2026-10-20): "o preview é sempre pequeno... pode ser 480p. DE
  *  QUALQUER FORMA, assim que o preview de verdade começar, deve ser 1080p".
  *  The predicate and its width live in livePlayerLevels.ts (unit-tested there);
@@ -933,6 +942,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // Buffering UX (mirrors the mini preview player's waiting→spinner debounce)
   const [buffering, setBuffering] = useState(false);
   const bufferingHandleRef = useRef<PreviewBufferingHandle | null>(null);
+  // Freeze watchdog: one pending restart per dry episode, rate-limited so a
+  // dead stream cannot turn it into a request loop.
+  const freezeTimerRef = useRef<number | null>(null);
+  const lastFreezeRestartRef = useRef(0);
   /** True once the video has started playing at least once (playing/canplay
    *  fired). The buffering overlay is suppressed during the initial load
    *  spinner and only shows after playback has started then stalled. */
@@ -1617,7 +1630,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const handleQualitySelect = useCallback((index: number) => {
     if (modeRef.current === 'replay') return; // snapshot is single-level — no switching
     if (hlsRef.current) {
-      hlsRef.current.currentLevel = index;
+      // A manual level choice must not drop the live buffer either: in hls.js
+      // 1.7.3 `currentLevel` = immediateLevelSwitch -> flushMainBuffer(0, Inf).
+      hlsRef.current.nextLevel = index;
       setCurrentLevel(index);
     }
     setQualityMenuOpen(false);
@@ -1670,7 +1685,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const multi = liveQualityCountNow() > 1 || smallPreviewRef.current;
     const idx = qualityLevelForPolicy(hls.levels, multi);
     if (idx < 0) return;
-    hls.currentLevel = idx;
+    // INVARIANT (2026-11-27 FIRM-FAIL): a LIVE level change must NEVER use
+    // `currentLevel`. hls.js 1.7.3's setter calls immediateLevelSwitch() ->
+    // flushMainBuffer(0, Infinity); the measured trace dropped 40 s of buffer
+    // between two ticks, rs 4 -> 2, no further request and a 30 s frozen
+    // clock. `nextLevel` sets the same fixed manual level (ABR stays off) but
+    // switches at the next fragment without throwing away played media.
+    hls.nextLevel = idx;
     setCurrentLevel(idx);
     lastLiveLevelRef.current = { idx, height: hls.levels[idx]?.height || 0 };
   }, []);
@@ -1697,8 +1718,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       const idx = remembered.height > 0
         ? hls.levels.findIndex((l) => (l.height || 0) === remembered.height)
         : remembered.idx;
-      if (idx >= 0 && hls.currentLevel !== idx) {
-        hls.currentLevel = idx;
+      if (idx >= 0 && hls.nextLevel !== idx) {
+        hls.nextLevel = idx;
         setCurrentLevel(idx);
       }
     };
@@ -2224,7 +2245,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         // policy, 360 floor) while PLAYBACK pins the open-player-count policy:
         // one popup → SOURCE (highest bitrate), several → ≤480p ladder
         // (see qualityLevelForPolicy). startLevel: 0 already picked the lowest
-        // level for the first fragment; the policy is a fixed currentLevel
+        // level for the first fragment; the policy is a fixed nextLevel pin
         // (autoLevelEnabled off) from here on.
         const isYoutube = sessionPlatformRef.current === 'youtube';
         const { levels: filtered } = filterLiveLevels(
@@ -2271,7 +2292,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           qualityPinTimerRef.current = null;
         }
         if (restore >= 0) {
-          hls.currentLevel = restore;
+          hls.nextLevel = restore;
           setCurrentLevel(restore);
           qualityPinArmedRef.current = true;
         } else {
@@ -3137,6 +3158,38 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const onProgressClearBuffer = () => {
       if (hasPlayedOnceRef.current && livePlaybackHealthy()) bufferingHandle.clearStall();
     };
+    const clearFreezeWatchdog = () => {
+      if (freezeTimerRef.current != null) {
+        window.clearTimeout(freezeTimerRef.current);
+        freezeTimerRef.current = null;
+      }
+    };
+    const armFreezeWatchdog = () => {
+      if (freezeTimerRef.current != null || modeRef.current !== 'live' || !hasPlayedOnceRef.current) return;
+      if (userPausedRef.current && video.paused) return;
+      freezeTimerRef.current = window.setTimeout(() => {
+        freezeTimerRef.current = null;
+        const v = videoRef.current;
+        const hls = hlsRef.current;
+        if (!v || !hls || modeRef.current !== 'live' || v.paused || userPausedRef.current) return;
+        const ahead = forwardBufferSec(v);
+        if (ahead != null && ahead > 0.25) return; // media came back — not a freeze
+        if (Date.now() - lastFreezeRestartRef.current < LIVE_FREEZE_RESTART_GAP_MS) return;
+        lastFreezeRestartRef.current = Date.now();
+        const at = v.currentTime;
+        noteDiag('note', `live_freeze_recovery restart@${at.toFixed(2)} rs=${v.readyState}`);
+        hls.startLoad(at);
+      }, LIVE_FREEZE_RESTART_MS);
+    };
+    const onFreezeWait = () => { armFreezeWatchdog(); };
+    const onFreezeProgress = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      const ahead = forwardBufferSec(v);
+      const adv = lastAdvanceRef.current;
+      const moving = adv.ct > 0 && Math.abs(v.currentTime - adv.ct) < 1.5 && Date.now() - adv.at < 1500;
+      if ((ahead != null && ahead > 0.25) || moving) clearFreezeWatchdog();
+    };
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('volumechange', onVolumeChange);
@@ -3150,9 +3203,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     video.addEventListener('playing', onFirstFrame);
     video.addEventListener('timeupdate', onFirstFrame);
     video.addEventListener('canplay', onPlayingMarkPlayed);
+    video.addEventListener('waiting', onFreezeWait);
+    video.addEventListener('stalled', onFreezeWait);
+    video.addEventListener('progress', onFreezeProgress);
+    video.addEventListener('timeupdate', onFreezeProgress);
+    video.addEventListener('playing', onFreezeProgress);
     video.addEventListener('loadeddata', onLoadedData);
     return () => {
       bufferingHandle.detach();
+      clearFreezeWatchdog();
       bufferingHandleRef.current = null;
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
@@ -3168,6 +3227,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       video.removeEventListener('progress', onProgressClearBuffer);
       video.removeEventListener('canplay', onPlayingMarkPlayed);
       video.removeEventListener('loadeddata', onLoadedData);
+      video.removeEventListener('waiting', onFreezeWait);
+      video.removeEventListener('stalled', onFreezeWait);
+      video.removeEventListener('progress', onFreezeProgress);
+      video.removeEventListener('timeupdate', onFreezeProgress);
+      video.removeEventListener('playing', onFreezeProgress);
     };
   }, [captionClockSync, captionResetForSeek, clearFirstFrameWatchdog, clearRetry, failFirstFrameWatchdog, liveSessionStartEpoch, markVodLength, livePlaybackHealthy]);
 

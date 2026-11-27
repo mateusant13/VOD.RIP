@@ -33,10 +33,19 @@ const { FakeHls } = vi.hoisted(() => {
     config: Record<string, unknown>;
     levels: { height: number; bitrate: number }[] = [];
     liveSyncPosition: number | undefined = undefined;
-    currentLevel = -1;
+    private levelNow = -1;
+    private nextLevelNow = -1;
+    /** hls.js 1.7.3: `currentLevel = N` calls immediateLevelSwitch() ->
+     *  flushMainBuffer(0, Infinity) (a SourceBuffer.remove of EVERYTHING);
+     *  `nextLevel = N` switches at the next fragment, keeping the buffer. */
+    onImmediateLevelSwitch: (() => void) | null = null;
+    get currentLevel() { return this.levelNow; }
+    set currentLevel(v: number) { this.levelNow = v; this.onImmediateLevelSwitch?.(); }
+    get nextLevel() { return this.nextLevelNow; }
+    set nextLevel(v: number) { this.nextLevelNow = v; }
     loadLevel = -1;
     /** Mirrors real hls.js: auto ABR only while no manual level is pinned. */
-    get autoLevelEnabled() { return this.currentLevel === -1; }
+    get autoLevelEnabled() { return this.levelNow === -1 && this.nextLevelNow === -1; }
     loadSource = vi.fn();
     attachMedia = vi.fn();
     startLoad = vi.fn();
@@ -2512,24 +2521,24 @@ describe('LivePlayerPopup live quality policy', () => {
     // while the live-edge buffer is ~1-2s deep would stall playback on the
     // level switch (the ~3s buffering report). ABR stays on the fast low
     // level until the forward buffer crosses the safety cushion.
-    expect(hls.currentLevel).toBe(-1);
+    expect(hls.nextLevel).toBe(-1);
     expect(hls.autoLevelEnabled).toBe(true);
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } }); });
     // Docked popup (480px video = "the small preview") → the ≤480p ladder
     // (360 here), auto ABR off (fixed level). Owner rule: "o preview é sempre
     // pequeno... pode ser 480p".
-    expect(hls.currentLevel).toBe(0);
+    expect(hls.nextLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
 
     // A second player registers → the cap already applies, nothing changes.
     let unsub2: (() => void) | undefined;
     await act(async () => { unsub2 = registerLivePlayer(() => {}); });
-    expect(hls.currentLevel).toBe(0);
+    expect(hls.nextLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
 
     // Back to one player, still docked → still capped.
     await act(async () => { unsub2!(); });
-    expect(hls.currentLevel).toBe(0);
+    expect(hls.nextLevel).toBe(0);
 
     // EXPAND: fullscreen is the owner's "agora sim o preview de verdade" →
     // SOURCE (highest bitrate = 1080p). One switch, no player rebuild.
@@ -2537,7 +2546,7 @@ describe('LivePlayerPopup live quality policy', () => {
       fsElement = document.querySelector('[data-live-popup]') as Element;
       document.dispatchEvent(new Event('fullscreenchange'));
     });
-    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    await waitFor(() => expect(hls.nextLevel).toBe(2));
     expect(hls.autoLevelEnabled).toBe(false);
 
     // Shrink back → the ≤480p cap returns.
@@ -2545,7 +2554,7 @@ describe('LivePlayerPopup live quality policy', () => {
       fsElement = null;
       document.dispatchEvent(new Event('fullscreenchange'));
     });
-    await waitFor(() => expect(hls.currentLevel).toBe(0));
+    await waitFor(() => expect(hls.nextLevel).toBe(0));
   });
 
   it('re-applies at the buffer-arm when the second player opened before the manifest parsed', async () => {
@@ -2557,25 +2566,25 @@ describe('LivePlayerPopup live quality policy', () => {
     // apply no-ops; the buffer-arm apply must read the CURRENT count.
     let unsub2: (() => void) | undefined;
     await act(async () => { unsub2 = registerLivePlayer(() => {}); });
-    expect(hls.currentLevel).toBe(-1); // nothing parsed yet, nothing applied
+    expect(hls.nextLevel).toBe(-1); // nothing parsed yet, nothing applied
     hls.levels = [
       { height: 360, bitrate: 1_000_000 },
       { height: 480, bitrate: 2_500_000 },
       { height: 1080, bitrate: 6_000_000 },
     ];
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
-    expect(hls.currentLevel).toBe(-1); // still warming up — no level switch
+    expect(hls.nextLevel).toBe(-1); // still warming up — no level switch
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } }); });
-    expect(hls.currentLevel).toBe(1); // multi → 480
+    expect(hls.nextLevel).toBe(1); // multi → 480
     expect(hls.autoLevelEnabled).toBe(false);
     await act(async () => { unsub2!(); });
-    expect(hls.currentLevel).toBe(1); // still docked/small → still capped
+    expect(hls.nextLevel).toBe(1); // still docked/small → still capped
     // Expanding (fullscreen) is what earns SOURCE.
     await act(async () => {
       fsElement = document.querySelector('[data-live-popup]') as Element;
       document.dispatchEvent(new Event('fullscreenchange'));
     });
-    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    await waitFor(() => expect(hls.nextLevel).toBe(2));
   });
 
   it('does not pin while the forward buffer stays shallow (no mid-start level switch)', async () => {
@@ -2589,17 +2598,17 @@ describe('LivePlayerPopup live quality policy', () => {
       { height: 1080, bitrate: 6_000_000 },
     ];
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
-    expect(hls.currentLevel).toBe(-1);
+    expect(hls.nextLevel).toBe(-1);
 
     // A shallow first fragment (2s buffered at t=0) does not arm the pin.
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 0, duration: 2, programDateTime: 1_000_000 } }); });
-    expect(hls.currentLevel).toBe(-1);
+    expect(hls.nextLevel).toBe(-1);
     expect(hls.autoLevelEnabled).toBe(true);
 
     // Once the forward buffer crosses 8s the pin lands (small docked popup →
     // the ≤480p rung, 360 here).
     await act(async () => { hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } }); });
-    expect(hls.currentLevel).toBe(0);
+    expect(hls.nextLevel).toBe(0);
     expect(hls.autoLevelEnabled).toBe(false);
   });
 
@@ -2612,7 +2621,7 @@ describe('LivePlayerPopup live quality policy', () => {
       const unsub2 = registerLivePlayer(() => {});
       unsub2();
     });
-    expect(hls.currentLevel).toBe(-1);
+    expect(hls.nextLevel).toBe(-1);
     expect(hls.autoLevelEnabled).toBe(true);
   });
 });
@@ -3297,14 +3306,14 @@ describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
     const hls = liveHls()!;
     hls.levels = LADDER;
     await act(async () => { hls.trigger(FakeHls.Events.MANIFEST_PARSED); });
-    expect(hls.currentLevel).toBe(-1);
+    expect(hls.nextLevel).toBe(-1);
     await act(async () => {
       hls.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } });
     });
-    expect(hls.currentLevel).toBe(0);
+    expect(hls.nextLevel).toBe(0);
     fsElement = document.querySelector('[data-live-popup]');
     document.dispatchEvent(new Event('fullscreenchange'));
-    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    await waitFor(() => expect(hls.nextLevel).toBe(2));
     await act(async () => { hls.trigger(FakeHls.Events.LEVEL_SWITCHED, { level: 2 }); });
 
     let hidden = false;
@@ -3320,10 +3329,10 @@ describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
 
     // A suspended tab can drop the pin; returning must re-assert the remembered
     // level on the SAME player, never rebuild it at the lowest rung.
-    hls.currentLevel = 0;
+    hls.nextLevel = 0;
     hidden = false;
     document.dispatchEvent(new Event('visibilitychange'));
-    await waitFor(() => expect(hls.currentLevel).toBe(2));
+    await waitFor(() => expect(hls.nextLevel).toBe(2));
     expect(posts()).toBe(postsBefore);
     expect(hls.loadSource.mock.calls.length).toBe(loadsBefore);
   });
@@ -3359,10 +3368,10 @@ describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
     await act(async () => {
       hls1.trigger('fragBuffered', { frag: { start: 10, duration: 2, programDateTime: 1_000_000 } });
     });
-    expect(hls1.currentLevel).toBe(0);
+    expect(hls1.nextLevel).toBe(0);
     fsElement = document.querySelector('[data-live-popup]');
     document.dispatchEvent(new Event('fullscreenchange'));
-    await waitFor(() => expect(hls1.currentLevel).toBe(2));
+    await waitFor(() => expect(hls1.nextLevel).toBe(2));
     await act(async () => { hls1.trigger(FakeHls.Events.LEVEL_SWITCHED, { level: 2 }); });
 
     const video = document.querySelector('video') as HTMLVideoElement;
@@ -3381,7 +3390,7 @@ describe('LivePlayerPopup live warm path (owner 2026-11-23)', () => {
     await act(async () => { hls3.levels = LADDER; hls3.trigger(FakeHls.Events.MANIFEST_PARSED); });
     // LivePlayerPopup.tsx MANIFEST_PARSED: lastLiveLevelRef height 1080 is
     // matched against the fresh ladder and pinned BEFORE any low-rung frame.
-    expect(hls3.currentLevel).toBe(2);
+    expect(hls3.nextLevel).toBe(2);
   });
 });
 
@@ -3764,5 +3773,107 @@ describe('LivePlayerPopup server-reported failure while the picture is up', () =
     const text = document.body.textContent || '';
     expect(text).not.toMatch(/Live playback failed/);
     expect(document.querySelector('[data-preview-error]')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FIRM-FAIL 2026-11-27 (`scripts/verify-live-preview-3s.mjs`, guest :7897):
+// hls.js dropped the whole SourceBuffer mid-playback — `buffered 40s -> -1`
+// between two 100 ms ticks, rs 4 -> 2, clock stuck at 39.96 for 30 s, no seeks
+// and no hls error. The deferred quality pin (level 4) is the only live code
+// path that flushes [0, Infinity]: hls.js 1.7.3's `currentLevel` setter calls
+// immediateLevelSwitch(). Two directions: the pin must KEEP the buffer, and a
+// genuine rebuffer that refills must not be mistaken for a frozen element.
+// ---------------------------------------------------------------------------
+describe('LivePlayerPopup live freeze guard', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function stagePlaying() {
+    vi.useFakeTimers();
+    resetDiag();
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    const probe = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+    const hls = probe.__livePopupHls;
+    expect(hls).toBeTruthy();
+    const player = hls!;
+    player.levels = [
+      { height: 360, bitrate: 1_000_000 },
+      { height: 720, bitrate: 3_000_000 },
+      { height: 1080, bitrate: 6_000_000 },
+    ];
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    let rs = 4;
+    const ranges: { start: number; end: number }[] = [{ start: 6, end: 40 }];
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => rs });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      get: () => ({
+        length: ranges.length,
+        start: (i: number) => ranges[i].start,
+        end: (i: number) => ranges[i].end,
+      }),
+    });
+    Object.defineProperty(video, 'seekable', {
+      configurable: true,
+      value: { length: 1, start: () => 6, end: () => 42 },
+    });
+    // Faithful hls.js 1.7.3 boundary: setting currentLevel removes [0, Inf]
+    // from every SourceBuffer; setting nextLevel does not.
+    player.onImmediateLevelSwitch = () => { ranges.length = 0; rs = 2; };
+    video.currentTime = 32;
+    act(() => { fireEvent.timeUpdate(video); fireEvent.playing(video); });
+    video.currentTime = 39.96;
+    act(() => { fireEvent.timeUpdate(video); });
+    player.startLoad.mockClear();
+    return {
+      video,
+      hls: player,
+      ranges,
+      flush: () => { ranges.length = 0; rs = 2; },
+      setRs: (n: number) => { rs = n; },
+    };
+  }
+
+  it('re-asserts the played level WITHOUT flushing the 40 s live buffer', async () => {
+    const s = await stagePlaying();
+    // The measured +14.4 s instant already played level 4 with 40 s of
+    // buffer in hand. A manifest re-parse re-asserts that remembered level;
+    // it must not drop the buffer on the way.
+    await act(async () => {
+      s.hls.trigger(FakeHls.Events.LEVEL_SWITCHED, { level: 0 });
+      s.hls.trigger(FakeHls.Events.MANIFEST_PARSED);
+    });
+    expect(s.hls.nextLevel).toBe(0);
+    expect(s.hls.currentLevel).toBe(-1); // no immediate switch, no flush
+    expect(s.ranges).toHaveLength(1); // buffered media survives the re-assert
+  });
+
+  it('restarts the loader when a SourceBuffer flush leaves the element dry', async () => {
+    const s = await stagePlaying();
+    s.flush(); // SourceBuffer.remove(0, Infinity)
+    act(() => { fireEvent.waiting(s.video); });
+    act(() => { vi.advanceTimersByTime(3_000); });
+
+    expect(s.hls.startLoad).toHaveBeenCalledWith(39.96);
+    expect(dumpDiag()).toMatch(/live_freeze_recovery/);
+  });
+
+  it('leaves a rebuffer alone when new media arrives inside the debounce', async () => {
+    const s = await stagePlaying();
+    s.flush();
+    act(() => { fireEvent.waiting(s.video); });
+    s.ranges.push({ start: 6, end: 42 });
+    s.setRs(4);
+    s.video.currentTime = 40.2;
+    act(() => { fireEvent.timeUpdate(s.video); fireEvent.playing(s.video); });
+    act(() => { vi.advanceTimersByTime(3_000); });
+
+    expect(s.hls.startLoad).not.toHaveBeenCalled();
+    expect(dumpDiag()).not.toMatch(/live_freeze_recovery/);
   });
 });
