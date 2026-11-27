@@ -467,6 +467,9 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
             _WINDOW_POLICY.update(merged)
         except (ImportError, AttributeError):
             logger.debug("settings: swallowed in a best-effort path", exc_info=True)
+    if update.moments_tuning is not None:
+        # {} clears every override back to the detector's module defaults.
+        current.moments_tuning = dict(update.moments_tuning)
     if update.caption_low_latency is not None:
         current.caption_low_latency = bool(update.caption_low_latency)
     # The features map is NOT writable here, ever: a plugin-owned toggle is

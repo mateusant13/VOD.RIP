@@ -13,8 +13,14 @@ red. The two defects these guard were both measured on the real
    loudest second and the first part of the event was cut off.
 """
 import json
+import logging
 
+import pytest
+
+from models.schemas import AppSettings
 from services import moments
+
+_REAL_SETTINGS_LOOKUP = moments._settings_tuning  # captured before the autouse stub
 
 
 def _chat(seconds, per_sec, text="oi tudo bem", emotes=""):
@@ -23,6 +29,36 @@ def _chat(seconds, per_sec, text="oi tudo bem", emotes=""):
         for _ in range(per_sec):
             out.append({"offset_sec": float(s), "text": text, "emotes": emotes})
     return out
+
+
+@pytest.fixture(autouse=True)
+def _no_owner_settings(monkeypatch):
+    """These arms were written against the module constants: the owner's
+    settings.json must not silently change their fixture."""
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {})
+
+
+def _uneven_storms():
+    """The overlap fixture with a spread of amplitudes and distinct words.
+
+    Equal storms all land on the same quantile, so Z_HIGH_PCT cannot move the
+    span count; a real settings change must be visible in the detector output.
+    """
+    msgs = _chat(3600, 2)
+    words = (
+        "baleia encalhada voltou", "girafa esvoacou", "tromba gigante surgiu",
+        "meteoro incandescente caiu", "cachorro falante respondeu",
+        "cometa sufocou plateia",
+    )
+    for k, base in enumerate((200, 800, 1400, 2000, 2600, 3200)):
+        for sec in range(base, base + 20):
+            for _ in range(3 + k):
+                msgs.append({
+                    "offset_sec": float(sec),
+                    "text": words[k],
+                    "emotes": json.dumps([{"name": "pepePanic"}]),
+                })
+    return msgs
 
 
 def test_flat_filler_is_not_a_moment():
@@ -146,3 +182,80 @@ def test_spans_never_overlap_and_respect_the_width_cap():
         assert b.start_sec >= a.end_sec, (a.start_sec, a.end_sec, b.start_sec, b.end_sec)
     for s in spans:
         assert s.end_sec - s.start_sec <= moments.MAX_SPAN_SEC, (s.start_sec, s.end_sec)
+
+
+def test_no_settings_uses_today_constants_exactly():
+    assert moments.resolve_tunables() == {
+        "local_window_sec": 300.0,
+        "smooth_bins": 10,
+        "surprise_floor": 1.5,
+        "z_high_pct": 0.97,
+        "z_low_pct": 0.85,
+        "bridge_bins": 120,
+        "min_span_sec": 20.0,
+        "max_span_sec": 1800.0,
+        "weight_norm_msg": 0.6,
+        "weight_msg": 1.0,
+        "weight_shout": 0.8,
+        "weight_prof": 0.6,
+        "weight_fear": 0.7,
+        "weight_novelty": 0.9,
+        "weight_clip": 1.4,
+        "weight_acoustic": 0.7,
+    }
+    assert (
+        moments.LOCAL_WINDOW_SEC, moments.SMOOTH_BINS, moments.SURPRISE_FLOOR,
+        moments.Z_HIGH_PCT, moments.Z_LOW_PCT, moments.BRIDGE_BINS,
+        moments.MIN_SPAN_SEC, moments.MAX_SPAN_SEC,
+    ) == (300.0, 10, 1.5, 0.97, 0.85, 120, 20.0, 1800.0)
+
+
+def test_settings_high_pct_changes_detector_span_count(monkeypatch):
+    msgs = _uneven_storms()
+    baseline = moments.detect_from_rows(msgs, [], [], [], 3600.0)
+    assert len(baseline) == 6, [(s.start_sec, s.end_sec) for s in baseline]
+    # Real AppSettings field, real detector: only the settings lookup is a leaf
+    # stub, so the count can change for no reason other than the new value.
+    settings = AppSettings(moments_tuning={"z_high_pct": 0.99})
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: settings.moments_tuning)
+    tuned = moments.detect_from_rows(msgs, [], [], [], 3600.0)
+    assert len(tuned) == 3, [(s.start_sec, s.end_sec) for s in tuned]
+    assert len(tuned) < len(baseline)
+
+
+@pytest.mark.parametrize("bad", [0, float("nan"), "0.9", True, 1.5])
+def test_invalid_high_pct_falls_back_and_still_detects(monkeypatch, bad):
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": bad})
+    assert moments.resolve_tunables()["z_high_pct"] == moments.Z_HIGH_PCT
+    spans = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    assert len(spans) == 6, [(s.start_sec, s.end_sec) for s in spans]
+
+
+def test_bad_value_logs_once(monkeypatch, caplog):
+    moments._tuning_warned.clear()
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": "not-a-number"})
+    with caplog.at_level(logging.WARNING, logger=moments.logger.name):
+        assert moments.resolve_tunables()["z_high_pct"] == 0.97
+        assert moments.resolve_tunables()["z_high_pct"] == 0.97
+    assert len([r for r in caplog.records if "z_high_pct" in r.message]) == 1
+
+
+def test_settings_json_roundtrip_drives_the_detector(monkeypatch, tmp_path):
+    """Real SettingsManager -> settings.json -> real detector, no HTTP.
+
+    The HTTP route has no per-request options today, so the settings file is
+    the only path a change can take; this arm exercises that whole path.
+    """
+    import deps
+    from services.settings import SettingsManager
+
+    monkeypatch.setenv("VODRIP_APP_DATA", str(tmp_path))
+    mgr = SettingsManager()
+    mgr._ffmpeg_probe_failed = True  # no PATH/WinGet walk in this test
+    mgr.save(AppSettings(moments_tuning={"z_high_pct": 0.99}))
+    payload = mgr._settings_file.read_text(encoding="utf-8")
+    assert "moments_tuning" in payload, (mgr._settings_file, payload[:200])
+    monkeypatch.setattr(deps, "settings_mgr", mgr)
+    monkeypatch.setattr(moments, "_settings_tuning", _REAL_SETTINGS_LOOKUP)
+    spans = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]

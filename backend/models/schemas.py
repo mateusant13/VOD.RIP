@@ -277,6 +277,10 @@ class AppSettings(BaseModel):
         "when_minimized": "normal",
         "when_closed": "normal",
     })
+    # Viral-moment detector tunables (services/moments.py). Raw map on purpose:
+    # validation is per key in the detector so one bad value cannot make the
+    # whole settings.json unreadable and reset every other setting.
+    moments_tuning: Dict[str, Any] = Field(default_factory=dict)
     # --- persistence provenance (not a setting; never serialized) ----------
     # SettingsManager.save() is a compare-and-swap merge (see
     # services/settings.py): to tell "another writer committed key K since I
@@ -358,6 +362,7 @@ class SettingsUpdate(BaseModel):
     # with no user action). Accepting the field at all is the defect, so the
     # field is gone and pydantic drops what a client still sends.
     window_policy: Optional[Dict[str, str]] = None
+    moments_tuning: Optional[Dict[str, Any]] = None
 class OpenFolderRequest(BaseModel):
     path: str
 

@@ -41,11 +41,14 @@ merely louder than average is not enough.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import statistics
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
 
 # --- tunables (declared, so a reader can argue with a number) ----------------
 BIN_SEC = 1.0                 # signal resolution
@@ -64,6 +67,76 @@ SMOOTH_BINS = 10              # a 1 s bin of chat is noise; the curve is 10 s
 SURPRISE_FLOOR = 1.5          # a bin must beat its neighbourhood by 50 % to count
 SHOUT_MIN_LEN = 4
 SHOUT_UPPER_FRACTION = 0.6
+
+#: The settings surface (``AppSettings.moments_tuning``) carries RAW values:
+#: one bad field must not make settings.json unreadable and reset every other
+#: setting. Validation lives here, with the module constants above as the
+#: fallback, so the detector works with no settings at all.
+TUNABLE_DEFAULTS: dict[str, float] = {
+    "local_window_sec": LOCAL_WINDOW_SEC,
+    "smooth_bins": SMOOTH_BINS,
+    "surprise_floor": SURPRISE_FLOOR,
+    "z_high_pct": Z_HIGH_PCT,
+    "z_low_pct": Z_LOW_PCT,
+    "bridge_bins": BRIDGE_BINS,
+    "min_span_sec": MIN_SPAN_SEC,
+    "max_span_sec": MAX_SPAN_SEC,
+    "weight_norm_msg": 0.6,
+    "weight_msg": 1.0,
+    "weight_shout": 0.8,
+    "weight_prof": 0.6,
+    "weight_fear": 0.7,
+    "weight_novelty": 0.9,
+    "weight_clip": 1.4,
+    "weight_acoustic": 0.7,
+}
+_TUNABLE_INTS = frozenset({"smooth_bins", "bridge_bins"})
+_TUNABLE_PCTS = frozenset({"z_high_pct", "z_low_pct"})
+_tuning_warned: set[str] = set()  # one line per bad key, not one per detection
+
+
+def _settings_tuning() -> dict[str, Any]:
+    """Raw detector overrides from the live settings snapshot.
+
+    Absent or broken settings are an empty map, never an import error: the
+    detector still runs on the module constants above.
+    """
+    try:
+        from deps import settings_mgr
+
+        raw = getattr(settings_mgr.get(), "moments_tuning", None)
+    except Exception:
+        logger.debug("moments: settings unavailable, using module defaults", exc_info=True)
+        return {}
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def resolve_tunables(overrides: Mapping[str, Any] | None = None) -> dict[str, float]:
+    """Validate a settings map once per detection; fall back per bad field.
+
+    Zero, NaN, strings, booleans and out-of-range values are all rejected:
+    a percentile above 1 or a non-positive span/window would change the
+    detector into something else entirely.
+    """
+    raw = _settings_tuning() if overrides is None else overrides
+    cfg = dict(TUNABLE_DEFAULTS)
+    for key, default in cfg.items():
+        if key not in raw:
+            continue
+        val = raw[key]
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or val <= 0
+            or (key in _TUNABLE_PCTS and val > 1.0)
+        ):
+            if key not in _tuning_warned:
+                _tuning_warned.add(key)
+                logger.warning("moments: invalid %s=%r, using %s", key, val, default)
+            continue
+        cfg[key] = int(val) if key in _TUNABLE_INTS else float(val)
+    return cfg
 
 #: pt-BR first because this is the population measured on this box; English
 #: kept because the same archive holds English channels. A lexicon is data,
@@ -383,12 +456,13 @@ def _local_surprise(values: Sequence[float], window_bins: int) -> list[float]:
     return out
 
 
-def score_bins(bins: Sequence[Bin]) -> list[float]:
+def score_bins(bins: Sequence[Bin], tuning: Mapping[str, float] | None = None) -> list[float]:
     """One number per bin, from named parts, so a reason can be printed."""
+    cfg = resolve_tunables(tuning)
     n = len(bins)
     if n == 0:
         return []
-    win = max(3, int(LOCAL_WINDOW_SEC / BIN_SEC))
+    win = max(3, int(cfg["local_window_sec"] / BIN_SEC))
     s_msg = _local_surprise([float(b.n_msgs) for b in bins], win)
     s_shout = _local_surprise([float(b.shout) for b in bins], win)
     s_prof = _local_surprise([float(b.profanity) for b in bins], win)
@@ -406,17 +480,18 @@ def score_bins(bins: Sequence[Bin]) -> list[float]:
     msg_med = statistics.median(msg_series) if msg_series else 0.0
     norm_msg = [(v / msg_med) if msg_med > 0 else (1.0 if v else 0.0) for v in msg_series]
     _SURPRISE[:] = _smooth([
-        1.0 * min(8.0, s_msg[i])
-        + 0.8 * min(8.0, s_shout[i])
-        + 0.6 * min(8.0, s_prof[i])
-        + 0.7 * min(8.0, s_fear[i])
-        + 0.9 * min(8.0, s_nov[i])
-        + 0.7 * min(8.0, s_ac[i])
+        cfg["weight_msg"] * min(8.0, s_msg[i])
+        + cfg["weight_shout"] * min(8.0, s_shout[i])
+        + cfg["weight_prof"] * min(8.0, s_prof[i])
+        + cfg["weight_fear"] * min(8.0, s_fear[i])
+        + cfg["weight_novelty"] * min(8.0, s_nov[i])
+        + cfg["weight_acoustic"] * min(8.0, s_ac[i])
         for i in range(n)
-    ], SMOOTH_BINS)
+    ], int(cfg["smooth_bins"]))
     combined = _smooth([
-        0.6 * min(8.0, norm_msg[i]) + _SURPRISE[i] + 1.4 * clip[i] for i in range(n)
-    ], SMOOTH_BINS)
+        cfg["weight_norm_msg"] * min(8.0, norm_msg[i]) + _SURPRISE[i] + cfg["weight_clip"] * clip[i]
+        for i in range(n)
+    ], int(cfg["smooth_bins"]))
     # Smoothing lowers every peak; rescale so the marks below stay absolute.
     return combined
 
@@ -448,6 +523,7 @@ def seed_spans(
     high: float | None = None,
     low: float | None = None,
     growth: Sequence[float] | None = None,
+    tuning: Mapping[str, float] | None = None,
 ) -> list[tuple[int, int]]:
     """Grow a span from every peak until the score drops out of the top band.
 
@@ -462,13 +538,14 @@ def seed_spans(
     # never stops (measured: one seed grew from 200 s to the end of the VOD).
     # The floor is therefore also required to beat the typical bin by a margin.
     typical = statistics.median(scores) if scores else 0.0
-    hi_mark = _quantile(scores, Z_HIGH_PCT) if high is None else high
+    cfg = resolve_tunables(tuning)
+    hi_mark = _quantile(scores, cfg["z_high_pct"]) if high is None else high
     hi_mark = max(hi_mark, typical * 2.0)
     # The end of a span is judged on the growth series (surprise) when one is
     # given: the combined score stays high for as long as the chat is busy.
     grow = scores if growth is None else growth
     g_typical = statistics.median(grow) if grow else 0.0
-    lo_mark = _quantile(grow, Z_LOW_PCT) if low is None else low
+    lo_mark = _quantile(grow, cfg["z_low_pct"]) if low is None else low
     lo_mark = max(lo_mark, g_typical * 1.25)
     spans: list[tuple[int, int]] = []
     n = len(scores)
@@ -497,9 +574,9 @@ def seed_spans(
             if grow[k] >= lo_mark and grow[k] > 0.0:
                 first_above = k
                 lo = k
-            elif first_above - k > BRIDGE_BINS:
+            elif first_above - k > cfg["bridge_bins"]:
                 break
-            elif (i - k + 1) * BIN_SEC > MAX_SPAN_SEC:
+            elif (i - k + 1) * BIN_SEC > cfg["max_span_sec"]:
                 break
             if k <= covered_until:
                 break
@@ -509,9 +586,9 @@ def seed_spans(
         while j < n:
             if grow[j] >= lo_mark and grow[j] > 0.0:
                 last_above = j
-            elif j - last_above > BRIDGE_BINS:
+            elif j - last_above > cfg["bridge_bins"]:
                 break
-            elif (j - lo + 1) * BIN_SEC > MAX_SPAN_SEC:
+            elif (j - lo + 1) * BIN_SEC > cfg["max_span_sec"]:
                 break
             j += 1
         spans.append((lo, last_above))
@@ -570,6 +647,7 @@ def link_by_rare_tokens(
     bins: Sequence[Bin],
     duration_sec: float = 0.0,
     max_df: int = RARE_TOKEN_MAX_DF,
+    tuning: Mapping[str, float] | None = None,
 ) -> list[Span]:
     """Merge spans that share a token rare in this broadcast.
 
@@ -577,6 +655,7 @@ def link_by_rare_tokens(
     is one moment with two ends, so it is returned as one span carrying the
     bridge rather than as two unrelated spikes.
     """
+    cfg = resolve_tunables(tuning)
     if len(spans) < 2:
         return spans
     # Document frequency must be counted in SEGMENTS of the broadcast, not in
@@ -644,7 +723,7 @@ def link_by_rare_tokens(
         # hour 7 is legitimately 6 hours wide. So the cap applies to the SIZE of
         # the group -- few beats, any span -- not to its width alone.
         too_wide = duration_sec > 0 and span_sec > max(
-            MAX_SPAN_SEC, MAX_MOMENT_FRACTION * duration_sec
+            cfg["max_span_sec"], MAX_MOMENT_FRACTION * duration_sec
         )
         if too_wide and len(members) > MAX_BRIDGE_PARTS:
             merged.extend(members)
@@ -673,15 +752,22 @@ def detect_from_rows(
     events: Sequence[Any],
     clips: Sequence[Any],
     duration_sec: float,
+    *,
+    tuning: Mapping[str, float] | None = None,
 ) -> list[Span]:
-    """The whole pipeline over already-fetched rows. Pure; no DB, no network."""
+    """The whole pipeline over already-fetched rows. Pure; no DB, no network.
+
+    `tuning` is the single seam for a per-request override; the HTTP route
+    currently has no options and uses the settings snapshot via resolve_tunables().
+    """
+    cfg = resolve_tunables(tuning)
     bins = build_bins(messages, transcripts, events, clips, duration_sec)
-    scores = score_bins(bins)
+    scores = score_bins(bins, cfg)
     surprise = surprise_series()
     total_msgs = sum(b.n_msgs for b in bins)
     spans: list[Span] = []
-    for lo, hi in seed_spans(scores, growth=surprise):
-        if (hi - lo + 1) * BIN_SEC < MIN_SPAN_SEC:
+    for lo, hi in seed_spans(scores, growth=surprise, tuning=cfg):
+        if (hi - lo + 1) * BIN_SEC < cfg["min_span_sec"]:
             continue
         if not any(b.total() or b.acoustic for b in bins[lo: hi + 1]):
             continue  # measured on a real VOD: a 10 h span with 0 messages
@@ -703,7 +789,7 @@ def detect_from_rows(
                 evidence=evidence,
             )
         )
-    return link_by_rare_tokens(spans, bins, duration_sec)
+    return link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg)
 
 
 # --- database entry point ---------------------------------------------------
