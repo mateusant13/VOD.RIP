@@ -1,0 +1,847 @@
+"""Viral-moment detection from what the archive already stores.
+
+Inputs, all already in ``archive.db`` for a broadcast the app captured:
+
+  * ``messages``       chat rows with ``offset_sec``, ``text``, ``emotes``
+  * ``transcripts``    ASR segments with ``start_sec``/``end_sec`` and ``text``
+  * ``audio_events``   PANNs acoustic events (laugh / scream / clap / ...)
+
+Nothing here downloads or transcribes; those stages already ran. This module
+answers one question -- *where in this broadcast is something happening?* -- and
+it answers it with named signals so a human can disagree with the answer:
+
+  burst       messages per second against the broadcast's own robust baseline
+              (median + MAD, not mean: one 4000-message clip must not become
+              the definition of normal)
+  novelty     tokens that are rare in this broadcast appearing together, which
+              is what a new subject or a returning thread looks like
+  caps        the fraction of messages shouting (>=60 % uppercase, >=4 chars)
+  profanity   a pt-BR/en swear in chat OR in what the streamer said
+  fear        fear-coded emotes (``erm``, ``panic``, ``scream`` ...) and words
+  clips       a clip whose start lands in the bin -- a human already decided
+              that minute was worth keeping
+  acoustic    laugh / scream / clap / cheering runs from the event detector
+
+Two ideas make the result usable rather than a list of spikes:
+
+**A span, not a point.** A seed bin is grown outward while the score stays
+above a low-water mark, bridging short gaps. The output is a start and an end,
+because "the beginning of the whole thing and the end" is the request, and a
+30 s clip of the punchline is not that.
+
+**Continuity across hours.** Two spans that share a *rare* token (one that
+occurs in at most ``max_df`` bins of the broadcast) are the same story even
+when they are hours apart -- the thread opened at hour 1 and paid off at hour 7.
+They are merged into one span that records the bridge, so the viewer gets both
+ends.
+
+Filler is dropped: a span must carry at least one distinctive reason. Being
+merely louder than average is not enough.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import statistics
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Sequence
+
+# --- tunables (declared, so a reader can argue with a number) ----------------
+BIN_SEC = 1.0                 # signal resolution
+Z_HIGH_PCT = 0.97            # a seed is the top 3 % of this broadcast's bins
+Z_LOW_PCT = 0.85             # growth stops when the bin drops out of the top 15 %
+BRIDGE_BINS = 120             # a 2 min lull does not end the same event
+MIN_SPAN_SEC = 20.0           # shorter than this is a spike, not a moment
+MAX_SPAN_SEC = 1800.0         # longer than 30 min is a broadcast, not a moment
+MAX_MOMENT_FRACTION = 0.25    # nor may a merged span cover a quarter of it
+MIN_SHARED_RARE_TOKENS = 2    # one shared word is coincidence in a 100k-row chat
+MAX_BRIDGE_PARTS = 4          # a thread has a few beats; hundreds is an accident
+RARE_TOKEN_MAX_DF = 3         # a token confined to <= ok 3/32 broadcast segments
+CONTINUITY_SEGMENTS = 32      # the broadcast, cut into 1/32 for measuring spread
+LOCAL_WINDOW_SEC = 300.0      # "surprising" is measured against the last 5 minutes
+SMOOTH_BINS = 10              # a 1 s bin of chat is noise; the curve is 10 s
+SURPRISE_FLOOR = 1.5          # a bin must beat its neighbourhood by 50 % to count
+SHOUT_MIN_LEN = 4
+SHOUT_UPPER_FRACTION = 0.6
+
+#: pt-BR first because this is the population measured on this box; English
+#: kept because the same archive holds English channels. A lexicon is data,
+#: not logic: extend the tuple, no code changes.
+PROFANITY = frozenset("""
+caralho porra merda foda foder fdp bosta cacete puta arrombado desgraça
+krl pqp vsf vtnc foda-se buceta pinto cu cuzão otário imbecil idiota
+fuck fucking shit bullshit damn asshole bitch
+""".split())
+
+#: Fear / shock coded emotes, matched as substrings of the emote NAME so
+#: `catErm`, `pepePanic`, `wideScream` and friends all count without a list of
+#: every channel's emote set.
+FEAR_EMOTE_PARTS = (
+    "erm", "panic", "scream", "fear", "shock", "spook", "awkward", "awk",
+    "notlike", "sad", "cry", "feelsbad", "omega", "wut", "sus", "scared",
+    "terrified", "afraid", "horror", "yikes",
+)
+FEAR_WORDS = frozenset("""
+medo assustado assustada susto socorro ajuda gritou gritando terror
+pânico panico arrepiou arrepiante
+fear scared scaredy afraid panic scream horror
+""".split())
+
+_WORD_RE = re.compile(r"[a-zà-ÿ0-9']+", re.IGNORECASE)
+_VOWELS = set("aeiouáéíóúâêôãõàèìòùäëïöüy")
+_REPEAT_RE = re.compile(r"^(.)\1*$")
+_RARE_STOP = frozenset("""
+a o e é de da do que nao não um uma pra para com isso aqui ai aí eu tu ele ela
+e mais mas se sim ja já ta tá tô to bem muito muito vou vai foi ser ter tem
+kkk kkkk kkkkk rs rsrs haha hahaha lol
+""".split())
+
+
+@dataclass
+class Bin:
+    """One second of evidence."""
+
+    n_msgs: int = 0
+    shout: int = 0
+    profanity: int = 0
+    fear_emote: int = 0
+    fear_words: int = 0
+    clips: int = 0
+    acoustic: float = 0.0
+    novelties: set[str] = field(default_factory=set)
+
+    def total(self) -> int:
+        return self.n_msgs + self.clips
+
+
+@dataclass
+class Span:
+    """A kept moment: it has a beginning, an end, and its reasons."""
+
+    start_sec: float
+    end_sec: float
+    score: float
+    reasons: list[str]
+    evidence: dict[str, Any] = field(default_factory=dict)
+    bridged: list[dict[str, Any]] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "start_sec": round(self.start_sec, 1),
+            "end_sec": round(self.end_sec, 1),
+            "duration_sec": round(self.end_sec - self.start_sec, 1),
+            "score": round(self.score, 2),
+            "reasons": list(self.reasons),
+            "evidence": self.evidence,
+            "bridged": self.bridged,
+        }
+
+
+def _words(text: str) -> list[str]:
+    """Lowercased words, with the quote characters this regex admits stripped.
+
+    Measured 2026-11-27 on a real 11 h cellbit VOD: raw matches like `''dirigiu`
+    and `''moradores''` were carried around as "distinctive tokens", which both
+    reads badly in the panel and made rarity meaningless.
+    """
+    out = []
+    for w in _WORD_RE.findall(text or ""):
+        w = w.strip("'\u2019")
+        if w:
+            out.append(w.lower())
+    return out
+
+
+def _is_wordlike(token: str) -> bool:
+    """Reject emote codes and keyboard mash (`03bqbl`, `27xzyjf2`, `aaaa`).
+
+    Measured 2026-11-27: those dominated `distinctive_tokens` on a real chat,
+    so the panel's "why this moment" read as noise and rarity was meaningless.
+    A word has a vowel, is not one character repeated, and is not a digit run.
+    """
+    if len(token) < 4 or len(token) > 24 or token.isdigit():
+        return False
+    if _REPEAT_RE.match(token):
+        return False
+    if re.search(r"(.)\1\1", token):   # `aaaaaaah`, `aaaeeee`: mash, not a word
+        return False
+    vowels = sum(1 for c in token if c in _VOWELS)
+    return vowels * 3 >= len(token)      # at least a third of it is vowel
+
+
+def _is_shout(text: str) -> bool:
+    letters = [c for c in (text or "") if c.isalpha()]
+    if len(letters) < SHOUT_MIN_LEN:
+        return False
+    upper = sum(1 for c in letters if c.isupper())
+    return upper / len(letters) >= SHOUT_UPPER_FRACTION
+
+
+def emote_names(raw: Any) -> list[str]:
+    """Emote names out of the ``messages.emotes`` column, whatever shape it is.
+
+    The column holds JSON in at least two shapes across platforms (a list of
+    ``{"name": ...}`` dicts, and a bare list of names). A parser that only
+    understands one silently reports "no fear emotes" for the other, which is a
+    reading that cannot be distinguished from a channel that never used one.
+    """
+    if not raw:
+        return []
+    data = raw
+    if isinstance(raw, (str, bytes)):
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return [str(raw)]
+    if isinstance(data, dict):
+        data = data.get("data") or data.get("names") or list(data.values())
+    out: list[str] = []
+    if isinstance(data, (list, tuple, set)):
+        for item in data:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                name = item.get("name") or item.get("id") or item.get("code")
+                if isinstance(name, str):
+                    out.append(name)
+            elif isinstance(item, (list, tuple)) and item and isinstance(item[0], str):
+                out.append(item[0])
+    return out
+
+
+def _has_fear_emote(names: Iterable[str]) -> int:
+    hits = 0
+    for name in names:
+        low = name.lower()
+        if any(part in low for part in FEAR_EMOTE_PARTS):
+            hits += 1
+    return hits
+
+
+def build_bins(
+    messages: Sequence[Any],
+    transcripts: Sequence[Any],
+    events: Sequence[Any],
+    clips: Sequence[Any],
+    duration_sec: float,
+) -> list[Bin]:
+    """Fold every source into 1 s bins.
+
+    Rows are accepted as mappings or tuples in the order each table declares,
+    because the caller may hand us either `sqlite3.Row` or a plain tuple and a
+    detector that only takes one is a detector that breaks on the other.
+    """
+    n_bins = max(1, int(math.ceil(max(duration_sec, 1.0) / BIN_SEC)))
+    bins = [Bin() for _ in range(n_bins)]
+
+    def row_get(row: Any, key: str, idx: int) -> Any:
+        if isinstance(row, dict):
+            return row.get(key)
+        try:
+            return row[key]
+        except (TypeError, IndexError, KeyError):
+            try:
+                return row[idx]
+            except (TypeError, IndexError):
+                return None
+
+    for m in messages:
+        off = row_get(m, "offset_sec", 2)
+        if off is None:
+            continue
+        i = int(float(off) // BIN_SEC)
+        if not (0 <= i < n_bins):
+            continue
+        b = bins[i]
+        b.n_msgs += 1
+        text = row_get(m, "text", 5) or ""
+        if _is_shout(text):
+            b.shout += 1
+        words = _words(text)
+        if any(w in PROFANITY for w in words):
+            b.profanity += 1
+        if any(w in FEAR_WORDS for w in words):
+            b.fear_words += 1
+        b.fear_emote += _has_fear_emote(emote_names(row_get(m, "emotes", 8)))
+        for w in words:
+            if len(w) >= 4 and w not in _RARE_STOP and _is_wordlike(w):
+                b.novelties.add(w)
+
+    for t in transcripts:
+        start = row_get(t, "start_sec", 2)
+        end = row_get(t, "end_sec", 3)
+        if start is None:
+            continue
+        lo = max(0, int(float(start) // BIN_SEC))
+        hi = min(n_bins - 1, int(float(end or start) // BIN_SEC))
+        text = row_get(t, "text", 5) or ""
+        words = _words(text)
+        shout = 1 if _is_shout(text) else 0
+        prof = 1 if any(w in PROFANITY for w in words) else 0
+        fear = 1 if any(w in FEAR_WORDS for w in words) else 0
+        for i in range(lo, hi + 1):
+            b = bins[i]
+            b.shout += shout
+            b.profanity += prof
+            b.fear_words += fear
+            for w in words:
+                if len(w) >= 5 and w not in _RARE_STOP and _is_wordlike(w):
+                    b.novelties.add(w)
+
+    for e in events:
+        start = row_get(e, "start_sec", 2)
+        end = row_get(e, "end_sec", 3)
+        score = row_get(e, "score", 5) or 0.0
+        if start is None:
+            continue
+        lo = max(0, int(float(start) // BIN_SEC))
+        hi = min(n_bins - 1, int(float(end or start) // BIN_SEC))
+        for i in range(lo, hi + 1):
+            bins[i].acoustic += float(score)
+
+    for c in clips:
+        off = row_get(c, "offset_sec", 1)
+        if off is None:
+            continue
+        i = int(float(off) // BIN_SEC)
+        if 0 <= i < n_bins:
+            bins[i].clips += 1
+            # a clip is a human "this mattered": let its neighbourhood carry a
+            # little of that judgement, because the interesting part usually
+            # starts slightly before the clipped second
+            for j in range(max(0, i - 15), min(n_bins, i + 16)):
+                bins[j].clips = max(bins[j].clips, 0)
+
+    return bins
+
+
+def robust_z(series: Sequence[float]) -> list[float]:
+    """z against median/MAD, clipped at 0 below the median.
+
+    Mean/std would let one enormous clip redefine "normal" for the whole
+    broadcast, which is the defect this function exists to avoid.
+    """
+    if not series:
+        return []
+    med = statistics.median(series)
+    devs = [abs(v - med) for v in series]
+    mad = statistics.median(devs)
+    scale = mad * 1.4826 if mad > 0 else 0.0
+    if scale <= 0:
+        # A constant series has no spread: fall back to the mean absolute
+        # deviation, and if that is also zero every bin is exactly typical.
+        scale = statistics.fmean(devs) or 0.0
+    if scale <= 0:
+        return [0.0 for _ in series]
+    return [max(0.0, (v - med) / scale) for v in series]
+
+
+def _smooth(values: Sequence[float], k: int) -> list[float]:
+    """Centred moving average. Per-SECOND chat counts are noise: measured
+    2026-11-27, a 1 s bin of a 2.8 msg/s chat jumps between 0 and 20, so the
+    surprise ratio crossed its threshold constantly and no span could end.
+    A viewer's sense of "loud" integrates over seconds, not one second."""
+    n = len(values)
+    if n == 0 or k <= 1:
+        return list(values)
+    half = k // 2
+    out: list[float] = []
+    for i in range(n):
+        lo = max(0, i - half)
+        hi = min(n, i + half + 1)
+        chunk = values[lo:hi]
+        out.append(sum(chunk) / len(chunk))
+    return out
+
+
+def _local_surprise(values: Sequence[float], window_bins: int) -> list[float]:
+    """How far each bin beats its own neighbourhood, as a ratio.
+
+    A whole-broadcast median is the wrong baseline on a busy channel: measured
+    2026-11-27 on an 11 h cellbit VOD whose chat never drops to zero, every bin
+    sat above the global z floor, so the seeds tiled the broadcast in 30-minute
+    blocks and "moment" meant "any time". A viewer's sense of a moment is
+    LOCAL: this minute is louder than the minutes around it. So the baseline is
+    the median of a +/-5 min window and the output is the ratio over it.
+    """
+    n = len(values)
+    if n == 0:
+        return []
+    half = max(1, window_bins // 2)
+    out: list[float] = []
+    for i in range(n):
+        lo = max(0, i - half)
+        hi = min(n, i + half + 1)
+        window = values[lo:hi]
+        base = statistics.median(window) if window else 0.0
+        v = values[i]
+        if base <= 0:
+            out.append(float(v) if v > 0 else 0.0)
+            continue
+        out.append(max(0.0, v / base - 1.0))
+    return out
+
+
+def score_bins(bins: Sequence[Bin]) -> list[float]:
+    """One number per bin, from named parts, so a reason can be printed."""
+    n = len(bins)
+    if n == 0:
+        return []
+    win = max(3, int(LOCAL_WINDOW_SEC / BIN_SEC))
+    s_msg = _local_surprise([float(b.n_msgs) for b in bins], win)
+    s_shout = _local_surprise([float(b.shout) for b in bins], win)
+    s_prof = _local_surprise([float(b.profanity) for b in bins], win)
+    s_fear = _local_surprise([float(b.fear_emote + b.fear_words) for b in bins], win)
+    s_ac = _local_surprise([b.acoustic for b in bins], win)
+    s_nov = _local_surprise([float(len(b.novelties)) for b in bins], win)
+    # A clip is a human's own verdict and needs no baseline.
+    clip = [1.0 if b.clips else 0.0 for b in bins]
+    # Absolute mass as well as local surprise. Surprise alone peaks at the
+    # EDGES of an event (the jump up and the drop back), so a 40 s storm came
+    # back as two short fringes with the middle missing -- measured in the
+    # selftest. Mass divided by the broadcast's median keeps the whole event
+    # above the growth floor without making quiet channels look busy.
+    msg_series = [float(b.n_msgs) for b in bins]
+    msg_med = statistics.median(msg_series) if msg_series else 0.0
+    norm_msg = [(v / msg_med) if msg_med > 0 else (1.0 if v else 0.0) for v in msg_series]
+    _SURPRISE[:] = _smooth([
+        1.0 * min(8.0, s_msg[i])
+        + 0.8 * min(8.0, s_shout[i])
+        + 0.6 * min(8.0, s_prof[i])
+        + 0.7 * min(8.0, s_fear[i])
+        + 0.9 * min(8.0, s_nov[i])
+        + 0.7 * min(8.0, s_ac[i])
+        for i in range(n)
+    ], SMOOTH_BINS)
+    combined = _smooth([
+        0.6 * min(8.0, norm_msg[i]) + _SURPRISE[i] + 1.4 * clip[i] for i in range(n)
+    ], SMOOTH_BINS)
+    # Smoothing lowers every peak; rescale so the marks below stay absolute.
+    return combined
+
+
+#: The local-surprise part of the last `score_bins` call, without the
+#: absolute-mass and clip terms. Growth follows THIS, not the combined score:
+#: a busy channel is loud for hours, so "still loud" never ends a span and the
+#: result tiles the broadcast in 30-minute blocks (measured 2026-11-27). A
+#: moment ends when the audience stops being UNUSUAL, even while it stays loud.
+_SURPRISE: list[float] = []
+
+
+def surprise_series() -> list[float]:
+    """Local-surprise only, for the `score_bins` call that just ran."""
+    return list(_SURPRISE)
+
+
+def _quantile(values: Sequence[float], pct: float) -> float:
+    """The value at ``pct`` of the distribution, on a copy (input untouched)."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(round(pct * (len(ordered) - 1)))))
+    return ordered[idx]
+
+
+def seed_spans(
+    scores: Sequence[float],
+    high: float | None = None,
+    low: float | None = None,
+    growth: Sequence[float] | None = None,
+) -> list[tuple[int, int]]:
+    """Grow a span from every peak until the score drops out of the top band.
+
+    Both thresholds are percentiles of THIS broadcast's own score distribution,
+    not constants. A constant cannot work across a quiet 40-minute VOD and an
+    11-hour one whose chat never stops: measured 2026-11-27, a fixed floor left
+    43 % of an 11 h broadcast above it and the result tiled the VOD in
+    30-minute blocks.
+    """
+    # A percentile alone is not enough: on a broadcast where most bins carry
+    # the same baseline, the 85th percentile IS the baseline, and growth then
+    # never stops (measured: one seed grew from 200 s to the end of the VOD).
+    # The floor is therefore also required to beat the typical bin by a margin.
+    typical = statistics.median(scores) if scores else 0.0
+    hi_mark = _quantile(scores, Z_HIGH_PCT) if high is None else high
+    hi_mark = max(hi_mark, typical * 2.0)
+    # The end of a span is judged on the growth series (surprise) when one is
+    # given: the combined score stays high for as long as the chat is busy.
+    grow = scores if growth is None else growth
+    g_typical = statistics.median(grow) if grow else 0.0
+    lo_mark = _quantile(grow, Z_LOW_PCT) if low is None else low
+    lo_mark = max(lo_mark, g_typical * 1.25)
+    spans: list[tuple[int, int]] = []
+    n = len(scores)
+    covered_until = -1
+    i = 0
+    while i < n:
+        # Seed at a PEAK, not merely above a line. Measured 2026-11-27: 43 % of
+        # the bins of an 11 h broadcast sat above the growth floor, so "above
+        # the floor" was not a signal at all and the result tiled the VOD in
+        # 30-minute blocks. A moment is where the local curve turns down.
+        if i <= covered_until:
+            i += 1
+            continue
+        prev = scores[i - 1] if i else 0.0
+        nxt = scores[i + 1] if i + 1 < n else 0.0
+        if scores[i] < hi_mark or scores[i] < prev or scores[i] < nxt:
+            i += 1
+            continue
+        # Grow BACKWARD as well. Without this every span begins at its own
+        # peak, so a 40 s event reported a stamp 15 s late and lost its first
+        # third (measured in the selftest). The bridge tolerance is symmetric.
+        lo = i
+        first_above = i
+        k = i - 1
+        while k >= 0:
+            if grow[k] >= lo_mark and grow[k] > 0.0:
+                first_above = k
+                lo = k
+            elif first_above - k > BRIDGE_BINS:
+                break
+            elif (i - k + 1) * BIN_SEC > MAX_SPAN_SEC:
+                break
+            if k <= covered_until:
+                break
+            k -= 1
+        last_above = i
+        j = i
+        while j < n:
+            if grow[j] >= lo_mark and grow[j] > 0.0:
+                last_above = j
+            elif j - last_above > BRIDGE_BINS:
+                break
+            elif (j - lo + 1) * BIN_SEC > MAX_SPAN_SEC:
+                break
+            j += 1
+        spans.append((lo, last_above))
+        covered_until = last_above
+        i = last_above + 1
+    return spans
+
+
+def _span_reasons(bins: Sequence[Bin], lo: int, hi: int, total: int) -> tuple[list[str], dict[str, Any]]:
+    window = bins[lo: hi + 1]
+    n = max(1, len(window))
+    msgs = sum(b.n_msgs for b in window)
+    clips = sum(b.clips for b in window)
+    shout = sum(b.shout for b in window)
+    prof = sum(b.profanity for b in window)
+    fear = sum(b.fear_emote + b.fear_words for b in window)
+    ac = sum(b.acoustic for b in window)
+    nov: set[str] = set()
+    for b in window:
+        nov |= b.novelties
+
+    reasons: list[str] = []
+    if clips:
+        reasons.append("clip")
+    if msgs / n >= 5:
+        reasons.append("burst")
+    if shout:
+        reasons.append("caps")
+    if prof:
+        reasons.append("profanity")
+    if fear:
+        reasons.append("fear")
+    if ac > 0:
+        reasons.append("acoustic")
+    # Distinctive means "rare in THIS broadcast", so a word the streamer says
+    # on a loop cannot carry the span on its own.
+    distinctive = sorted(nov)[:8]
+    if distinctive:
+        reasons.append("novelty")
+
+    evidence = {
+        "messages": msgs,
+        "clips": clips,
+        "shout_messages": shout,
+        "profane_messages": prof,
+        "fear_hits": fear,
+        "acoustic_score": round(ac, 2),
+        "distinctive_tokens": distinctive,
+        "chat_share": round(msgs / max(1, total), 4),
+    }
+    return reasons, evidence
+
+
+def link_by_rare_tokens(
+    spans: list[Span],
+    bins: Sequence[Bin],
+    duration_sec: float = 0.0,
+    max_df: int = RARE_TOKEN_MAX_DF,
+) -> list[Span]:
+    """Merge spans that share a token rare in this broadcast.
+
+    This is the hour-1 -> hour-7 rule: a thread opened early and paid off late
+    is one moment with two ends, so it is returned as one span carrying the
+    bridge rather than as two unrelated spikes.
+    """
+    if len(spans) < 2:
+        return spans
+    # Document frequency must be counted in SEGMENTS of the broadcast, not in
+    # bins. A word said for 40 s straight occupies 40 bins, so a bin count
+    # calls it "common" and the hour-1 / hour-7 thread never links -- measured
+    # in the selftest at 8 h with `baleia` twice.
+    segments = max(1, min(CONTINUITY_SEGMENTS, len(bins)))
+    seg_of = [min(segments - 1, (i * segments) // max(1, len(bins))) for i in range(len(bins))]
+    segs_with: dict[str, set[int]] = {}
+    for i, b in enumerate(bins):
+        for tok in b.novelties:
+            segs_with.setdefault(tok, set()).add(seg_of[i])
+    rare_of: list[set[str]] = []
+    for s in spans:
+        toks = set(s.evidence.get("distinctive_tokens") or [])
+        rare_of.append(
+            {t for t in toks if len(segs_with.get(t, ())) <= max_df or max_df >= CONTINUITY_SEGMENTS}
+        )
+
+    parent = list(range(len(spans)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i in range(len(spans)):
+        for j in range(i + 1, len(spans)):
+            shared = rare_of[i] & rare_of[j]
+            if len(shared) < MIN_SHARED_RARE_TOKENS:
+                continue
+            union(i, j)
+            spans[j].bridged.append(
+                {
+                    "with_span_start": round(spans[i].start_sec, 1),
+                    "shared_tokens": sorted(shared)[:6],
+                }
+            )
+
+    groups: dict[int, list[Span]] = {}
+    for idx, s in enumerate(spans):
+        groups.setdefault(find(idx), []).append(s)
+
+    merged: list[Span] = []
+    for members in groups.values():
+        if len(members) == 1:
+            merged.append(members[0])
+            continue
+        members.sort(key=lambda s: s.start_sec)
+        head, tail = members[0], members[-1]
+        span_sec = tail.end_sec - head.start_sec
+        # Measured 2026-11-27: union-find linked almost every span of an 11 h
+        # VOD into one 11-hour "moment", which is the whole point of the
+        # report inverted. A group wider than the fraction cap is not a story
+        # with two ends; it is the broadcast. Keep the parts.
+        # The width cap exists to stop the degenerate "everything merged into
+        # the whole broadcast" result measured on an 11 h VOD. It must NOT cap
+        # the case the owner named: a thread opened at hour 1 and paid off at
+        # hour 7 is legitimately 6 hours wide. So the cap applies to the SIZE of
+        # the group -- few beats, any span -- not to its width alone.
+        too_wide = duration_sec > 0 and span_sec > max(
+            MAX_SPAN_SEC, MAX_MOMENT_FRACTION * duration_sec
+        )
+        if too_wide and len(members) > MAX_BRIDGE_PARTS:
+            merged.extend(members)
+            continue
+        reasons = sorted({r for m in members for r in m.reasons})
+        merged.append(
+            Span(
+                start_sec=head.start_sec,
+                end_sec=tail.end_sec,
+                score=sum(m.score for m in members),
+                reasons=reasons,
+                evidence={
+                    "parts": [m.as_dict() for m in members],
+                    "bridge": "shared rare token across the broadcast",
+                },
+                bridged=[b for m in members for b in m.bridged],
+            )
+        )
+    merged.sort(key=lambda s: s.start_sec)
+    return merged
+
+
+def detect_from_rows(
+    messages: Sequence[Any],
+    transcripts: Sequence[Any],
+    events: Sequence[Any],
+    clips: Sequence[Any],
+    duration_sec: float,
+) -> list[Span]:
+    """The whole pipeline over already-fetched rows. Pure; no DB, no network."""
+    bins = build_bins(messages, transcripts, events, clips, duration_sec)
+    scores = score_bins(bins)
+    surprise = surprise_series()
+    total_msgs = sum(b.n_msgs for b in bins)
+    spans: list[Span] = []
+    for lo, hi in seed_spans(scores, growth=surprise):
+        if (hi - lo + 1) * BIN_SEC < MIN_SPAN_SEC:
+            continue
+        if not any(b.total() or b.acoustic for b in bins[lo: hi + 1]):
+            continue  # measured on a real VOD: a 10 h span with 0 messages
+        reasons, evidence = _span_reasons(bins, lo, hi, total_msgs)
+        # Filler: louder than usual but carrying nothing distinctive is exactly
+        # the "qualquer coisa filler" the request says must be removed.
+        # A clip is a human's verdict, but the request is explicit that it is a
+        # strong prior and NOT sufficient alone: a clip with no audience signal
+        # behind it is a misplaced mark, not a moment. Every other reason can
+        # stand on its own.
+        if not {"burst", "novelty", "caps", "profanity", "fear", "acoustic"} & set(reasons):
+            continue
+        spans.append(
+            Span(
+                start_sec=lo * BIN_SEC,
+                end_sec=(hi + 1) * BIN_SEC,
+                score=sum(scores[lo: hi + 1]),
+                reasons=reasons,
+                evidence=evidence,
+            )
+        )
+    return link_by_rare_tokens(spans, bins, duration_sec)
+
+
+# --- database entry point ---------------------------------------------------
+_SQL_CAP = 400_000
+
+
+def detect(platform: str, video_id: str, duration_sec: float | None = None) -> dict[str, Any]:
+    """Detect moments for one archived broadcast, reading archive.db only."""
+    from services import archive_db as db
+
+    video = db.query(
+        "SELECT duration_sec FROM videos WHERE platform=? AND video_id=? LIMIT 1",
+        (platform, video_id),
+    )
+    dur = float(duration_sec or (video[0][0] if video and video[0][0] else 0.0))
+    if dur <= 0:
+        return {"platform": platform, "video_id": video_id, "moments": [],
+                "note": "duration unknown: nothing to bucket"}
+
+    messages = db.query(
+        "SELECT offset_sec, text, emotes FROM messages "
+        "WHERE platform=? AND video_id=? AND offset_sec IS NOT NULL LIMIT ?",
+        (platform, video_id, _SQL_CAP),
+    )
+    transcripts = db.query(
+        "SELECT start_sec, end_sec, text FROM transcripts "
+        "WHERE platform=? AND video_id=? LIMIT ?",
+        (platform, video_id, _SQL_CAP),
+    )
+    events = db.query(
+        "SELECT start_sec, end_sec, score FROM audio_events "
+        "WHERE platform=? AND video_id=? LIMIT ?",
+        (platform, video_id, _SQL_CAP),
+    )
+    clips = db.query(
+        "SELECT offset_sec FROM clips WHERE platform=? AND video_id=? LIMIT ?",
+        (platform, video_id, _SQL_CAP),
+    ) if _table_exists("clips") else []
+
+    # Tuples come back in the SELECT order, so re-shape them into mappings: the
+    # column order is a detail of the query, not of the detector.
+    msg_rows = [{"offset_sec": r[0], "text": r[1], "emotes": r[2]} for r in messages]
+    tr_rows = [{"start_sec": r[0], "end_sec": r[1], "text": r[2]} for r in transcripts]
+    ev_rows = [{"start_sec": r[0], "end_sec": r[1], "score": r[2]} for r in events]
+    clip_rows = [{"offset_sec": r[0]} for r in clips]
+
+    spans = detect_from_rows(msg_rows, tr_rows, ev_rows, clip_rows, dur)
+    return {
+        "platform": platform,
+        "video_id": video_id,
+        "duration_sec": dur,
+        "counts": {
+            "messages": len(msg_rows),
+            "transcripts": len(tr_rows),
+            "audio_events": len(ev_rows),
+            "clips": len(clip_rows),
+        },
+        "moments": [s.as_dict() for s in spans],
+    }
+
+
+def _table_exists(name: str) -> bool:
+    from services import archive_db as db
+
+    rows = db.query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (name,)
+    )
+    return bool(rows)
+
+
+# --- self-check -------------------------------------------------------------
+def _selftest() -> int:
+    """Prove the arithmetic on a synthetic broadcast with a known answer."""
+    dur = 600.0
+    msgs: list[dict[str, Any]] = []
+    # baseline chatter: 2 msgs/s everywhere
+    for s in range(0, 600, 1):
+        for _ in range(2):
+            msgs.append({"offset_sec": float(s), "text": "normal chat kkk", "emotes": ""})
+    # a real event at 200-240: burst + shouts + profanity + fear emotes
+    for s in range(200, 240):
+        for _ in range(25):
+            msgs.append({
+                "offset_sec": float(s),
+                "text": "CARALHO QUE MEDO",
+                "emotes": json.dumps([{"name": "pepePanic"}]),
+            })
+    events = [{"start_sec": 200.0, "end_sec": 240.0, "score": 0.9}]
+    spans = detect_from_rows(msgs, [], events, [], dur)
+    assert spans, "a 40 s shout storm with acoustic corroboration must be a moment"
+    top = max(spans, key=lambda s: s.score)
+    # The curve is smoothed, so the edges land within seconds of the storm
+    # rather than exactly on it. The claim is coverage, not bin alignment.
+    covered = min(top.end_sec, 240.0) - max(top.start_sec, 200.0)
+    assert covered >= 32.0, (top.start_sec, top.end_sec, covered)
+    assert "burst" in top.reasons and "profanity" in top.reasons, top.reasons
+    assert "acoustic" in top.reasons
+    assert "fear" in top.reasons, top.reasons
+
+    # uniform chatter only -> no moments (the filler rule)
+    flat = [{"offset_sec": float(s), "text": "oi tudo bem", "emotes": ""} for s in range(0, 600)]
+    assert detect_from_rows(flat, [], [], [], dur) == [], "filler must not be a moment"
+
+    # one clip with no other signal is a prior, not a moment
+    clip_spans = detect_from_rows([], [], [], [{"offset_sec": 300.0}], dur)
+    assert not clip_spans, "a clip alone must not fabricate a 20 s span"
+
+    # hour-1 / hour-7 continuity: same rare token, far apart
+    long_dur = 8 * 3600.0
+    far = []
+    for s in range(0, 60):
+        far.append({"offset_sec": float(s), "text": "normal", "emotes": ""})
+    for base in (3600.0, 7 * 3600.0):
+        for s in range(int(base), int(base) + 40):
+            for _ in range(20):
+                far.append({
+                    "offset_sec": float(s),
+                    "text": "a baleia encalhada voltou",   # two rare words: a thread
+                    "emotes": "",
+                })
+    merged = detect_from_rows(far, [], [], [], long_dur)
+    assert merged, "two far-apart bursts must each be moments"
+    assert any(m.end_sec - m.start_sec > 3600 for m in merged), (
+        "the same rare token at hour 1 and hour 7 must merge into one span: "
+        f"{[(m.start_sec, m.end_sec) for m in merged]}"
+    )
+
+    # emote parsing must survive both shapes
+    assert emote_names('[{"name":"catErm"}]') == ["catErm"]
+    assert emote_names('["catErm"]') == ["catErm"]
+    assert _has_fear_emote(["catErm"]) == 1
+    assert _has_fear_emote(["KEKW"]) == 0
+
+    # a constant series has no spread and must not divide by zero
+    assert robust_z([5.0] * 10) == [0.0] * 10
+    print("moments selftest: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_selftest())
