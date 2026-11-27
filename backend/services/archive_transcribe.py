@@ -6280,7 +6280,7 @@ _FETCH_POLL_S = 5.0
 # sweep (which requires the dir AND every entry inside it to be old) still
 # reclaims a video nobody retried.
 _FETCH_PART_GLOB = "part-*.flac"
-_FETCH_FINAL_NAME = "audio.flac"
+_FETCH_FINAL_NAME = archive_db.LIVE_AUDIO_NAME
 _FETCH_LOCK_NAME = ".fetch.lock"
 _FETCH_CONCAT_LIST = "parts.txt"
 # ONE audio join at a time in this process (the worker_server owns the queue by
@@ -6786,9 +6786,10 @@ def _fetch_scratch_path(platform: str, video_id: str) -> Path:
     Split out of `_fetch_scratch_dir` because the pull drain probes it for
     every candidate row: `mkdir` + `_mark_scratch_owner` for sixteen candidates
     would manufacture sixteen owner-marked directories nobody pulled into.
+    Same resolver as the archive DB uses for finished-live eligibility — one
+    path convention, so the eligibility gate and the fetch cannot disagree.
     """
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
-    return Path(tempfile.gettempdir()) / f"vodrip-transcribe-{safe}"
+    return archive_db.transcribe_scratch_path(platform, video_id)
 
 
 def _audio_on_disk(platform: str, video_id: str) -> bool:
@@ -11098,6 +11099,32 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
 
 
 _WORKER_MUTEX_NAME = r"Local\VODRIP.archive-transcribe"
+
+# MEASURED 2026-11-27 (parent's real run): `pytest tests/test_archive_transcribe_e2e_real.py`
+# sat 183.8 s inside WaitForSingleObject(INFINITE) at this mutex while a resident
+# worker owned it, then died on the pytest timeout with no log line. The supervisor
+# re-polls every 30 s (run_worker's gate comment), so 30 s is one full handover
+# window: a healthy overlap can still finish, a wedged owner costs one window,
+# never an unbounded hang.
+_WORKER_OWNER_WAIT_MS = 30_000
+
+
+class WorkerOwnerBusy(RuntimeError):
+    """Typed refusal: another process holds the transcribe owner mutex."""
+
+    def __init__(self, message: str, waited_s: float) -> None:
+        super().__init__(message)
+        self.waited_s = waited_s
+
+
+def _transcribe_owner_marker() -> str:
+    """The pid marker the queue itself stamped for the current owner."""
+    try:
+        pid = archive_db.worker_heartbeat_owner("transcribe", age_s=300)
+    except Exception:  # noqa: BLE001 - a refusal must never fail on a probe
+        pid = None
+    return f"pid={pid if pid is not None else 'unknown'}"
+
 _CPU_CAP_JOB_HANDLE = None
 
 
@@ -11160,8 +11187,13 @@ def _apply_windows_cpu_cap() -> None:
 
 
 @contextmanager
-def _transcription_worker_owner() -> Iterator[None]:
-    """Serialize detached and in-process workers on Windows."""
+def _transcription_worker_owner(name: str = _WORKER_MUTEX_NAME) -> Iterator[None]:
+    """Serialize detached and in-process workers on Windows.
+
+    A HELD mutex is a typed refusal, not an unbounded wait: see WorkerOwnerBusy.
+    *name* lets an isolated harness test the loop without touching production's
+    owner; the default is the machine-wide name.
+    """
     if os.name != "nt":
         yield
         return
@@ -11176,12 +11208,21 @@ def _transcription_worker_owner() -> Iterator[None]:
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
     kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.CreateMutexW(None, False, _WORKER_MUTEX_NAME)
+    handle = kernel32.CreateMutexW(None, False, name)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     owned = False
     try:
-        result = kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+        started = time.monotonic()
+        result = kernel32.WaitForSingleObject(handle, _WORKER_OWNER_WAIT_MS)
+        waited = time.monotonic() - started
+        if result == 0x102:  # WAIT_TIMEOUT — someone else owns the queue
+            marker = _transcribe_owner_marker()
+            message = (
+                f"transcribe owner busy: pid/marker {marker}, waited {waited:.1f} s"
+            )
+            logger.warning(message)
+            raise WorkerOwnerBusy(message, waited)
         if result not in (0, 0x80):  # WAIT_OBJECT_0 / WAIT_ABANDONED
             raise ctypes.WinError(ctypes.get_last_error())
         owned = True
@@ -11221,12 +11262,29 @@ def _has_any_job_row() -> bool:
     return bool(rows)
 
 
+def _finish_once_pass() -> bool:
+    """End a no-work --once pass; True means the caller must RETURN.
+
+    The DETACHED child needs os._exit(0) — pooled threads can hold native
+    CUDA/ONNX arenas that CPython joins at shutdown. An IN-PROCESS caller
+    (pytest, the app thread) must only return: os._exit there takes down its
+    HOST. Measured 2026-11-27: the e2e suite vanished with rc 0, no pytest
+    summary and no junit file because a preflight os._exit killed pytest.
+    """
+    if "pytest" in sys.modules:
+        return True
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)  # never returns
+
+
 def run_worker(
     *,
     once: bool = False,
     poll_interval: float = 2.0,
     max_workers: Optional[int] = None,
     bounded_generation: bool = False,
+    owner_name: str = _WORKER_MUTEX_NAME,
 ) -> None:
     """Entry point for both hosts of this loop.
 
@@ -11238,9 +11296,9 @@ def run_worker(
     memory is released by an app restart.
     """
     # R1c (owner, 2026-10-22): the empty-queue probe runs BEFORE the worker
-    # mutex, not only inside the loop. `_transcription_worker_owner()` waits
-    # INFINITE on a machine-wide mutex, so a one-pass child used to block
-    # behind a live worker and only THEN discover it had nothing to claim.
+    # mutex, not only inside the loop. The wait is now BOUNDED and refuses
+    # with WorkerOwnerBusy after _WORKER_OWNER_WAIT_MS, so a one-pass child
+    # cannot sit behind a live worker forever.
     # Measured on this box at wall_multiplier 50: 152.48 s of that wait, with
     # the "exiting before model init" line arriving at the very end. Exiting
     # takes no lock: a process that claims nothing cannot collide with the
@@ -11251,7 +11309,8 @@ def run_worker(
             "archive transcribe: --once with an empty queue — exiting without "
             "the worker mutex",
         )
-        os._exit(0)
+        if _finish_once_pass():
+            return
     # THE GATE IS READ BEFORE THE MODEL IS LOADED. MEASURED 2026-11-11
     # (stutter DMs dm-332455be / dm-0748946d, `python.exe(20780)` tree at 8-9 %
     # of the machine, 3 episodes in 60 min): every `--once` pass loaded
@@ -11275,17 +11334,21 @@ def run_worker(
                 "archive transcribe: --once gate closed before model init — %s",
                 _gate,
             )
-            os._exit(0)
-    with _transcription_worker_owner():
-        _run_worker(
-            once=once,
-            poll_interval=poll_interval,
-            max_workers=max_workers,
-            bounded_generation=bounded_generation,
-        )
+            if _finish_once_pass():
+                return
+    try:
+        with _transcription_worker_owner(owner_name):
+            _run_worker(
+                once=once,
+                poll_interval=poll_interval,
+                max_workers=max_workers,
+                bounded_generation=bounded_generation,
+            )
+    except WorkerOwnerBusy:
+        logger.warning("archive transcribe: owner busy — refusing this pass")
+        return
 
 
-# A stale "running" row starves the whole queue, so the owning worker reaps
 # orphans on its idle path; every 60s is far cheaper than a job.
 _REAP_INTERVAL_S = 60.0
 # The 2h default lease exists because a healthy job can sit at 0.0 progress for

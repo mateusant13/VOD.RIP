@@ -34,6 +34,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
@@ -5097,7 +5098,11 @@ def maybe_enqueue_transcribe(platform: str, video_id: str, *, archive_path: Opti
         )
         path = rows[0]["archive_path"] if rows else None
     if not path or not Path(path).is_file():
-        return False
+        # A finished live has no VOD archive_path: its reusable audio is the
+        # scratch audio.flac written by the transcribe pull. It is a real
+        # candidate once that file exists (see finished_live_eligible).
+        if not (is_live_placeholder(vid) and finished_live_eligible(plat, vid)):
+            return False
     if plat == "youtube" and captions_cover(plat, vid):
         return False
     if transcript_for(plat, vid):
@@ -5149,9 +5154,90 @@ def live_placeholder_sql(column: str) -> str:
         f"OR {column} LIKE 'youtube-live-%')"
     )
 
+# A finished live is NOT a placeholder when its audio already exists on disk:
+# the live id cannot be downloaded as a VOD, but ASR never needs a download in
+# that case. MEASURED 2026-11-27 on H:/VOD.RIP-data/archive.db (read-only):
+# twitch-live-cellbit-1795289737000 has ended_at set, 40 432.7 s, 112 825 chat
+# rows and 0 transcripts, but archive_path IS NULL and
+# G:/Temp/vodrip-transcribe-twitch-twitch-live-cellbit-1795289737000/audio.flac
+# is absent — finished, but NOT eligible. No download path is invented here;
+# the gate below is what a REAL audio file flips.
+LIVE_AUDIO_NAME = "audio.flac"
+
+
+def transcribe_scratch_path(platform: str, video_id: str) -> Path:
+    """The stable scratch dir the transcribe pull uses for one row."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{platform}-{video_id}")
+    return Path(tempfile.gettempdir()) / f"vodrip-transcribe-{safe}"
+
+
+def live_audio_path(
+    platform: str, video_id: str, archive_path: Optional[str] = None,
+) -> Optional[Path]:
+    """An EXISTING audio file for this row, or None — never a fabricated path."""
+    for raw in (archive_path, str(
+        transcribe_scratch_path(platform, video_id) / LIVE_AUDIO_NAME
+    )):
+        if raw:
+            path = Path(raw)
+            if path.is_file():
+                return path
+    return None
+
+
+def finished_live_eligible(
+    platform: str, video_id: str, *, conn=None,
+) -> bool:
+    """True when a finished live row has chat, no transcript and audio on disk.
+
+    *conn* lets a read-only probe drive this exact predicate without opening
+    the live archive read-write.
+    """
+    rows = (conn or _get_read_conn()).execute(
+        """SELECT v.kind, v.ended_at, v.archive_path,
+             EXISTS (SELECT 1 FROM messages m
+                     WHERE m.platform=v.platform AND m.video_id=v.video_id) AS has_chat,
+             EXISTS (SELECT 1 FROM transcripts t
+                     WHERE t.platform=v.platform AND t.video_id=v.video_id) AS has_transcript
+           FROM videos v
+           WHERE v.platform=? AND v.video_id=? LIMIT 1""",
+        (platform, video_id),
+    ).fetchall()
+    if not rows:
+        return False
+    row = rows[0]
+    if row["kind"] != "live" or not row["ended_at"]:
+        return False
+    if not row["has_chat"] or row["has_transcript"]:
+        return False
+    return live_audio_path(platform, video_id, row["archive_path"]) is not None
+
+
+def finished_live_candidates(limit: int = 100, *, conn=None) -> list[dict]:
+    """Finished live rows with chat, no transcript and a REAL audio file."""
+    rows = (conn or _get_read_conn()).execute(
+        """SELECT v.platform, v.video_id, v.channel, v.duration_sec, v.archive_path
+           FROM videos v
+           WHERE v.kind='live' AND v.ended_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM transcripts t
+                             WHERE t.platform=v.platform AND t.video_id=v.video_id)
+             AND EXISTS (SELECT 1 FROM messages m
+                         WHERE m.platform=v.platform AND m.video_id=v.video_id)
+           ORDER BY v.ended_at DESC LIMIT ?""",
+        (max(1, int(limit)),),
+    ).fetchall()
+    return [
+        dict(row) for row in rows
+        if live_audio_path(
+            row["platform"], row["video_id"], row["archive_path"]
+        ) is not None
+    ]
+
+
 
 def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
-    """Terminal-park every QUEUED transcribe job whose id is a live placeholder.
+    """Terminal-park every QUEUED transcribe job whose id is a live placeholder,
+    EXCEPT a finished live with chat and audio on disk — that row is real work.
 
     The door check in ``enqueue_job`` only stops NEW rows; the ones already in
     ``archive_jobs`` came from before that guard and nothing swept them.
@@ -5171,16 +5257,33 @@ def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
         "(video_id LIKE 'twitch-live-%' OR video_id LIKE 'kick-live-%' "
         " OR video_id LIKE 'youtube-live-%')"
     )
+    # Skipping a finished live here is load-bearing: the claim sweep used to
+    # park it before the worker ever saw the row. One bounded read per queued
+    # live job, none for a queue with no live jobs.
+    keep = {
+        row["id"] for row in query(
+            f"SELECT id, platform, video_id FROM archive_jobs WHERE {where}"
+        )
+        if finished_live_eligible(row["platform"], row["video_id"])
+    }
+    keep_sql = ""
+    keep_params: list = []
+    if keep:
+        keep_sql = " AND id NOT IN (%s)" % ",".join("?" * len(keep))
+        keep_params = sorted(keep)
     if dry_run:
-        rows = query(f"SELECT COUNT(*) AS n FROM archive_jobs WHERE {where}")
+        rows = query(
+            f"SELECT COUNT(*) AS n FROM archive_jobs WHERE {where}{keep_sql}",
+            keep_params,
+        )
         return int(rows[0]["n"]) if rows else 0
     with _lock:
         cur = _conn.execute(
             f"UPDATE archive_jobs SET status='failed', "
             "attempts = COALESCE(max_attempts, 1), "
             "error = 'live placeholder: a livestream row is not a transcribable VOD', "
-            "updated_at = ?, heartbeat = ? WHERE " + where,
-            (_now_iso(), _now_iso()),
+            "updated_at = ?, heartbeat = ? WHERE " + where + keep_sql,
+            [_now_iso(), _now_iso(), *keep_params],
         )
         _conn.commit()
         return cur.rowcount or 0
@@ -5209,10 +5312,12 @@ def enqueue_job(job_id: str, kind: str, platform: str, video_id: str, *, priorit
     IntegrityError that lets callers dedupe ("already queued / running /
     done") — because that is what builds the 409, the scheduler's producer
     race backstop and ``maybe_enqueue_transcribe``'s False. A live
-    placeholder is still refused BEFORE the insert: those ids are watchdog
-    rows with no VOD behind them, and reviving one would only re-park it.
+    placeholder is still refused BEFORE the insert (except for a finished live
+    with audio on disk, which is real work), so a queued live row never
+    becomes a failed download attempt.
     """
-    if kind == "transcribe" and is_live_placeholder(video_id):
+    if (kind == "transcribe" and is_live_placeholder(video_id)
+            and not finished_live_eligible(platform, video_id)):
         raise ValueError(
             f"live placeholder {video_id!r} cannot be transcribed as a VOD - "
             "the VOD id must be enqueued once the stream ends"
@@ -12492,8 +12597,8 @@ def _run_module_selfcheck() -> None:
 
 
 # The DB-backed suite above (vocab loads + inserts on the REAL archive) costs
-# 25-40s and used to be paid on every app boot via routers.archive -> archive_db.
-# pytest enables it (backend/conftest.py sets VODRIP_ARCHIVE_SELFCHECK=1); the app
-# boots with it off.
+# 25-40s, so it is opt-in: only an explicit VODRIP_ARCHIVE_SELFCHECK=1 runs it.
+# The app boots with it off, and backend/tests/test_archive_selfcheck_optin.py is
+# the one place that turns it on and asserts its verdict.
 if os.environ.get("VODRIP_ARCHIVE_SELFCHECK", "0") == "1":
     _run_module_selfcheck()

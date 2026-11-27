@@ -73,7 +73,11 @@ def test_a_live_placeholder_candidate_is_skipped_not_raised():
 
 def test_the_pass_still_enqueues_the_rows_after_a_bad_one():
     rows = [_row(PLACEHOLDER), _row("2901723660")]
-    with patch.object(archive_scheduler.queue_policy, "latest_per_channel_candidates",
+    # The box's own setting decides whether pass 2 runs at all; the arm is about
+    # what the pass does with the rows, so the gate is pinned open here.
+    with patch.object(archive_scheduler.queue_policy, "auto_transcribe_enabled",
+                      return_value=True), \
+         patch.object(archive_scheduler.queue_policy, "latest_per_channel_candidates",
                       return_value=rows), \
          patch.object(archive_scheduler.queue_policy, "transcript_route_verdict",
                       return_value="asr"), \
@@ -93,7 +97,9 @@ def test_an_unknown_door_rejection_skips_one_row_instead_of_failing_the_pass():
             raise ValueError("some future door rule")
         return real(job_id, kind, platform, video_id, **kw)
 
-    with patch.object(archive_scheduler.queue_policy, "latest_per_channel_candidates",
+    with patch.object(archive_scheduler.queue_policy, "auto_transcribe_enabled",
+                      return_value=True), \
+         patch.object(archive_scheduler.queue_policy, "latest_per_channel_candidates",
                       return_value=rows), \
          patch.object(archive_scheduler.queue_policy, "transcript_route_verdict",
                       return_value="asr"), \

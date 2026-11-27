@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,10 @@ def latest_per_channel() -> int:
     )
 
 
-def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> list[dict]:
+def latest_per_channel_candidates(
+    limit_per_channel: Optional[int] = None, *,
+    include_live_ids: Iterable[str] = (),
+) -> list[dict]:
     """Newest N videos per channel, recency-ordered, without a transcript.
 
     Replaces `ORDER BY duration_sec ASC LIMIT 50`: shortest-first across
@@ -185,6 +188,11 @@ def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> li
         int(_setting("archive_transcribe_candidate_pool", DEFAULT_CANDIDATE_POOL)),
         minimum=1,
     )
+    placeholder = archive_db.live_placeholder_sql("v.video_id")
+    include_live_ids = tuple(dict.fromkeys(include_live_ids))
+    if include_live_ids:
+        marks = ",".join("?" * len(include_live_ids))
+        placeholder = f"({placeholder} AND v.video_id NOT IN ({marks}))"
     rows = archive_db.query(
         """SELECT platform, video_id, channel, title, duration_sec, archive_path, started_at
              FROM (
@@ -197,10 +205,10 @@ def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> li
                  FROM videos v
                 WHERE v.platform IN ('youtube','twitch','kick')
                   -- A live row is a PLACEHOLDER (see archive_db.
-                  -- is_live_placeholder): the scheduler skips it at
-                  -- archive_scheduler.py:849, so letting it occupy an rn slot
-                  -- spends the channel's newest-N window on work that cannot
-                  -- run. MEASURED 2026-11-20 on the live archive: 143 of 484
+                  -- is_live_placeholder) until it is FINISHED with chat and
+                  -- reusable audio on disk; the scheduler passes those ids
+                  -- in include_live_ids so they are not spent on a skip.
+                  -- MEASURED 2026-11-20 on the live archive: 143 of 484
                   -- rows inside the newest-5 windows were placeholders, and 10
                   -- channels had ALL of their window on them, so no real VOD of
                   -- theirs was ever a candidate. Same predicate, one source.
@@ -213,9 +221,9 @@ def latest_per_channel_candidates(limit_per_channel: Optional[int] = None) -> li
             WHERE rn <= ?
             ORDER BY COALESCE(started_at, created_at) DESC, duration_sec ASC
             LIMIT ?""".replace(
-            "{placeholder}", archive_db.live_placeholder_sql("v.video_id")
+            "{placeholder}", placeholder
         ),
-        (per_channel, pool),
+        (include_live_ids + (per_channel, pool)),
     )
     return list(rows)
 

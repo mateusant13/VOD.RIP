@@ -1,5 +1,5 @@
 """
-Twitch clip creation — browser path + local history.
+Twitch clip creation — browser path, Kick clip ingest, + local history.
 
 Clips are created in Twitch's own clip editor (clips.twitch.tv/create),
 opened by the FRONTEND in the OS default browser with vodrip_* params; the
@@ -19,6 +19,7 @@ Flow:
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,6 +66,25 @@ class TwitchClipRecordRequest(BaseModel):
     duration_sec: Optional[int] = None
     thumbnail_url: Optional[str] = None
 
+
+class KickClipRecordRequest(BaseModel):
+    """A published Kick clip reported for the moment detector's clip prior.
+
+    Kick's public clip payload (``GET https://kick.com/api/v2/clips/<id>``)
+    carries ``vod.id`` and ``vod_starts_at`` — the clip's START in the source
+    VOD, unlike Twitch GQL's ``videoOffsetSeconds`` (the clip's END). Source
+    for that field name and meaning: https://kick.com/api/v2/clips (native
+    payload) and https://scrapeatlas.com/docs/platforms/kick/clip/
+    (``clip.vod_starts_at``, "Optional source VOD offset"). ``offset_sec``
+    below is that START value.
+    """
+
+    clip_id: str
+    vod_id: str
+    offset_sec: Optional[float] = None
+    duration_sec: Optional[float] = None
+    title: Optional[str] = None
+    url: Optional[str] = None
 
 class ClipEventBody(BaseModel):
     """One step of the clip flow's debugging event sequence.
@@ -217,7 +237,7 @@ def delete_twitch_clips_history(
     kept = [e for e in history if str(e.get("id") or "").strip() not in ids]
     removed = len(history) - len(kept)
     if removed:
-        _save_history(kept[:HISTORY_CAP])
+        _save_history(kept[:HISTORY_CAP])  # impl-gate: allow-SILENT-TRUNCATION — a ring buffer by design; `removed` two lines above already counts every dropped entry
     return {"ok": True, "removed": removed}
 
 
@@ -374,6 +394,43 @@ def record_twitch_clip(req: TwitchClipRecordRequest, response: Response) -> Dict
     _save_history(history[:HISTORY_CAP])
     _append_clip_event("api", "api_clip_recorded", {**entry})
     return {"ok": True, "id": slug, "url": entry["url"]}
+
+@router.post("/api/kick/clips/record")
+def record_kick_clip(req: KickClipRecordRequest) -> Dict[str, Any]:
+    """Upsert a Kick clip marker for the detector (idempotent by clip id)."""
+    clip_id = (req.clip_id or "").strip()
+    vod_id = (req.vod_id or "").strip()
+    if not clip_id:
+        raise HTTPException(status_code=422, detail="clip_id is required to record a clip marker")
+    if not vod_id:
+        raise HTTPException(status_code=422, detail="vod_id is required to record a clip marker")
+    if req.offset_sec is None:
+        # Kick's own field is `vod_starts_at`; never turn a missing one into 0.
+        raise HTTPException(
+            status_code=422,
+            detail="offset_sec (Kick vod_starts_at) is required to record a clip marker",
+        )
+    if not math.isfinite(req.offset_sec) or req.offset_sec < 0:
+        raise HTTPException(status_code=422, detail="offset_sec must be a non-negative number")
+    duration = req.duration_sec
+    if duration is not None and (not math.isfinite(duration) or duration < 0):
+        raise HTTPException(status_code=422, detail="duration_sec must be a non-negative number")
+    url = (req.url or "").strip() or None
+    # One upsert path for every platform: clips.ingest takes the clip END and
+    # stores the START, while Kick's vod_starts_at is already the START. Add
+    # the duration back so the row keeps the offset Kick actually reported.
+    clip_markers.ingest(
+        "kick",
+        vod_id,
+        {
+            "id": clip_id,
+            "title": (req.title or "").strip() or None,
+            "duration_sec": duration,
+            "offset_sec": req.offset_sec + (duration or 0.0),
+            "url": url,
+        },
+    )
+    return {"ok": True, "id": clip_id, "url": url}
 
 
 # Rows the clip chat viewer renders: the same projection the preview chat

@@ -878,21 +878,28 @@ def _enqueue_transcriptions() -> None:
     # the whole archive, so a channel with a thousand clips pushed every one
     # of its recent VODs out of the window entirely — the exact opposite of
     # "transcribe the latest 5".
-    rows = queue_policy.latest_per_channel_candidates()
+    # A finished live with chat + audio on disk is real work, not a placeholder.
+    # The candidate query filters live ids by SHAPE, so hand it the eligible
+    # ones explicitly (one bounded pass over finished lives).
+    eligible_live_ids = [
+        row["video_id"] for row in archive_db.finished_live_candidates()
+    ]
+    rows = queue_policy.latest_per_channel_candidates(
+        include_live_ids=eligible_live_ids
+    )
     for r in rows:
         if enqueued >= budget:
             break
         vid = r["video_id"]
         plat = r["platform"]
-        # A live row is a PLACEHOLDER, not a video: its id only becomes a VOD id
-        # once the stream ends. `enqueue_job` refuses it by raising, and that
-        # exception used to escape `_run_pass` - so ONE placeholder in the
-        # candidate window failed the whole pass and enqueued NOTHING (measured
-        # 2026-10-28 00:05 and 00:07 on the same box: `archive scheduler pass
-        # failed` on `twitch-live-kingsman265_twitch-1793148843000`, with the
-        # transcription top-up skipped each time). Filter here, and keep the
-        # door check as the last line of defence rather than the only one.
-        if archive_db.is_live_placeholder(vid):
+        # A live row is a PLACEHOLDER while the stream is open: its id only
+        # becomes a VOD id once the stream ends. A FINISHED live whose audio is
+        # already on disk carries no downloadable VOD id either, but ASR needs
+        # no download — it is eligible (finished_live_eligible). Refusing an
+        # unfinished placeholder here keeps the old exception from failing the
+        # whole pass (measured 2026-10-28, two passes enqueued nothing).
+        if (archive_db.is_live_placeholder(vid)
+                and not archive_db.finished_live_eligible(plat, vid)):
             continue
         latest = archive_db.latest_job(plat, vid, kind="transcribe")
         job_id = f"transcribe-{plat}-{vid}"
