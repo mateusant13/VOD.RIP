@@ -167,8 +167,8 @@ function usage(why, code = 2) {
                              back-buffer; guest mode also cuts the network and forces a
                              live-edge flush) and require the ledger to count it
   --identity                 print WHICH UI a run would describe (built/STALE + why) and exit 0
-  --self-test                exercise the probe and the ledger against a fake <video>
-                             in this process (no browser, no network) and exit 0/1
+  --self-test | --selftest   exercise the probe, the ledger and the VOD phase
+                             formatter in this process (no browser, no network)
   --watch-ms <ms>            rebuffer ledger window after the first frame (default 30000)
   --first-frame-limit <ms>   start -> first frame budget (default 3000)
   --stall-ms <ms>            a stall longer than this fails with its timeline (default 250)
@@ -197,7 +197,7 @@ function parseArgv(argv) {
     };
     if (a === '--no-browser' || a === '--dry-run') out.dryRun = true;
     else if (a === '--break-buffer') out.breakBuffer = true;
-    else if (a === '--self-test') out.selfTest = true;
+    else if (a === '--self-test' || a === '--selftest') out.selfTest = true;
     else if (a === '--identity') out.identity = true;
     else if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--watch-ms') out.watchMs = take();
@@ -558,6 +558,29 @@ async function selfTest() {
     }
     const never = waterfallLine('live#1', { clickAt: 10_000 }, { t0: 9000, stripMs: null, frameEpoch: null, first1sEpoch: null });
     ok(/first frame NEVER \(limit \d+ ms\)/.test(never) && /total nav->frame NEVER/.test(never), 'a player that never painted renders NEVER plus its limit, not a number');
+    // The VOD phase line only prints under VODRIP_DEBUG_VOD, but its shape must
+    // be provable with no browser: feed a recorded 6 275 ms run through the
+    // SAME formatter the arm calls. The negative row-resolved offset is real --
+    // hover resolves the row before the VOD row click the arm times from.
+    const vodClickAt = 10_000;
+    const vodFixture = {
+      click: vodClickAt,
+      'row resolved': vodClickAt - 350,
+      'session created': vodClickAt + 180,
+      'master.m3u8 requested': vodClickAt + 520,
+      'master.m3u8 answered': vodClickAt + 1010,
+      'first media segment requested': vodClickAt + 1180,
+      'first frame painted': vodClickAt + 6275,
+    };
+    const vline = vodPhaseLine(vodFixture, vodClickAt, 'row0 (Twitch) 12:34');
+    console.log(`  ${vline}`);
+    ok(/click \+0ms/.test(vline) && /first frame painted \+6275ms/.test(vline),
+      'the vod phase line prints both ends of a slow run relative to the click');
+    ok(/row resolved -350ms/.test(vline),
+      'a row resolved during hover keeps its negative offset instead of clamping to zero');
+    const vnever = vodPhaseLine({ click: vodClickAt }, vodClickAt);
+    ok(/master\.m3u8 answered NEVER/.test(vnever) && /first frame painted NEVER/.test(vnever),
+      'a vod that never painted reports NEVER for the phases it never reached');
 
     // ---- waterfallVerdict, BOTH directions, no browser ----
     const mkAll = (ms) => Object.fromEntries(Object.keys(STAGE_LIMITS).map((s) => [s, ms]));
@@ -2226,6 +2249,26 @@ function buildWaterfallStages(m, { stripMs, frameEpoch, first1sEpoch }) {
 }
 
 /**
+ * The VOD phase line. Pure: the self-test feeds a recorded fixture through this
+ * same formatter, so the shape printed by the arm cannot drift from the one
+ * proved without a browser. Every phase is a Date.now() epoch; `clickAt` is the
+ * VOD row click, so the offsets add up to the arm's own to-first-frame number.
+ */
+function vodPhaseLine(phases, clickAt, label = '') {
+  const names = [
+    'click', 'row resolved', 'session created', 'master.m3u8 requested',
+    'master.m3u8 answered', 'first media segment requested', 'first frame painted',
+  ];
+  const cells = names.map((name) => {
+    const at = phases && phases[name];
+    if (at == null) return `${name} NEVER`;
+    const rel = Math.round(at - clickAt);
+    return `${name} ${rel >= 0 ? '+' : ''}${rel}ms`;
+  });
+  return `vod phases: ${cells.join(' | ')}${label ? `  ${label}` : ''}`;
+}
+
+/**
  * THE WATERFALL VERDICT. Pure: a measured stage over its own limit is `over`.
  *
  * A stage that never stamped is NOT an "exceeded" claim - it is reported by the
@@ -3829,18 +3872,35 @@ try {
       // cold and 492 ms warm on the same row, and without these marks the difference
       // could only be guessed at.
       const vodTimeline = [];
+      // PHASE STAMPS reuse the two listeners that already make the vod-trace:
+      // no second event path, and every stamp is an epoch on the arm's clock.
+      // The first stamp of a phase wins, so retries cannot move its start time.
+      const vodPhases = {};
       const DEBUG_VOD = !!process.env.VODRIP_DEBUG_VOD;
-      const markVod = (label) => { if (DEBUG_VOD) vodTimeline.push({ label, at: Date.now() }); };
+      const markVod = (label, phase) => {
+        if (!DEBUG_VOD) return;
+        const at = Date.now();
+        if (phase && vodPhases[phase] == null) vodPhases[phase] = at;
+        vodTimeline.push({ label, at });
+      };
       page.on('request', (r) => {
         const u = r.url();
         if (r.method() === 'POST' && u.includes('/api/preview/session')) sessionPosts.push(Date.now());
         if (u.includes('/api/preview/warm')) markVod(`warm ${u.split('/api/')[1].split('?')[0]}`);
         if (r.method() === 'POST' && u.includes('/api/preview/session')) markVod('POST session');
-        if (/\.(m3u8|ts)(\?|$)/.test(u)) markVod(`GET ${u.split('/').pop().split('?')[0].slice(0, 24)}`);
+        const file = u.split('/').pop().split('?')[0].slice(0, 24);
+        if (/\.m3u8(\?|$)/.test(u)) markVod(`GET ${file}`, 'master.m3u8 requested');
+        else if (/\.(ts|m4s|mp4)(\?|$)/.test(u) || u.includes('resource?id=')) markVod(`GET ${file}`, 'first media segment requested');
       });
       page.on('response', (r) => {
         const u = r.url();
-        if (u.includes('/api/preview/session')) markVod(`session ${r.status()}`);
+        // A row's VOD list resolves on hover (warm), before the timed click.
+        if (u.includes('/api/preview/warm')) markVod(`warm <-${r.status()}`, 'row resolved');
+        // "created" is the answered create, not the request that asked for one.
+        if (u.includes('/api/preview/session')) {
+          markVod(`session ${r.status()}`, r.status() < 400 ? 'session created' : null);
+        }
+        if (/\.m3u8(\?|$)/.test(u)) markVod(`playlist <-${r.status()}`, 'master.m3u8 answered');
       });
       // IN-FLIGHT COUNT: Chrome gives one origin ~6 connections. If the click's
       // own requests (media, session POST, master) are queueing behind a boot
@@ -3878,6 +3938,9 @@ try {
         )
         .then(() => true)
         .catch(() => false);
+      if (DEBUG_VOD && ready && vodPhases['row resolved'] == null) {
+        vodPhases['row resolved'] = Date.now();
+      }
       if (!ready) {
         pushResult({ arm: 'vod', attempted: true, ok: false, value: null, note: `${vodPick}: no VOD row rendered` });
         line('vod', `NO VOD ROW - ${vodPick}`);
@@ -3959,6 +4022,7 @@ try {
           vodLabel = `${vodPick} ${label}`;
 
           const clickAt = Date.now();
+          if (DEBUG_VOD) vodPhases.click = clickAt;
           const postsBefore = sessionPosts.length;
           // Attached BEFORE the click for the same reason as the live arm: the
           // request whose path flips to `upstream` is the handover.
@@ -3976,6 +4040,9 @@ try {
           const out = await watchPreview(page, clickAt, 12000);
           vodMs = out.ms;
           vodFailFast = out.failFastMs;
+          if (DEBUG_VOD && vodMs !== null && vodPhases['first frame painted'] == null) {
+            vodPhases['first frame painted'] = clickAt + vodMs;
+          }
           if (DEBUG_VOD) {
             const base = vodTimeline.length ? vodTimeline[0].at : clickAt;
             console.log(`  vod-trace ${vodTimeline.map((m) => `+${m.at - base}ms ${m.label}`).join(' | ')}`);
@@ -4049,6 +4116,7 @@ try {
             });
             line('vod', `NO MEDIA - neither played nor failed within 12 s  ${vodLabel}`);
           }
+          if (DEBUG_VOD) console.log(`  ${vodPhaseLine(vodPhases, clickAt, vodLabel)}`);
         }
       }
     } else {

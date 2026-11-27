@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   LIVE_STALL_RECOVERY_CUSHION_SEC,
   attachLiveStallRecovery,
+  liveIsStarvedWithBuffer,
+  liveNoMediaRetryAllowed,
+  LIVE_NO_MEDIA_MAX_RETRIES,
   liveRecoveryAllowed,
   liveStallRecoveryTarget,
   type LiveStallEmitter,
@@ -163,5 +166,26 @@ describe('attachLiveStallRecovery — one handler, one forward move', () => {
     expect(liveRecoveryAllowed({ now: 1, movedAt: 0, strikeAt: null })).toBe(true);
     // Not frozen: the full limit still governs ordinary edge snapping.
     expect(liveRecoveryAllowed({ now: 3_000, movedAt: 1_000, strikeAt: null })).toBe(false);
+  });
+});
+
+describe('starved-with-buffer gate and bounded no-media retries', () => {
+  it('a frozen clock with buffered media is starved; a moving or dry one is not', () => {
+    // MEASURED 2026-11-27 live#1:hold on guest :7897: 7 s frozen with 34 s
+    // buffered and zero segment requests — `ahead > 1` had been read as health.
+    expect(liveIsStarvedWithBuffer({ bufferSec: 34, frozenMs: 7_000 })).toBe(true);
+    expect(liveIsStarvedWithBuffer({ bufferSec: 34, frozenMs: 200 })).toBe(false);
+    expect(liveIsStarvedWithBuffer({ bufferSec: 0.2, frozenMs: 7_000 })).toBe(false);
+    expect(liveIsStarvedWithBuffer({ bufferSec: null, frozenMs: 7_000 })).toBe(false);
+    expect(liveIsStarvedWithBuffer({ bufferSec: Number.NaN, frozenMs: 7_000 })).toBe(false);
+  });
+
+  it('spends at most LIVE_NO_MEDIA_MAX_RETRIES playlist reloads', () => {
+    for (let i = 0; i < LIVE_NO_MEDIA_MAX_RETRIES; i += 1) {
+      expect(liveNoMediaRetryAllowed(i)).toBe(true);
+    }
+    expect(liveNoMediaRetryAllowed(LIVE_NO_MEDIA_MAX_RETRIES)).toBe(false);
+    expect(liveNoMediaRetryAllowed(-1)).toBe(false);
+    expect(liveNoMediaRetryAllowed(Number.NaN)).toBe(false);
   });
 });

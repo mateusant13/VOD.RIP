@@ -87,6 +87,42 @@ export const LIVE_DRY_FORWARD_MAX_SEC = 0.25;
  */
 export const LIVE_RECOVERY_RETRY_AFTER_FAILED_MS = 1_500;
 
+/** A clock frozen for this long while media is still buffered is STARVED, not
+ *  healthy: hls.js has stopped requesting segments (its load frontier sits
+ *  behind the playhead) and the element is not decoding what it holds.
+ *  MEASURED 2026-11-27 on the guest :7897 verifier: `live#1:hold` froze 7 s
+ *  with 34 s buffered and ZERO segment requests, because the popup read the
+ *  buffer as proof of playback and returned out of every recovery path. */
+export const LIVE_STARVED_MIN_FROZEN_MS = 1_500;
+/** Forward runway above this is "data in hand" — the shape that used to be
+ *  mistaken for health while the clock was frozen. */
+export const LIVE_STARVED_MIN_BUFFER_SEC = 1;
+
+/** Pure starved gate: a frozen clock WITH buffered media is a defect signal,
+ *  not an all-clear. `bufferSec` may be null when the element reports nothing;
+ *  a dry playhead is the existing freeze watchdog's case, not this one. */
+export function liveIsStarvedWithBuffer(opts: {
+  bufferSec: number | null;
+  frozenMs: number;
+}): boolean {
+  return typeof opts.bufferSec === 'number'
+    && Number.isFinite(opts.bufferSec)
+    && opts.bufferSec > LIVE_STARVED_MIN_BUFFER_SEC
+    && Number.isFinite(opts.frozenMs)
+    && opts.frozenMs >= LIVE_STARVED_MIN_FROZEN_MS;
+}
+
+/** Bounded playlist-load retries when the popup has NO media element bound.
+ *  Measured 2026-11-27 (live#2): the session existed but the element never
+ *  bound, and the first fatal painted the overlay. A bounded re-fetch of the
+ *  playlist is the only client action that can recover that attach; an
+ *  unbounded one would hammer the origin. */
+export const LIVE_NO_MEDIA_MAX_RETRIES = 3;
+
+export function liveNoMediaRetryAllowed(attempt: number): boolean {
+  return Number.isFinite(attempt) && attempt >= 0 && attempt < LIVE_NO_MEDIA_MAX_RETRIES;
+}
+
 /** May a backward recovery seek run now?
  *
  *  `movedAt`     when the playhead last moved for recovery (0 = never)

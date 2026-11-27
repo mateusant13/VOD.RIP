@@ -48,7 +48,10 @@ const { FakeHls } = vi.hoisted(() => {
     /** Mirrors real hls.js: auto ABR only while no manual level is pinned. */
     get autoLevelEnabled() { return this.levelNow === -1 && this.nextLevelNow === -1; }
     loadSource = vi.fn();
-    attachMedia = vi.fn();
+    /** hls.js 1.7.x keeps the bound element on `media`; the popup reads that
+     *  field to distinguish a dead session from one with no element bound. */
+    media: HTMLMediaElement | null = null;
+    attachMedia = vi.fn((m: HTMLMediaElement | null) => { this.media = m; });
     startLoad = vi.fn();
     stopLoad = vi.fn();
     destroy = vi.fn();
@@ -3988,5 +3991,106 @@ describe('LivePlayerPopup captions gate contract (P0 2026-11-27)', () => {
     expect(screen.queryByTitle('Hide captions')).toBeNull();
     expect(document.querySelector('[data-live-subtitles-prompt]')).toBeNull();
     expect(document.querySelector('[data-enable-plugin="live-subtitles"]')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FIRM-FAIL 2026-11-27 (`verify-live-preview-3s.mjs`, guest :7897):
+// live#1:hold froze 7 s with 34 s buffered and ZERO segment requests — the
+// popup read `buffered > 1` as "playback healthy" and returned from every
+// recovery path. live#2 ended with no media bound and painted the overlay.
+// These two arms make BOTH gates falsifiable without a browser.
+// ---------------------------------------------------------------------------
+describe('LivePlayerPopup starved with buffered data', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function stageStarved() {
+    vi.useFakeTimers();
+    resetDiag();
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    const probe = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+    const hls = probe.__livePopupHls;
+    expect(hls).toBeTruthy();
+    const player = hls!;
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    const ranges = [{ start: 6, end: 40 }];
+    Object.defineProperty(video, 'readyState', { configurable: true, get: () => 2 });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      get: () => ({ length: ranges.length, start: (i: number) => ranges[i].start, end: (i: number) => ranges[i].end }),
+    });
+    Object.defineProperty(video, 'seekable', {
+      configurable: true,
+      value: { length: 1, start: () => 6, end: () => 42 },
+    });
+    // The clock moves once, then stops while 6 s of media stays buffered.
+    video.currentTime = 33.9;
+    act(() => { fireEvent.timeUpdate(video); fireEvent.playing(video); });
+    video.currentTime = 34;
+    act(() => { fireEvent.timeUpdate(video); });
+    player.loadSource.mockClear();
+    player.startLoad.mockClear();
+    return { video, hls: player };
+  }
+
+  it('names buffered seconds, readyState and elapsed stall, then re-fetches the playlist', async () => {
+    const s = await stageStarved();
+    act(() => { fireEvent.waiting(s.video); });
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(dumpDiag()).toMatch(/starved buf=6\.0s rs=2 stalled=\d+ms/);
+    // The STARVED shape is zero requests while data is in hand: a re-fetch is
+    // what re-arms the loader, not another look at the same dead manifest.
+    expect(s.hls.loadSource).toHaveBeenCalledWith('https://edge/live/master.m3u8');
+    expect(s.hls.startLoad).toHaveBeenCalled();
+  });
+
+  it('does not cry starved while the clock is still moving with buffered data', async () => {
+    const s = await stageStarved();
+    act(() => { fireEvent.waiting(s.video); });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    s.video.currentTime = 36;
+    act(() => { fireEvent.timeUpdate(s.video); });
+    act(() => { vi.advanceTimersByTime(2_000); });
+    expect(dumpDiag()).not.toMatch(/starved buf=/);
+    expect(s.hls.loadSource).not.toHaveBeenCalled();
+  });
+});
+
+describe('LivePlayerPopup NO MEDIA playlist retry', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('re-fetches a bounded number of times before painting the failure overlay', async () => {
+    vi.useFakeTimers();
+    resetDiag();
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    const hls = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls;
+    expect(hls).toBeTruthy();
+    // The measured NO MEDIA arm: hls is alive but no element is bound, so no
+    // segment can be requested and the fatal would paint the overlay.
+    (hls as unknown as { media: HTMLMediaElement | null }).media = null;
+    // A detached element cannot be re-bound: the retry must still be bounded
+    // and the overlay must eventually be truthful.
+    hls!.attachMedia = vi.fn();
+    const initialLoads = hls!.loadSource.mock.calls.length;
+    const fatal = () => hls!.trigger('error', {
+      type: 'otherError', details: 'internalError', fatal: true,
+    });
+    await act(async () => {
+      for (let i = 0; i < 3; i += 1) { fatal(); vi.advanceTimersByTime(1220); }
+    });
+    expect(hls!.loadSource.mock.calls.length - initialLoads).toBe(3);
+    expect(document.querySelector('[data-preview-error]')).toBeNull();
+    expect(dumpDiag()).toMatch(/no_media_reload #3/);
+    // The fourth fatal spends the budget: now the claim is true.
+    await act(async () => { fatal(); vi.advanceTimersByTime(1220); });
+    expect(document.querySelector('[data-preview-error]')).toBeTruthy();
+    expect(dumpDiag()).toMatch(/no_media_reload exhausted/);
   });
 });

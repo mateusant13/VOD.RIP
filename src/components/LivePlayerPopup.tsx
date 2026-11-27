@@ -42,6 +42,8 @@ import { createTwitchAdRotationHandler } from '../twitchAdBlock';
 import { LIVE_BACK_BUFFER_SEC, buildLiveHlsConfig } from '../liveHlsConfig';
 import {
   attachLiveStallRecovery,
+  liveIsStarvedWithBuffer,
+  liveNoMediaRetryAllowed,
   liveRecoveryAllowed,
   liveStallRecoveryTarget,
   type LiveRange,
@@ -556,6 +558,20 @@ function bufferedRanges(video: HTMLVideoElement): LiveRange[] {
   return out;
 }
 
+/** hls.js types `media` as protected, but its runtime value is the binding
+ *  that decides whether any segment can be requested at all. */
+type LiveHlsWithMedia = { media: HTMLMediaElement | null };
+
+/** Whether the live hls instance is bound to the popup's OWN <video>. A
+ *  session can resolve and then lose its element (chat→watch hand-off, an
+ *  unmount during the POST, a detach on recreate); hls.js then runs with
+ *  `media === null`, requests nothing and ends in the failure overlay. */
+function liveMediaBound(hls: Hls | null, video: HTMLVideoElement | null): boolean {
+  if (!hls || !video) return false;
+  const bound: LiveHlsWithMedia = hls as unknown as LiveHlsWithMedia;
+  return bound.media === video;
+}
+
 // ---------------------------------------------------------------------------
 // Live quality policy registry (module-scope — a plain counter +
 // subscriber Set, no store dependency; the whole policy is one number).
@@ -969,6 +985,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // dead stream cannot turn it into a request loop.
   const freezeTimerRef = useRef<number | null>(null);
   const lastFreezeRestartRef = useRef(0);
+  // Reload hooks owned by the createHlsPlayer closure (`src` + live instance).
+  // `starved` re-fetches the playlist when the clock freezes WITH buffered
+  // data; `noMedia` is the bounded NO MEDIA retry used before an error overlay.
+  const reloadPlaylistRef = useRef<((reason: string, at: number) => void) | null>(null);
+  const noMediaReloadRef = useRef<((reason: string) => boolean) | null>(null);
   /** True once the video has started playing at least once (playing/canplay
    *  fired). The buffering overlay is suppressed during the initial load
    *  spinner and only shows after playback has started then stalled. */
@@ -993,6 +1014,23 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       && Date.now() - adv.at < 1500;
     const ahead = forwardBufferSec(video);
     return clockMoving || (ahead !== null && ahead > 1);
+  }, []);
+
+  /** STARVED WITH DATA IN HAND — the clock, not `buffered`, is the authority.
+   *  MEASURED 2026-11-27 on guest :7897: 7 s frozen with 34 s buffered and
+   *  zero segment requests; `ahead > 1` was read as "playback healthy", so
+   *  every recovery path returned early. `lastAdvanceRef.at` is stamped only
+   *  when the clock actually moves (onTimeRecover), so the delta is the real
+   *  elapsed stall — not a debounce timer a frozen element never ticks. */
+  const liveStarvedSnapshot = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || v.paused || v.ended) return null;
+    const adv = lastAdvanceRef.current;
+    if (!(adv.ct > 0) || !(adv.at > 0)) return null;
+    const frozenMs = Date.now() - adv.at;
+    const bufferSec = forwardBufferSec(v);
+    if (!liveIsStarvedWithBuffer({ bufferSec, frozenMs })) return null;
+    return { bufferSec: bufferSec as number, frozenMs, readyState: v.readyState };
   }, []);
   const pendingReplaySeekRef = useRef<number | null>(null);
   // True when the user paused (togglePlay) — unexpected pauses (e.g. the
@@ -2077,6 +2115,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       }
       hlsRef.current = null;
     }
+    // A destroyed instance must never be reloaded by a late watchdog tick.
+    reloadPlaylistRef.current = null;
+    noMediaReloadRef.current = null;
     // The caption clock map belongs to the OLD timeline — a new hls instance
     // (mode switch / session recreate) starts from a fresh anchor set.
     pdtAnchorsRef.current = [];
@@ -2101,6 +2142,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
   const failFirstFrameWatchdog = useCallback((serverReason?: string) => {
     clearFirstFrameWatchdog();
+    // NO MEDIA arm: no element bound is not proof of a dead stream — retry
+    // the playlist load a bounded number of times before claiming failure.
+    if (!liveMediaBound(hlsRef.current, videoRef.current)
+      && noMediaReloadRef.current?.('first_frame_watchdog')) return;
     // The verdict without its evidence was the defect (see previewDiag's
     // header): record the media state that made the watchdog fire.
     noteDiag('note', `first_frame_watchdog${serverReason ? ` reason=${serverReason}` : ''}`
@@ -2249,6 +2294,31 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     (window as unknown as { __livePopupHls?: Hls }).__livePopupHls = hls;
     hls.loadSource(src);
     hls.attachMedia(video);
+    // Reload hooks live in this closure: only it owns `src` and the live hls
+    // instance. The freeze watchdog calls the first when the clock freezes
+    // WITH buffered data; the fatal/overlay path calls the second when no
+    // media element is bound.
+    reloadPlaylistRef.current = (reason, at) => {
+      if (hlsRef.current !== hls) return;
+      noteDiag('live', `playlist_reload reason=${reason} at=${at.toFixed(2)}`);
+      hls.loadSource(src);
+      if (at > 0) hls.startLoad(at);
+    };
+    let noMediaReloads = 0;
+    noMediaReloadRef.current = (reason) => {
+      if (!liveNoMediaRetryAllowed(noMediaReloads)) {
+        noteDiag('live', `no_media_reload exhausted reason=${reason}`);
+        return false;
+      }
+      noMediaReloads += 1;
+      noteDiag('live', `no_media_reload #${noMediaReloads} reason=${reason}`);
+      const bound = videoRef.current;
+      if (bound && hlsRef.current === hls) {
+        try { hls.attachMedia(bound); } catch { /* detached element */ }
+      }
+      hls.loadSource(src);
+      return true;
+    };
     let networkRetries = 0;
     let mediaRetries = 0;
     // A FATAL LEVEL/MANIFEST LOAD IS NOT A DEAD SESSION, IT IS A STALE URL.
@@ -2508,6 +2578,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           console.warn('[live-player] fatal self-healed inside the paint delay - overlay suppressed');
           return;
         }
+        // NO MEDIA arm: a session with no element bound is not a dead stream.
+        // Re-fetch the playlist a bounded number of times instead of telling
+        // the viewer playback failed on the first fatal.
+        if (!liveMediaBound(hlsRef.current, videoRef.current)
+          && noMediaReloadRef.current?.('hls_fatal')) return;
         noteDiag('note', 'overlay=hls_fatal');
         timingRef.current?.mark('overlay_paint', 'hls_fatal');
         setError(t('Live playback failed — try again'));
@@ -2603,7 +2678,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // gap the viewer never saw. A still-decoding stream returns here; a
       // genuinely dead one falls through to the bounded retry ladder, whose
       // last resort (below) advances the entry.
-      if (liveStallNetwork && livePlaybackHealthy()) return;
+      if (liveStallNetwork && livePlaybackHealthy() && !liveStarvedSnapshot()) return;
       // A NON-FATAL ERROR IS HLS.JS'S OWN BUSINESS, AND REACTING TO IT COSTS A
       // FULL SESSION RECREATE.
       //
@@ -2957,14 +3032,37 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           .catch(() => {});
       };
 
+      const src = directApiUrl(res.master_url || res.playback_url);
       // Attach player to video element
       const video = videoRef.current;
-      if (!video) { setLoading(false); return; }
+      if (!video) {
+        // NO MEDIA arm (2026-11-27 live#2): the session resolved but there is
+        // no element to bind yet (chat→watch hand-off / unmount during POST).
+        // The old `setLoading(false); return;` left a source-less element and
+        // then the fatal overlay. Re-run the playlist load on a BOUNDED
+        // schedule instead of giving up on the first miss.
+        let attempts = 0;
+        const reattachWhenBound = () => {
+          if (isCancelled) return;
+          if (!videoRef.current) {
+            attempts += 1;
+            if (!liveNoMediaRetryAllowed(attempts)) {
+              noteDiag('live', 'no_media_reload exhausted reason=session_success');
+              setLoading(false);
+              return;
+            }
+            window.setTimeout(reattachWhenBound, 120);
+            return;
+          }
+          noteDiag('live', `no_media_reload #${attempts + 1} reason=session_success`);
+          void createHlsPlayer(src, -1);
+        };
+        window.setTimeout(reattachWhenBound, 120);
+        return;
+      }
       // The archive probe rides the first real playback, never the click.
       video.addEventListener('playing', probeLiveArchive, { once: true });
       window.setTimeout(probeLiveArchive, 4000);
-
-      const src = directApiUrl(res.master_url || res.playback_url);
       // Live sessions return playback_url == master_url (both .m3u8) — decide by kind, not presence.
       const isHls = res.kind === 'hls' || !!src && src.includes('.m3u8');
       if (src && !isHls) {
@@ -3238,7 +3336,17 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         const hls = hlsRef.current;
         if (!v || !hls || modeRef.current !== 'live' || v.paused || userPausedRef.current) return;
         const ahead = forwardBufferSec(v);
-        if (ahead != null && ahead > 0.25) return; // media came back — not a freeze
+        const starved = liveStarvedSnapshot();
+        // BUFFERED DATA IS NOT PROOF OF PLAYBACK. The owner's freeze had 34 s
+        // buffered and zero requests: hls.js stopped at its load frontier
+        // while the element never decoded what it held. Only a MOVING clock
+        // clears this watchdog; a frozen one re-fetches the playlist.
+        if (ahead != null && ahead > 0.25 && !starved) return;
+        if (starved) {
+          noteDiag('live', `starved buf=${starved.bufferSec.toFixed(1)}s`
+            + ` rs=${starved.readyState} stalled=${starved.frozenMs}ms`);
+          reloadPlaylistRef.current?.('starved', v.currentTime);
+        }
         if (Date.now() - lastFreezeRestartRef.current < LIVE_FREEZE_RESTART_GAP_MS) return;
         lastFreezeRestartRef.current = Date.now();
         const at = v.currentTime;
@@ -3276,9 +3384,12 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       const v = videoRef.current;
       if (!v) return;
       const ahead = forwardBufferSec(v);
+      const starved = liveStarvedSnapshot();
       const adv = lastAdvanceRef.current;
       const moving = adv.ct > 0 && Math.abs(v.currentTime - adv.ct) < 1.5 && Date.now() - adv.at < 1500;
-      if ((ahead != null && ahead > 0.25) || moving) {
+      // A frozen clock with data in hand is NOT progress — clearing the
+      // strike here is what left the 34 s-buffered freeze unrepaired.
+      if (!starved && ((ahead != null && ahead > 0.25) || moving)) {
         // Media is flowing: the strike is over, so the next one is not a retry
         // of this one and must respect the full rate limit again.
         freezeStartedAtRef.current = null;

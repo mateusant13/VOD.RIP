@@ -5,7 +5,7 @@
  *
  *   node scripts/verify-control-panel.mjs
  *
- * The five claims below are read from the DOM, never from source or a fixture:
+ * The claims below are read from the DOM, never from source or a fixture:
  * the panel mounts, a span title matches /^\d+:\d{2}/, cut/restore is clickable,
  * clicking it flips the row's rendered state both ways, and a rendered title
  * appears verbatim in GET /api/preview/moments/twitch/twitch-live-cellbit-1795289737000.
@@ -40,6 +40,8 @@ const ARMS = [
   'title-verbatim-in-route-payload',
   'export-control-appears',
   'export-emits-the-kept-selection-json',
+  'arc-bands-render',
+  'arc-chip-cuts-its-spans',
 ];
 const results = [];
 function emit(arm, ok, observed) {
@@ -298,6 +300,41 @@ try {
     && exported.name === `moments-${VIDEO_ID}-selecao.json` && exported.video === VIDEO_ID;
   emit('export-emits-the-kept-selection-json', Boolean(exportOk),
     exportError ? `error: ${exportError}` : `blob=${exported?.type} spans=${exported?.spans} kept=${keptNow} video=${exported?.video} total_sec=${exported?.total}`);
+
+  // ARC ARMS. The long-range groups were a payload field with no surface until
+  // 2026-11-27: the route returned 11 arcs for this broadcast and the panel
+  // drew none of them. These read the rendered bands and then USE the control.
+  let arcs = { bands: 0, chips: 0, err: '' };
+  try {
+    arcs = await page.evaluate(() => ({
+      bands: document.querySelectorAll('[data-event-band]').length,
+      chips: document.querySelectorAll('[data-event-chip]').length,
+      err: '',
+    }));
+  } catch (err) {
+    arcs.err = err.message.split('\n')[0];
+  }
+  emit('arc-bands-render', arcs.bands > 0 && arcs.chips > 0,
+    arcs.err ? `error: ${arcs.err}` : `bands=${arcs.bands} chips=${arcs.chips}`);
+
+  let chipProof = { before: -1, after: -1, keptAttr: null, err: '' };
+  try {
+    const keptCount = () => document.querySelectorAll('[data-moment-span][data-kept="true"]').length;
+    chipProof.before = await page.evaluate(keptCount);
+    const box = await page.locator('[data-event-chip]').first().boundingBox();
+    if (!box) throw new Error('no chip has a box');
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(400);
+    chipProof.after = await page.evaluate(keptCount);
+    chipProof.keptAttr = await page.evaluate(
+      () => document.querySelector('[data-event-chip]')?.getAttribute('data-event-kept'));
+  } catch (err) {
+    chipProof.err = err.message.split('\n')[0];
+  }
+  emit('arc-chip-cuts-its-spans',
+    !chipProof.err && chipProof.after >= 0 && chipProof.after < chipProof.before,
+    chipProof.err ? `error: ${chipProof.err}`
+      : `kept ${chipProof.before} -> ${chipProof.after}, chip data-event-kept=${chipProof.keptAttr}`);
 
   // Capture the restored, live panel before closing the browser.
   await page.screenshot({ path: SHOT });
