@@ -11260,6 +11260,15 @@ _last_reap_at = 0.0
 _GENERATION_MAX_S = 1800.0
 _GENERATION_MAX_JOBS = 12
 
+# Declared idle private-commit ceiling, in MB. MEASURED 2026-11-27 on a scratch
+# worker (real parakeet, one 20 s job, 2 s idle close): after the recognizer was
+# unloaded the process plateaued at 1 637 MB private / 442 MB rss — close_model()
+# drops Python references, NOT the native torch/ORT/DLL reservations. No live
+# idle worker can satisfy 300 MB, so the bound is enforced by exiting the spent
+# child: after a clean exit NO worker process remains (0 MB), and the on-demand
+# replacement's no-op supervisor boot measured 12.5 MB private / 20.5 MB rss.
+IDLE_PRIVATE_COMMIT_CEILING_MB = 300
+
 
 def _generation_spent(seconds: float, jobs: int) -> bool:
     """True when this child has earned a fresh process.
@@ -11735,6 +11744,25 @@ def _run_worker(
                     )
                     _refill()
             if not pending:
+                # The generation bound was read ONLY after a job, so a worker
+                # that went idle held its arenas forever (measured above:
+                # 1 637 MB private with the recognizer already unloaded). A
+                # spent bounded child ends here; the supervisor replaces it
+                # on demand. The in-process host has no respawner and is left
+                # alone by design.
+                if not once and bounded_generation:
+                    spent_s = time.monotonic() - generation_started
+                    if _generation_should_end(spent_s, generation_jobs, pending):
+                        logger.info(
+                            "archive transcribe: generation spent (%.0f s, %d job(s)) "
+                            "and idle - exiting; a live idle worker holds ~1 637 MB "
+                            "private, above the %d MB ceiling, and only a process "
+                            "exit returns it",
+                            spent_s,
+                            generation_jobs,
+                            IDLE_PRIVATE_COMMIT_CEILING_MB,
+                        )
+                        return
                 if once:
                     held = last_work_at[0]
                     if held is None:
@@ -11822,7 +11850,7 @@ def _run_worker(
                             spent_s,
                             generation_jobs,
                         )
-                        break
+                        return
                     if action == "release":
                         _release_generation_arenas(spent_s, generation_jobs)
                         generation_started = time.monotonic()
