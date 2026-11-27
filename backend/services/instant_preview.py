@@ -871,6 +871,7 @@ _failed: dict[str, tuple[float, int]] = {}
 # restart) beside the clips, never `monotonic` (process-relative).
 _BACKOFF_STATE_NAME = "preview-backoff.json"
 _BACKOFF_STATE_PATH: Optional[Path] = None  # tests point this at a tmp file
+_BACKOFF_MAX_ENTRIES = 4096  # a fresh storm never ages out, so the cap evicts oldest
 _PERSIST_DEBOUNCE_S = 0.25
 _persist_last = 0.0
 _backoff_loaded = False
@@ -887,14 +888,27 @@ def _backoff_state_file() -> Path:
 
 
 def _load_backoff_locked() -> None:
-    """Seed `_failed` from disk once; call with `_fail_lock` held."""
+    """Seed `_failed` from disk once; call with `_fail_lock` held.
+
+    The latch is set ONLY on a definitive answer: the file is absent, the read
+    succeeded, or the file is corrupt (a corrupt cache is reset, not retried).
+    A transient `OSError` (the file being replaced, a sharing violation) must not
+    latch an empty map for the life of the process -- the next call retries.
+    """
     global _backoff_loaded
     if _backoff_loaded:
         return
+    try:
+        text = _backoff_state_file().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        _backoff_loaded = True
+        return
+    except OSError:
+        return
     _backoff_loaded = True
     try:
-        raw = json.loads(_backoff_state_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(text)
+    except ValueError:
         return
     if not isinstance(raw, dict):
         return
@@ -961,9 +975,17 @@ def _note_candidate_failure(key: str) -> float:
         ts, count = _failed.get(key, (0.0, 0))
         count += 1
         _failed[key] = (time.monotonic(), count)
-        if len(_failed) > 4096:  # a pathological channel set must not leak
+        if len(_failed) > _BACKOFF_MAX_ENTRIES:
+            # Two rules, in order: stale entries never need remembering, and a
+            # FRESH storm never ages out, so evict the oldest until the cap holds
+            # (the earlier age-only rule left 5 000 fresh keys unbounded).
+            now = time.monotonic()
             for k, (t, _c) in list(_failed.items()):
-                if (time.monotonic() - t) >= _BACKOFF_MAX_SEC:
+                if now - t >= _BACKOFF_MAX_SEC:
+                    _failed.pop(k, None)
+            if len(_failed) > _BACKOFF_MAX_ENTRIES:
+                overflow = len(_failed) - _BACKOFF_MAX_ENTRIES
+                for k, _entry in sorted(_failed.items(), key=lambda kv: kv[1][0])[:overflow]:
                     _failed.pop(k, None)
         _persist_backoff_locked()
     return min(_BACKOFF_BASE_SEC * (2 ** max(0, count - 1)), _BACKOFF_MAX_SEC)

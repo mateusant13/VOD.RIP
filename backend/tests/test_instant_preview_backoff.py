@@ -160,12 +160,38 @@ def test_the_map_is_bounded_under_a_pathological_channel_set(monkeypatch):
     clock = {"now": 1_000.0}
     monkeypatch.setattr(ip.time, "monotonic", lambda: clock["now"])
     for i in range(5000):
+        clock["now"] += 0.001  # distinct ages: the cap evicts the OLDEST
         ip._note_candidate_failure(f"ch|v{i}")
-    assert len(ip._failed) <= 4096 + 1000
+    # A fresh storm never ages out, so the cap must hold by itself: the earlier
+    # tolerance (`<= 4096 + 1000`, measured 2026-11-27) admitted the leak.
+    assert len(ip._failed) == ip._BACKOFF_MAX_ENTRIES
+    assert "ch|v0" not in ip._failed  # the oldest went first
+    assert "ch|v4999" in ip._failed
     # Once the failures are old, the next failure prunes them.
     clock["now"] += ip._BACKOFF_MAX_SEC + 1.0
     ip._note_candidate_failure("ch|fresh")
     assert len(ip._failed) == 1
+
+
+def test_a_transient_read_failure_does_not_latch_an_empty_map(tmp_path, monkeypatch):
+    """One sharing violation at boot must not cost the whole process its backoff."""
+    path = tmp_path / "preview-backoff.json"
+    path.write_text('{"ch|keep": [10.0, 1]}', encoding="utf-8")
+    monkeypatch.setattr(ip, "_BACKOFF_STATE_PATH", path)
+    monkeypatch.setattr(ip, "_backoff_loaded", False)
+    real_read = pathlib.Path.read_text
+    calls = {"n": 0}
+
+    def flaky(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "locked by another process")
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", flaky)
+    assert ip._backoff_remaining("ch|keep") == 0.0   # the fault window
+    assert ip._backoff_loaded is False               # NOT latched
+    assert ip._backoff_remaining("ch|keep") > 0.0    # the retry sees the file
 
 
 def test_the_pass_actually_consults_the_backoff():
