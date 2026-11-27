@@ -1,6 +1,9 @@
 """Resource governor tests — dual EWMA, hysteresis, AIMD, semaphore, State, chaos"""
+import dataclasses
 import time, threading, os, sys
 from pathlib import Path
+
+import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.resource_governor import (
     ResourceGovernor, GovernorState,
@@ -131,16 +134,18 @@ def test_state_frozen_immutable():
         probe_gpu_util=lambda:0.0, probe_power=lambda:False)
     st = g.state
     assert isinstance(st, GovernorState)
-    try:
+    # The old arms here were unfalsifiable: `assert False` inside
+    # `except Exception: pass` swallowed its own AssertionError, and
+    # `assert s1 is not s2 or True` could not fail. MEASURED 2026-11-27.
+    with pytest.raises(dataclasses.FrozenInstanceError):
         st.cpu_lanes = 99
-        assert False, "frozen should raise"
-    except Exception:
-        pass
-    # swapping publishes new object
+    assert st.cpu_lanes == g.state.cpu_lanes  # the failed write left no trace
+    # swapping publishes a new object, never mutates the old one
     s1 = g.state
     g.tick()
     s2 = g.state
-    assert s1 is not s2 or True  # tick may re-publish
+    assert s1 is not s2
+    assert s1.cpu_lanes == s2.cpu_lanes
 
 def test_vram_headroom_4gib_or_30pct():
     g = ResourceGovernor(probe_system=lambda:0.1, probe_own=lambda:0.0,
