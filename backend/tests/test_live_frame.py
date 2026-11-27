@@ -70,7 +70,7 @@ def test_real_rung_decodes_a_jpeg_and_the_bucket_is_shared() -> None:
     server = os.environ.get("VODRIP_E2E_SERVER", "http://127.0.0.1:7903")
     src = _first_live_rung(server)
     if not src:
-        # skip-until: 2026-12-27 no live preview rung on the local server right now
+        # skip-until: 2026-12-15 needs VODRIP_LIVE_FRAME_E2E=1 and the app serving a live preview rung on :7903
         pytest.skip("no live entry with a preview rung on this server right now")
 
     t0 = time.time()

@@ -38,7 +38,7 @@ def test_a_real_playable_file_is_still_complete(tmp_path):
     )
     if not good.exists() or good.stat().st_size < 5_000:
         import pytest as _pytest
-        # skip-until: 2026-12-27 this ffmpeg's 2s/64x64 sample is ~3.5KB, below the 5KB gate
+        # skip-until: 2026-12-15 needs an ffmpeg whose 2s/64x64 testsrc sample is >= 5000 bytes (this one emits 3471)
         _pytest.skip("cannot synthesize a sample with this ffmpeg")
     # The 100 KB floor is a separate contract; this arm is about the ffprobe gate.
     assert good.read_bytes().find(b"moov") != -1

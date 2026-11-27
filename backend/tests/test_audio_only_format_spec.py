@@ -204,7 +204,7 @@ def test_real_download_has_no_video_stream(tmp_path, monkeypatch):
             _REAL_EXTRACT_VIDEO_ID, outdir, timeout_s=20 * 60.0)
     except Exception as exc:  # noqa: BLE001
         if "not available" in str(exc).lower() or "age" in str(exc).lower():
-            # skip-until: 2026-12-27 upstream age/geo-refuses the test video on this box
+            # skip-until: 2026-12-15 needs an upstream that serves _REAL_EXTRACT_VIDEO_ID (this box gets an age/geo refusal)
             pytest.skip(f"platform refused the video: {exc}")
         raise
 
@@ -216,7 +216,7 @@ def test_real_download_has_no_video_stream(tmp_path, monkeypatch):
         **no_window_kwargs(),
     )
     if probe.returncode != 0:
-        # skip-until: 2026-12-27 the downloaded fixture is unreadable by this ffprobe right now
+        # skip-until: 2026-12-15 needs a downloaded fixture decodable by the ffprobe on PATH
         pytest.skip(f"ffprobe could not read the download: {probe.stderr[:200]}")
     info = json.loads(probe.stdout)
     kinds = [s.get("codec_type") for s in info.get("streams", [])]

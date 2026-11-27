@@ -32,7 +32,7 @@ def _create_explore_session(client: TestClient, url: str) -> dict:
     if r.status_code == 500:
         detail = (r.json().get("detail") or "").lower()
         if "unavailable" in detail or "try again" in detail:
-            # skip-until: 2026-12-27 YouTube bot-gate blocked the extract right now
+            # skip-until: 2026-12-15 needs a YouTube extract that is not bot-gated for the explore probe URLs
             pytest.skip(f"YouTube extract blocked: {r.json().get('detail')}")
     assert r.status_code == 200, r.text
     return r.json()
@@ -57,7 +57,7 @@ def test_long_explore_serves_window_hls_with_full_ladder():
             except AssertionError:
                 continue
         if body is None:
-            # skip-until: 2026-12-27 all explore probe URLs are extract-blocked right now
+            # skip-until: 2026-12-15 needs at least one extractable URL among the explore probes (URL/FALLBACK)
             pytest.skip("YouTube extract blocked for explore probe URLs")
 
         sid = body["session_id"]

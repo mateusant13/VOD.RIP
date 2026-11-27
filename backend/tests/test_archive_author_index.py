@@ -61,7 +61,7 @@ def _archive_db() -> Path | None:
 def test_author_filter_plan_uses_the_lookup_index() -> None:
     db = _archive_db()
     if db is None:
-        # skip-until: 2026-12-27 unit runs pin VODRIP_DATA_DIR to scratch, no live archive here
+        # skip-until: 2026-12-15 needs VODRIP_ARCHIVE_DB pointing at a live archive.db; conftest pins a scratch DB
         pytest.skip("no archive.db on this box")
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     try:
@@ -73,7 +73,7 @@ def test_author_filter_plan_uses_the_lookup_index() -> None:
             )
         }
         if not indexes:
-            # skip-until: 2026-12-27 author functional indexes not built in this scratch archive; run scripts/archive-author-index.py
+            # skip-until: 2026-12-15 needs idx_messages_author_handle/display built in that archive; run scripts/archive-author-index.py
             pytest.skip("author indexes not built: run scripts/archive-author-index.py")
         plan = " | ".join(
             str(row[3]) for row in con.execute("EXPLAIN QUERY PLAN " + AUTHOR_SQL, ("a", "a"))

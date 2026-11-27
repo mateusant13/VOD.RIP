@@ -334,7 +334,7 @@ def test_transcribe_shards() -> None:
     if pathlib.Path(os.environ["VODRIP_ARCHIVE_DB"]) != archive_db._db_path():
         import pytest
 
-        # skip-until: 2026-12-27 merged runs bind archive_db to a scratch DB
+        # skip-until: 2026-12-15 needs a standalone pytest process (archive_db binds one DB per process)
         pytest.skip(
             "archive_db already bound to another DB in this process — "
             "run standalone: python tests/test_transcribe_shards.py"

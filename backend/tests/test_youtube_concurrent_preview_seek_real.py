@@ -157,7 +157,7 @@ def _run_one_preview(label: str, url: str) -> dict:
 def test_youtube_concurrent_previews_seek_75pct_real():
     """3 YouTube URLs in parallel; each seeks to 75% of reported VOD duration."""
     if not _api_reachable():
-        # skip-until: 2026-12-27 dev server on :7897 is not running
+        # skip-until: 2026-12-15 needs the dev server on :7897 plus non-bot-gated YouTube extracts for 3 probe URLs
         pytest.skip(f"API not reachable at {API_BASE} — start dev server first")
     results: list[dict] = []
     t0 = time.monotonic()

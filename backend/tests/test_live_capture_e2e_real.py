@@ -45,7 +45,7 @@ def _live_master() -> tuple[str, str]:
         url = (info or {}).get("url")
         if url:
             return slug, str(url)
-    # skip-until: 2026-12-27 no live Kick channel is up right now
+    # skip-until: 2026-12-15 needs at least one live Kick channel among LIVE_SLUGS
     pytest.skip("no live Kick channel among %s right now" % (LIVE_SLUGS,))
 
 

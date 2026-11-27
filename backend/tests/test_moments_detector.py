@@ -91,12 +91,12 @@ def test_a_real_broadcast_yields_minute_scale_moments():
     except Exception:  # no archive on this box
         import pytest
 
-        # skip-until: 2027-05-27 the video archive lives on the owner's data volume
+        # skip-until: 2026-12-15 needs the owner's archive DB on the data volume with chat rows for the captured broadcast
         pytest.skip("no archive DB on this box")
     if not rows or not rows[0][0]:
         import pytest
 
-        # skip-until: 2027-05-27 only a box that captured this broadcast can measure it
+        # skip-until: 2026-12-15 needs a box that captured twitch-live-cellbit-1795289737000 (112k chat rows)
         pytest.skip(f"no chat rows for {vid} on this box")
     result = moments.detect("twitch", vid)
     spans = result["moments"]

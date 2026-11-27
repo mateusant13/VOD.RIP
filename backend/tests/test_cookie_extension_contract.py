@@ -93,7 +93,7 @@ def test_the_crx_rebundle_triggers_on_type_module_not_on_the_extension(tmp_path)
     """
     esbuild = REPO / "node_modules" / "esbuild" / "bin" / "esbuild"
     if not esbuild.exists():
-        # skip-until: 2026-12-27 node_modules/esbuild absent in this worktree; npm ci needed
+        # skip-until: 2026-12-15 needs node_modules/esbuild/bin/esbuild in this worktree (run npm ci)
         pytest.skip("esbuild missing — the rebundle cannot run here")
 
     from routers import cookie_bridge as cb

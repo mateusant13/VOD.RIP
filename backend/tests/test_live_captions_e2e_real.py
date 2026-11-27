@@ -426,12 +426,7 @@ def test_live_captions_e2e_real():
     monotonic across the run, the post-stall blocks anchor at the live edge
     (not at the dropped gap head), and the stale-gap segments were never
     fetched. ASR text is the documented stub; everything else is real."""
-    try:
-        ffmpeg = _resolve_ffmpeg_exe()
-    except Exception as exc:  # noqa: BLE001 - absent binary is the skip reason
-        pytest.skip(  # skip-until: 2027-06-30 <owner: install ffmpeg on PATH>
-            f"ffmpeg unavailable ({exc})"
-        )
+    ffmpeg = _resolve_ffmpeg_exe()
     assert ffmpeg, ffmpeg
 
     obs = asyncio.run(_run())

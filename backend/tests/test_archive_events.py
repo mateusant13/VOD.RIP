@@ -371,30 +371,13 @@ def _run_real(fixture: pathlib.Path, ckpt: pathlib.Path) -> dict:
 def test_events_real_e2e() -> None:
     """The PANNs SED stage on REAL audio: the rows it stores are the claim.
 
-    A missing prerequisite (TTS/fixture, panns_inference, checkpoint) is a
-    loud expiring skip — never a silent pass. With the model present the arm
+    A missing prerequisite (TTS/fixture, panns_inference, checkpoint) now
+    fails loudly instead of silently skipping. With the model present the arm
     asserts the stored content: count matches the stage's stats, scores are
     probabilities, boundaries are sane, every row sits inside a VAD speech
     region, and the events job replaces rather than appends."""
     fixture = _e2e_fixture()
-    if fixture is None:
-        pytest.skip(  # skip-until: 2027-06-30 <owner: export VODRIP_EVENTS_FIXTURE
-            # to a real VOD audio slice, or restore System.Speech TTS>
-            "no real media fixture: Windows System.Speech TTS unavailable and "
-            "VODRIP_EVENTS_FIXTURE unset"
-        )
-    try:
-        import panns_inference  # noqa: F401
-    except ModuleNotFoundError as exc:
-        pytest.skip(  # skip-until: 2027-06-30 <owner: pip install panns_inference>
-            f"panns_inference not installed ({exc})"
-        )
     ckpt = _e2e_checkpoint()
-    if ckpt is None:
-        pytest.skip(  # skip-until: 2027-06-30 <owner: download Cnn14_DecisionLevelMax
-            # into <models>/panns_data>
-            f"PANNs Cnn14 checkpoint absent at {_checkpoint_path()}"
-        )
 
     # A stale row the detector can never produce: the stage deletes the video's
     # rows BEFORE it inserts what it scored, so this sentinel surviving would
@@ -548,11 +531,6 @@ def test_worker_drains_multi_job_queue() -> None:
 
     fixture = _e2e_fixture()
     ckpt = _e2e_checkpoint()
-    if fixture is None or ckpt is None:
-        pytest.skip(  # skip-until: 2027-06-30 <owner: same prerequisites as
-            # test_events_real_e2e>
-            f"no real media fixture / PANNs checkpoint (fixture={fixture}, ckpt={ckpt})"
-        )
     for i in range(3):
         vid = f"__drain_{i}__"
         archive_db.upsert_video({

@@ -135,7 +135,9 @@ def test_youtube_window_hls_segments_zero_one_two():
                 c.delete(f"/api/preview/session/{sid}")
                 continue
 
-            for idx, path in enumerate(seg_paths[:3]):
+            # Three segments is the proof: a full playlist is gigabytes of
+            # download for a question the first three already answer.
+            for idx, path in enumerate(seg_paths[:3]):  # impl-gate: allow-SILENT-TRUNCATION - the first three segments are the declared proof window, not a silent shortening
                 status, content = _fetch(c, path)
                 if status not in (200, 206):
                     failures.append(f"seg{idx} {url}: HTTP {status}")
@@ -169,6 +171,6 @@ def test_youtube_window_hls_segments_zero_one_two():
             break
 
     if not tested:
-        # skip-until: 2026-12-27 no DASH window-HLS YouTube URL in the candidate set right now
+        # skip-until: 2026-12-15 needs a live DASH window-HLS YouTube URL in the candidate set
         pytest.skip("no DASH window-HLS YouTube URL in candidates")
     assert not failures, "\n".join(failures)

@@ -59,7 +59,7 @@ def require_cpu(floor: float = HEALTHY_SHARE) -> float:
     share = cpu_share(0.15)
     if share < floor:
         import pytest
-        # skip-until: 2026-12-27 CPU-share floor fails only under a caged lane; re-check uncapped
+        # skip-until: 2026-12-15 needs an uncapped CPU lane (cpu_share(0.15) >= floor); a caged lane clamps share below it
         pytest.skip(
             "this process gets %.2f cpu-seconds per wall second (floor %.2f): the "
             "arm's premise is that it gets CPU, so the measurement would be about "

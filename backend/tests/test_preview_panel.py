@@ -74,7 +74,7 @@ def _looks_like_the_archive(path: Path) -> bool:
 
 
 if SRC_DB.exists() and not _looks_like_the_archive(SRC_DB):
-    # skip-until: 2026-12-27 APPDATA archive.db is the 24KB cookie store, not the video archive
+    # skip-until: 2026-12-15 needs the real video archive.db (videos/transcripts tables), not the 24KB cookie store at APPDATA
     pytest.skip(
         f"{SRC_DB} exists but is not the video archive (no videos/transcripts "
         "tables) - it is the cookie store's old default filename; this module "
@@ -83,7 +83,7 @@ if SRC_DB.exists() and not _looks_like_the_archive(SRC_DB):
     )
 
 if not _wants_real_archive_copy():
-    # skip-until: 2026-12-27 134MB real archive copy is an explicit opt-in (-m real / VODRIP_REAL_DB_TESTS)
+    # skip-until: 2026-12-15 needs opt-in -m real or VODRIP_REAL_DB_TESTS=1 to copy the 134MB archive.db
     pytest.skip(
         "134MB archive.db copy is opt-in (-m real or this file)",
         allow_module_level=True,

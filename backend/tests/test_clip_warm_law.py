@@ -365,7 +365,7 @@ def test_a_warmed_clip_resolves_from_the_cache_in_zero_ms():
     row = _row()
     warm = warm_refresher._capture(row)
     if not warm["ok"]:
-        # skip-until: 2026-12-27 upstream refused this clip right now
+        # skip-until: 2026-12-15 needs a Twitch clip whose upstream HLS is not refused from this box
         pytest.skip(f"upstream refused the clip on this box right now: {warm['error']}")
 
     started = time.monotonic()
