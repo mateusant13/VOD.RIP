@@ -28,6 +28,7 @@ the zombie it was written to catch.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import threading
@@ -50,6 +51,9 @@ _STALL_DUMP_STARTED = False
 # MainThread.  sys._current_frames() has no such cap.
 _LOOP_THREAD_IDENT: Optional[int] = None
 _LAG_WATCHDOG_STARTED = False
+# The running loop, captured on the loop thread by `beat()`: a watchdog THREAD cannot
+# obtain it, and `responsive()` needs to hand it a callback.
+_LOOP = None
 _LAG_STOP: Optional[threading.Event] = None
 
 
@@ -130,13 +134,48 @@ def install_lag_watchdog(
 
 def beat() -> None:
     """Stamp one loop tick. Called from an asyncio task on the app's own loop."""
-    global _BEAT_AT, _BEAT_COUNT, _LOOP_THREAD_IDENT
+    global _BEAT_AT, _BEAT_COUNT, _LOOP_THREAD_IDENT, _LOOP
     if _LOOP_THREAD_IDENT is None:
         _LOOP_THREAD_IDENT = threading.get_ident()
+    # Re-capture when the previous loop closed: a test (and a reload) starts a NEW
+    # loop on a NEW thread, and a stale closed handle would answer 'not responsive'
+    # for a healthy loop -- the false verdict this function exists to avoid.
+    if _LOOP is None or _LOOP.is_closed():
+        try:
+            _LOOP = asyncio.get_running_loop()
+        except RuntimeError:
+            _LOOP = None
     with _LOCK:
         _BEAT_AT = time.monotonic()
         _BEAT_COUNT += 1
 
+
+def responsive(timeout_s: float) -> bool:
+    """Can the loop run a trivial callback RIGHT NOW?\r\n
+\r\n
+    THE MEASUREMENT THIS EXISTS FOR (2026-11-26/27): two states freeze the beat
+    and silence every probe, and they demand opposite verdicts.
+      busy   - a discovery sweep or yt-dlp extraction runs ON the loop thread, so
+               the loop cannot start a callback: alive, late, must not be killed
+               (measured 2026-11-27 01:14-01:17Z: 45 s of silence, then 200 in 17 ms);
+      wedged - the loop sits idle in `_poll` and the ACCEPT PATH is gone, so a
+               callback runs instantly while the socket never answers (measured
+               2026-11-26, an hour of accepted-but-silent connections).
+    """
+    loop = _LOOP
+    if loop is None or loop.is_closed():
+        return False
+    try:
+        asyncio.run_coroutine_threadsafe(_noop(), loop).result(timeout_s)
+    except (TimeoutError, RuntimeError):
+        # A blocked loop (TimeoutError) or a loop this thread can no longer reach
+        # (RuntimeError: closed / different thread) are the same answer to the caller
+        # that asks 'can the loop run something right now?': no.
+        return False
+    return True
+
+async def _noop() -> None:
+    return None
 
 def snapshot() -> tuple[float, int]:
     """(monotonic seconds of the last beat, ticks so far). (0.0, 0) before boot."""

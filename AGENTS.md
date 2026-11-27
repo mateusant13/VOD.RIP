@@ -1924,3 +1924,21 @@ Follow this exact decision tree on **every** user message before touching code:
 
 Full macro contracts, verify commands, and file ownership live in `features/INDEX.md` and `features/features.json` (enforced on every gate by `feature_map_sync.py --gate`).
 <!-- REVIVAL:FEATURES:END -->
+
+## A one-core index still needs a declared ceiling (measured 2026-11-27)
+
+`codeintel index .` on this tree: 1229 files, 336 MB RSS, and `python -m watcher profile <pid>`
+read **99.7 % of ONE core = 5.0 % of this 20-core box**, disk_lat 0.3 ms, while the stutter
+census named that same pid as the top actor in a `tick-gap`/`not-scheduled` window — its rank
+was a queue position inside a stalled tick, not a rate charged to the process.
+
+- A background job this lane starts declares its ceiling BEFORE it starts, as a number:
+  `python -m watcher run --cpu 40 -- codeintel index .` puts it in a Windows Job Object with
+  a hard cap its children inherit and returns the child's own exit code. `heavy-lock.mjs`
+  serialises heavy jobs (one at a time) and is the second half of the same contract: a lock
+  without a CPU number still lets one job own the machine.
+- A census row whose signals are `tick-gap`/`not-scheduled` is REFUTED with `watcher profile
+  <pid>`, never accepted as a finding, and never answered with a throttled rerun of the work
+  that did not cause it.
+- A run holding a write lease (the indexer names its lease and pid in its own log) is not
+  killed mid-flight to install a cap: it finishes, and the NEXT run carries the number.

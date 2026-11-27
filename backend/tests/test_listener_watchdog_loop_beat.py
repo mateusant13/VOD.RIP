@@ -174,3 +174,56 @@ def test_the_accept_failure_line_ends_the_process_immediately(monkeypatch):
         if type(h).__name__ == "_AcceptFailureExit"
     ]
     assert len(again) == 1
+
+def test_fourth_state_a_responsive_loop_beside_a_silent_socket_strikes():
+    """MEASURED 2026-11-26: an HOUR of accepted-but-silent connections with the loop
+    idle in `_poll`. The beat is frozen there too, so `beat_moved` alone cannot tell it
+    from a sweep holding the loop thread -- and the two demand opposite verdicts:
+    a callback the loop RAN PROVES nothing is blocking it, so the accept path is gone
+    and the process must exit; a callback the loop could not start proves it is busy.
+    """
+    wedged = run._next_strikes(
+        run._PROBE_SILENT, ALIVE, 0, beat_moved=False, loop_responsive=True
+    )
+    assert wedged == 1, wedged
+    assert (
+        run._next_strikes(run._PROBE_SILENT, ALIVE, 2, beat_moved=False, loop_responsive=True)
+        == run._WATCHDOG_STRIKES
+    )
+    busy = run._next_strikes(
+        run._PROBE_SILENT, ALIVE, 2, beat_moved=False, loop_responsive=False
+    )
+    assert busy == 0, busy
+
+
+def test_responsive_measures_an_idle_loop_and_a_blocked_one():
+    """The instrument behind the fourth state, both directions, on real loops."""
+    import asyncio
+    import threading
+    import time
+
+    from services import loop_beat
+
+    assert loop_beat.responsive(0.05) is False, "no loop ever beat: not responsive"
+
+    def _drive(blocking: bool, ready: threading.Event):
+        async def _main():
+            loop_beat.beat()
+            ready.set()
+            if blocking:
+                time.sleep(0.8)  # exactly the sweep shape: sync work ON the loop thread
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+
+        asyncio.run(_main())
+
+    ready = threading.Event()
+    threading.Thread(target=_drive, args=(True, ready), daemon=True).start()
+    assert ready.wait(2.0), "the blocking loop never started"
+    start = time.monotonic()
+    assert loop_beat.responsive(0.2) is False, "a blocked loop must not read as responsive"
+    assert time.monotonic() - start >= 0.15, "the ask must actually wait its budget"
+
+    time.sleep(0.9)  # the blocker finished; the loop is idle again on the same handle
+    assert loop_beat.responsive(1.0) is True, "an idle loop must read as responsive"
+

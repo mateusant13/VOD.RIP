@@ -99,6 +99,11 @@ def _install_fatal_hooks() -> None:
 # consecutive misses mean "this process no longer serves anything".
 _WATCHDOG_GRACE_SEC = 60.0
 _WATCHDOG_INTERVAL_SEC = 5.0
+# How long the watchdog waits for the loop to start a trivial callback before it
+# calls the loop BLOCKED. Two seconds is far longer than a healthy loop needs
+# (microseconds) and far shorter than the 5 s tick, so a busy loop is detected
+# without delaying the next probe.
+_WATCHDOG_LOOP_ASK_SEC = 2.0
 _WATCHDOG_STRIKES = 3
 # The liveness budget for one probe. NOT a performance budget, and it must be
 # longer than the app's own worst-case answer: the archive's sqlite busy_timeout
@@ -147,7 +152,8 @@ def _listener_socket_alive(
 
 
 def _next_strikes(
-    verdict: str, listener_alive: bool, strikes: int, beat_moved: bool = False
+    verdict: str, listener_alive: bool, strikes: int, beat_moved: bool = False,
+    loop_responsive: bool = False,
 ) -> int:
     """How many consecutive misses to hold after ONE probe.
 
@@ -176,7 +182,16 @@ def _next_strikes(
         return 0
     if not listener_alive:
         return strikes + 1
-    return strikes + 1 if beat_moved else 0
+    if beat_moved:
+        return strikes + 1
+    # FOURTH STATE, measured 2026-11-26/27 and the reason this argument exists:
+    # a FROZEN beat is two different faults. A busy loop cannot start a callback at
+    # all (`loop_responsive` False: the sweep/extraction owns the loop thread, and
+    # MEASURED 45 s of silence followed by a 200 in 17 ms), so it must not strike.
+    # A wedged loop sits idle in `_poll` and runs a callback INSTANTLY while its
+    # accept path is gone (MEASURED an hour of accepted-but-silent connections), so
+    # it strikes: nothing in the loop is blocking, the listener just never answers.
+    return strikes + 1 if loop_responsive else 0
 
 
 def _probe_listener_detail(
@@ -825,7 +840,10 @@ def _start_listener_watchdog(
             verdict = _probe_listener_detail(probe_host, port)
             beat_after = _loop_beat.snapshot()[1]
             alive = _listener_socket_alive(listener)
-            strikes = _next_strikes(verdict, alive, strikes, beat_after > beat_before)
+            responsive = _loop_beat.responsive(_WATCHDOG_LOOP_ASK_SEC)
+            strikes = _next_strikes(
+                verdict, alive, strikes, beat_after > beat_before, responsive
+            )
             if strikes == 0:
                 if alive and verdict != _PROBE_ANSWER:
                     # Loud, but NOT a strike: a warm, a sqlite lock or a big
