@@ -23,6 +23,12 @@ if [ -n "$py_files" ]; then
   }
 fi
 
+# RUNG FENCE (a gate rung without a fence is prose) -- `sim_memory.py` has no enforced_by field, so every
+# graduated row is fenced by hand; this refuses the commit when a row claims native_tool/precommit_gate/
+# structural_fix with an empty field or with a path that does not exist. Measured 2026-11-27: it caught
+# `fail-fast-hang-risks` naming harness/rails/fail_fast_audit.py, a file this repo does not have.
+python scripts/sim_rung_fence_check.py --root . || exit 1
+
 # REVIVAL-SIM-PRECOMMIT-GATE (runs before the gate: `exec` used to shadow it)
 if [ "${SIM_GATE_BYPASS:-0}" != "1" ]; then
   python "C:/Users/Administrador/.agents/skills/project-revival/scripts/sim_memory.py" \
