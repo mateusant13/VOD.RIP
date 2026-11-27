@@ -1,4 +1,7 @@
 # VOD.RIP-remake — Agent Instructions
+
+**Pinned skill version: `project-revival` v4.6.0** (`C:/Users/Administrador/.agents/skills/project-revival/SKILL.md` declares `version: "4.6.0"`, measured 2026-11-27). This repo's rail driver is `py -3 scripts/revival-gate.py` (feature map, angle matrix over `harness/angulos.tsv`, budgets, friction, codeintel balance); `scripts/suite-gate.py` remains the product suite gate.
+
 ## Owner order 2026-11-12 — everything from VOD.RIP launches in the BACKGROUND
 
 Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background a partir de agora"*.
