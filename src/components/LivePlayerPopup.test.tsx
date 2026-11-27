@@ -1922,10 +1922,13 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     const rail = screen.getByRole('slider', { name: 'Seek back into the broadcast (replay)' }) as HTMLInputElement;
     expect(rail.disabled).toBe(true);
 
-    // Live edge = liveSyncPosition(100) + the sync lag, which is now the
-    // DURATION config (5 s) rather than 3 segments × 2 s: edge 105, and the
-    // ~20 s back-buffer window is [105−20, 105−0.75] = [85, 104.25].
+    // Live edge = liveSyncPosition(100) + the CONFIGURED sync lag. Derive the
+    // window from that same config the component reads, so the arm judges the
+    // clamp, not yesterday's 5 s literal (the load target is now 2 s).
     hls.liveSyncPosition = 100;
+    const lag = Number(hls.config.liveSyncDuration);
+    const windowStart = 100 + lag - 20;
+    const windowEnd = 100 + lag - 0.75;
     const video = document.querySelector('video') as HTMLVideoElement;
     video.currentTime = 95;
 
@@ -1935,18 +1938,18 @@ describe('LivePlayerPopup replay rail (wheel zoom + arrow seek)', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(video.currentTime).toBe(95); // 90 + 5
 
-    // Clamped to the buffer's leading edge: 5 − 5 → 0 → 85.
+    // Clamped to the buffer's leading edge: 5 − 5 → 0 → windowStart.
     video.currentTime = 5;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(video.currentTime).toBe(85);
+    expect(video.currentTime).toBe(windowStart);
 
-    // Clamped just below the live edge (0.75s safety): 110 + 5 → 115 → 104.25.
+    // Clamped just below the live edge (0.75s safety): 110 + 5 → 115 → windowEnd.
     video.currentTime = 110;
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(video.currentTime).toBe(104.25);
+    expect(video.currentTime).toBe(windowEnd);
 
     // Never below 0: early stream (edge 18 → window [0, 17.25]).
-    hls.liveSyncPosition = 12; // edge 17 (5 s duration lag)
+    hls.liveSyncPosition = 12; // 12 + the configured lag is the early stream edge
     video.currentTime = 0;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(video.currentTime).toBe(0);
