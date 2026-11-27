@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   LIVE_STALL_RECOVERY_CUSHION_SEC,
   attachLiveStallRecovery,
+  liveRecoveryAllowed,
   liveStallRecoveryTarget,
   type LiveStallEmitter,
   type LiveStallMedia,
@@ -140,5 +141,27 @@ describe('attachLiveStallRecovery — one handler, one forward move', () => {
     expect(seen).toHaveLength(1);
     handle.detach();
     expect(hls.count()).toBe(0);
+  });
+
+  // A recovery move that did not end the freeze must be retried on a short gap.
+  // MEASURED 2026-11-27 on :7897: three `waiting` strikes 2.7 s apart with zero
+  // media fetch; the first seek spent the 4 s window, so strike #2 held the
+  // picture 1 342 ms with `seeks-in-episode 0` while the remedy was known.
+  it('retries a failed recovery on the short gap, but a moving playhead keeps the full limit', () => {
+    // Strike began BEFORE the last move: that move is untested, full limit.
+    expect(liveRecoveryAllowed({ now: 5_000, movedAt: 4_000, strikeAt: 1_000 })).toBe(false);
+    expect(liveRecoveryAllowed({ now: 8_000, movedAt: 4_000, strikeAt: 1_000 })).toBe(true);
+    // Strike began AFTER the last move: the move failed, retry on the short gap.
+    expect(liveRecoveryAllowed({ now: 4_900, movedAt: 4_000, strikeAt: 4_500 })).toBe(false);
+    expect(liveRecoveryAllowed({ now: 5_600, movedAt: 4_000, strikeAt: 4_500 })).toBe(true);
+    // The retry gap can never be LOOSER than the normal one: a caller asking for
+    // 9 s must not be able to move the playhead sooner than the 4 s limit allows.
+    expect(liveRecoveryAllowed({ now: 5_600, movedAt: 4_000, strikeAt: 4_500, retryGapMs: 9_000 })).toBe(false);
+    // ...and a stricter retry gap is honoured.
+    expect(liveRecoveryAllowed({ now: 4_600, movedAt: 4_000, strikeAt: 4_500, retryGapMs: 500 })).toBe(true);
+    // Never moved at all: the first recovery is always allowed.
+    expect(liveRecoveryAllowed({ now: 1, movedAt: 0, strikeAt: null })).toBe(true);
+    // Not frozen: the full limit still governs ordinary edge snapping.
+    expect(liveRecoveryAllowed({ now: 3_000, movedAt: 1_000, strikeAt: null })).toBe(false);
   });
 });

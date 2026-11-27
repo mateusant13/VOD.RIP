@@ -34,6 +34,7 @@ export type DiagKind =
   | 'reload'
   | 'attach'
   | 'seek'
+  | 'live'
   | 'note';
 
 type DiagEntry = { at: number; kind: string; detail: string };

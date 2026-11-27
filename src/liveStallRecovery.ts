@@ -77,6 +77,45 @@ export const LIVE_STALL_RECOVERY_MIN_GAIN_SEC = 1;
  *  lead is one decode frame, so the next `waiting` is seconds away, not
  *  minutes. Measured 2026-11-27 on :7961 at ct 29.98 with buffered 30.07. */
 export const LIVE_DRY_FORWARD_MAX_SEC = 0.25;
+/** A recovery seek that did NOT end the stall may be retried after this gap,
+ *  instead of being locked out until the normal rate limit expires. MEASURED
+ *  2026-11-27 on :7897: three `waiting` strikes 2.7 s apart with zero media
+ *  fetch each; the first recovery seek spent the 4 s window, so the second
+ *  strike had `seeks-in-episode 0` and held the picture for 1 342 ms with the
+ *  remedy already computed. The limit must bound how often the playhead moves,
+ *  never whether a freeze that outlived the last move is fixed.
+ */
+export const LIVE_RECOVERY_RETRY_AFTER_FAILED_MS = 1_500;
+
+/** May a backward recovery seek run now?
+ *
+ *  `movedAt`     when the playhead last moved for recovery (0 = never)
+ *  `strikeAt`    when the freeze being treated started (null = not frozen yet)
+ *  `normalGapMs` the ordinary rate limit between recovery moves
+ *
+ *  A strike that began AFTER the last move proves that move did not fix it, so
+ *  only the shorter retry gap applies. Anything else keeps the full limit.
+ */
+export function liveRecoveryAllowed(opts: {
+  now: number;
+  movedAt: number;
+  strikeAt: number | null;
+  normalGapMs?: number;
+  retryGapMs?: number;
+}): boolean {
+  const normal = Number.isFinite(opts.normalGapMs) ? (opts.normalGapMs as number) : 4_000;
+  const retry = Number.isFinite(opts.retryGapMs)
+    ? (opts.retryGapMs as number)
+    : LIVE_RECOVERY_RETRY_AFTER_FAILED_MS;
+  // `movedAt` is 0 until the first move. `performance.now()` counts from
+  // navigation start, so a viewer who opens a live tile two seconds in would
+  // otherwise have the first recovery refused for the rest of the limit.
+  if (!(opts.movedAt > 0)) return true;
+  const since = opts.now - opts.movedAt;
+  const failedLast = opts.strikeAt != null && opts.strikeAt > opts.movedAt;
+  return since >= (failedLast ? Math.min(normal, retry) : normal);
+}
+
 /** Do not spend a backward seek unless it restores at least this much runway.
  *  A 0.2 s hop leaves the playhead dry and buys another freeze. */
 export const LIVE_BACKWARD_MIN_RUNWAY_SEC = 2;

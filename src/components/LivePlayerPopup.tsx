@@ -42,6 +42,7 @@ import { createTwitchAdRotationHandler } from '../twitchAdBlock';
 import { LIVE_BACK_BUFFER_SEC, buildLiveHlsConfig } from '../liveHlsConfig';
 import {
   attachLiveStallRecovery,
+  liveRecoveryAllowed,
   liveStallRecoveryTarget,
   type LiveRange,
   type LiveStallMedia,
@@ -1791,6 +1792,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   /** Rate-limits backward recovery seeks: one per 4 s, so a healthy stream is
    *  never walked backwards while a fragment is merely in flight. */
   const lastBackwardSeekMsRef = useRef(0);
+  // When the CURRENT freeze began, so a recovery that did not end it can be
+  // retried on the shorter gap instead of waiting out the full rate limit.
+  const freezeStartedAtRef = useRef<number | null>(null);
   const [liveDelaySec, setLiveDelaySec] = useState<number | null>(null);
   /** How stale the playlist itself is (`edgeAgeSec`) — the floor the governor
    *  cannot beat, so the HUD does not colour the source's hold-back as our miss. */
@@ -1876,7 +1880,11 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     // cushion by seeking INTO buffered media, rate-limited and only when dry.
     const aheadSec = forwardBufferSec(video);
     if (nearEdge && aheadSec != null && aheadSec <= 0.25 && aheadSec > 0
-      && performance.now() - lastBackwardSeekMsRef.current >= 4000) {
+      && liveRecoveryAllowed({
+        now: performance.now(),
+        movedAt: lastBackwardSeekMsRef.current,
+        strikeAt: freezeStartedAtRef.current,
+      })) {
       const recovery = liveStallRecoveryTarget({
         currentTime: video.currentTime,
         buffered: bufferedRanges(video),
@@ -3245,7 +3253,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           seekableEnd: seekable && seekable.length ? seekable.end(seekable.length - 1) : null,
           recoverBackwardWhenDry: true,
         });
-        if (recovery !== null && recovery < at && nowMs - lastBackwardSeekMsRef.current >= 4000) {
+        const strikeAt = freezeStartedAtRef.current;
+        if (recovery !== null && recovery < at
+          && liveRecoveryAllowed({ now: nowMs, movedAt: lastBackwardSeekMsRef.current, strikeAt })) {
           lastBackwardSeekMsRef.current = nowMs;
           noteDiag('live', `freeze-backward ct=${at.toFixed(2)} -> ${recovery.toFixed(2)} rs=${v.readyState}`);
           try { v.currentTime = recovery; } catch { /* detached element */ }
@@ -3254,14 +3264,26 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         hls.startLoad(v.currentTime);
       }, LIVE_FREEZE_RESTART_MS);
     };
-    const onFreezeWait = () => { armFreezeWatchdog(); };
+    const onFreezeWait = () => {
+      // A strike begins when the picture stops; the recovery gate reads this to
+      // decide whether the previous move already failed at this same freeze.
+      if (freezeStartedAtRef.current == null) {
+        freezeStartedAtRef.current = performance.now();
+      }
+      armFreezeWatchdog();
+    };
     const onFreezeProgress = () => {
       const v = videoRef.current;
       if (!v) return;
       const ahead = forwardBufferSec(v);
       const adv = lastAdvanceRef.current;
       const moving = adv.ct > 0 && Math.abs(v.currentTime - adv.ct) < 1.5 && Date.now() - adv.at < 1500;
-      if ((ahead != null && ahead > 0.25) || moving) clearFreezeWatchdog();
+      if ((ahead != null && ahead > 0.25) || moving) {
+        // Media is flowing: the strike is over, so the next one is not a retry
+        // of this one and must respect the full rate limit again.
+        freezeStartedAtRef.current = null;
+        clearFreezeWatchdog();
+      }
     };
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
