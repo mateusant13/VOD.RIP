@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 
-const common = execFileSync('git', ['-C', process.cwd(), 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim()
+const common = execFileSync('git', ['-C', process.cwd(), 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 10000 }).trim()
 const sharedModules = join(dirname(common), 'node_modules')
 const sharedRequire = createRequire(join(sharedModules, 'noop.js'))
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -52,6 +53,12 @@ def _pid_alive(pid: int) -> bool:
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_CPU = 20
 TESTS = Path("backend/tests")
+# The skill-side fail-fast rail is a suite-gate STEP, not a hook step: measured
+# 2026-11-27 at 2.95 s for a 902-file walk, over the hook's 2 s budget.
+FAIL_FAST_AUDIT = Path(
+    "C:/Users/Administrador/.agents/skills/project-revival/scripts/fail_fast_audit.py"
+)
+FAIL_FAST_WALL_S = 300.0
 
 # NAMED SLICES. A slice you have to re-type is a slice that gets forgotten, and
 # the files nobody types rot silently: measured 2026-11-10, BOTH
@@ -139,6 +146,48 @@ SLICES = {
 }
 
 
+def failfast_preflight(repo: Path) -> int:
+    """Run the fail-fast rail on this tree; 0 clean, 7 refused, 3 CANNOT-MEASURE.
+
+    The rail prints its own JSON and rc and this function does not capture or
+    replay them: AGENTS.md §6 forbids a verdict that lives only in a redirected
+    file. rc 1 becomes a named refusal; rc 3 (a truncated walk or a missing
+    instrument) is never read as green; a wrapper timeout is a CANNOT-MEASURE,
+    not a FAIL.
+    """
+    t0 = time.perf_counter()
+    if not FAIL_FAST_AUDIT.is_file():
+        print("suite-gate: CANNOT-MEASURE - fail-fast rail missing at %s" % FAIL_FAST_AUDIT,
+              file=sys.stderr)
+        return 3
+    cmd = [sys.executable, str(FAIL_FAST_AUDIT), "scan", "--repo", str(repo),
+           "--gate", "--deadline", "180", "--max-files", "20000"]
+    # no_window_kwargs hides the window but DETACHES child stdio on Windows; the
+    # handles are explicit so the rail's own JSON (the verdict, not a file copy)
+    # reaches the caller. Measured 2026-11-27: without them, a child `print`
+    # vanished and this gate reported rc with no findings above it.
+    try:
+        rc = subprocess.call(cmd, timeout=FAIL_FAST_WALL_S,
+                             stdout=sys.stdout, stderr=sys.stderr,
+                             **no_window_kwargs({"cwd": str(REPO)}))
+    except subprocess.TimeoutExpired:
+        print("suite-gate: CANNOT-MEASURE - fail-fast rail did not return in %.0fs"
+              % FAIL_FAST_WALL_S, file=sys.stderr)
+        return 3
+    print("suite-gate: fail-fast rail rc=%d wall=%.2fs (%s)"
+          % (rc, time.perf_counter() - t0, FAIL_FAST_AUDIT))
+    if rc == 1:
+        print("suite-gate: REFUSED - the findings printed above are jobs with no ceiling. "
+              "Bound each site (timeout=, signal/AbortSignal, --max-time, -TimeoutSec) "
+              "or mark a real daemon with `# fail-fast-ok: <reason>`.", file=sys.stderr)
+        return 7
+    if rc != 0:
+        print("suite-gate: CANNOT-MEASURE - fail-fast rail rc=%d (truncated walk or "
+              "unreadable population), not a green verdict." % rc, file=sys.stderr)
+        return 3
+    return 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--cpu", type=int, default=DEFAULT_CPU,
@@ -148,8 +197,17 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--slice", choices=sorted(SLICES),
                     help="named test family (%s); expands to its files"
                          % ", ".join(sorted(SLICES)))
+    ap.add_argument("--failfast-only", action="store_true",
+                    help="run only the fail-fast rail preflight, no suite")
+    ap.add_argument("--failfast-repo", default=str(REPO),
+                    help="tree the rail scans; a fixture seam for --failfast-only")
     ap.add_argument("targets", nargs="*", help="pytest targets (default: backend/tests)")
     args = ap.parse_args(argv)
+    rail_rc = failfast_preflight(Path(args.failfast_repo))
+    if rail_rc:
+        return rail_rc
+    if args.failfast_only:
+        return 0
 
     if args.slice:
         if args.targets:

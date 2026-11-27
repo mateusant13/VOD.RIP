@@ -50,8 +50,8 @@ const walk = (dir) => {
 let head = '';
 let dirty = false;
 try {
-  head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
-  dirty = execFileSync('git', ['status', '--porcelain', '--', 'src'], { cwd: repo, encoding: 'utf8' }).trim() !== '';
+  head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).trim();
+  dirty = execFileSync('git', ['status', '--porcelain', '--', 'src'], { cwd: repo, encoding: 'utf8', timeout: 10000 }).trim() !== '';
 } catch {
   /* a tree without git still stamps its sources; head/dirty stay empty/false */
 }
