@@ -259,3 +259,50 @@ def test_settings_json_roundtrip_drives_the_detector(monkeypatch, tmp_path):
     monkeypatch.setattr(moments, "_settings_tuning", _REAL_SETTINGS_LOOKUP)
     spans = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
     assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+
+
+def test_every_span_has_a_short_title_starting_at_its_clock():
+    """Mutation: pin `_span_title` to \"\" — the first row of this arm fails."""
+    spans = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    assert len(spans) == 6, [(s.start_sec, s.end_sec) for s in spans]
+    for span in spans:
+        row = span.as_dict()
+        title = row["title"]
+        secs = int(span.start_sec)
+        prefix = f"{secs // 60}:{secs % 60:02d} "
+        assert title, row
+        assert len(title) <= 60, title
+        assert title.startswith(prefix), (prefix, title)
+
+
+def test_continuity_points_at_the_next_span_through_a_shared_rare_token():
+    """Two beats of the same thread share ONE rare token, so they stay two
+    spans (the merge needs two) but the first must visibly lead to the next."""
+    msgs = _chat(1200, 2)
+    for base, text in ((200, "baleia encalhada voltou"), (800, "baleia esvoacou")):
+        for sec in range(base, base + 40):
+            for _ in range(20):
+                msgs.append({"offset_sec": float(sec), "text": text, "emotes": ""})
+    spans = moments.detect_from_rows(msgs, [], [], [], 1200.0)
+    assert len(spans) >= 2, [(s.start_sec, s.end_sec) for s in spans]
+    assert "baleia" in spans[0].evidence["distinctive_tokens"], spans[0].evidence
+    assert "baleia" in spans[1].evidence["distinctive_tokens"], spans[1].evidence
+    rows = [s.as_dict() for s in spans]
+    assert rows[0]["continuity"] >= 1 and rows[0]["continues"] is True, rows[0]
+    assert rows[-1]["continuity"] == 0 and rows[-1]["continues"] is False, rows[-1]
+
+
+def test_title_falls_back_to_the_acoustic_event_label():
+    """When chat carries no rare word, the PANNs label already in the archive
+    names the moment instead of a bare reason list."""
+    msgs = _chat(600, 1, text="oi")
+    events = [
+        {"start_sec": float(sec), "end_sec": float(sec + 1),
+         "event": "Laughter", "score": 0.9}
+        for sec in range(200, 240)
+    ]
+    spans = moments.detect_from_rows(msgs, [], events, [], 600.0)
+    assert spans, "an acoustic run above the baseline must be a moment"
+    assert any("Laughter" in s.as_dict()["title"] for s in spans), [
+        s.as_dict()["title"] for s in spans
+    ]

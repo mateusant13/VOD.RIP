@@ -651,4 +651,33 @@ describe('moment spans on the heatmap', () => {
       ([url]) => String(url).includes('/api/preview/moments/twitch/v1'),
     )).toBe(true);
   });
+
+  it('renders the detector title and a chevron only where a span continues', async () => {
+    const spans: MomentSpan[] = [
+      { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'],
+        title: '0:30 baleia', continuity: 1, continues: true },
+      { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'],
+        title: '2:00 girafa', continuity: 0, continues: false },
+      { start_sec: 240, end_sec: 320, duration_sec: 80, score: 2.7, reasons: ['fear'],
+        title: '4:00 meteoro', continuity: 0, continues: false },
+    ];
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+      if (String(url).includes('/api/preview/moments/')) return { spans };
+      if (String(url).includes('/chat?')) return { messages: [] };
+      return busy();
+    }) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3));
+    const rows = [...container.querySelectorAll('[data-moment-span]')];
+    expect(rows[0].querySelector('[data-moment-title]')?.textContent).toBe('0:30 baleia');
+    expect(rows[2].querySelector('[data-moment-title]')?.textContent).toBe('4:00 meteoro');
+    expect(rows[0].querySelector('[data-moment-chevron]')).toBeTruthy();
+    expect(rows[1].querySelector('[data-moment-chevron]')).toBeNull();
+    expect(rows[2].querySelector('[data-moment-chevron]')).toBeNull();
+    // The marker's native tooltip carries the same title as the panel row.
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(3));
+    expect(container.querySelector('[data-moment-marker]')?.getAttribute('title')).toBe('0:30 baleia');
+  });
 });

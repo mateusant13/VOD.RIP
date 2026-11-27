@@ -182,6 +182,10 @@ class Bin:
     fear_words: int = 0
     clips: int = 0
     acoustic: float = 0.0
+    #: The archive stores a label per acoustic event. Keep the strongest one
+    #: per bin so a span can say WHAT happened, not only that it was loud.
+    acoustic_label: str = ""
+    acoustic_label_score: float = 0.0
     novelties: set[str] = field(default_factory=set)
 
     def total(self) -> int:
@@ -198,6 +202,10 @@ class Span:
     reasons: list[str]
     evidence: dict[str, Any] = field(default_factory=dict)
     bridged: list[dict[str, Any]] = field(default_factory=list)
+    #: Filled once, after ordering, by `_annotate_spans` — not by a caller.
+    title: str = ""
+    continuity: int = 0
+    continues: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -208,7 +216,64 @@ class Span:
             "reasons": list(self.reasons),
             "evidence": self.evidence,
             "bridged": self.bridged,
+            "title": self.title,
+            "continuity": self.continuity,
+            "continues": self.continues,
         }
+
+
+def _rare_tokens(span: Span) -> set[str]:
+    """The detector's rarity evidence, including the parts of a merged span."""
+    tokens = set(span.evidence.get("distinctive_tokens") or [])
+    for part in span.evidence.get("parts") or []:
+        tokens |= set((part.get("evidence") or {}).get("distinctive_tokens") or [])
+    return tokens
+
+
+def _evidence_scores(span: Span, key: str) -> dict[str, float]:
+    """Sum a scored evidence map over a span and any merged parts."""
+    out: dict[str, float] = {}
+    parts = span.evidence.get("parts") or []
+    for evidence in [span.evidence] + [p.get("evidence") or {} for p in parts]:
+        for name, value in (evidence.get(key) or {}).items():
+            out[name] = out.get(name, 0.0) + float(value)
+    return out
+
+
+def _span_title(span: Span) -> str:
+    """`m:ss strongest evidence`, at most 60 chars and never blank.
+
+    Token counts and acoustic labels are built with the span, so no second
+    pass over chat or the database is needed to label it for a human.
+    """
+    secs = max(0, int(span.start_sec))
+    clock = f"{secs // 60}:{secs % 60:02d} "
+    counts = _evidence_scores(span, "rare_token_counts")
+    if counts:
+        detail = sorted(counts, key=lambda tok: (-counts[tok], tok))[0]
+    else:
+        labels = _evidence_scores(span, "acoustic_events")
+        detail = sorted(labels, key=lambda label: (-labels[label], label))[0] if labels else ""
+    if not detail:
+        detail = ", ".join(span.reasons) or "moment"
+    room = max(1, 60 - len(clock))
+    return (clock + (detail.strip() or "moment")[:room])[:60]
+
+
+def _annotate_spans(spans: list[Span]) -> list[Span]:
+    """Title every span and link it to the NEXT one, after final ordering.
+
+    Both fields ship in the span payload, so the route and every other
+    consumer read the same answer instead of re-deriving it from evidence.
+    """
+    ordered = sorted(spans, key=lambda s: s.start_sec)
+    for i, span in enumerate(ordered):
+        span.title = _span_title(span)
+        nxt = ordered[i + 1] if i + 1 < len(ordered) else None
+        shared = (_rare_tokens(span) & _rare_tokens(nxt)) if nxt is not None else set()
+        span.continuity = len(shared)
+        span.continues = span.continuity >= 1
+    return ordered
 
 
 def _words(text: str) -> list[str]:
@@ -365,13 +430,18 @@ def build_bins(
     for e in events:
         start = row_get(e, "start_sec", 2)
         end = row_get(e, "end_sec", 3)
-        score = row_get(e, "score", 5) or 0.0
+        score = float(row_get(e, "score", 5) or 0.0)
+        label = str(row_get(e, "event", 4) or "").strip()
         if start is None:
             continue
         lo = max(0, int(float(start) // BIN_SEC))
         hi = min(n_bins - 1, int(float(end or start) // BIN_SEC))
         for i in range(lo, hi + 1):
-            bins[i].acoustic += float(score)
+            b = bins[i]
+            b.acoustic += score
+            if label and score > b.acoustic_label_score:
+                b.acoustic_label = label
+                b.acoustic_label_score = score
 
     for c in clips:
         off = row_get(c, "offset_sec", 1)
@@ -607,8 +677,14 @@ def _span_reasons(bins: Sequence[Bin], lo: int, hi: int, total: int) -> tuple[li
     fear = sum(b.fear_emote + b.fear_words for b in window)
     ac = sum(b.acoustic for b in window)
     nov: set[str] = set()
+    rare_counts: dict[str, int] = {}
+    labels: dict[str, float] = {}
     for b in window:
         nov |= b.novelties
+        for tok in b.novelties:
+            rare_counts[tok] = rare_counts.get(tok, 0) + 1
+        if b.acoustic_label:
+            labels[b.acoustic_label] = labels.get(b.acoustic_label, 0.0) + b.acoustic_label_score
 
     reasons: list[str] = []
     if clips:
@@ -628,6 +704,8 @@ def _span_reasons(bins: Sequence[Bin], lo: int, hi: int, total: int) -> tuple[li
     distinctive = sorted(nov)[:8]
     if distinctive:
         reasons.append("novelty")
+    top_tokens = sorted(rare_counts, key=lambda tok: (-rare_counts[tok], tok))[:12]
+    top_labels = sorted(labels, key=lambda label: (-labels[label], label))[:4]
 
     evidence = {
         "messages": msgs,
@@ -637,6 +715,8 @@ def _span_reasons(bins: Sequence[Bin], lo: int, hi: int, total: int) -> tuple[li
         "fear_hits": fear,
         "acoustic_score": round(ac, 2),
         "distinctive_tokens": distinctive,
+        "rare_token_counts": {tok: rare_counts[tok] for tok in top_tokens},
+        "acoustic_events": {lbl: round(labels[lbl], 2) for lbl in top_labels},
         "chat_share": round(msgs / max(1, total), 4),
     }
     return reasons, evidence
@@ -789,7 +869,7 @@ def detect_from_rows(
                 evidence=evidence,
             )
         )
-    return link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg)
+    return _annotate_spans(link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg))
 
 
 # --- database entry point ---------------------------------------------------
@@ -820,7 +900,7 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
         (platform, video_id, _SQL_CAP),
     )
     events = db.query(
-        "SELECT start_sec, end_sec, score FROM audio_events "
+        "SELECT start_sec, end_sec, event, score FROM audio_events "
         "WHERE platform=? AND video_id=? LIMIT ?",
         (platform, video_id, _SQL_CAP),
     )
@@ -835,7 +915,8 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
     # column order is a detail of the query, not of the detector.
     msg_rows = [{"offset_sec": r[0], "text": r[1], "emotes": r[2]} for r in messages]
     tr_rows = [{"start_sec": r[0], "end_sec": r[1], "text": r[2]} for r in transcripts]
-    ev_rows = [{"start_sec": r[0], "end_sec": r[1], "score": r[2]} for r in events]
+    ev_rows = [{"start_sec": r[0], "end_sec": r[1], "event": r[2], "score": r[3]}
+               for r in events]
     clip_rows = [{"offset_sec": r[0]} for r in clips]
 
     spans = detect_from_rows(msg_rows, tr_rows, ev_rows, clip_rows, dur)

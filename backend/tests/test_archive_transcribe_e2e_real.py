@@ -223,6 +223,7 @@ def _run() -> None:
     import psutil
     _ram = psutil.virtual_memory().percent
     if _ram >= 80.0:
+        # skip-until: 2026-12-31 the 1.65 GB ASR path needs a box under the 80% RAM pause
         pytest.skip(
             f"machine RAM pause is up ({_ram:.1f}% >= 80%) — real ASR "
             "e2e cannot meet its 120 s budget on a contended box"
@@ -392,6 +393,7 @@ def _real_env():
 
 def test_transcribe_worker_e2e_real(_real_env) -> None:
     if pathlib.Path(os.environ["VODRIP_ARCHIVE_DB"]) != archive_db._db_path():
+        # skip-until: 2026-12-31 archive_db binds one DB per process; run this file standalone
         pytest.skip(
             "archive_db already bound to another DB in this process — "
             "run standalone: python tests/test_archive_transcribe_e2e_real.py"
@@ -410,6 +412,7 @@ def test_owner_wait_refuses_bounded(_real_env) -> None:
     from ctypes import wintypes
 
     if os.name != "nt":
+        # skip-until: 2027-06-30 the named-mutex arm only exists on Windows
         pytest.skip("Windows named mutex only")
 
     name = rf"Local\VODRIP.archive-transcribe-arm-{os.getpid()}"

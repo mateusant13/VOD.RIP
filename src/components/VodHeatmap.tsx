@@ -54,6 +54,10 @@ export interface MomentSpan {
   reasons: string[];
   evidence?: Record<string, unknown>;
   bridged?: unknown[];
+  /** Detector labels: `m:ss` + strongest evidence, and its link to the next span. */
+  title?: string;
+  continuity?: number;
+  continues?: boolean;
 }
 
 /** The exported selection: spans the owner has not cut. */
@@ -257,6 +261,9 @@ export default function VodHeatmap({
           start_sec: Number(s?.start_sec) || 0,
           end_sec: Number(s?.end_sec) || 0,
           duration_sec: Number(s?.duration_sec) || 0,
+          title: typeof s?.title === 'string' ? s.title : '',
+          continuity: Number(s?.continuity) || 0,
+          continues: Boolean(s?.continues),
           score: Number(s?.score) || 0,
           reasons: Array.isArray(s?.reasons) ? s.reasons : [],
           evidence: s?.evidence ?? {},
@@ -476,6 +483,7 @@ export default function VodHeatmap({
               <div
                 key={spanKey(s)}
                 data-moment-marker
+                title={s.title || formatHmsFull(s.start_sec)}
                 className="absolute top-0 h-full"
                 style={{
                   left: `${left}%`,
@@ -544,6 +552,20 @@ export default function VodHeatmap({
                 <span className="shrink-0 text-zinc-200">
                   {formatHmsFull(s.start_sec)}–{formatHmsFull(s.end_sec)}
                 </span>
+                <span data-moment-title className="min-w-0 truncate text-zinc-100">
+                  {s.title || formatHmsFull(s.start_sec)}
+                </span>
+                {s.continues ? (
+                  <span
+                    data-moment-chevron
+                    aria-hidden="true"
+                    title={t('continues to next moment')}
+                    className="shrink-0"
+                    style={{ color: 'var(--warning, #e8a33d)' }}
+                  >
+                    →
+                  </span>
+                ) : null}
                 <span className="shrink-0 text-zinc-500">{s.score.toFixed(2)}</span>
                 <span className="truncate text-zinc-500">
                   {s.reasons.length ? s.reasons.join(', ') : t('no reasons')}

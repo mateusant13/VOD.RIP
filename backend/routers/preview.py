@@ -1584,6 +1584,8 @@ async def preview_moments(
     Same validation envelope as the heatmap route above; `moments.detect` owns
     every threshold. The one rename is deliberate: the heatmap's `moments` are
     peak/per-minute bumps, while `spans` here are the detector's time ranges.
+    `title` and `continuity`/`continues` are computed by the detector, so this
+    route forwards the same labels every other consumer of `as_dict()` reads.
     """
     p = (platform or "").strip().lower()
     if p not in archive_db.PLATFORMS:
