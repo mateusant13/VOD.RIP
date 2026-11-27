@@ -10,6 +10,9 @@ import VodHeatmap, {
   type HeatmapPayload,
   type KeptSpan,
   type MomentSpan,
+  type DroppedGap,
+  type DroppedReport,
+  type DroppedSeed,
 } from './VodHeatmap';
 import * as apiClient from '../hooks/useApiClient';
 
@@ -632,6 +635,11 @@ describe('moment spans on the heatmap', () => {
       />,
     );
     await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3));
+    // The panel paints before the passive effect reports the selection; wait
+    // for the callback too, not only for the DOM (extra state updates make
+    // that gap visible under a CPU ceiling).
+    await waitFor(() => expect(selections[selections.length - 1]?.map((s) => s.start_sec))
+      .toEqual([30, 120, 240]));
     expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([30, 120, 240]);
     // An empty reason set is a valid detector result, not a reason to hide it.
     const noReasons = container.querySelector('[data-moment-span][data-start-sec="120"]') as HTMLElement;
@@ -679,5 +687,135 @@ describe('moment spans on the heatmap', () => {
     // The marker's native tooltip carries the same title as the panel row.
     await waitFor(() => expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(3));
     expect(container.querySelector('[data-moment-marker]')?.getAttribute('title')).toBe('0:30 baleia');
+  });
+});
+
+/** The `/dropped` envelope, reproduced from the payload contract. Its numbers
+ *  are deliberately unlike the heatmap's so a test cannot pass on the wrong
+ *  response object. */
+const droppedGap = (i: number, ratio: number, why: string): DroppedGap => ({
+  start_sec: 60 + i * 60,
+  end_sec: 120 + i * 60,
+  why,
+  score_vs_seed_floor: ratio,
+  growth_vs_end_floor: 0.1,
+  reasons: [],
+  evidence: {
+    messages: [],
+    distinctive_tokens: [`a${i}`, `b${i}`, `c${i}`, `d${i}`],
+    rare_token_counts: {},
+  },
+});
+
+const droppedReport = (overrides: Partial<DroppedReport> = {}): DroppedReport => ({
+  platform: 'twitch',
+  video_id: 'v1',
+  duration_sec: 400,
+  counts: { messages: 90, transcripts: 2, audio_events: 1, clips: 0 },
+  kept: [],
+  refused_seeds: [],
+  gaps: [],
+  thresholds: { seed_floor: 1, end_floor: 0.5 },
+  summary: {
+    bins: 8, kept_spans: 2, refused_seeds: 0, gap_regions: 0,
+    covered_sec: 320, dropped_sec: 742, covered_pct: 61.5,
+  },
+  ...overrides,
+});
+
+const refusedSeed = (decision: string): DroppedSeed => ({
+  start_sec: 30,
+  end_sec: 90,
+  decision,
+  reasons: [],
+  score_vs_seed_floor: 0.1,
+  evidence: {},
+});
+
+const droppedSpans: MomentSpan[] = [
+  { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'] },
+  { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'] },
+];
+
+/** `report: null` means the dropped request fails, without touching the
+ *  moments request — the two arms must stay independent. */
+function stubDropped(report: DroppedReport | null) {
+  return vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+    const path = String(url);
+    if (path.includes('/dropped')) {
+      if (!report) throw new Error('dropped report unavailable');
+      return report;
+    }
+    if (path.includes('/api/preview/moments/')) return { spans: droppedSpans };
+    if (path.includes('/chat?')) return { messages: [] };
+    return busy();
+  }) as never);
+}
+
+describe('deixado de fora report', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('renders the closest gaps first with why, ratio and tokens, capped at 8', async () => {
+    // Deliberately NOT sorted by the server shape: the panel must show the
+    // highest ratios first even when the response order is scrambled.
+    const ratios = [0.31, 0.97, 0.62, 0.45, 0.88, 0.2, 0.55, 0.4, 0.1];
+    stubDropped(droppedReport({ gaps: ratios.map((r, i) => droppedGap(i, r, `why ${i}`)) }));
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-dropped-gap]')).toHaveLength(8));
+    const rows = [...container.querySelectorAll('[data-dropped-gap]')];
+    // 0.97, 0.88, 0.62, 0.55, 0.45, 0.40, 0.31, 0.20
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining('why 1'),
+      expect.stringContaining('why 4'),
+      expect.stringContaining('why 2'),
+      expect.stringContaining('why 6'),
+      expect.stringContaining('why 3'),
+      expect.stringContaining('why 7'),
+      expect.stringContaining('why 0'),
+      expect.stringContaining('why 5'),
+    ]);
+    const top = rows[0].textContent ?? '';
+    expect(top).toContain('2:00–3:00');
+    expect(top).toContain('why 1');
+    expect(top).toContain('0.97× do piso');
+    expect(top).toContain('a1, b1, c1'); // first 3 distinctive tokens only
+    expect(top).not.toContain('d1');
+    expect(container.querySelector('[data-dropped-overflow]')?.textContent).toBe('+1');
+    const summary = container.querySelector('[data-dropped-summary]')?.textContent ?? '';
+    expect(summary).toContain('62% coberto');
+    expect(summary).toContain('742 s deixado de fora');
+  });
+
+  it('keeps the kept spans visible when the dropped request fails', async () => {
+    stubDropped(null);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    expect(container.querySelector('[data-dropped-unavailable]')?.textContent)
+      .toBe('deixado de fora: indisponível');
+    expect(container.querySelector('[data-moment-panel]')).toBeTruthy();
+    expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(2);
+    expect(container.querySelector('[data-dropped-summary]')).toBeNull();
+  });
+
+  it('groups refused seeds by decision with counts', async () => {
+    const refused_seeds = [
+      ...Array.from({ length: 12 }, () => refusedSeed('filler')),
+      ...Array.from({ length: 3 }, () => refusedSeed('shorter than min_span_sec')),
+      refusedSeed('low score'),
+    ];
+    stubDropped(droppedReport({ refused_seeds }));
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-dropped-refused]')).toHaveLength(3));
+    expect([...container.querySelectorAll('[data-dropped-refused]')].map((n) => n.textContent))
+      .toEqual(['filler: 12', 'shorter than min_span_sec: 3', 'low score: 1']);
   });
 });

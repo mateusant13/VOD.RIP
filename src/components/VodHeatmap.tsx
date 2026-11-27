@@ -60,11 +60,59 @@ export interface MomentSpan {
   continues?: boolean;
 }
 
+/** A region the detector left out, from GET .../dropped. Sorted by how close
+ *  it came to the seed floor (1.0 would have been a moment). */
+export interface DroppedGap {
+  start_sec: number;
+  end_sec: number;
+  why: string;
+  score_vs_seed_floor: number;
+  growth_vs_end_floor: number;
+  reasons: string[];
+  evidence?: Record<string, unknown>;
+}
+
+/** A seed a detector rule refused; `decision` names that rule. */
+export interface DroppedSeed {
+  start_sec: number;
+  end_sec: number;
+  decision: string;
+  reasons: string[];
+  score_vs_seed_floor: number;
+  evidence?: Record<string, unknown>;
+}
+
+export interface DroppedReport {
+  platform: string;
+  video_id: string;
+  duration_sec: number;
+  counts: Record<string, number>;
+  kept: unknown[];
+  refused_seeds: DroppedSeed[];
+  gaps: DroppedGap[];
+  thresholds: { seed_floor: number; end_floor: number };
+  summary: {
+    bins: number;
+    kept_spans: number;
+    refused_seeds: number;
+    gap_regions: number;
+    covered_sec: number;
+    dropped_sec: number;
+    covered_pct: number;
+  };
+}
+
 /** The exported selection: spans the owner has not cut. */
 export type KeptSpan = MomentSpan;
 
 function spanKey(span: MomentSpan): string {
   return `${span.start_sec}:${span.end_sec}`;
+}
+
+/** m:ss for the dropped report. `formatHmsFull` renders HH:MM:SS. */
+function mmss(sec: number): string {
+  const whole = Math.max(0, Math.floor(Number(sec) || 0));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }
 
 export interface HeatmapBucket {
@@ -276,6 +324,43 @@ export default function VodHeatmap({
     return () => ac.abort();
   }, [platform, videoId]);
 
+  // ── "deixado de fora": what the detector left out ──────────────────────
+  // Its own state and request: a failed report only disables this section,
+  // never the kept spans the owner cuts/restores in the panel above.
+  const [dropped, setDropped] = useState<DroppedReport | null>(null);
+  const [droppedUnavailable, setDroppedUnavailable] = useState(false);
+  useEffect(() => {
+    setDropped(null);
+    setDroppedUnavailable(false);
+    if (!platform || !videoId) return;
+    const ac = new AbortController();
+    apiGet<DroppedReport>(
+      `/api/preview/moments/${platform}/${encodeURIComponent(videoId)}/dropped`,
+      { signal: ac.signal },
+    )
+      .then((p) => {
+        if (ac.signal.aborted) return;
+        if (typeof p?.summary?.covered_pct !== 'number') {
+          setDroppedUnavailable(true);
+          return;
+        }
+        setDropped({
+          ...p,
+          gaps: Array.isArray(p.gaps) ? p.gaps : [],
+          refused_seeds: Array.isArray(p.refused_seeds) ? p.refused_seeds : [],
+          summary: {
+            ...p.summary,
+            covered_pct: Number(p.summary.covered_pct) || 0,
+            dropped_sec: Number(p.summary.dropped_sec) || 0,
+          },
+        });
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setDroppedUnavailable(true);
+      });
+    return () => ac.abort();
+  }, [platform, videoId]);
+
   const kept = useMemo(
     () => detected.filter((s) => !cutKeys.has(spanKey(s))),
     [detected, cutKeys],
@@ -283,6 +368,23 @@ export default function VodHeatmap({
   const onKeptRef = useRef(onKeptSpansChange);
   onKeptRef.current = onKeptSpansChange;
   useEffect(() => { onKeptRef.current?.(kept); }, [kept]);
+
+  const topGaps = useMemo(
+    () => dropped
+      ? [...dropped.gaps]
+          .sort((a, b) => (Number(b?.score_vs_seed_floor) || 0) - (Number(a?.score_vs_seed_floor) || 0))
+          .slice(0, 8)
+      : [],
+    [dropped],
+  );
+  const refusedCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const seed of dropped?.refused_seeds ?? []) {
+      const decision = String(seed?.decision ?? 'unknown');
+      counts.set(decision, (counts.get(decision) ?? 0) + 1);
+    }
+    return [...counts.entries()];
+  }, [dropped]);
 
   // ── Hover text: WHAT the chat was saying at that second ──────────────────
   // Debounced and abortable: dragging the cursor along the slider must not fire
@@ -590,6 +692,35 @@ export default function VodHeatmap({
               </div>
             );
           })}
+        {(dropped || droppedUnavailable) && (
+          <div data-dropped-panel className="border-t border-zinc-700 pt-0.5">
+            <div className="pb-0.5 text-zinc-400">deixado de fora</div>
+            {droppedUnavailable ? (
+              <div data-dropped-unavailable className="text-zinc-500">
+                deixado de fora: indisponível
+              </div>
+            ) : dropped ? (
+              <>
+                <div data-dropped-summary className="text-zinc-300">
+                  {Math.round(dropped.summary.covered_pct)}% coberto · {Math.round(dropped.summary.dropped_sec)} s deixado de fora
+                </div>
+                {topGaps.map((g, i) => (
+                  <div key={`${g.start_sec}:${g.end_sec}:${i}`} data-dropped-gap className="py-0.5 text-zinc-300">
+                    {mmss(g.start_sec)}–{mmss(g.end_sec)} · {g.why} · {(Number(g.score_vs_seed_floor) || 0).toFixed(2)}× do piso · {(Array.isArray(g.evidence?.distinctive_tokens) ? g.evidence.distinctive_tokens : []).slice(0, 3).join(', ')}
+                  </div>
+                ))}
+                {dropped.gaps.length > topGaps.length && (
+                  <div data-dropped-overflow className="text-zinc-500">+{dropped.gaps.length - topGaps.length}</div>
+                )}
+                {refusedCounts.map(([decision, count]) => (
+                  <div key={decision} data-dropped-refused className="text-zinc-400">
+                    {decision}: {count}
+                  </div>
+                ))}
+              </>
+            ) : null}
+          </div>
+        )}
         </div>
       )}
     </div>
