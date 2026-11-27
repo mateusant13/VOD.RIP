@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import time
 
 import pytest
 
@@ -26,10 +27,69 @@ from services import instant_preview as ip  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(tmp_path, monkeypatch):
+    monkeypatch.setattr(ip, "_BACKOFF_STATE_PATH", tmp_path / "preview-backoff.json")
+    monkeypatch.setattr(ip, "_backoff_loaded", False)
+    monkeypatch.setattr(ip, "_persist_last", 0.0)
     ip._failed.clear()
     yield
     ip._failed.clear()
+
+
+def _restart() -> None:
+    """What a supervisor restart does to this module: the map is empty on import."""
+    ip._failed.clear()
+    ip._backoff_loaded = False
+
+
+def test_a_restart_keeps_the_window_a_candidate_already_owed():
+    """Measured 2026-11-27: 1 011 failed extracts / 94 min while every restart
+    re-paid the base window. The persisted AGE must survive the process."""
+    key = ip._backoff_key("ch", _group("r1"))
+    ip._note_candidate_failure(key)
+    _restart()
+    owed = ip._backoff_remaining(key)
+    assert owed > 0.0, "a restart must not reset a known-bad candidate to due"
+    assert owed <= ip._BACKOFF_BASE_SEC + 1.0
+
+
+def test_a_second_failure_persists_its_larger_window_after_the_debounce():
+    key = ip._backoff_key("ch", _group("r3"))
+    ip._note_candidate_failure(key)
+    time.sleep(ip._PERSIST_DEBOUNCE_S + 0.05)
+    ip._note_candidate_failure(key)
+    _restart()
+    owed = ip._backoff_remaining(key)
+    assert owed > ip._BACKOFF_BASE_SEC, owed  # count=2 owes 600 s, not 300
+
+
+def test_a_success_is_persisted_too_so_the_restart_does_not_retry_it():
+    key = ip._backoff_key("ch", _group("r2"))
+    ip._note_candidate_failure(key)
+    ip._clear_candidate_failure(key)
+    _restart()
+    assert ip._backoff_remaining(key) == 0.0
+    assert key not in ip._backoff_state_file().read_text(encoding="utf-8")
+
+
+def test_the_restart_arm_fails_when_persistence_is_disabled(monkeypatch):
+    """The negative control: with the writer stubbed out, a restart resets the
+    window to zero — the exact defect this persistence removes."""
+    monkeypatch.setattr(ip, "_persist_backoff_locked", lambda *a, **k: None)
+    key = ip._backoff_key("ch", _group("r4"))
+    ip._note_candidate_failure(key)
+    _restart()
+    assert ip._backoff_remaining(key) == 0.0
+
+
+def test_a_corrupt_state_file_is_a_no_op_not_a_crash(tmp_path, monkeypatch):
+    path = tmp_path / "preview-backoff.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(ip, "_BACKOFF_STATE_PATH", path)
+    monkeypatch.setattr(ip, "_backoff_loaded", False)
+    assert ip._backoff_remaining("ch|v") == 0.0
+    ip._note_candidate_failure("ch|v")  # must not raise on the way out either
+    assert ip._backoff_remaining("ch|v") > 0.0
 
 
 def _group(*ids: str) -> dict:

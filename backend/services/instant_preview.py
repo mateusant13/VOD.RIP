@@ -863,6 +863,78 @@ _BACKOFF_BASE_SEC = 300.0
 _BACKOFF_MAX_SEC = 3600.0
 _fail_lock = threading.Lock()
 _failed: dict[str, tuple[float, int]] = {}
+# The map above is per PROCESS, and this app is restarted by its supervisor more
+# often than a candidate's window expires: measured 2026-11-27, 1 011 failed
+# `yt-dlp [kick:vod] ... NOT_FOUND` extracts in 94 minutes (peak 80/min) while
+# the in-memory backoff was reset by every restart, so each restart re-paid 300 s
+# of known-bad candidates. Persist AGE (seconds since failure, stable across a
+# restart) beside the clips, never `monotonic` (process-relative).
+_BACKOFF_STATE_NAME = "preview-backoff.json"
+_BACKOFF_STATE_PATH: Optional[Path] = None  # tests point this at a tmp file
+_PERSIST_DEBOUNCE_S = 0.25
+_persist_last = 0.0
+_backoff_loaded = False
+
+
+def _backoff_state_file() -> Path:
+    """Root of the data dir, NOT the clip cache: `previews/` is a bounded clip
+    cache whose sweeper may evict, and whose tests assert no stray sidecars."""
+    if _BACKOFF_STATE_PATH is not None:
+        return _BACKOFF_STATE_PATH
+    from services.disk_hygiene import data_dir
+
+    return data_dir() / _BACKOFF_STATE_NAME
+
+
+def _load_backoff_locked() -> None:
+    """Seed `_failed` from disk once; call with `_fail_lock` held."""
+    global _backoff_loaded
+    if _backoff_loaded:
+        return
+    _backoff_loaded = True
+    try:
+        raw = json.loads(_backoff_state_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    now = time.monotonic()
+    for key, value in raw.items():
+        try:
+            age, count = float(value[0]), int(value[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if age < 0 or count < 1:
+            continue
+        window = min(_BACKOFF_BASE_SEC * (2 ** max(0, count - 1)), _BACKOFF_MAX_SEC)
+        if age < window:
+            _failed[key] = (now - age, count)
+
+
+def _persist_backoff_locked(force: bool = False) -> None:
+    """Write the map as `{key: [age_s, count]}`; call with `_fail_lock` held.
+
+    Debounced: a failure storm (1 011 in 94 min measured) must not cost one file
+    write per call, and the map can hold 4 096 keys. Losing the newest increment
+    of one candidate costs one retry, never the window itself.
+    """
+    global _persist_last
+    now = time.monotonic()
+    if not force and now - _persist_last < _PERSIST_DEBOUNCE_S:
+        return
+    _persist_last = now
+    payload = {
+        key: [round(now - ts, 3), count] for key, (ts, count) in _failed.items()
+        if 0 <= now - ts < _BACKOFF_MAX_SEC
+    }
+    path = _backoff_state_file()
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:  # a cache that cannot write must never break a preview
+        logger.debug("instant preview backoff persist failed", exc_info=True)
 
 
 def _backoff_key(channel_id: str, group: dict) -> str:
@@ -873,6 +945,7 @@ def _backoff_key(channel_id: str, group: dict) -> str:
 def _backoff_remaining(key: str) -> float:
     """Seconds still owed on this candidate's backoff (0.0 = attempt it)."""
     with _fail_lock:
+        _load_backoff_locked()
         hit = _failed.get(key)
     if not hit:
         return 0.0
@@ -882,8 +955,9 @@ def _backoff_remaining(key: str) -> float:
 
 
 def _note_candidate_failure(key: str) -> float:
-    """Record a failure; returns the window now owed for it."""
+    """Record a failure; returns the window now owed for it. Survives a restart."""
     with _fail_lock:
+        _load_backoff_locked()
         ts, count = _failed.get(key, (0.0, 0))
         count += 1
         _failed[key] = (time.monotonic(), count)
@@ -891,12 +965,15 @@ def _note_candidate_failure(key: str) -> float:
             for k, (t, _c) in list(_failed.items()):
                 if (time.monotonic() - t) >= _BACKOFF_MAX_SEC:
                     _failed.pop(k, None)
+        _persist_backoff_locked()
     return min(_BACKOFF_BASE_SEC * (2 ** max(0, count - 1)), _BACKOFF_MAX_SEC)
 
 
 def _clear_candidate_failure(key: str) -> None:
     with _fail_lock:
-        _failed.pop(key, None)
+        _load_backoff_locked()
+        if _failed.pop(key, None) is not None:
+            _persist_backoff_locked(force=True)
 
 
 def _group_ids(group: dict) -> set[str]:
