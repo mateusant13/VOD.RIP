@@ -145,28 +145,28 @@ archive-transcript	A23-idempotency-ordering	node scripts/heavy-lock.mjs --timeou
 archive-transcript	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
 archive-heatmap	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/preview/heatmap/twitch/2536167775',timeout=25);print(r.status,r.read(4096))"	200 b'{"platform":"twitch","video_id":"2536167775"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200, bucket_sec 10.0, total_rows 9, buckets[] from t=0 (measured today)
 archive-heatmap	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_heatmap.py -q	5 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_heatmap.py -q -k __no_such_test__	a burst is a moment and a flat chat is not; 5 passed in 12.2 s
-archive-heatmap	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
-archive-heatmap	A4-pause-resume				missing: no pause/resume instrument for this capability
-archive-heatmap	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
-archive-heatmap	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
-archive-heatmap	A7-seek-jump				missing: no seek instrument for this capability
-archive-heatmap	A8-source-switch				missing: no source-switch instrument for this capability
-archive-heatmap	A9-stale-cache				missing: no stale-cache instrument for this capability
-archive-heatmap	A10-slow-producer				missing: no stalled-producer instrument for this capability
-archive-heatmap	A11-absent-dependency				missing: no absent-dependency arm for this capability
-archive-heatmap	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
-archive-heatmap	A13-restart-recovery				missing: no restart arm for this capability
-archive-heatmap	A14-config-change				missing: no config-change arm for this capability
-archive-heatmap	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
-archive-heatmap	A16-resource-ceiling				missing: no ceiling arm for this capability
-archive-heatmap	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
-archive-heatmap	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
-archive-heatmap	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
-archive-heatmap	A20-doc-vs-code				missing: doc-vs-code diff instrument
-archive-heatmap	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
-archive-heatmap	A22-error-path-degradation				missing: no error-path arm for this capability
-archive-heatmap	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
-archive-heatmap	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+archive-heatmap	A3-steady-state-decay	py -3 scripts/heatmap-angles.py A3	rc=0;out~=HEATMAP A3 VERIFIED	py -3 scripts/heatmap-angles.py A3 --neg	60 s triangular-kernel decay: burst fixture vs flat fixture; fresh VODRIP_ARCHIVE_DB temp file per arm
+archive-heatmap	A4-pause-resume	py -3 scripts/heatmap-angles.py A4	rc=0;out~=HEATMAP A4 VERIFIED	py -3 scripts/heatmap-angles.py A4 --neg	pause/resume: two separated bursts must yield two disjoint moments; neg drops the second burst; fresh temp DB
+archive-heatmap	A5-freeze-then-thaw	py -3 scripts/heatmap-angles.py A5	rc=0;out~=HEATMAP A5 VERIFIED	py -3 scripts/heatmap-angles.py A5 --neg	freeze/thaw: rows inserted between reads must appear at their bucket; neg leaves the archive frozen; fresh temp DB
+archive-heatmap	A6-repeated-toggle	py -3 scripts/heatmap-angles.py A6	rc=0;out~=HEATMAP A6 VERIFIED	py -3 scripts/heatmap-angles.py A6 --neg	platform chip toggled three times: filtered count stable and narrow; neg ignores the filter resolver; fresh temp DB
+archive-heatmap	A7-seek-jump	py -3 scripts/heatmap-angles.py A7	rc=0;out~=HEATMAP A7 VERIFIED	py -3 scripts/heatmap-angles.py A7 --neg	seek: hover query at 600 s must return only rows near 600 s; neg asks a silent second; fresh temp DB
+archive-heatmap	A8-source-switch	py -3 scripts/heatmap-angles.py A8	rc=0;out~=HEATMAP A8 VERIFIED	py -3 scripts/heatmap-angles.py A8 --neg	source switch: adding a Kick sibling must sum sibling chat; neg hides the sibling; fresh temp DB
+archive-heatmap	A9-stale-cache	py -3 scripts/heatmap-angles.py A9	rc=0;out~=HEATMAP A9 VERIFIED	py -3 scripts/heatmap-angles.py A9 --neg	no stale cache: repeat reads after a write must grow then stabilise; neg never writes the new rows; fresh temp DB
+archive-heatmap	A10-slow-producer	py -3 scripts/heatmap-angles.py A10	rc=0;out~=HEATMAP A10 VERIFIED	py -3 scripts/heatmap-angles.py A10 --neg	slow producer: 11 h of 1 msg/min must report 1/min with full bucket span; neg truncates duration; fresh temp DB
+archive-heatmap	A11-absent-dependency	py -3 scripts/heatmap-angles.py A11	rc=0;out~=HEATMAP A11 VERIFIED	py -3 scripts/heatmap-angles.py A11 --neg	absent dependency: empty archive returns a zeroed envelope with backfill idle; neg makes the reader raise; fresh temp DB
+archive-heatmap	A12-concurrent-consumer	py -3 scripts/heatmap-angles.py A12	rc=0;out~=HEATMAP A12 VERIFIED	py -3 scripts/heatmap-angles.py A12 --neg	8 concurrent callers must all see the same payload; neg injects a partial snapshot on even calls; fresh temp DB
+archive-heatmap	A13-restart-recovery	py -3 scripts/heatmap-angles.py A13	rc=0;out~=HEATMAP A13 VERIFIED	py -3 scripts/heatmap-angles.py A13 --neg	restart recovery: close/reopen the same archive keeps 30 rows; neg reopens a different temp DB; fresh temp DB
+archive-heatmap	A14-config-change	py -3 scripts/heatmap-angles.py A14	rc=0;out~=HEATMAP A14 VERIFIED	py -3 scripts/heatmap-angles.py A14 --neg	config change: bucket_sec 10 to 30 must change bucket count but not total; neg asserts the old count; fresh temp DB
+archive-heatmap	A15-language-locale	py -3 scripts/heatmap-angles.py A15	rc=0;out~=HEATMAP A15 VERIFIED	py -3 scripts/heatmap-angles.py A15 --neg	locale census: VodHeatmap t() keys use documented English fallback; neg asks for a translated nonexistent key; static, no browser
+archive-heatmap	A16-resource-ceiling	py -3 scripts/heatmap-angles.py A16	rc=0;out~=HEATMAP A16 VERIFIED	py -3 scripts/heatmap-angles.py A16 --neg	resource ceiling: UI asks limit=8 and gets at most 8; neg removes the limit and gets 200; fresh temp DB
+archive-heatmap	A17-silent-failure	py -3 scripts/heatmap-angles.py A17	rc=0;out~=HEATMAP A17 VERIFIED	py -3 scripts/heatmap-angles.py A17 --neg	silent failure: chat_near swallows a simulated SQL error and logs chat_near failed; neg has no failure to log; fresh temp DB
+archive-heatmap	A18-mock-vs-real	py -3 scripts/heatmap-angles.py A18	rc=0;out~=HEATMAP A18 VERIFIED	py -3 scripts/heatmap-angles.py A18 --neg	mock vs real: canned sources must reproduce the real scratch-DB totals; neg mocks only one sibling; fresh temp DB
+archive-heatmap	A19-dead-unwired-branch	py -3 scripts/heatmap-angles.py A19	rc=0;out~=HEATMAP A19 VERIFIED	py -3 scripts/heatmap-angles.py A19 --neg	wiring census: route literal, UI fetch literal and VodHeatmap mount; neg checks a route never wired; static source read
+archive-heatmap	A20-doc-vs-code	py -3 scripts/heatmap-angles.py A20	rc=0;out~=HEATMAP A20 VERIFIED	py -3 scripts/heatmap-angles.py A20 --neg	doc vs code: signature default 10.0, 60.0 / step kernel and route docstring agree; neg asserts a drifted default; fresh temp DB
+archive-heatmap	A21-data-growth	py -3 scripts/heatmap-angles.py A21	rc=0;out~=HEATMAP A21 VERIFIED	py -3 scripts/heatmap-angles.py A21 --neg	data growth: totals at three checkpoints must be 10/20/30; neg freezes after the first checkpoint; fresh temp DB
+archive-heatmap	A22-error-path-degradation	py -3 scripts/heatmap-angles.py A22	rc=0;out~=HEATMAP A22 VERIFIED	py -3 scripts/heatmap-angles.py A22 --neg	error degradation: bogus platform gives 400 on both routes while twitch stays valid; neg disables validation; fresh temp DB
+archive-heatmap	A23-idempotency-ordering	py -3 scripts/heatmap-angles.py A23	rc=0;out~=HEATMAP A23 VERIFIED	py -3 scripts/heatmap-angles.py A23 --neg	idempotency/ordering: repeated reads equal and moments ordered; neg reverses moments every other call; fresh temp DB
+archive-heatmap	A24-owner-surface-parity	py -3 scripts/heatmap-angles.py A24	rc=0;out~=HEATMAP A24 VERIFIED	py -3 scripts/heatmap-angles.py A24 --neg	owner popup parity: UI hoverWindowCount span sum equals API chat_near rows; neg reads one bucket; fresh temp DB, no browser
 archive-search	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/archive/search?q=shaco&limit=3',timeout=25);print(r.status,r.read(4096))"	200 b'{"hits":[{"kind":"transcript"	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live 200, a transcript hit for q=shaco (measured today)
 archive-search	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_search_relevance.py -q	9 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_archive_search_relevance.py -q -k __no_such_test__	ranking is stable for a known query; 9 passed in 14.6 s
 archive-search	A3-steady-state-decay	py -3 -c "import urllib.request as u;t=u.urlopen('http://127.0.0.1:7897/api/archive/video-index',timeout=25).read().decode('utf-8','replace');print('canonical_key' in t, 'videos' in t)"	True True	py -3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7897/api/no-such-route',timeout=8)"	live index carries canonical_key on every row (order-independent projection)
