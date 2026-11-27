@@ -225,6 +225,22 @@ CREATE TABLE IF NOT EXISTS audio_events (
   score      REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audio_events_video ON audio_events(platform, video_id, start_sec);
+-- Human clip markers for the moment detector's strongest prior. One row per
+-- clipped instant of a source VOD; offset_sec is the START of the clip in the
+-- VOD (Twitch GQL reports the END, so the ingest subtracts the duration).
+-- UNIQUE makes a repeated ingest of the same published clip a no-op.
+CREATE TABLE IF NOT EXISTS clips (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform     TEXT NOT NULL CHECK (platform IN ('youtube','twitch','kick')),
+  video_id     TEXT NOT NULL,
+  clip_id      TEXT NOT NULL,
+  offset_sec   REAL NOT NULL,
+  duration_sec REAL,
+  title        TEXT,
+  url          TEXT,
+  UNIQUE (platform, clip_id)
+);
+CREATE INDEX IF NOT EXISTS idx_clips_video ON clips(platform, video_id, offset_sec);
 
 -- Saved-word / entity watching: entities the user (or auto mode from saved
 -- channels) wants detected across all transcriptions. entity_hits rows are

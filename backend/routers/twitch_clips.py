@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
+from services import clips as clip_markers
 from services import archive_db
 from services.disk_hygiene import data_dir
 
@@ -358,6 +359,13 @@ def record_twitch_clip(req: TwitchClipRecordRequest, response: Response) -> Dict
         "thumbnail_url": (req.thumbnail_url or "").strip() or None,
     }
     entry = _apply_twitch_published_range(entry, entry["url"])
+    # The moment detector's clip signal needs a VOD offset; a missing one is a
+    # refusal, never a clip silently placed at second zero.
+    if not entry.get("vod_id"):
+        raise HTTPException(status_code=422, detail="vod_id is required to record a clip marker")
+    if entry.get("offset_sec") is None:
+        raise HTTPException(status_code=422, detail="offset_sec is required to record a clip marker")
+    clip_markers.ingest("twitch", str(entry["vod_id"]), entry)
     history = _load_history()
     # Idempotent: the extension may re-post on retry or when both flows
     # publish — never duplicate the row for the same clip.

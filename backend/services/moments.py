@@ -738,6 +738,8 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
         "WHERE platform=? AND video_id=? LIMIT ?",
         (platform, video_id, _SQL_CAP),
     )
+    # `clips` is fed by services.clips.ingest from the existing clip-record
+    # path; without a row here the 1.4 weight below has nothing to score.
     clips = db.query(
         "SELECT offset_sec FROM clips WHERE platform=? AND video_id=? LIMIT ?",
         (platform, video_id, _SQL_CAP),

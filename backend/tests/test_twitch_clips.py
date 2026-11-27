@@ -107,6 +107,8 @@ async def test_record_is_idempotent_by_slug(_isolated_data_dir):
     body = {
         "url": "https://clips.twitch.tv/CuteSlothOMG1",
         "channel": "surtepi",
+        "vod_id": "2536167775",
+        "offset_sec": 434,
     }
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         for _ in range(3):
@@ -123,6 +125,8 @@ async def test_record_accepts_query_and_fragment(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         res = await _record(client, {
             "url": "https://clips.twitch.tv/CuteSlothOMG1?t=65s#clip-viewer",
+            "vod_id": "2536167775",
+            "offset_sec": 434,
         })
         assert res.status_code == 200
         assert res.json()["id"] == "CuteSlothOMG1"
@@ -132,7 +136,7 @@ async def test_record_accepts_query_and_fragment(_isolated_data_dir):
 async def test_record_twitch_channel_clip_url(_isolated_data_dir):
     """twitch.tv/<channel>/clip/<slug> is an accepted public URL shape."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await _record(client, {"url": "https://www.twitch.tv/surtepi/clip/CuteSlothOMG1"})
+        res = await _record(client, {"url": "https://www.twitch.tv/surtepi/clip/CuteSlothOMG1", "vod_id": "2536167775", "offset_sec": 434})
         assert res.status_code == 200
         assert res.json()["id"] == "CuteSlothOMG1"
 
@@ -181,8 +185,8 @@ async def test_record_offset_duration_validation(_isolated_data_dir):
 @pytest.mark.anyio
 async def test_delete_history_removes_rows(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        await _record(client, {"url": "https://clips.twitch.tv/CuteSlothOMG1"})
-        await _record(client, {"url": "https://clips.twitch.tv/AnotherClip2"})
+        await _record(client, {"url": "https://clips.twitch.tv/CuteSlothOMG1", "vod_id": "2536167775", "offset_sec": 434})
+        await _record(client, {"url": "https://clips.twitch.tv/AnotherClip2", "vod_id": "2536167775", "offset_sec": 434})
 
         res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": ["CuteSlothOMG1"]}, timeout=10.0)
         assert res.status_code == 200
@@ -283,7 +287,7 @@ async def test_clip_endpoints_answer_cors_preflight(_isolated_data_dir):
         assert r.headers.get("access-control-allow-origin") == "https://clips.twitch.tv"
         r = await client.post(
             "/api/twitch/clips/record",
-            json={"url": "https://clips.twitch.tv/SomeCorsSlug123"},
+            json={"url": "https://clips.twitch.tv/SomeCorsSlug123", "vod_id": "2536167775", "offset_sec": 434},
          timeout=10.0)
         assert r.status_code == 200
         assert r.headers.get("access-control-allow-origin") == "https://clips.twitch.tv"
@@ -344,12 +348,12 @@ async def test_clip_record_accepts_query_strings_and_mobile_host(_isolated_data_
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         r = await client.post(
             "/api/twitch/clips/record",
-            json={"url": "https://clips.twitch.tv/SlugOne?t=10s&tab=clips"},
+            json={"url": "https://clips.twitch.tv/SlugOne?t=10s&tab=clips", "vod_id": "2536167775", "offset_sec": 434},
          timeout=10.0)
         assert r.status_code == 200 and r.json()["id"] == "SlugOne"
         r2 = await client.post(
             "/api/twitch/clips/record",
-            json={"url": "https://m.twitch.tv/srdogg/clip/SlugTwo#clip"},
+            json={"url": "https://m.twitch.tv/srdogg/clip/SlugTwo#clip", "vod_id": "2536167775", "offset_sec": 434},
          timeout=10.0)
         assert r2.status_code == 200 and r2.json()["id"] == "SlugTwo"
         rows = await _history(client)

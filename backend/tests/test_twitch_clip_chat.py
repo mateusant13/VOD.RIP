@@ -127,16 +127,20 @@ async def test_clip_chat_empty_window_is_graceful(_isolated_data_dir):
 
 
 @pytest.mark.anyio
-async def test_clip_chat_without_vod_metadata_returns_empty(_isolated_data_dir):
-    """Clips with no vod/offset metadata (GQL enrich unavailable and the
-    extension posted nothing) cannot be windowed — empty list, no crash."""
+async def test_clip_chat_without_vod_metadata_is_refused(_isolated_data_dir):
+    """A clip with no VOD offset cannot become a moment marker: the record
+    route refuses it by name instead of inventing offset zero."""
     _wipe_messages()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        slug = await _record(client, "https://clips.twitch.tv/NoVodClip1")
-        resp = await _chat(client, slug)
+        res = await client.post(
+            "/api/twitch/clips/record",
+            json={"url": "https://clips.twitch.tv/NoVodClip1"},
+            timeout=10.0,
+        )
 
-    assert resp == {"messages": [], "truncated": False, "total": 0}
+    assert res.status_code == 422
+    assert "vod_id" in res.text or "offset_sec" in res.text
 
 
 @pytest.mark.anyio
