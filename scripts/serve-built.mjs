@@ -196,7 +196,14 @@ let restarts = [];
 let child = null;
 
 async function launch() {
-  const env = { ...process.env, KICK_SERVE_UI: '1' };
+  // `PORT` MUST ride in the child env. MEASURED 2026-11-27: this supervisor was
+  // asked for `--port 7961` and its child bound the DEFAULT :7897 instead
+  // (backend/run.py:1160 reads `os.environ['PORT']`), so a lane's private surface
+  // took the owner's port and a second app refused to start with "another
+  // VOD.RIP API owns this data dir: pid ... (port 7897)". The flag parsed, the
+  // readiness probe dialled 7961, and nothing in between connected the two -- a
+  // supervisor warning about a port its child never bound.
+  const env = { ...process.env, KICK_SERVE_UI: '1', PORT: String(PORT) };
   child = // `-u`: a piped child block-buffers, so the durable log stayed EMPTY for
   // 120 s while a booting app printed its banner — measured 2026-11-26, the
   // supervisor's own record had no line to diagnose a NOT READY from.
