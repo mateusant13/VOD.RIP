@@ -1,9 +1,32 @@
 #!/bin/sh
 # The intent of a push is the messages of the commits it carries, not the tip one.
+#
+# MEASURED 2026-11-27: this hook passed `git log --format=%B` (full bodies of
+# every unpushed commit) straight into argv. On Windows the command line is
+# capped near 32 KiB, so a push whose range carried a few long messages died
+# with ".githooks/pre-push: line 9: /h/Python311/python: Argument list too
+# long" and pushed nothing -- a gate that cannot run is not a gate, and the
+# failure text pointed at the interpreter rather than at the hook.
+#
+# The declared intent the gate actually reads is the boundary vocabulary in the
+# messages (test / assert / boundary / law), so the SUBJECT lines are what it
+# needs: they are bounded by construction and name the change. The body is
+# appended only while it still fits the budget.
 upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null)"
 if [ -n "$upstream" ]; then
-  declared="$(git log --format=%B "$upstream"..HEAD 2>/dev/null)"
+  range="$upstream..HEAD"
 else
-  declared="$(git log --format=%B -20 2>/dev/null)"
+  range="-20"
 fi
+
+declared="$(git log --format=%s "$range" 2>/dev/null | head -c 3000)"
+# Add bodies too, but never past a safe argv budget.
+bodies="$(git log --format=%b "$range" 2>/dev/null | head -c 12000)"
+if [ -n "$bodies" ]; then
+  declared="$declared
+$bodies"
+fi
+# Hard floor: posix sh has no substring operator, so cut through `cut -c`.
+declared="$(printf '%s' "$declared" | cut -c1-16000)"
+
 exec python -m codeintel gate --tier t2 --declared "$declared"
