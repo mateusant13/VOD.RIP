@@ -41,12 +41,15 @@ def test_the_core_knob_pins_the_rate(monkeypatch):
 
 
 def test_a_bad_or_absurd_knob_never_widens_the_cap(monkeypatch):
-    cpu = max(1, os.cpu_count() or 1)
+    monkeypatch.delenv(at.JOB_CAP_CORES_ENV, raising=False)
+    default_rate = at._job_cap_rate()
     monkeypatch.setenv(at.JOB_CAP_CORES_ENV, "not-a-number")
-    assert at._job_cap_rate() == at._job_cap_rate()  # falls back, never raises
+    assert at._job_cap_rate() == default_rate, (
+        "an unparsable knob must fall back to the default, never widen the cap"
+    )
     monkeypatch.setenv(at.JOB_CAP_CORES_ENV, "100000")
     assert at._job_cap_rate() <= 10000, "a cap above one core-per-core is not a cap"
-    assert at._job_cap_rate() == int(10000 * cpu / cpu)
+    assert at._job_cap_rate() == 10000, "the clamped cap must be exactly one core-per-core"
     monkeypatch.setenv(at.JOB_CAP_CORES_ENV, "-3")
     assert at._job_cap_rate() >= 1
 

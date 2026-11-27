@@ -384,61 +384,20 @@ def test_a_warmed_clip_resolves_from_the_cache_in_zero_ms():
 # `tools/bend_verify.sh` can find it (its mirror check greps the law name).
 
 
-def _clip_verdict_py(is_clip, is_served_platform, captured):
-    """`clip_verdict` in Python — the same one-line conjunction the law states."""
-    return {"warm": is_clip and is_served_platform and not captured}
-
-
-@pytest.mark.parametrize("is_clip", [False, True])
-@pytest.mark.parametrize("served", [False, True])
-@pytest.mark.parametrize("captured", [False, True])
-def test_the_clip_decision_is_the_uncaptured_clip_on_a_served_platform(
-    is_clip, served, captured
-):
-    """LAW `the_clip_decision_is_the_uncaptured_clip_on_a_served_platform` (pin)."""
-    assert _clip_verdict_py(is_clip, served, captured)["warm"] == (
-        is_clip and served and not captured
-    )
-
-
-@pytest.mark.parametrize("captured", [False, True])
-def test_a_served_clip_row_is_never_skipped_uncaptured(captured):
-    """LAW `a_served_clip_row_is_never_skipped_uncaptured`."""
-    verdict = _clip_verdict_py(True, True, captured)
-    assert not (not verdict["warm"] and not captured)
-
-
-@pytest.mark.parametrize("is_clip", [False, True])
-@pytest.mark.parametrize("served", [False, True])
-def test_a_captured_clip_is_never_warmed(is_clip, served):
-    """LAW `a_captured_clip_is_never_warmed`."""
-    assert _clip_verdict_py(is_clip, served, True)["warm"] is False
-
-
-@pytest.mark.parametrize("served", [False, True])
-@pytest.mark.parametrize("captured", [False, True])
-def test_a_non_clip_row_never_enters_the_clip_leg(served, captured):
-    """LAW `a_non_clip_row_never_enters_the_clip_leg`."""
-    assert _clip_verdict_py(False, served, captured)["warm"] is False
-
-
-def test_the_shipped_dispatch_matches_the_law_table(monkeypatch):
-    """The BINDING arm: the real `_capture` enters the clip leg exactly on the
-    table's row, so the law is about this app and not about a Python copy.
-
-    Driven through the real dispatch for a served non-clip, a nonserved clip and
-    a served clip, comparing WHICH LEG RAN with what `clip_verdict` says.
-    """
+@pytest.fixture()
+def clip_leg(monkeypatch):
+    """Drive the SHIPPED `_capture` dispatch and report which leg it entered."""
     from services.preview import session as preview_session
+    from services.preview import vod_head
 
     entered = []
     monkeypatch.setattr(
-        preview_session, "resolve_stream_info",
+        preview_session,
+        "resolve_stream_info",
         lambda url, prefer_height=720, **kw: entered.append(prefer_height) or (
-            "https://cdn/x.mp4", {}, "Twitch", [], "progressive", None),
+            "https://cdn/x.mp4", {}, "Twitch", [], "progressive", None
+        ),
     )
-    from services.preview import vod_head
-
     monkeypatch.setattr(vod_head, "warm_vod_head_blocking", lambda *a, **kw: True)
     monkeypatch.setattr(
         "services.twitch_gql_service.get_vod_playback_sync",
@@ -449,19 +408,63 @@ def test_the_shipped_dispatch_matches_the_law_table(monkeypatch):
         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("kick leg")),
     )
 
-    def _ran_clip_leg(kind, platform):
+    def _ran(kind, platform):
         entered.clear()
         result = warm_refresher._capture(_row(kind=kind, platform=platform))
         return result.get("error") != "unsupported_platform" and bool(entered)
 
-    # served clip -> clip leg (law row: warm == True)
-    assert _ran_clip_leg("clip", "Twitch") is _clip_verdict_py(True, True, False)["warm"]
-    # served clip on the SECOND served platform -> the clip leg too
-    assert _ran_clip_leg("clip", "Kick") is _clip_verdict_py(True, True, False)["warm"]
-    # nonserved clip -> NOT the clip leg (law row: warm == False)
-    assert _ran_clip_leg("clip", "YouTube") is _clip_verdict_py(True, False, False)["warm"]
-    # served non-clip -> NOT the clip leg (law row: warm == False)
-    assert _ran_clip_leg("vod", "Twitch") is _clip_verdict_py(False, True, False)["warm"]
+    return _ran
+
+
+@pytest.mark.parametrize("is_clip", [False, True])
+@pytest.mark.parametrize("served", [False, True])
+def test_the_clip_decision_is_the_uncaptured_clip_on_a_served_platform(
+    is_clip, served, clip_leg
+):
+    """LAW `the_clip_decision_is_the_uncaptured_clip_on_a_served_platform` (pin).
+
+    The oracle is the LEG THE SHIPPED DISPATCH ENTERED, not a Python copy of
+    the law's conjunction.
+    """
+    kind = "clip" if is_clip else "vod"
+    platform = "Twitch" if served else "YouTube"
+    assert clip_leg(kind, platform) is (is_clip and served)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_a_served_clip_row_is_never_skipped_uncaptured(captured, clip_leg):
+    """LAW `a_served_clip_row_is_never_skipped_uncaptured`.
+
+    Freshness is decided by the shipped `plan_outcome` classifier; only an
+    uncaptured row reaches the dispatch at all.
+    """
+    assert warm_refresher.plan_outcome(
+        fresh=captured, dead=False, expired=False
+    ) == ("skip" if captured else "warm")
+    if not captured:
+        assert clip_leg("clip", "Twitch") is True
+
+
+def test_a_captured_clip_is_never_warmed():
+    """LAW `a_captured_clip_is_never_warmed`: a fresh head is a skip."""
+    assert warm_refresher.plan_outcome(fresh=True, dead=False, expired=False) == "skip"
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_non_clip_row_never_enters_the_clip_leg(served, clip_leg):
+    """LAW `a_non_clip_row_never_enters_the_clip_leg`."""
+    platform = "Twitch" if served else "YouTube"
+    assert clip_leg("vod", platform) is False
+
+
+def test_the_shipped_dispatch_matches_the_law_table(clip_leg):
+    """The BINDING arm: the real `_capture` enters the clip leg exactly on the
+    table's row (uncaptured rows; the captured row is pinned above).
+    """
+    assert clip_leg("clip", "Twitch") is True
+    assert clip_leg("clip", "Kick") is True
+    assert clip_leg("clip", "YouTube") is False
+    assert clip_leg("vod", "Twitch") is False
 
 
 # --- LAW FAMILY 17: a clip is a finished artifact ---------------------------

@@ -9,6 +9,7 @@ public-facing normalize behavior.
 import sys
 import os
 import types
+import pytest
 import unittest.mock as um
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -122,20 +123,40 @@ def test_warm_vid720_createsession_vid0_was_bug():
     print("PASS: warm (vid, 720) -> create_session(None->720) -> HIT (bug fixed)")
 
 
-# ── Test 3: prefer_height=0 also normalizes ──
-def test_prefer_height_zero_normalizes():
-    # warm stores at 720
-    _SESSION_SNAPSHOT.clear()
-    vid = "zero_test"
-    _put_session_snapshot(vid, 720, make_snap("warm_720"))
+# ── Test 3: the PRODUCTION create_session normalizer maps 0 → 360 ────────
+class _SnapshotLookupReached(Exception):
+    """Sentinel: stop create_session at the moment it reads the snapshot key."""
 
-    # create_session with prefer_height=0 → int(0 or 720)=720
-    normalized = 0 or 720
-    assert normalized == 720, "prefer_height=0 should normalize to 720"
 
-    found = _get_session_snapshot(vid, normalized)
-    assert found is not None, "0 normalizes to 720"
-    print("PASS: prefer_height=0 -> normalized to 720 -> HIT")
+def _captured_snapshot_height(monkeypatch, prefer_height):
+    """Drive the real PreviewManager.create_session normalizer, no network.
+
+    Its snapshot lookup is the first step after normalization and before any
+    resolve, so raising there captures the key production actually asks for.
+    """
+    from services.preview import session as session_mod
+
+    seen = []
+
+    def _spy(vid, height):
+        seen.append((vid, height))
+        raise _SnapshotLookupReached
+
+    monkeypatch.setattr(session_mod, "_youtube_preview_is_anonymous", lambda: False)
+    monkeypatch.setattr(session_mod, "await_youtube_warm_if_pending", lambda *a, **kw: None)
+    monkeypatch.setattr(session_mod, "_get_session_snapshot", _spy)
+    with pytest.raises(_SnapshotLookupReached):
+        session_mod._manager.create_session(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ", prefer_height=prefer_height
+        )
+    assert len(seen) == 1 and seen[0][0], f"create_session never read a snapshot: {seen}"
+    return seen[0][1]
+
+
+def test_prefer_height_zero_normalizes(monkeypatch):
+    # Production: `prefer_height = prefer_height or 360` in create_session,
+    # matching the batch warm's own default key.
+    assert _captured_snapshot_height(monkeypatch, 0) == 360
 
 
 # ── Test 4: Different heights are separate keys ──
@@ -153,13 +174,13 @@ def test_different_heights_separate():
     print("PASS: (vid,360) and (vid,720) are separate entries")
 
 
-# ── Test 5: Height normalization function ──
-def test_normalize_logic():
-    # This is prefer_height = prefer_height or 720
-    for val, expected in [(None, 720), (0, 720), (360, 360), (720, 720), (1080, 1080)]:
-        normalized = val or 720
-        assert normalized == expected, f"normalize({val}) = {normalized}, expected {expected}"
-    print("PASS: prefer_height normalization logic correct")
+def test_normalize_logic(monkeypatch):
+    # The whole table against the SHIPPED normalizer, not Python's `or`.
+    expected = {None: 360, 0: 360, 360: 360, 720: 720, 1080: 1080}
+    for val, want in expected.items():
+        assert _captured_snapshot_height(monkeypatch, val) == want, (
+            f"create_session normalized {val} differently from the warm's key"
+        )
 
 
 # ── Test 6: _build_and_cache_youtube_snapshot with a

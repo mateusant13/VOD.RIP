@@ -137,12 +137,13 @@ class Checker(ast.NodeVisitor):
 
 def check(path):
     src = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
-    if "import *" in src:
-        return []
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
-        return []
+    # An unparseable module must FAIL the gate, never report as clean.
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(
+            alias.name == "*" for alias in node.names
+        ):
+            return []  # a real star import cannot be resolved statically
     c = Checker(path, lazy_annotations='from __future__ import annotations' in src)
     c.stack.append(_stores_in_scope(tree.body))
     for stmt in tree.body:
@@ -167,7 +168,10 @@ def test_no_backend_module_loads_an_undefined_name():
     hits = []
     for path in modules:
         hits.extend((str(path.relative_to(BACKEND)), line, name) for line, name in check(str(path)))
-    assert not hits, "undefined name load(s): " + "; ".join(f"{f}:{l} {n}" for f, l, n in hits[:10])
+    assert not hits, (
+        "undefined name load(s): " + "; ".join(f"{f}:{l} {n}" for f, l, n in hits[:10])  # impl-gate: allow-SILENT-TRUNCATION — the next line appends "(+N more)"
+        + (" (+%d more)" % (len(hits) - 10) if len(hits) > 10 else "")
+    )
 
 
 def test_the_checker_flags_an_undefined_name(tmp_path):
@@ -193,6 +197,32 @@ def test_the_checker_accepts_closures_and_deferred_annotations(tmp_path):
         "def locals_only():\n"
         "    x: Undefined = 1\n"
         "    return x\n",
+        encoding="utf-8",
+    )
+    assert check(str(mod)) == []
+
+
+def test_the_checker_rejects_an_unparseable_module(tmp_path):
+    """A module that cannot be compiled is not a clean module."""
+    mod = tmp_path / "broken.py"
+    mod.write_text("def f(:\n    pass\n", encoding="utf-8")
+    with pytest.raises(SyntaxError):
+        check(str(mod))
+
+
+def test_a_comment_mentioning_star_import_does_not_disable_the_gate(tmp_path):
+    """The old text search exempted any file containing the substring."""
+    mod = tmp_path / "comment_star.py"
+    mod.write_text(
+        "# import *\n\ndef f():\n    return window_hls_marker\n", encoding="utf-8"
+    )
+    assert [name for _, name in check(str(mod))] == ["window_hls_marker"]
+
+
+def test_a_real_star_import_still_defers_to_import_semantics(tmp_path):
+    mod = tmp_path / "real_star.py"
+    mod.write_text(
+        "from somewhere import *\n\ndef f():\n    return window_hls_marker\n",
         encoding="utf-8",
     )
     assert check(str(mod)) == []

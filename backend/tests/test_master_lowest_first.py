@@ -18,6 +18,8 @@ and hls.js already picks it. The lever is not the order.
 from pathlib import Path
 
 import requests
+import pytest
+from pytest import skip
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -52,23 +54,24 @@ def test_the_first_segment_sizes_differ_per_level():
                   "crop_start": 0, "crop_end": 60, "prefer_height": 360},
             timeout=120,
         )
-    except Exception:
-        return
+    except Exception as exc:
+        skip(f"the app on :7897 is not running: {exc}")
     if s.status_code != 200:
-        return
+        pytest.fail(f"preview session refused: {s.status_code} {s.text[:200]}")
     j = s.json()
     sess = j.get("session") or j
     sid = sess.get("session_id") or j.get("session_id")
     if not sid:
-        return
+        pytest.fail(f"preview session response carried no session id: {str(j)[:400]}")
     m = requests.get(f"http://127.0.0.1:7897/api/preview/hls/{sid}/master.m3u8", timeout=60)
+    if "#EXT-X-STREAM-INF:" not in m.text:
+        skip("preview answered a media playlist, not a master — no ladder to measure")
     bws = []
     for line in m.text.splitlines():
         if line.startswith("#EXT-X-STREAM-INF:"):
             for part in line.split(","):
                 if part.startswith("BANDWIDTH="):
                     bws.append(int(part.split("=")[1]))
-    if len(bws) < 2:
-        return
+    assert len(bws) >= 2, f"expected at least two variant levels, got {bws}"
     # the spread is the point: the lowest level is what a first frame needs
     assert max(bws) / max(min(bws), 1) > 5, "expected >5x spread, got %s" % bws

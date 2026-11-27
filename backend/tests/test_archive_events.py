@@ -10,9 +10,9 @@ Layers, cheap to expensive:
 
 The real-E2E part needs the checkpoint under the AI-models folder
 (<models>/panns_data — legacy ~/panns_data or VODRIP_EVENTS_CHECKPOINT are
-also accepted) and skips cleanly when the model is unavailable — the pure
-parts always run. Under pytest the DB part skips if archive_db is already
-bound elsewhere (same guard as the transcribe E2E); run directly:
+also accepted) and skips cleanly when the model is unavailable. The pure
+parts always run; every DB arm rebinds `archive_db` to its own scratch file in
+a fixture, so merged runs execute them too. Run directly:
 
     python tests/test_archive_events.py
 """
@@ -207,18 +207,27 @@ def test_events_enabled_defaults_on() -> None:
 
 # --- DB helpers -----------------------------------------------------------
 
-def _db_check() -> None:
-    if pathlib.Path(os.environ["VODRIP_ARCHIVE_DB"]) != archive_db._db_path():
-        import pytest
+def _bind_archive_db(db: pathlib.Path) -> None:
+    """Point the module at THIS test's DB: the process-wide conn is unusable
+    once any earlier module has bound archive_db to a different file."""
+    os.environ["VODRIP_ARCHIVE_DB"] = str(db)
+    archive_db.close_connections()
+    archive_db._schema_ready = False
+    assert archive_db._db_path() == db, "scratch DB env did not take effect"
+    archive_db.get_conn()
 
-        pytest.skip(  # skip-until: 2027-06-30 <owner: rebind this module's own DB>
-            "archive_db already bound to another DB in this process — "
-            "run standalone: python tests/test_archive_events.py"
-        )
+
+@pytest.fixture(autouse=True)
+def scratch_archive(tmp_path, monkeypatch):
+    db = tmp_path / "archive.db"
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
+    _bind_archive_db(db)
+    yield db
+    archive_db.close_connections()
+    archive_db._schema_ready = False
 
 
 def test_audio_events_db_replace_semantics() -> None:
-    _db_check()
     archive_db.insert_audio_events(PLATFORM, VIDEO_ID, [
         {"start_sec": 1.0, "end_sec": 2.5, "event": "Laughter", "score": 0.91},
         {"start_sec": 4.0, "end_sec": 4.4, "event": "Clapping", "score": 0.82},
@@ -345,8 +354,8 @@ def _run_real(fixture: pathlib.Path, ckpt: pathlib.Path) -> dict:
     ), "re-run must be deterministic in what it reports"
 
     print(f"  events ({len(rows)}): " + ", ".join(
-        f"{r['event']}@{r['start_sec']:.1f}s:{r['score']:.2f}" for r in rows[:8]
-    ))
+        f"{r['event']}@{r['start_sec']:.1f}s:{r['score']:.2f}" for r in rows[:8]  # impl-gate: allow-SILENT-TRUNCATION — the same line appends "(+N more)"
+    ) + (" (+%d more)" % (len(rows) - 8) if len(rows) > 8 else ""))
     print(f"  wall: {wall:.1f}s | job: {job['status']} | replace-on-rerun: {len(rows2)} rows")
     return {
         "stats": stats,
@@ -367,7 +376,6 @@ def test_events_real_e2e() -> None:
     asserts the stored content: count matches the stage's stats, scores are
     probabilities, boundaries are sane, every row sits inside a VAD speech
     region, and the events job replaces rather than appends."""
-    _db_check()
     fixture = _e2e_fixture()
     if fixture is None:
         pytest.skip(  # skip-until: 2027-06-30 <owner: export VODRIP_EVENTS_FIXTURE
@@ -444,7 +452,6 @@ def test_events_hook_reuses_decoded_audio() -> None:
 
     from services import archive_transcribe as at
 
-    _db_check()
     archive_db.upsert_video({
         "platform": PLATFORM,
         "video_id": "__events_hook__",
@@ -473,7 +480,6 @@ def test_process_job_wires_events_hook() -> None:
 
     from services import archive_transcribe as at
 
-    _db_check()
     seen: dict = {}
 
     # FIX A routing: a Twitch row with NO archive file goes down the remote
@@ -540,7 +546,6 @@ def test_worker_drains_multi_job_queue() -> None:
     batch (2 jobs) and stopped, stranding the 3rd."""
     from services.archive_transcribe import run_worker
 
-    _db_check()
     fixture = _e2e_fixture()
     ckpt = _e2e_checkpoint()
     if fixture is None or ckpt is None:
@@ -572,6 +577,7 @@ if __name__ == "__main__":
     test_extract_events_offset_and_threshold()
     test_merge_events_same_class_gaps()
     test_event_classes_env_and_intersection()
+    _bind_archive_db(_TMP / "archive.db")
     print("--- DB helpers ---")
     test_audio_events_db_replace_semantics()
     print("--- hook + worker drain ---")

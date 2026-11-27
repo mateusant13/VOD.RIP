@@ -39,8 +39,7 @@ def _clean_download_manager():
     """Clean download manager before and after each test to avoid polluting UI."""
     # Clean before
     download_mgr.cancel_all()
-    time.sleep(0.1)
-    state = download_mgr.get_active_and_history()
+    state = _settled_download_state()
     for d in state["queue"]:
         download_mgr.discard_from_queue(d.download_id)
     for d in state["history"]:
@@ -50,14 +49,31 @@ def _clean_download_manager():
     yield
     # Clean after
     download_mgr.cancel_all()
-    time.sleep(0.1)
-    state = download_mgr.get_active_and_history()
+    state = _settled_download_state()
     for d in state["queue"]:
         download_mgr.discard_from_queue(d.download_id)
     for d in state["history"]:
         download_mgr.remove_history(d.download_id)
     for d in state["recent"]:
         download_mgr.remove_history(d.download_id)
+
+
+def _settled_download_state(timeout_s=2.0):
+    """Wait on the manager's own state after cancel_all(), with a loud deadline.
+
+    A fixed sleep is both a race and a hidden 0.1 s tax on every test here.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        state = download_mgr.get_active_and_history()
+        if not state["queue"]:
+            return state
+        if time.monotonic() >= deadline:
+            ids = [d.download_id for d in state["queue"]]
+            raise AssertionError(
+                f"cancel_all() left active downloads after {timeout_s}s: {ids}"
+            )
+        time.sleep(0.01)
 
 
 @pytest.fixture

@@ -144,13 +144,37 @@ def test_f9_a_date_filter_keeps_rows_whose_video_row_is_missing():
     assert "v1" in ids_with, "the dated row is still inside the window and must survive"
 
 
-def test_f10_a_bcp47_region_tag_is_accepted_and_applied():
-    """F10: `pt-BR` must mean pt, not "silently no filter"."""
+def test_f10_a_bcp47_region_tag_is_accepted_and_applied(monkeypatch):
+    """F10 at the ROUTE: `?lang=pt-BR` must filter, not do local string math."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
     from routers import archive
 
-    # The route normalises the region tag to its primary subtag.
-    primary = "pt-BR".strip().lower().split("-")[0].split("_")[0]
-    assert primary == "pt"
+    # An es-tagged row carrying the same query token: if the route forgets to
+    # reduce pt-BR to pt, the DB filter has no branch and this row survives.
+    archive_db.insert_transcript(
+        "twitch", "ORPHAN_ES",
+        [{
+            "seg_idx": 1, "start_sec": 2.0, "end_sec": 5.0,
+            "text": "alpha español", "words": [],
+        }],
+        lang="es",
+    )
+    monkeypatch.setattr(archive, "_maybe_enrich", lambda **_kwargs: [])
+    app = FastAPI()
+    app.include_router(archive.router)
+    resp = TestClient(app).get(
+        "/api/archive/search",
+        params={"q": "alpha", "lang": "pt-BR", "source": "transcript", "limit": 20},
+    )
+    assert resp.status_code == 200, resp.text
+    hits = resp.json()["hits"]
+    assert any(h["video_id"] == "v1" for h in hits), "fixture sanity: the pt row must be found"
+    assert not any(h["video_id"] == "ORPHAN_ES" for h in hits), (
+        "pt-BR reached the DB unnormalized: an es row survived a pt filter"
+    )
+    assert all(h["lang"] in (None, "pt") for h in hits), hits
 
 
 def test_f10_an_unknown_lang_is_refused_rather_than_ignored():

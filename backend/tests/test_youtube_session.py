@@ -1,6 +1,8 @@
-"""YouTube session helpers."""
+"""YouTube session helpers — the cold-visit network arms live in *_e2e_real.py."""
 import threading
+import time
 
+from services import youtube_session as YS
 from services.youtube_session import (
     bootstrap_anonymous_session,
     invalidate_anonymous_session,
@@ -8,31 +10,59 @@ from services.youtube_session import (
 )
 
 
-def test_bootstrap_anonymous_session():
-    vd, cookies, cookie_file, _http = bootstrap_anonymous_session()
-    assert vd is None or len(vd) > 8
-    assert cookies is None or "YSC" in cookies or "VISITOR" in cookies
-    if cookie_file:
-        assert __import__("pathlib").Path(cookie_file).is_file()
+def test_bootstrap_anonymous_session_uses_the_network_leaf(monkeypatch, tmp_path):
+    """The offline half of the bootstrap contract: one leaf call, cached result.
+
+    The real InnerTube visit is in test_youtube_session_e2e_real.py; this arm
+    pins the wiring around it without putting TLS in the default suite.
+    """
+    YS.invalidate_anonymous_session()
+    cookie_file = tmp_path / "cookies.txt"
+    sentinel_http = object()
+    seen = []
+
+    def _fake_bootstrap(video_id, timeout):
+        seen.append((video_id, timeout))
+        cookie_file.write_text("YSC=1\n", encoding="ascii")
+        return "visitor-data-123456", "YSC=1; VISITOR=2", str(cookie_file), sentinel_http
+
+    monkeypatch.setattr(YS, "_bootstrap_network", _fake_bootstrap)
+    vd, cookies, path, http = YS.bootstrap_anonymous_session(force=True)
+    assert seen == [(None, YS._READ_TIMEOUT_SEC)], seen
+    assert vd == "visitor-data-123456" and cookies == "YSC=1; VISITOR=2"
+    assert path == str(cookie_file) and cookie_file.is_file()
+    assert http is sentinel_http
+    assert YS._ANON_CACHE["visitor_data"] == vd
 
 
-def test_parallel_bootstrap_single_flight():
-    invalidate_anonymous_session()
+def test_parallel_bootstrap_single_flight(monkeypatch):
+    """Four cold callers must share ONE network bootstrap, not four."""
+    YS.invalidate_anonymous_session()
+    threads_count = 4
     results: list[tuple] = []
-    barrier = threading.Barrier(4)
+    calls: list[int] = []
+    barrier = threading.Barrier(threads_count)
+
+    def _fake_bootstrap(video_id, timeout):
+        calls.append(1)
+        time.sleep(0.05)
+        return "visitor-data-single", "YSC=single", None, None
+
+    monkeypatch.setattr(YS, "_bootstrap_network", _fake_bootstrap)
 
     def _worker():
         barrier.wait()
         results.append(bootstrap_anonymous_session(force=True))
 
-    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    threads = [threading.Thread(target=_worker) for _ in range(threads_count)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=45)
-    assert len(results) == 4
-    cookies = [r[1] for r in results if r[1]]
-    assert cookies and all(c == cookies[0] for c in cookies)
+    assert all(not t.is_alive() for t in threads), "bootstrap workers hung"
+    assert len(results) == threads_count
+    assert len(calls) == 1, f"four callers made {len(calls)} network bootstraps"
+    assert all(r[1] == "YSC=single" for r in results)
 
 
 def test_session_defaults_anonymous():

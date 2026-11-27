@@ -368,7 +368,6 @@
         "backend/tests/test_explorer_focus.py",
         "backend/tests/test_extract_lane_reasons.py",
         "backend/tests/test_extract_swr_metadata.py",
-        "backend/tests/test_first_wins_port.py",
         "backend/tests/test_foreground_focus.py",
         "backend/tests/test_fts_merge_bounded.py",
         "backend/tests/test_gate_escape_hatch.py",
@@ -772,7 +771,7 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 760,
+      "file_count": 759,
       "recent_commit_touches": 603,
       "recent_commit_subjects": [
         "fix(gates): every rail that refused for the wrong reason now measures its real population",

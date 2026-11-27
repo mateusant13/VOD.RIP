@@ -10,37 +10,25 @@ Run from backend/: python -m pytest tests/test_archive_chat_group.py
 """
 from __future__ import annotations
 
-import os
 import sqlite3
-import tempfile
-from pathlib import Path
 
 import pytest
 
-_TMP = Path(tempfile.mkdtemp(prefix="archive-chat-group-"))
-_DB = _TMP / "archive.db"
 
-# Empty scratch DB: the app's own DDL is applied on first connect.
-sqlite3.connect(str(_DB)).close()
-
-os.environ["VODRIP_ARCHIVE_DB"] = str(_DB)
-
-from services import archive_db  # noqa: E402  (env must be set first)
+from services import archive_db
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _chat_scratch_db():
-    prev = os.environ.get("VODRIP_ARCHIVE_DB")
-    os.environ["VODRIP_ARCHIVE_DB"] = str(_DB)
+@pytest.fixture(autouse=True)
+def _chat_scratch_db(tmp_path, monkeypatch):
+    """One scratch DB per arm; nothing is minted or exported at import."""
+    db = tmp_path / "archive.db"
+    sqlite3.connect(str(db)).close()  # empty scratch DB: app DDL on first connect
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
     with archive_db._lock:
         archive_db._conn = None
         archive_db._schema_ready = False
     archive_db.get_conn()
     yield
-    if prev is None:
-        os.environ.pop("VODRIP_ARCHIVE_DB", None)
-    else:
-        os.environ["VODRIP_ARCHIVE_DB"] = prev
     with archive_db._lock:
         archive_db._conn = None
         archive_db._schema_ready = False

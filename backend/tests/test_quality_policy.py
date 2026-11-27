@@ -44,7 +44,12 @@ def _fake_session(platform="YouTube", anonymous=False, sid="poltest"):
         cache_dir=Path(tempfile.mkdtemp(prefix="vodrip-pol-")),
     )
     session.anonymous = anonymous
-    session.variant_entries = [(1080, "https://cdn.example.com/1080.m3u8")]
+    # A single rung makes production's warm-head shortcut skip the re-sign;
+    # these policy arms are about a height CHANGE, so they need a real ladder.
+    session.variant_entries = [
+        (720, "https://cdn.example.com/720.m3u8"),
+        (1080, "https://cdn.example.com/1080.m3u8"),
+    ]
     session.kind = "hls"
     with _manager._lock:
         _manager._sessions[sid] = session
@@ -307,5 +312,7 @@ def test_policy_self_check():
     from models.schemas import PreviewSessionResponse
 
     assert "anonymous" in PreviewSessionResponse.model_fields
-    leaked = get_session("poltest")
-    assert leaked is None or leaked.closed  # deleted sessions never linger active
+    own = _fake_session(sid="poltest-selfcheck")
+    assert _manager.delete_session(own.session_id) is True
+    leaked = get_session(own.session_id)
+    assert leaked is not None and leaked.closed  # deleted sessions never linger active

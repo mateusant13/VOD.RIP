@@ -217,7 +217,7 @@ def test_the_kill_path_sweep_compares_identity_not_the_number(tmp_path, monkeypa
     removed = _sweep_child_scratch(dead_pid, None, born)
     assert keep.exists(), "a recycled pid's dir was deleted on the NUMBER alone"
     assert not take.exists(), "the killed child's own dir was not reclaimed"
-    assert corrupt.exists() or True   # the corrupt marker must not abort the sweep
+    assert corrupt.exists(), "a corrupt .owner marker must not abort the sweep"
     assert removed == 1, f"expected exactly the matching dir, got {removed}"
 
 

@@ -143,7 +143,10 @@ def test_close_reaches_connections_the_module_dropped(tmp_path, monkeypatch):
     # from the module but still open.
     cookie_store._conn = None
     cookie_store._schema_ready = False
-    assert not _can_unlink(db) or True  # may or may not be locked on POSIX
+    # POSIX permits unlinking an open file; on Windows the orphan is the only
+    # thing holding the path. Pin the precondition where it is observable.
+    if os.name == "nt":
+        assert not _can_unlink(db), "the orphaned handle must still hold the file"
 
     cookie_store.counts()  # re-opens on the same path — a SECOND live handle
     assert cookie_store.close_connections() >= 2, (

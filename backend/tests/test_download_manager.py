@@ -18,6 +18,28 @@ _VALID_KICK_VOD = "https://kick.com/realchannel/videos/100000"
 _VALID_TWITCH_VOD = "https://twitch.tv/videos/1000001"
 
 
+def _held_worker(url, output_path, cancel_event=None, **kwargs):
+    """Stay active until cancelled — a queue-state arm must never hit kick.com."""
+    if cancel_event is not None:
+        cancel_event.wait(timeout=5.0)
+    return output_path
+
+
+def _offline_manager(monkeypatch, max_workers=2):
+    install_daemon_pool(monkeypatch)
+    return DownloadManager(max_workers=max_workers)
+
+
+def _started_worker(started):
+    """The queue-count arm needs the worker to be live BEFORE it cancels."""
+    def _worker(url, output_path, cancel_event=None, **kwargs):
+        started.set()
+        if cancel_event is not None:
+            cancel_event.wait(timeout=5.0)
+        return output_path
+    return _worker
+
+
 @pytest.fixture(autouse=True)
 def _purge_download_manager_every_ten():
     """Purge queued/history test downloads every 10 start_download calls."""
@@ -65,12 +87,13 @@ def test_download_manager_initial_state():
         assert hasattr(entry, "url")
 
 
-def test_start_download_adds_to_active():
+def test_start_download_adds_to_active(monkeypatch):
     """start_download creates a download id and adds to active list."""
-    mgr = DownloadManager(max_workers=2)
+    mgr = _offline_manager(monkeypatch)
     dl_id = mgr.start_download(
         url=_VALID_KICK_VOD,
         output_file=r"C:\tmp\test.mp4",
+        download_func=_held_worker,
     )
     assert dl_id.startswith("dl_")
     state = mgr.get_active_and_history()
@@ -90,19 +113,23 @@ def test_cancel_nonexistent_returns_false():
     assert mgr.cancel("dl_nonexistent") is False
 
 
-def test_cancel_count_equals_active():
+def test_cancel_count_equals_active(monkeypatch):
     """cancel_all returns a non-negative count (1+ per active download)."""
-    mgr = DownloadManager(max_workers=2)
+    mgr = _offline_manager(monkeypatch)
+    started = [threading.Event(), threading.Event()]
     id1 = mgr.start_download(
         url="https://kick.com/realchannel/videos/100001",
         output_file=r"C:\tmp\a.mp4",
+        download_func=_started_worker(started[0]),
     )
     id2 = mgr.start_download(
         url=_VALID_TWITCH_VOD,
         output_file=r"C:\tmp\b.mp4",
+        download_func=_started_worker(started[1]),
     )
+    assert all(e.wait(timeout=5.0) for e in started), "both workers must be live before cancel"
     count = mgr.cancel_all()
-    assert count >= 1  # at least one job was active to cancel
+    assert count == 2, count
 
 
 def test_pause_returns_false_for_completed():
@@ -111,12 +138,13 @@ def test_pause_returns_false_for_completed():
     assert mgr.pause("dl_nonexistent") is False
 
 
-def test_discard_from_queue():
+def test_discard_from_queue(monkeypatch):
     """discard_from_queue removes an entry from both memory and queue.json."""
-    mgr = DownloadManager(max_workers=2)
+    mgr = _offline_manager(monkeypatch)
     dl_id = mgr.start_download(
         url="https://kick.com/realchannel/videos/123456",
         output_file=r"C:\tmp\x.mp4",
+        download_func=_held_worker,
     )
     mgr.cancel(dl_id)
     removed = mgr.discard_from_queue(dl_id)
@@ -127,10 +155,10 @@ def test_discard_from_queue():
     assert dl_id not in all_ids
 
 
-def test_concurrent_start_and_cancel(download_test_counter):
+def test_concurrent_start_and_cancel(download_test_counter, monkeypatch):
     """Starting and cancelling downloads concurrently doesn't deadlock."""
     from concurrent.futures import ThreadPoolExecutor
-    mgr = DownloadManager(max_workers=4)
+    mgr = _offline_manager(monkeypatch, max_workers=4)
     urls = [f"https://twitch.tv/videos/{1_000_000 + i}" for i in range(10)]
     ids = []
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -139,6 +167,7 @@ def test_concurrent_start_and_cancel(download_test_counter):
                 mgr.start_download,
                 url=url,
                 output_file=rf"C:\tmp\{i}.mp4",
+                download_func=_held_worker,
             )
             for i, url in enumerate(urls)
         ]
@@ -180,10 +209,10 @@ def test_remove_history_deletes_output_file(tmp_path):
     assert not output.is_file()
 
 
-def test_cancel_all_idempotent():
+def test_cancel_all_idempotent(monkeypatch):
     """Calling cancel_all twice in a row doesn't error."""
-    mgr = DownloadManager(max_workers=2)
-    mgr.start_download(url="https://kick.com/realchannel/videos/100001", output_file=r"C:\tmp\a.mp4")
+    mgr = _offline_manager(monkeypatch)
+    mgr.start_download(url="https://kick.com/realchannel/videos/100001", output_file=r"C:\tmp\a.mp4", download_func=_held_worker)
     count1 = mgr.cancel_all()
     count2 = mgr.cancel_all()
     assert count1 >= 0
@@ -196,12 +225,14 @@ def test_kill_pp_state_procs_terminates_child():
     import sys
     import time
 
+    from services.hidden_spawn import no_window_kwargs
     from services.ytdlp_download import kill_pp_state_procs
 
     proc = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        **no_window_kwargs(),
     )
     pp_state = {"active_procs": [proc]}
     kill_pp_state_procs(pp_state)

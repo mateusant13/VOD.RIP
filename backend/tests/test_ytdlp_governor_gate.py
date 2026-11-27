@@ -164,7 +164,7 @@ def test_interactive_flag_short_circuits_the_wait(acquires, monkeypatch):
     assert slept == []
 
 
-def test_missing_governor_module_is_not_a_new_failure_mode(monkeypatch):
+def test_missing_governor_module_is_not_a_new_failure_mode(monkeypatch, acquires):
     """A broken/absent rate_budget must not become a new failure path."""
     import builtins
 
@@ -176,8 +176,9 @@ def test_missing_governor_module_is_not_a_new_failure_mode(monkeypatch):
         return real_import(name, *a, **kw)
 
     monkeypatch.setattr(builtins, "__import__", _boom)
-    # Must not raise: yt-dlp egress proceeds ungated rather than dying.
-    archive_ytdlp._governor_admit_ytdlp("auto", "yt_dlp_extract")
+    result = archive_ytdlp._governor_admit_ytdlp("auto", "yt_dlp_extract")
+    assert result is None, "the ungated path must return cleanly"
+    assert acquires.calls == [], "no token may be drawn when the governor is unavailable"
 
 
 # --- the chokepoints actually call it ----------------------------------------

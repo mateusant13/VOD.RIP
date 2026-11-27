@@ -308,7 +308,7 @@ def test_alternating_device_never_switches_the_plan(harness):
     harness.start()
     # >= 8 full alternation cycles: 4x the confirmation window, every tick
     harness.wait_for(lambda: probe.calls >= 16, 4.0, "the watch to take 16 ticks")
-    time.sleep(2 * _TICK_S)
+    harness.wait_for(lambda: probe.calls >= 24, 4.0, "eight more alternating device ticks")
     assert probe.calls >= 16, "the watch never ran — a zero-switch pass would be vacuous"
     assert set(probe.answered) == {"cuda", "cpu"}, (
         f"the probe must have answered both ways; got {sorted(probe.answered)}"
@@ -330,7 +330,7 @@ def test_sustained_device_change_still_switches(harness):
 
     probe.hold("cpu")
     harness.wait_for(lambda: len(harness.pools) > 1, 4.0, "the sustained cuda->cpu swap")
-    time.sleep(6 * _TICK_S)  # more held ticks: it must publish ONCE
+    harness.wait_for(lambda: probe.calls >= 24, 4.0, "eight more held device ticks")
 
     assert harness.pools[0] == CUDA_PLAN, harness.pools
     assert harness.pools[1] == CPU_PLAN, harness.pools
@@ -347,7 +347,7 @@ def test_load_chatter_at_the_threshold_never_switches_the_plan(harness):
     load = harness.arm_load(LoadProbe(prefix=[0.71], cycle=[0.68, 0.68]))
     harness.start()
     harness.wait_for(lambda: load.calls >= 12, 4.0, "12 load samples")
-    time.sleep(2 * _TICK_S)
+    harness.wait_for(lambda: load.calls >= 20, 4.0, "eight more chatter load samples")
 
     assert harness.pools[0] == CUDA_PLAN_CLAMPED, harness.pools
     assert len(harness.pools) == 1, f"threshold chatter must not swap pools; {harness.pools}"
@@ -362,7 +362,7 @@ def test_alternating_load_beyond_the_band_is_debounced(harness):
     load = harness.arm_load(LoadProbe(prefix=[0.72], cycle=[0.55, 0.72]))
     harness.start()
     harness.wait_for(lambda: load.calls >= 12, 4.0, "12 load samples")
-    time.sleep(2 * _TICK_S)
+    harness.wait_for(lambda: load.calls >= 20, 4.0, "eight more alternating load samples")
 
     assert harness.pools[0] == CUDA_PLAN_CLAMPED, harness.pools
     assert len(harness.pools) == 1, f"alternating load must not swap pools; {harness.pools}"
@@ -375,7 +375,7 @@ def test_sustained_load_clamp_still_switches(harness):
     load = harness.arm_load(LoadProbe(prefix=[0.55], cycle=[0.72]))
     harness.start()
     harness.wait_for(lambda: len(harness.pools) > 1, 4.0, "the sustained high-load swap")
-    time.sleep(4 * _TICK_S)
+    harness.wait_for(lambda: load.calls >= 20, 4.0, "eight more held load samples")
 
     assert harness.pools[0] == CUDA_PLAN, harness.pools
     assert harness.pools[1] == CUDA_PLAN_CLAMPED, harness.pools

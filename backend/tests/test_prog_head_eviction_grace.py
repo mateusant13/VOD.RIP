@@ -22,10 +22,11 @@ from services.preview_service import _PROG_HEAD_MIN_EVICT_AGE_SEC
 _GRACE_FLOOR_SEC = 5
 
 
-def main() -> int:
-    """Returns 0 on success, 1 on failure."""
+def test_prog_head_eviction_grace_keeps_fresh_files():
+    """A click during a purge must reach a file written inside the grace window."""
     assert _PROG_HEAD_MIN_EVICT_AGE_SEC > _GRACE_FLOOR_SEC, (
-        f"grace {_PROG_HEAD_MIN_EVICT_AGE_SEC}s too short \u2014 click-to-play latency (~{_GRACE_FLOOR_SEC}s) would race"
+        f"grace {_PROG_HEAD_MIN_EVICT_AGE_SEC}s too short — click-to-play latency "
+        f"(~{_GRACE_FLOOR_SEC}s) would race"
     )
 
     # Pin the routed preview/cache root to a scratch dir so the sandbox never
@@ -59,25 +60,12 @@ def main() -> int:
             _prog_head._prog_head_dir = original_dir
             _prog_head._PROG_HEAD_MAX_BYTES = original_max
 
-        # Fresh file (mtime=now) is within grace \u2192 not a candidate \u2192 survives.
-        # Old file (mtime=cutoff-60) is past grace \u2192 candidate \u2192 over cap \u2192 purged.
-        fresh_survived = fresh_bin.exists()
-        old_survived = old_bin.exists()
-
-        if not fresh_survived:
-            print(f"FAIL: fresh.bin was purged (should be within grace {_PROG_HEAD_MIN_EVICT_AGE_SEC}s)")
-            return 1
-        if old_survived:
-            print("FAIL: old.bin was NOT purged (should be past grace and over cap)")
-            return 1
-
-        print(f"OK fresh.bin (age=0s) survived \u2014 within grace ({_PROG_HEAD_MIN_EVICT_AGE_SEC}s)")
-        print(f"OK old.bin (age={_PROG_HEAD_MIN_EVICT_AGE_SEC + 60}s) purged \u2014 past grace")
-        print("\u2705 prog head eviction grace self-check passed")
-        return 0
-    except Exception as e:
-        print(f"FAIL: {type(e).__name__}: {e}")
-        return 1
+        assert fresh_bin.exists(), (
+            f"fresh.bin was purged (within grace {_PROG_HEAD_MIN_EVICT_AGE_SEC}s)"
+        )
+        assert not old_bin.exists(), (
+            "old.bin survived (past grace and over the byte budget)"
+        )
     finally:
         for p in sandbox.glob("*"):
             try:
@@ -91,4 +79,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    test_prog_head_eviction_grace_keeps_fresh_files()
+    print("✅ prog head eviction grace self-check passed")
