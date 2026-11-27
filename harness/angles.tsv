@@ -49,28 +49,28 @@ live-preview	A23-idempotency-ordering				missing: no idempotency/ordering arm fo
 live-preview	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
 vod-preview	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/previews/status',timeout=8);print(r.status,r.read(160))"	200 b'{"previews":	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/previews/status/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200, persisted previews listed (measured today)
 vod-preview	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_vod_resolve_single_flight.py -q	4 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_vod_resolve_single_flight.py -q -k __no_such_test__	a second caller joins the leader; 4 passed in 11.3 s
-vod-preview	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
-vod-preview	A4-pause-resume				missing: no pause/resume instrument for this capability
-vod-preview	A5-freeze-then-thaw				missing: no freeze-then-thaw instrument for this capability
-vod-preview	A6-repeated-toggle				missing: no repeated-toggle instrument for this capability
+vod-preview	A3-steady-state-decay	py -3 scripts/vod_preview_probe.py cache-decay	EVIDENCE A3	py -3 scripts/vod_preview_probe.py cache-decay --wrong	five warm reads reuse one VOD resolve; a cold read resolves every time; scratch VODRIP_DATA_DIR/VODRIP_ARCHIVE_DB per row
+vod-preview	A4-pause-resume	py -3 scripts/vod_preview_probe.py pause-resume	EVIDENCE A4	py -3 scripts/vod_preview_probe.py pause-resume --wrong	bytes moving re-stamp user activity; a stopped body stamps nothing; scratch dirs per row
+vod-preview	A5-freeze-thaw	py -3 scripts/vod_preview_probe.py freeze-thaw	EVIDENCE A5	py -3 scripts/vod_preview_probe.py freeze-thaw --wrong	a tripped Kick gate denies auto egress; clear_kick_gate restores it; no network, scratch dirs per row
+vod-preview	A6-repeated-toggle	py -3 scripts/vod_preview_probe.py repeated-toggle	EVIDENCE A6	py -3 scripts/vod_preview_probe.py repeated-toggle --wrong	repeat warms of one URL coalesce to one; distinct cache-bust keys do not; scratch dirs per row
 vod-preview	A7-seek-jump	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_seek_reuses_resolve.py -q	3 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_seek_reuses_resolve.py -q -k __no_such_test__	a seek reuses the resolved session; 3 passed in 1.8 s
-vod-preview	A8-source-switch				missing: no source-switch instrument for this capability
-vod-preview	A9-stale-cache				missing: no stale-cache instrument for this capability
-vod-preview	A10-slow-producer				missing: no stalled-producer instrument for this capability
-vod-preview	A11-absent-dependency				missing: no absent-dependency arm for this capability
-vod-preview	A12-concurrent-consumer				missing: no concurrent-caller instrument for this capability
-vod-preview	A13-restart-recovery				missing: no restart arm for this capability
-vod-preview	A14-config-change				missing: no config-change arm for this capability
-vod-preview	A15-language-locale				missing: no locale arm — nothing in the tree asserts a translated string
-vod-preview	A16-resource-ceiling				missing: no ceiling arm for this capability
-vod-preview	A17-silent-failure				missing: no silent-failure arm (green with no red sibling)
-vod-preview	A18-mock-vs-real				missing: no mock-vs-real pair (same behaviour under a mock AND against the live app)
-vod-preview	A19-dead-unwired-branch				missing: wiring census — static callers vs runtime reachability
-vod-preview	A20-doc-vs-code				missing: doc-vs-code diff instrument
-vod-preview	A21-data-growth				missing: no growth arm — no long-run archive growth was measured
-vod-preview	A22-error-path-degradation				missing: no error-path arm for this capability
-vod-preview	A23-idempotency-ordering				missing: no idempotency/ordering arm for this capability
-vod-preview	A24-owner-surface-parity				missing: owner Chrome-tab arm unrun — only guest/API surfaces measured
+vod-preview	A8-source-switch	py -3 scripts/vod_preview_probe.py source-switch	EVIDENCE A8	py -3 scripts/vod_preview_probe.py source-switch --wrong	Twitch and Kick VOD URLs map to different platform identities; a non-VOD maps to none; scratch dirs per row
+vod-preview	A9-stale-cache	py -3 scripts/vod_preview_probe.py stale-cache	EVIDENCE A9	py -3 scripts/vod_preview_probe.py stale-cache --wrong	an open playlist past its age bound is never served; fresh and ENDLIST bodies are; scratch dirs per row
+vod-preview	A10-slow-producer	node scripts/heavy-lock.mjs --timeout 300 -- py -3 -m pytest backend/tests/test_preview_twitch_fastfail.py -q	7 passed	node scripts/heavy-lock.mjs --timeout 300 -- py -3 -m pytest backend/tests/test_preview_twitch_fastfail.py -q -k __no_such_test__	a stalled Twitch resolve fails fast; 7 passed in 2.4 s; network leaves patched, scratch dirs per row
+vod-preview	A11-absent-dependency	py -3 scripts/vod_preview_probe.py absent-dependency	EVIDENCE A11	py -3 scripts/vod_preview_probe.py absent-dependency --wrong	an unwarmed VOD reports ready:false; a head seeded in the scratch dir reports ready:true
+vod-preview	A12-concurrent-consumer	py -3 scripts/vod_preview_probe.py concurrent-consumer	EVIDENCE A12	py -3 scripts/vod_preview_probe.py concurrent-consumer --wrong	four concurrent callers join one resolve; four forced refreshes resolve four times; scratch dirs per row
+vod-preview	A13-restart-recovery	py -3 scripts/vod_preview_probe.py restart-recovery	EVIDENCE A13	py -3 scripts/vod_preview_probe.py restart-recovery --wrong	a saved session shell round-trips from the disk tier; a never-saved id returns None; scratch dirs per row
+vod-preview	A14-config-change	py -3 scripts/vod_preview_probe.py config-change	EVIDENCE A14	py -3 scripts/vod_preview_probe.py config-change --wrong	changing VODRIP_DATA_DIR moves preview_root() live; scratch dirs per row and env restored
+vod-preview	A15-language-locale	py -3 scripts/vod_preview_probe.py language-locale	EVIDENCE A15	py -3 scripts/vod_preview_probe.py language-locale --wrong	preview error copy stays English under LANG=pt_BR.UTF-8 (single-locale contract); scratch dirs per row
+vod-preview	A16-resource-ceiling	py -3 scripts/vod_preview_probe.py resource-ceiling	EVIDENCE A16	py -3 scripts/vod_preview_probe.py resource-ceiling --wrong	the VOD playback cache holds exactly its 512-entry ceiling and evicts the oldest; scratch dirs per row
+vod-preview	A17-silent-failure	py -3 scripts/vod_preview_probe.py silent-failure	EVIDENCE A17	py -3 scripts/vod_preview_probe.py silent-failure --wrong	a bad cache probe stays quiet and false; a bad URL raises a typed ValueError; scratch dirs per row
+vod-preview	A18-mock-vs-real	py -3 scripts/vod_preview_probe.py mock-vs-real	EVIDENCE A18	py -3 scripts/vod_preview_probe.py mock-vs-real --wrong	a real cached entry serves with zero mock resolver calls; force_refresh calls it once; scratch dirs per row
+vod-preview	A19-dead-unwired-branch	py -3 scripts/angles-probe.py route GET /api/previews/status	route /api/previews/status registered	py -3 scripts/angles-probe.py route GET /api/previews/not-a-route	wiring census: the documented previews status route is registered; a bogus sibling is not; static probe, no app or DB
+vod-preview	A20-doc-vs-code	py -3 scripts/angles-probe.py route GET /api/preview/session/{session_id}	route /api/preview/session/{session_id} registered	py -3 scripts/angles-probe.py route GET /api/preview/session/{session_id}/bogus	the docstring promises a snapshot body matching create; the GET route is registered, its bogus sibling is not
+vod-preview	A21-data-growth	py -3 scripts/vod_preview_probe.py data-growth	EVIDENCE A21	py -3 scripts/vod_preview_probe.py data-growth --wrong	unplanned old VOD heads are pruned; fresh in-flight heads survive the grace; scratch data dir per row
+vod-preview	A22-error-path-degradation	py -3 scripts/vod_preview_probe.py error-path-degradation	EVIDENCE A22	py -3 scripts/vod_preview_probe.py error-path-degradation --wrong	a seek past the cached head falls through; a seek inside it is served; scratch dirs per row
+vod-preview	A23-idempotency-ordering	py -3 scripts/vod_preview_probe.py idempotency-ordering	EVIDENCE A23	py -3 scripts/vod_preview_probe.py idempotency-ordering --wrong	the second save of one shell wins; a different tier stays absent; scratch dirs per row
+vod-preview	A24-owner-surface-parity	py -3 scripts/vod_preview_probe.py owner-surface-parity	EVIDENCE A24	py -3 scripts/vod_preview_probe.py owner-surface-parity --wrong	create and snapshot share one body builder; the status poll uses a different body; static source probe, no app or DB
 download	A1-happy-path	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/downloads',timeout=8);print(r.status,r.read(160))"	200 b'["queue","recent","history"]	py -3 -c "import urllib.request as u;r=u.urlopen('http://127.0.0.1:7897/api/downloads/definitely-not-a-route',timeout=8);print(r.status,r.read(160))"	live 200 in 6.4 ms, three buckets present
 download	A2-known-answer	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pool.py -q	10 passed	node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_download_pool.py -q -k __no_such_test__	one pool per process, four workers; 10 passed in 32.5 s
 download	A3-steady-state-decay				missing: no repeated-sample p95 for this capability (ledger_rows 0 in this worktree)
