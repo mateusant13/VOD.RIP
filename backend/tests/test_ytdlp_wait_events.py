@@ -123,8 +123,10 @@ def test_a_parked_waiter_waits_once_and_is_woken_by_notify(gate) -> None:
 
         assert not failures, failures
         assert probe.waits == 1, "the waiter re-entered wait() after being granted"
-        # The wait it performed carried NO timeout: it is event-driven.
-        assert probe.timeouts == [None], probe.timeouts
+        # One event-driven wait, but bounded so a wedged holder cannot
+        # park this caller forever.
+        assert len(probe.timeouts) == 1, probe.timeouts
+        assert probe.timeouts[0] is not None, probe.timeouts
         assert latency < 2.0, f"waiter took {latency:.2f}s to wake after notify"
     finally:
         release.set()

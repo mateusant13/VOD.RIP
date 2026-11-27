@@ -18,6 +18,37 @@ from services import ytdlp_outcomes
 
 logger = logging.getLogger(__name__)
 
+# Ceilings for admission waits. A holder that has not handed its turn
+# back by the deadline is wedged, not merely slow; refuse instead of
+# inheriting the holder's hang.
+GATE_WAIT_CEILING_SEC = 30.0  # slowest healthy turn measured here was 21.2 s
+LANE_LOCK_CEILING_SEC = 10.0  # gate already granted; a second holder is a leaked grant
+
+
+class YtdlpAdmissionRefused(RuntimeError):
+    """A bounded admission wait expired; the caller must fail, not wait on."""
+
+
+def _refuse_admission(waiter: str, holder: str, elapsed: float, ceiling: float) -> YtdlpAdmissionRefused:
+    logger.error(
+        "wait_refused: waiter=%s holder=%s elapsed=%.1fs ceiling=%.1fs",
+        waiter, holder or "unknown", elapsed, ceiling,
+    )
+    return YtdlpAdmissionRefused(
+        f"{waiter}: {holder or 'unknown'} held admission {elapsed:.1f}s "
+        f"(ceiling {ceiling:.1f}s)"
+    )
+
+
+def _acquire_lane(lock: threading.Lock, waiter: str) -> None:
+    """Take a lane lock with a ceiling; a leaked grant cannot park a caller."""
+    started = time.monotonic()
+    if not lock.acquire(timeout=LANE_LOCK_CEILING_SEC):
+        raise _refuse_admission(
+            waiter, "leaked grant", time.monotonic() - started,
+            LANE_LOCK_CEILING_SEC,
+        )
+
 
 # --- priority gate -----------------------------------------------------------
 #
@@ -143,7 +174,13 @@ class _PriorityGate:
                             "ytdlp gate: waiter ticket dropped while waiting "
                             "(reset() called with a live waiter)"
                         )
-                    self._cond.wait()
+                    elapsed = time.monotonic() - waited_from
+                    if elapsed >= GATE_WAIT_CEILING_SEC:
+                        raise _refuse_admission(
+                            f"gate/{kind}", self._holder_kind or "unknown",
+                            elapsed, GATE_WAIT_CEILING_SEC,
+                        )
+                    self._cond.wait(GATE_WAIT_CEILING_SEC - elapsed)
             except BaseException:
                 if ticket in self._waiters:
                     self._waiters.remove(ticket)
@@ -706,7 +743,7 @@ def guarded_youtube_dl(opts: dict[str, Any], kind: str = "background") -> Iterat
     safe.setdefault("js_runtimes", ytdlp_js_runtimes())
     rl_counter.count_request("youtube")
     with priority_lock.acquire(kind=kind) as grant:
-        _YTDLP_LOCK.acquire()
+        _acquire_lane(_YTDLP_LOCK, "lane/extract")
         admission = _Admission(_YTDLP_LOCK, grant)
         # First hook, so the slot is free the instant the transfer starts and
         # every caller hook still runs afterwards.
@@ -743,7 +780,7 @@ def guarded_youtube_dl_channel(
     safe.setdefault("js_runtimes", ytdlp_js_runtimes())
     rl_counter.count_request("youtube")
     with priority_lock.acquire(kind=kind) as grant:
-        _YTDLP_CHANNEL_LOCK.acquire()
+        _acquire_lane(_YTDLP_CHANNEL_LOCK, "lane/channel")
         admission = _Admission(_YTDLP_CHANNEL_LOCK, grant)
         safe["progress_hooks"] = [admission.on_progress, *(safe.get("progress_hooks") or [])]
         try:

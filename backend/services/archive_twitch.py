@@ -187,6 +187,41 @@ def ingest_channel_vods(
 # 429 limiter — see backfill_chat). Shared by scheduler legs, router kicks
 # and the archive worker pool.
 _BACKFILL_SEM = threading.BoundedSemaphore(2)
+_BACKFILL_SLOT_WAIT_CEILING_SEC = 300.0  # two healthy 20s-page turns finish inside 5 min; longer means a wedged holder
+
+
+def _backfill_busy(job_id: str, vid: str, channel: str) -> dict:
+    """Requeue the row and report busy: the promise is true only with a live worker."""
+    _worker_live = archive_db.worker_live()
+    archive_db.update_job(
+        job_id, status="queued",
+        error=(
+            "chat backfill busy (background backfills in flight) — worker will pick this up"
+            if _worker_live
+            else "chat backfill busy (background backfills in flight) — requeued; no worker running, will retry when one starts"
+        ),
+    )
+    return {
+        "video_id": vid, "channel": channel, "inserted": 0, "pages": 0,
+        "backoff_retries": 0, "stopped": "busy",
+    }
+
+
+def _take_backfill_slot(job_id: str, vid: str, channel: str, *, interactive: bool) -> dict | None:
+    """Take a GQL slot; on expiry log a typed refusal and take the busy path."""
+    if interactive:
+        if _BACKFILL_SEM.acquire(blocking=False):
+            return None
+    else:
+        started = time.monotonic()
+        if _BACKFILL_SEM.acquire(timeout=_BACKFILL_SLOT_WAIT_CEILING_SEC):
+            return None
+        logger.error(
+            "wait_refused: waiter=backfill/%s holder=another-backfill "
+            "elapsed=%.1fs ceiling=%.1fs",
+            vid, time.monotonic() - started, _BACKFILL_SLOT_WAIT_CEILING_SEC,
+        )
+    return _backfill_busy(job_id, vid, channel)
 
 
 def _governor_admit(*, interactive: bool, kind: str) -> None:
@@ -527,34 +562,12 @@ def backfill_chat(
     )
     duration = float(dur_row[0]["duration_sec"] or 0.0) if dur_row else 0.0
 
-    # Per-IP GQL concurrency cap (2). The background worker blocks on the
-    # semaphore (paced by design); an interactive kick never queues behind
-    # it — non-blocking acquire, clear 'busy' status, and the job row is
-    # requeued so the worker drains it on a later pass.
-    if interactive and not _BACKFILL_SEM.acquire(blocking=False):
-        # Gap 3b: the "worker will pick this up" promise was a lie whenever no
-        # worker was alive (transcribe-vod off pre-fix) — the row sat queued
-        # forever. Keep the 'busy' requeue contract (pinned by test_yt_gate)
-        # but state what's actually true.
-        _worker_live = archive_db.worker_live()
-        archive_db.update_job(
-            job_id, status="queued",
-            error=(
-                "chat backfill busy (background backfills in flight) — worker will pick this up"
-                if _worker_live
-                else "chat backfill busy (background backfills in flight) — requeued; no worker running, will retry when one starts"
-            ),
-        )
-        return {
-            "video_id": vid,
-            "channel": channel,
-            "inserted": 0,
-            "pages": 0,
-            "backoff_retries": 0,
-            "stopped": "busy",
-        }
-    if not interactive:
-        _BACKFILL_SEM.acquire()
+    # Per-IP GQL concurrency cap (2). An interactive kick never queues;
+    # the background worker waits with a ceiling and takes the busy path
+    # on expiry instead of hanging on a wedged holder.
+    busy = _take_backfill_slot(job_id, vid, channel, interactive=interactive)
+    if busy is not None:
+        return busy
     try:
         return _backfill_locked(
             job_id, vid, channel, last_seen, duration,

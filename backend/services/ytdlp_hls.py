@@ -86,6 +86,45 @@ from services.ytdlp_guard import (
 from services.ytdlp_guard import ytdlp_console_logger, ytdlp_js_runtimes
 
 logger = logging.getLogger(__name__)
+HLS_SEGMENT_READY_CEILING_SEC = 120.0  # segment stall budget is 90s; 120s means the worker is wedged
+HLS_MUX_PROC_CEILING_SEC = 60.0  # all segments fed and stdin closed; ffmpeg must exit inside a minute
+HLS_MUX_KILL_REAP_SEC = 5.0  # reap a killed child with a ceiling, never an unbounded wait
+
+
+class HlsMuxWaitRefused(RuntimeError):
+    """A bounded mux wait expired; the mux must fail instead of hanging."""
+
+
+def _wait_segment_ready(ready: threading.Event, index: int) -> None:
+    started = time.monotonic()
+    if not ready.wait(HLS_SEGMENT_READY_CEILING_SEC):
+        elapsed = time.monotonic() - started
+        logger.error(
+            "wait_refused: waiter=hls-segment/%s holder=segment-worker "
+            "elapsed=%.1fs ceiling=%.1fs",
+            index, elapsed, HLS_SEGMENT_READY_CEILING_SEC,
+        )
+        raise HlsMuxWaitRefused(f"segment {index} never signalled ready after {elapsed:.1f}s")
+
+
+def _wait_mux_proc(proc) -> int:
+    started = time.monotonic()
+    try:
+        return proc.wait(timeout=HLS_MUX_PROC_CEILING_SEC)
+    except sp.TimeoutExpired as exc:
+        elapsed = time.monotonic() - started
+        logger.error(
+            "wait_refused: waiter=hls-mux-proc holder=ffmpeg/%s "
+            "elapsed=%.1fs ceiling=%.1fs",
+            getattr(proc, "pid", "?"), elapsed, HLS_MUX_PROC_CEILING_SEC,
+        )
+        proc.kill()
+        try:
+            proc.wait(timeout=HLS_MUX_KILL_REAP_SEC)
+        except sp.TimeoutExpired:
+            logger.error("hls mux: child %s did not reap after kill", getattr(proc, "pid", "?"))
+        raise HlsMuxWaitRefused(f"ffmpeg mux never exited after {elapsed:.1f}s") from exc
+
 
 # ONE bounded pool per extract race, never a pool PER CALL.
 #
@@ -2994,7 +3033,7 @@ def _progressive_hls_copy_to_mp4(
                     )
                 for i in range(total):
                     _schedule_through(i + HLS_DOWNLOAD_AHEAD)
-                    ready[i].wait()
+                    _wait_segment_ready(ready[i], i)
                     _check_pause_cancel(cancel_event, pause_event)
                     _check_ffmpeg_stall()
                     with err_lock:
@@ -3049,7 +3088,7 @@ def _progressive_hls_copy_to_mp4(
 
             stderr_done.wait(timeout=5)
             stderr = proc.stderr.read() if proc.stderr else b""
-            rc = proc.wait()
+            rc = _wait_mux_proc(proc)
             if pipe_eof_exc is not None:
                 if not (
                     os.path.isfile(tmp_mp4)
