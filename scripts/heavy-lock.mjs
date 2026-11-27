@@ -66,12 +66,25 @@ async function acquire() {
   for (;;) {
     try {
       mkdirSync(LOCK);
-      writeFileSync(OWNER, JSON.stringify({ pid: process.pid, since: Date.now(), cmd: cmd.join(' ') }));
+      const token = `${process.pid}:${Date.now()}`;
+      writeFileSync(OWNER, JSON.stringify({ pid: process.pid, since: Date.now(), cmd: cmd.join(' '), token }));
+      process.env.VODRIP_HEAVY_LOCK_TOKEN = token;
       return;
     } catch (err) {
       if (err.code !== 'EEXIST') { console.error(`heavy-lock: cannot create ${LOCK}: ${err.message}`); process.exit(2); }
     }
     const h = holder();
+    /* RE-ENTRANT: a job that already holds the machine through an ANCESTOR is not a
+     * second job. MEASURED 2026-11-26: 38 rows of harness/angles.tsv wrap their pytest in
+     * this same lock, so a table run under `heavy-lock` deadlocked on the first of them --
+     * one row ate the whole 900 s budget and the other 334 never ran (the rail greened it).
+     * The token travels in the environment of every descendant, so an outer holder grants
+     * instantly and an unrelated process still queues.
+     */
+    if (h?.token && process.env.VODRIP_HEAVY_LOCK_TOKEN === h.token) {
+      console.log(`heavy-lock: re-entrant (pid ${h.pid} already holds it) -- proceeding`);
+      return;
+    }
     const ageMs = existsSync(LOCK) ? (Date.now() - statSync(LOCK).mtimeMs) : 0;
     if (!alive(h?.pid) && ageMs > 30_000) {
       console.error(`heavy-lock: breaking a stale lock (pid ${h?.pid ?? 'unknown'}, ${Math.round(ageMs / 1000)}s old)`);
