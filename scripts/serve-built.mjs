@@ -71,7 +71,14 @@ const BUDGET_MS = 10 * 60 * 1000;
  */
 const WATCH_MS = Number(arg('--watch-ms', process.env.VODRIP_WATCH_MS || '15000'));
 const WATCH_FAILS = Number(arg('--watch-fails', process.env.VODRIP_WATCH_FAILS || '3'));
-const WATCH_SLOW_MS = 20_000;
+/* 300 s, not 20 and not 90. The app's own loop can be legitimately silent for minutes:
+ * MEASURED 2026-11-27 01:14-01:17Z, a discovery sweep plus yt-dlp extractions held
+ * every HTTP answer for more than 45 s (a 10 s and a 45 s probe both timed out), and
+ * the same pid answered /api/health 200 in 17 ms once the sweep ended. A silent probe
+ * therefore proves nothing until it has outlived the worst measured sweep; the real
+ * wedge (2026-11-26, loop idle in _poll, accept path gone) lasted an HOUR, so 300 s
+ * still turns that outage into five minutes without ever killing working work. */
+const WATCH_SLOW_MS = 300_000;
 
 mkdirSync(dirname(LOG), { recursive: true });
 // A supervisor that dies from its own log line is not supervising anything
@@ -235,6 +242,16 @@ async function launch() {
     say(`NOT READY after 120 s on :${PORT}; the child stays up for diagnosis`);
   }
 
+}
+
+/* A supervisor must not die from its own bookkeeping: an exception in a data
+ * handler took the surface down once already (MEASURED 2026-11-27: the harness
+ * recorded `exit=1` with no line in the durable log, and the app child died with
+ * it). Log it and keep supervising. */
+for (const ev of ['uncaughtException', 'unhandledRejection']) {
+  process.on(ev, (err) => {
+    say(`SUPERVISOR ${ev}: ${(err && (err.stack || err.message)) || String(err)} (continuing)`);
+  });
 }
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
