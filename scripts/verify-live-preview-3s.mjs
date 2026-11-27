@@ -448,6 +448,31 @@ async function selfTest() {
     ok(stats.rebuffers === 1, 'exactly the one post-frame episode is a rebuffer');
     ok(stats.byteGaps === 1, 'it is reported as a byte gap');
     ok(stats.longestMs === 1400, 'its duration is measured inside the window');
+    // AN EPISODE STILL OPEN AT THE CUT. MEASURED 2026-11-27 on the owner's
+    // surface: live#1:hold PLAYED THROUGH with a 0 ms overlay, while this row
+    // printed `byte-gaps 1 longest 30000 ms` - the whole window - because an
+    // open episode has no end stamp and the window was substituted for it.
+    // The window measures the episode; it is not its length.
+    const openStall = ledgerStats({
+      timeOrigin: P.timeOrigin, frameAt: P.frameAt, frameMediaTime: P.frameMediaTime, first1sAt: null,
+      waiting: 0, stalled: 0, progress: 0, seeking: 0, rebinds: 0, ticks: [],
+      now: P.frameAt + 3000,
+      stalls: [{ at: P.frameAt + 1000, endAt: null, stopped: true, rs0: 4, buf0: 10, endBuf: 10, progress: 0 }],
+    }, 30000);
+    ok(openStall.longestMs === 2000,
+      `an open episode reports its elapsed time, not the window (got ${openStall.longestMs} ms, want 2000)`);
+    ok(openStall.rebuffers === 1, 'an open episode that stopped the picture is still a rebuffer');
+    // ...and a genuinely long open episode must STILL fail: the fix must not
+    // turn a real 30 s freeze into a pass.
+    const longOpen = ledgerStats({
+      timeOrigin: P.timeOrigin, frameAt: P.frameAt, frameMediaTime: P.frameMediaTime, first1sAt: null,
+      waiting: 0, stalled: 0, progress: 0, seeking: 0, rebinds: 0, ticks: [],
+      now: P.frameAt + 32000,
+      stalls: [{ at: P.frameAt + 1000, endAt: null, stopped: true, rs0: 4, buf0: 10, endBuf: 10, progress: 0 }],
+    }, 30000);
+    ok(longOpen.longestMs === 31000, 'a real 31 s open freeze is still measured as 31 s');
+    ok(!bufferRowOk({ ...longOpen, rebuffers: 0 }),
+      'a long open freeze still FAILS, so the fix cannot green a real stall');
     // THE ROW'S OWN VERDICT, both directions. MEASURED 2026-11-27: the old
     // `rebuffers === 0` failed a window whose longest stall was 5 ms while playback
     // held for 20 s, so the row was red on every live stream.
@@ -1833,7 +1858,24 @@ function ledgerStats(raw, windowMs) {
       // rebuffer. One that overlaps the frame is in the window by definition.
       const overlaps = endAt == null ? true : endAt > f;
       const durMs = endAt == null ? null : Math.round(endAt - s.at);
-      const durInWindow = endAt == null ? null : Math.round(Math.max(0, endAt - Math.max(s.at, f)));
+      // An OPEN episode (endAt == null) has no end stamp, but its duration is
+      // still measurable: from when it started to the end of the observation
+      // window. Substituting the whole window for it was a FALSE RED — measured
+      // 2026-11-27, live#1:hold PLAYED THROUGH (buffering overlay 0 ms of
+      // 20000 ms) while live#1:buffer reported `byte-gaps 1 longest 30000 ms`,
+      // because a stall still open at the cut reported the entire window. The
+      // window is the measuring stick, never the episode's length.
+      // A record with no end-of-observation stamp (`now`) cannot say how long
+      // an open episode ran, and charging the whole window is the conservative
+      // bound there - unknowable must never read as short. When `now` exists,
+      // the elapsed time IS measurable and the window stops standing in for it.
+      const observedTo = raw.now == null ? null : raw.now;
+      const durInWindow =
+        endAt != null
+          ? Math.round(Math.max(0, endAt - Math.max(s.at, f)))
+          : observedTo == null
+            ? windowMs
+            : Math.round(Math.max(0, observedTo - Math.max(s.at, f)));
       const byteGap =
         s.progress === 0 && (s.endBuf == null || s.buf0 == null || s.endBuf - s.buf0 <= 0.05);
       // A REBUFFER is something the viewer SAW: the picture stopped. `waiting` says
