@@ -36,6 +36,7 @@ def _no_owner_settings(monkeypatch):
     """These arms were written against the module constants: the owner's
     settings.json must not silently change their fixture."""
     monkeypatch.setattr(moments, "_settings_tuning", lambda: {})
+    monkeypatch.setattr(moments, "_channel_settings_tuning", lambda p, c: {})
 
 
 def _uneven_storms():
@@ -306,3 +307,173 @@ def test_title_falls_back_to_the_acoustic_event_label():
     assert any("Laughter" in s.as_dict()["title"] for s in spans), [
         s.as_dict()["title"] for s in spans
     ]
+def _scratch_archive(path):
+    """A real archive schema in a fresh file, no global DB rebinding."""
+    import sqlite3
+    from services import archive_db as db
+
+    conn = sqlite3.connect(str(path))
+    conn.executescript(db.SCHEMA)
+    return conn
+
+
+def _seed_chat(conn, streams):
+    stamp = "2026-01-01T00:00:00"
+    for vid, rate, seconds in streams:
+        conn.execute(
+            "INSERT INTO videos (platform, video_id, channel, title, created_at, updated_at, duration_sec) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("twitch", vid, "cellbit", "stream", stamp, stamp, float(seconds)),
+        )
+        for sec in range(seconds):
+            for i in range(rate):
+                conn.execute(
+                    "INSERT INTO messages (platform, video_id, offset_sec, username, text) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    ("twitch", vid, float(sec), f"u{i}", f"oi {sec} {i}"),
+                )
+    conn.commit()
+
+
+def _calibrate_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import settings as settings_router
+
+    app = FastAPI()
+    app.include_router(settings_router.router)
+    return TestClient(app)
+
+
+def test_defaults_level_when_neither_settings_map_has_a_value():
+    cfg = moments.resolve_tunables(platform="twitch", channel="cellbit")
+    assert cfg["z_high_pct"] == moments.Z_HIGH_PCT
+    assert cfg["z_low_pct"] == moments.Z_LOW_PCT
+
+
+def test_global_map_overrides_defaults_in_the_real_detector(monkeypatch):
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": 0.99})
+    cfg = moments.resolve_tunables(platform="twitch", channel="cellbit")
+    assert cfg["z_high_pct"] == 0.99
+    spans = moments.detect_from_rows(
+        _uneven_storms(), [], [], [], 3600.0, platform="twitch", channel="cellbit"
+    )
+    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+
+
+def test_channel_map_overrides_global_map_in_the_real_detector(monkeypatch):
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": 0.99})
+    monkeypatch.setattr(
+        moments, "_channel_settings_tuning", lambda p, c: {"z_high_pct": 0.92}
+    )
+    cfg = moments.resolve_tunables(platform="twitch", channel="cellbit")
+    assert cfg["z_high_pct"] == 0.92
+    spans = moments.detect_from_rows(
+        _uneven_storms(), [], [], [], 3600.0, platform="twitch", channel="cellbit"
+    )
+    assert len(spans) > 3, [(s.start_sec, s.end_sec) for s in spans]
+
+
+def test_invalid_channel_value_falls_back_to_the_global_value(monkeypatch):
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": 0.99})
+    monkeypatch.setattr(
+        moments, "_channel_settings_tuning", lambda p, c: {"z_high_pct": "0.5"}
+    )
+    cfg = moments.resolve_tunables(platform="twitch", channel="cellbit")
+    assert cfg["z_high_pct"] == 0.99
+    spans = moments.detect_from_rows(
+        _uneven_storms(), [], [], [], 3600.0, platform="twitch", channel="cellbit"
+    )
+    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+
+
+def test_calibrate_channel_reads_its_own_two_stream_rates(tmp_path):
+    conn = _scratch_archive(tmp_path / "calib.db")
+    try:
+        _seed_chat(conn, [("fast", 5, 200), ("slow", 2, 200)])
+        result = moments.calibrate_channel("twitch", "cellbit", conn=conn)
+        tuning = result["tuning"]
+        assert result["reason"] == ""
+        assert moments.Z_HIGH_PCT <= tuning["z_high_pct"] <= 1.0
+        assert moments.Z_LOW_PCT <= tuning["z_low_pct"] <= 1.0
+        assert "local_window_sec" not in tuning  # only two streams
+        # The same validator that guards settings accepts the learned values.
+        assert moments.resolve_tunables(tuning)["z_high_pct"] == tuning["z_high_pct"]
+    finally:
+        conn.close()
+
+
+def test_calibrate_channel_adds_local_window_with_three_streams(tmp_path):
+    conn = _scratch_archive(tmp_path / "calib3.db")
+    try:
+        _seed_chat(conn, [("fast", 5, 150), ("mid", 3, 150), ("slow", 2, 150)])
+        tuning = moments.calibrate_channel("twitch", "cellbit", conn=conn)["tuning"]
+        assert 60.0 <= tuning["local_window_sec"] <= 4 * moments.LOCAL_WINDOW_SEC
+    finally:
+        conn.close()
+
+
+def test_channel_without_data_refuses_calibration_with_422(tmp_path, monkeypatch):
+    import sqlite3
+    from services import archive_db as db
+
+    scratch = tmp_path / "empty.db"
+    conn = _scratch_archive(scratch)
+    conn.close()
+    with sqlite3.connect(str(scratch)) as read_conn:
+        empty = moments.calibrate_channel("twitch", "no-data-channel", conn=read_conn)
+    assert empty["tuning"] == {}
+    assert empty["reason"].strip()
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(scratch))
+    db.close_connections()
+    db.invalidate_db_path_cache()
+    try:
+        resp = _calibrate_client().post(
+            "/api/moments/calibrate",
+            json={"platform": "twitch", "channel": "no-data-channel"},
+            timeout=10.0,
+        )
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"].strip(), resp.text
+    finally:
+        db.close_connections()
+        db.invalidate_db_path_cache()
+
+
+def test_calibrate_route_stores_channel_map_through_settings_save(tmp_path, monkeypatch):
+    from routers import settings as settings_router
+    from services import archive_db as db
+    from services.settings import SettingsManager
+
+    scratch = tmp_path / "calib-route.db"
+    conn = _scratch_archive(scratch)
+    _seed_chat(conn, [("fast", 5, 150), ("mid", 3, 150), ("slow", 2, 150)])
+    conn.close()
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(scratch))
+    monkeypatch.setenv("VODRIP_APP_DATA", str(tmp_path / "appdata"))
+    db.close_connections()
+    db.invalidate_db_path_cache()
+    mgr = SettingsManager()
+    mgr._ffmpeg_probe_failed = True
+    monkeypatch.setattr(settings_router, "settings_mgr", mgr)
+    try:
+        resp = _calibrate_client().post(
+            "/api/moments/calibrate",
+            json={"platform": "twitch", "channel": "CELLBIT"},
+            timeout=10.0,
+        )
+        assert resp.status_code == 200, resp.text
+        key = moments.channel_key("twitch", "CELLBIT")
+        stored = mgr.get().moments_tuning_by_channel[key]
+        assert stored == resp.json()["tuning"], (stored, resp.text)
+        assert stored["z_high_pct"] >= moments.Z_HIGH_PCT
+        monkeypatch.setattr(
+            moments,
+            "_channel_settings_tuning",
+            lambda p, c: mgr.get().moments_tuning_by_channel.get(moments.channel_key(p, c), {}),
+        )
+        cfg = moments.resolve_tunables(platform="twitch", channel="cellbit")
+        assert cfg["z_high_pct"] == stored["z_high_pct"]
+    finally:
+        db.close_connections()
+        db.invalidate_db_path_cache()

@@ -281,6 +281,11 @@ class AppSettings(BaseModel):
     # validation is per key in the detector so one bad value cannot make the
     # whole settings.json unreadable and reset every other setting.
     moments_tuning: Dict[str, Any] = Field(default_factory=dict)
+    # Per-channel detector overrides, keyed by "platform:channel". Same raw
+    # map discipline as moments_tuning: one bad value must not invalidate the
+    # settings file; the detector validates one key at a time.
+    moments_tuning_by_channel: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
     # --- persistence provenance (not a setting; never serialized) ----------
     # SettingsManager.save() is a compare-and-swap merge (see
     # services/settings.py): to tell "another writer committed key K since I
@@ -363,6 +368,16 @@ class SettingsUpdate(BaseModel):
     # field is gone and pydantic drops what a client still sends.
     window_policy: Optional[Dict[str, str]] = None
     moments_tuning: Optional[Dict[str, Any]] = None
+    moments_tuning_by_channel: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+class CalibrateChannelRequest(BaseModel):
+    """POST /api/moments/calibrate body."""
+
+    platform: str
+    channel: str
+
+
 class OpenFolderRequest(BaseModel):
     path: str
 

@@ -111,31 +111,76 @@ def _settings_tuning() -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def resolve_tunables(overrides: Mapping[str, Any] | None = None) -> dict[str, float]:
-    """Validate a settings map once per detection; fall back per bad field.
+def channel_key(platform: str, channel: str) -> str:
+    """One canonical settings key per (platform, channel)."""
+    return f"{str(platform).strip().lower()}:{str(channel).strip().lower()}"
 
+
+def _channel_settings_tuning(platform: str, channel: str) -> dict[str, Any]:
+    """Raw per-channel overrides for this broadcast's channel, if any."""
+    if not platform or not channel:
+        return {}
+    key = channel_key(platform, channel)
+    try:
+        from deps import settings_mgr
+
+        raw = getattr(settings_mgr.get(), "moments_tuning_by_channel", None)
+    except Exception:
+        logger.debug("moments: channel settings unavailable, using global", exc_info=True)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    value = raw.get(key)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _valid_tunable(key: str, val: Any, default: float) -> bool:
+    """The one validator for every source: bad values never reach the detector."""
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, (int, float))
+        or not math.isfinite(val)
+        or val <= 0
+        or (key in _TUNABLE_PCTS and val > 1.0)
+    ):
+        if key not in _tuning_warned:
+            _tuning_warned.add(key)
+            logger.warning("moments: invalid %s=%r, using %s", key, val, default)
+        return False
+    return True
+
+
+def resolve_tunables(
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    platform: str | None = None,
+    channel: str | None = None,
+) -> dict[str, float]:
+    """Validate each settings map once per detection; fall back per bad field.
+
+    Precedence is per-channel -> global -> module defaults. Each value is
+    checked by the same validator: a bad channel value falls through to the
+    global value, a bad global value falls through to the module constant.
+    An explicit `overrides` map (the detect_from_rows seam) wins over both.
     Zero, NaN, strings, booleans and out-of-range values are all rejected:
     a percentile above 1 or a non-positive span/window would change the
     detector into something else entirely.
     """
-    raw = _settings_tuning() if overrides is None else overrides
+    global_raw = _settings_tuning() if overrides is None else overrides
+    channel_raw = (
+        _channel_settings_tuning(platform, channel)
+        if overrides is None and platform and channel
+        else {}
+    )
     cfg = dict(TUNABLE_DEFAULTS)
     for key, default in cfg.items():
-        if key not in raw:
-            continue
-        val = raw[key]
-        if (
-            isinstance(val, bool)
-            or not isinstance(val, (int, float))
-            or not math.isfinite(val)
-            or val <= 0
-            or (key in _TUNABLE_PCTS and val > 1.0)
-        ):
-            if key not in _tuning_warned:
-                _tuning_warned.add(key)
-                logger.warning("moments: invalid %s=%r, using %s", key, val, default)
-            continue
-        cfg[key] = int(val) if key in _TUNABLE_INTS else float(val)
+        for source in (channel_raw, global_raw):
+            if key not in source:
+                continue
+            val = source[key]
+            if _valid_tunable(key, val, default):
+                cfg[key] = int(val) if key in _TUNABLE_INTS else float(val)
+                break
     return cfg
 
 #: pt-BR first because this is the population measured on this box; English
@@ -834,13 +879,16 @@ def detect_from_rows(
     duration_sec: float,
     *,
     tuning: Mapping[str, float] | None = None,
+    platform: str | None = None,
+    channel: str | None = None,
 ) -> list[Span]:
     """The whole pipeline over already-fetched rows. Pure; no DB, no network.
 
-    `tuning` is the single seam for a per-request override; the HTTP route
-    currently has no options and uses the settings snapshot via resolve_tunables().
+    `tuning` is the explicit per-request override; otherwise the channel map,
+    the global map and the module defaults are resolved for this broadcast's
+    (platform, channel).
     """
-    cfg = resolve_tunables(tuning)
+    cfg = resolve_tunables(tuning, platform=platform, channel=channel)
     bins = build_bins(messages, transcripts, events, clips, duration_sec)
     scores = score_bins(bins, cfg)
     surprise = surprise_series()
@@ -876,15 +924,98 @@ def detect_from_rows(
 _SQL_CAP = 400_000
 
 
+_CALIBRATION_MIN_MESSAGES = 120      # two minutes of chat at 1 msg/s
+_CALIBRATION_MIN_BINS = 120
+_CALIBRATION_BASELINE_MESSAGES = 600  # a local baseline needs ~600 messages
+
+
+def calibrate_channel(platform: str, channel: str, *, conn=None) -> dict[str, Any]:
+    """Derive one channel's detector thresholds from that channel's archive.
+
+    Chat rows come from the same messages table and carry the same _SQL_CAP
+    bound as detect(). Rates are per-second message counts, including empty
+    seconds, so a quiet channel is not mistaken for a bursty one.
+    """
+    from services import archive_db as db
+
+    def read(sql: str, params: Any) -> list[Any]:
+        if conn is not None:
+            return conn.execute(sql, params).fetchall()
+        return db.query(sql, params)
+
+    videos = read(
+        "SELECT video_id FROM videos WHERE platform=? AND lower(channel)=lower(?) LIMIT ?",
+        (platform, str(channel).strip(), _SQL_CAP),
+    )
+    streams: list[list[int]] = []
+    budget = _SQL_CAP
+    total_messages = 0
+    for (video_id,) in videos:
+        if budget <= 0:
+            break
+        rows = read(
+            "SELECT offset_sec FROM messages WHERE platform=? AND video_id=? "
+            "AND offset_sec IS NOT NULL LIMIT ?",
+            (platform, video_id, min(_SQL_CAP, budget)),
+        )
+        budget -= len(rows)
+        counts: dict[int, int] = {}
+        for (offset,) in rows:
+            sec = int(float(offset))
+            counts[sec] = counts.get(sec, 0) + 1
+        if not counts:
+            continue
+        total_messages += sum(counts.values())
+        lo, hi = min(counts), max(counts)
+        # Silent seconds are part of the observed rate too.
+        if hi - lo < _SQL_CAP:
+            streams.append([counts.get(sec, 0) for sec in range(lo, hi + 1)])
+        else:
+            streams.append([c for _, c in sorted(counts.items())])
+    total_bins = sum(len(s) for s in streams)
+    if total_bins < _CALIBRATION_MIN_BINS or total_messages < _CALIBRATION_MIN_MESSAGES:
+        return {
+            "tuning": {},
+            "reason": (
+                f"{platform}/{channel} has {total_messages} messages in {total_bins} "
+                f"seconds across {len(streams)} stream(s); need at least "
+                f"{_CALIBRATION_MIN_MESSAGES} messages in {_CALIBRATION_MIN_BINS} seconds"
+            ),
+        }
+    rates = [v for stream in streams for v in stream]
+    hi_mark = _quantile(rates, Z_HIGH_PCT)
+    lo_mark = _quantile(rates, Z_LOW_PCT)
+    if hi_mark <= 0 or lo_mark <= 0:
+        return {"tuning": {}, "reason": f"{platform}/{channel} has no usable chat rate"}
+    hi_share = sum(1 for v in rates if v >= hi_mark) / len(rates)
+    lo_share = sum(1 for v in rates if v >= lo_mark) / len(rates)
+    # The module percentiles are floors, not guesses: when this channel spends
+    # MORE of its time at its own observed marks than those percentiles imply,
+    # the detector must be more selective, not less.
+    tuning: dict[str, float] = {
+        "z_high_pct": round(min(1.0, max(Z_HIGH_PCT, 1.0 - hi_share)), 4),
+        "z_low_pct": round(min(1.0, max(Z_LOW_PCT, 1.0 - lo_share)), 4),
+    }
+    if len(streams) >= 3:
+        positive = [v for v in rates if v > 0]
+        median_rate = statistics.median(positive) if positive else 1.0
+        tuning["local_window_sec"] = float(round(min(
+            4 * LOCAL_WINDOW_SEC,
+            max(60.0, _CALIBRATION_BASELINE_MESSAGES / max(1.0, median_rate)),
+        ), 1))
+    return {"tuning": tuning, "reason": ""}
+
+
 def detect(platform: str, video_id: str, duration_sec: float | None = None) -> dict[str, Any]:
     """Detect moments for one archived broadcast, reading archive.db only."""
     from services import archive_db as db
 
     video = db.query(
-        "SELECT duration_sec FROM videos WHERE platform=? AND video_id=? LIMIT 1",
+        "SELECT duration_sec, channel FROM videos WHERE platform=? AND video_id=? LIMIT 1",
         (platform, video_id),
     )
     dur = float(duration_sec or (video[0][0] if video and video[0][0] else 0.0))
+    channel = str(video[0][1] or "") if video else ""
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "moments": [],
                 "note": "duration unknown: nothing to bucket"}
@@ -919,7 +1050,9 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
                for r in events]
     clip_rows = [{"offset_sec": r[0]} for r in clips]
 
-    spans = detect_from_rows(msg_rows, tr_rows, ev_rows, clip_rows, dur)
+    spans = detect_from_rows(
+        msg_rows, tr_rows, ev_rows, clip_rows, dur, platform=platform, channel=channel
+    )
     return {
         "platform": platform,
         "video_id": video_id,

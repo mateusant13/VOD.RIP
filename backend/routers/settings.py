@@ -7,7 +7,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from models.schemas import AppSettings, OpenFolderRequest, SettingsUpdate
+from models.schemas import AppSettings, CalibrateChannelRequest, OpenFolderRequest, SettingsUpdate
 
 from deps import settings_mgr, download_mgr, OS_EXECUTOR
 from utils import (
@@ -470,6 +470,10 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
     if update.moments_tuning is not None:
         # {} clears every override back to the detector's module defaults.
         current.moments_tuning = dict(update.moments_tuning)
+    if update.moments_tuning_by_channel is not None:
+        # {} clears every per-channel override; values stay raw, like the
+        # global map, and are validated one key at a time in the detector.
+        current.moments_tuning_by_channel = dict(update.moments_tuning_by_channel)
     if update.caption_low_latency is not None:
         current.caption_low_latency = bool(update.caption_low_latency)
     # The features map is NOT writable here, ever: a plugin-owned toggle is
@@ -487,6 +491,35 @@ def _apply_settings_update(update: SettingsUpdate) -> AppSettings:
     current = settings_mgr.save(current)
     download_mgr.apply_settings(settings_mgr)
     return current
+
+
+def _save_channel_tuning(key: str, tuning: dict) -> None:
+    """Merge one calibration into the raw map, then use the normal save path."""
+    current = settings_mgr.get()
+    merged = {
+        str(k): dict(v)
+        for k, v in (getattr(current, "moments_tuning_by_channel", None) or {}).items()
+        if isinstance(v, dict)
+    }
+    merged[key] = dict(tuning)
+    _apply_settings_update(SettingsUpdate(moments_tuning_by_channel=merged))
+
+
+@router.post("/api/moments/calibrate")
+async def calibrate_channel(body: CalibrateChannelRequest):
+    """Store this channel's own detector thresholds, learned from its archive."""
+    from services import moments
+
+    platform = (body.platform or "").strip()
+    channel = (body.channel or "").strip()
+    if not platform or not channel:
+        raise HTTPException(status_code=422, detail="platform and channel are required")
+    result = await asyncio.to_thread(moments.calibrate_channel, platform, channel)
+    tuning = result["tuning"]
+    if not tuning:
+        raise HTTPException(status_code=422, detail=result["reason"])
+    await asyncio.to_thread(_save_channel_tuning, moments.channel_key(platform, channel), tuning)
+    return {"platform": platform, "channel": channel, "tuning": tuning}
 
 
 def _plugins_payload() -> dict:
