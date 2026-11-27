@@ -31,6 +31,7 @@ changes the exit code — omission must be visible, not silent.
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
 import subprocess
 import sys
@@ -39,6 +40,29 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAILS = os.path.join(ROOT, "harness", "rails")
 MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
+
+# MEASURED 2026-11-27 on this box (watcher run --cpu 6 --io very-low, unique jobs,
+# no full-table run): `angles-harness.py --only boot/ --budget 240` ran 24/24 rows
+# in 44.10 s (1.84 s/row; boot/A2-known-answer 16.70 s). Four named locked rows
+# cost 13.05 s (channel-discovery/A2), 18.17 s (live-preview/A2), 19.12 s
+# (platform-switching/A2) and 16.70 s (boot/A2); 98 of the 336 rows take the
+# machine-wide heavy lock. The prior serial estimate is 2900 s, with 84.72 s and
+# 41.17 s slowest locked rows; --budget 700 starved ~50 rows and the 780 s
+# ceiling killed the child before JSON. Budget = 2900 * 1.15 = 3335 s; ceiling
+# = budget + 300 s (9.0% margin) so the child can print JSON inside the wrapper.
+ANGLES_BUDGET_S = 3335
+ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 3635
+
+# MEASURED 2026-11-27: the bare `codeintel` binary DOES resolve here
+# (H:/Python311/Scripts/codeintel.exe) and `python -m codeintel` resolves too,
+# but `codeintel health . --panorama --json` with no declared wall prints a
+# `health_supervise_refusal` with error=CANNOT-MEASURE and no `balance_score`:
+# codeintel/health/never_fails.py::supervise refuses when neither --deadline,
+# --budget, --budget-ms nor the WALL env is present. With `--deadline 30` the
+# same producer reports a REAL balance_score=37 on this tree (floor 40), so the
+# rail can refuse on a measured number instead of inventing one from None.
+CODEINTEL_DEADLINE_S = 30.0
+CODEINTEL_TIMEOUT_S = 300.0
 ALL_RAILS = ("budgets:basic", "budgets:subsystem", "feature_map", "loop_friction",
              "codeintel_balance", "angles")
 
@@ -143,6 +167,86 @@ def _angle_detail(script: str, rc: int, out: str, payload: dict) -> str:
     return f"{script}; rc={rc} ({last})"
 
 
+def _angles_args() -> tuple[str, ...]:
+    """The table and the MEASURED total budget; selfcheck pins both numbers."""
+    return ("--file", os.path.join("harness", "angulos.tsv"),
+            "--budget", str(ANGLES_BUDGET_S), "--json")
+
+def _codeintel_args() -> list[str]:
+    # supervise() CANNOT-MEASURE without a declared wall; this flag is the fix,
+    # never a defaulted balance number.
+    return ["health", ".", "--panorama", "--json", "--deadline",
+            str(CODEINTEL_DEADLINE_S)]
+
+
+def _codeintel_module_root() -> str | None:
+    """The codeintel package's parent dir, for a `-m` child that cannot import it."""
+    try:
+        spec = importlib.util.find_spec("codeintel")
+    except (ImportError, ValueError):
+        return None
+    if not spec or not spec.origin:
+        return None
+    return os.path.dirname(os.path.dirname(os.path.abspath(spec.origin)))
+
+
+def _codeintel_candidates(include_module: bool = True) -> list[tuple[str, list[str]]]:
+    args = _codeintel_args()
+    candidates = [("codeintel binary", ["codeintel", *args])]
+    if include_module:
+        candidates.append(("python -m codeintel", [sys.executable, "-m", "codeintel", *args]))
+    return candidates
+
+
+def _codeintel_env() -> dict[str, str]:
+    env = os.environ.copy()
+    root = _codeintel_module_root()
+    if root:
+        paths = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+        if root not in paths:
+            paths.insert(0, root)
+        env["PYTHONPATH"] = os.pathsep.join(paths)
+    return env
+
+
+def _codeintel_read(env: dict[str, str] | None = None,
+                    include_module: bool = True,
+                    commands: list[tuple[str, list[str]]] | None = None) -> tuple[dict, str, str]:
+    """Try each detectable producer; never turn a missing producer into a number."""
+    errors: list[str] = []
+    for producer, cmd in (commands if commands is not None
+                          else _codeintel_candidates(include_module)):
+        try:
+            proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace",
+                                  timeout=CODEINTEL_TIMEOUT_S, env=env,
+                                  creationflags=CREATE_NO_WINDOW, startupinfo=_SI)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"{producer}: {type(exc).__name__}: {exc}")
+            continue
+        payload = _json_tail((proc.stdout or "") + (proc.stderr or ""))
+        if isinstance(payload.get("balance_score"), (int, float)):
+            return payload, "", producer
+        # A typed refusal is evidence of NO score, never a score of zero: let the
+        # next candidate speak, and name every refusal if none has a number.
+        reason = payload.get("error") or payload.get("kind") or \
+            f"rc={proc.returncode} with no balance_score"
+        errors.append(f"{producer}: {reason}")
+    return {}, "; ".join(errors), ""
+
+
+def _balance_row(payload: dict, error: str, producer: str, elapsed: float,
+                 required: set[str]) -> dict:
+    balance = payload.get("balance_score") if payload else None
+    if not isinstance(balance, (int, float)):
+        reason = error or "no balance_score in producer payload"
+        return _row("codeintel_balance", "CANNOT-RUN", 3,
+                    f"codeintel health; {reason}", elapsed, required)
+    ok = balance >= MIN_BALANCE
+    return _row("codeintel_balance", "PASS" if ok else "REFUSED", 0 if ok else 2,
+                f"codeintel health ({producer}); balance_score={balance} (floor {MIN_BALANCE})",
+                elapsed, required)
+
 def _measured(rc: int) -> str:
     """Rail exit codes: 0 green, 1/2 gate refused, 3 could not be judged.
 
@@ -222,20 +326,9 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
                          rc, f"{script}; {detail}", time.perf_counter() - t0, required))
 
     t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(["codeintel", "health", ".", "--panorama", "--json"], cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300.0,
-                              creationflags=CREATE_NO_WINDOW, startupinfo=_SI)
-        payload = _json_tail((proc.stdout or "") + (proc.stderr or ""))
-        balance = payload.get("balance_score")
-        ok = isinstance(balance, (int, float)) and balance >= MIN_BALANCE
-        rows.append(_row("codeintel_balance", "PASS" if ok else "REFUSED", 0 if ok else 2,
-                         f"codeintel health (external binary); balance_score={balance} (floor {MIN_BALANCE})",
-                         time.perf_counter() - t0, required))
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        rows.append(_row("codeintel_balance", "CANNOT-RUN", 3,
-                         f"codeintel health (external binary); {type(exc).__name__}: {exc}",
-                         time.perf_counter() - t0, required))
+    payload, error, producer = _codeintel_read(env=_codeintel_env())
+    rows.append(_balance_row(payload, error, producer,
+                             time.perf_counter() - t0, required))
 
     script = os.path.join(ROOT, "scripts", "angles-harness.py")
     t0 = time.perf_counter()
@@ -243,19 +336,13 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
                          time.perf_counter() - t0, required))
     else:
-        # The table has 336 executable rows now; the "50 rows / 490 s" note was
-        # written before the empty angle rows were filled with real arms. The 98
-        # rows wrapped in `heavy-lock` serialise on a machine-wide lock: 24 boot
-        # rows measured 51.25 s with their one locked row at 26.75 s, and the two
-        # slowest locked rows measured 84.72 s and 41.17 s alone. A 780 s ceiling
-        # therefore cannot judge this table; parallel workers would only queue
-        # locked rows into "still waiting" CANNOT-MEASURE refusals. Starved rows
-        # must be NAMED by the detail below, never reported as "no row ids".
-        # The ceiling is left at 700/780 until a measured raise lands: the table
-        # is ~2900 s serial, so that raise is a scheduling decision, not a number
-        # to bump. This repo's matrix file is `harness/angulos.tsv`.
-        rc, out = _py(script, "--file", os.path.join("harness", "angulos.tsv"),
-                      "--budget", "700", "--json", timeout=780.0)
+        # The table has 336 executable rows across 14 features (24 each); 98 of
+        # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
+        # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
+        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. The 2900 s serial
+        # estimate with 84.72 s / 41.17 s outliers is the basis for the 3335 s
+        # budget and 3635 s ceiling above; --budget 700 starved ~50 rows.
+        rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
         payload = _json_tail(out)
         detail = _angle_detail(script, rc, out, payload)
         rows.append(_row("angles", _measured(rc),
@@ -283,12 +370,41 @@ def _selfcheck() -> None:
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
     assert _angle_detail("s", 3, "{}", {"unreachable": ["f/A1"]}) == "s; bad rows: f/A1"
-    assert _angle_detail("s", 3, "TimeoutExpired: 780s", {}) == "s; rc=3 (TimeoutExpired: 780s)"
+    assert _angle_detail("s", 3, "TimeoutExpired: 3635s", {}) == "s; rc=3 (TimeoutExpired: 3635s)"
+    # A child killed at the ceiling may have printed partial prose but no JSON;
+    # the last line is the only evidence of which row it was running.
+    truncated = "PASS boot/A1\nbooting channel-discovery/A7; lock queued"
+    assert _angle_detail("s", 3, truncated, {}) == "s; rc=3 (booting channel-discovery/A7; lock queued)"
+    args = _angles_args()
+    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "3335"
+    assert os.path.join("harness", "angulos.tsv") in args
+    assert ANGLES_CEILING_S > ANGLES_BUDGET_S and ANGLES_CEILING_S - ANGLES_BUDGET_S == 300
     assert _capped("short") == "short"
     assert _capped("x" * 305).endswith("(+5 chars omitted)")
     assert _json_tail('noise\n{"a": 1}\ntrailer')["a"] == 1
     assert _json_tail('{"a": 1}\n{"b": 2}')["b"] == 2
     assert _json_tail("nothing here") == {}
+    assert _codeintel_args()[-1] == str(CODEINTEL_DEADLINE_S) == "30.0"
+    assert [p for p, _ in _codeintel_candidates()] == ["codeintel binary", "python -m codeintel"]
+    req = {"codeintel_balance"}
+    measured_bad = _balance_row({"balance_score": 37}, "", "codeintel binary", 0.0, req)
+    assert measured_bad["verdict"] == "REFUSED" and "37" in measured_bad["detail"]
+    measured_good = _balance_row({"balance_score": 55}, "", "python -m codeintel", 0.0, req)
+    assert measured_good["verdict"] == "PASS" and "55" in measured_good["detail"]
+    refusal = _balance_row({}, "codeintel binary: health_supervise_refusal", "", 0.0, req)
+    assert refusal["verdict"] == "CANNOT-RUN" and "health_supervise_refusal" in refusal["detail"]
+    # A PATH-only arm is not a reliable absence proof on Windows (CreateProcess
+    # still found codeintel.exe with PATH=""), so name two producers that cannot
+    # exist and require BOTH refusals in the detail.
+    blocked_env = dict(os.environ)
+    blocked_env["PATH"] = ""
+    missing = [("codeintel binary", ["vr-no-such-codeintel-binary", *_codeintel_args()]),
+               ("python -m codeintel", [sys.executable, "-m", "vr_no_such_codeintel_module",
+                                        *_codeintel_args()])]
+    blocked, blocked_error, _ = _codeintel_read(env=blocked_env, commands=missing)
+    assert not blocked and "codeintel binary" in blocked_error, blocked_error
+    assert "python -m codeintel" in blocked_error and "Error" in blocked_error, blocked_error
+    assert _balance_row(blocked, blocked_error, "", 0.0, req)["verdict"] == "CANNOT-RUN"
     assert all(os.path.isfile(os.path.join(RAILS, n + ".py")) for n in
                ("benchmark_history", "feature_map_sync", "loop_friction_audit"))
     print("revival-gate selfcheck: ok")
