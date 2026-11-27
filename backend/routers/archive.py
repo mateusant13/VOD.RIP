@@ -1271,7 +1271,7 @@ async def archive_search(
     # Bounded by wait_for for the same reason the search itself is: the pool
     # is advisory, and a thrashing archive must not park the request. A
     # timeout answers with the free clustering of the hits instead.
-    if len(set(archive_db._fold_tokens(q))) > 1:
+    if len(set(await asyncio.to_thread(archive_db._fold_tokens, q))) > 1:
         moments: list[dict] = []
         pool = list(hits)
         # Only pay for the pool when the PAGE is thin. That is the exact case
@@ -1300,14 +1300,14 @@ async def archive_search(
         except Exception:  # noqa: BLE001 - the pool is advisory, never fatal
             logger.debug("moment pool failed", exc_info=True)
         try:
-            moments = archive_db.rank_moments(pool or hits, q)
+            moments = await asyncio.to_thread(archive_db.rank_moments, pool or hits, q)
             # A moment built from our own live CAPTURE carries a synthetic id
             # with no URL; remap it onto the canonical VOD sibling (+ offset
             # shift) so the click actually plays. Measured 2026-11-20: the
             # alanzoka cluster sat on `twitch-live-alanzoka-1794997474000`
             # whose sibling `2932200023` starts 7 s later — without this the
             # moment button was a no-op in the browser.
-            moments = archive_db.resolve_moment_targets(moments)
+            moments = await asyncio.to_thread(archive_db.resolve_moment_targets, moments)
         except Exception:  # noqa: BLE001 - ranking is advisory, never fatal
             logger.debug("moment ranking failed", exc_info=True)
         resp["moments"] = moments
@@ -1346,7 +1346,7 @@ async def archive_search(
         # Same "answer what you can see, and say what you cannot" rule as the
         # coverage field in docs/transcript-pipeline-design.md (C-S5).
         try:
-            resp["coverage"] = archive_db.transcript_coverage()
+            resp["coverage"] = await asyncio.to_thread(archive_db.transcript_coverage)
         except Exception:  # noqa: BLE001 - coverage is advisory, never fatal
             resp["coverage"] = {}
     if channel_hint:
@@ -1630,7 +1630,10 @@ def archive_jobs(limit: int = Query(50, ge=1, le=500)):
                     if j.get("status") == "queued":
                         j["blocked"] = "plugin transcribe is off, so no worker consumes this queue"
         except Exception:  # noqa: BLE001 - reporting must never fail the list
-            pass
+            # ...but a swallowed failure here would make the `blocked` flag
+            # above silently absent, which is the exact defect it exists to
+            # report. Name it and keep the list.
+            logger.debug("plugin-registry lookup failed for the jobs list", exc_info=True)
     return {"jobs": jobs}
 
 

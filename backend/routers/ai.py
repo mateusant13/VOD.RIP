@@ -11,6 +11,7 @@ The system prompt restricts the model to the provided context (no prompt
 injection surface beyond the archive content itself) and requires citations.
 """
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -165,7 +166,12 @@ async def ai_ask(body: AiAskRequest):
         date_from = (today - timedelta(days=body.days)).isoformat()
         date_to = today.isoformat()
 
-    hits = archive_db.search(
+    # archive_db.search is a synchronous multi-table FTS pass over SQLite. On
+    # the loop it parks every other route behind the query -- the same defect
+    # 23c600f9 fixed for /api/session/cookies. routers/archive.py already uses
+    # asyncio.to_thread for the same reason; this is the one convention.
+    hits = await asyncio.to_thread(
+        archive_db.search,
         question,
         platform=platform,
         channel=channel,

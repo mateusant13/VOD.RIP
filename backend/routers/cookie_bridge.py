@@ -1049,12 +1049,45 @@ async def session_cookies_extension_reveal():
     return {"ok": True, "extension_dir": str(parent)}
 
 
+def _pair_token(token: str, ext_id: Optional[str]) -> None:
+    """Accept `token` as the paired bridge token (blocking; runs off-loop).
+
+    An extension can always re-pair itself (see `_extension_origin`): its token
+    is the authoritative one for its own storage, and refusing it left the
+    bridge stuck at 403 forever. A loopback caller cannot re-pair -- it has no
+    extension origin -- so the 403 below is still the app's guard.
+    """
+    with _PAIR_LOCK:
+        # Re-read inside the lock: the caller's settings_mgr.get() can be stale
+        # when two extension profiles pair at the same time.
+        paired = _paired_token()
+        if not paired:
+            s = settings_mgr.get()
+            s.cookie_bridge_token = token
+            settings_mgr.save(s)
+            logger.info("cookie bridge paired (token set)")
+            return
+        if token == paired:
+            return
+        if not ext_id:
+            raise HTTPException(status_code=403, detail="token mismatch")
+        s = settings_mgr.get()
+        s.cookie_bridge_token = token
+        settings_mgr.save(s)
+        logger.info("cookie bridge re-paired from extension origin=%s", ext_id)
+
+
+def _set_bridge_enabled(enabled: bool) -> None:
+    """Persist the bridge toggle (blocking file IO; runs off-loop)."""
+    s = settings_mgr.get()
+    s.cookie_bridge_enabled = enabled
+    settings_mgr.save(s)
+
+
 @router.post("/api/session/cookies/enable")
 async def session_cookies_enable(request: Request):
     _require_loopback(request)
-    s = settings_mgr.get()
-    s.cookie_bridge_enabled = True
-    settings_mgr.save(s)
+    await run_in_threadpool(_set_bridge_enabled, True)
     # No browser is spawned to rouse the extension, and none is needed: the
     # extension's service worker collects cookies itself (chrome.cookies.
     # getAll) and pushes on cookies.onChanged, on navigation of a
@@ -1215,9 +1248,7 @@ async def session_cookies_status(request: Request):
 @router.post("/api/session/cookies/disable")
 async def session_cookies_disable(request: Request):
     _require_loopback(request)
-    s = settings_mgr.get()
-    s.cookie_bridge_enabled = False
-    settings_mgr.save(s)
+    await run_in_threadpool(_set_bridge_enabled, False)
     return {"enabled": False}
 
 
@@ -1230,27 +1261,13 @@ async def session_cookies_ingest(request: Request, body: dict):
     token = (body.get("token") or "").strip()
     if not token:
         raise HTTPException(status_code=422, detail="token required")
-    with _PAIR_LOCK:
-        # Re-read inside the lock: settings_mgr.get() before the lock can be
-        # stale when two extension profiles pair at the same time.
-        paired = _paired_token()
-        if not paired:
-            s = settings_mgr.get()
-            s.cookie_bridge_token = token
-            settings_mgr.save(s)
-            paired = token
-            logger.info("cookie bridge paired (token set)")
-        if token != paired:
-            # An extension can always re-pair itself (see _extension_origin):
-            # its token is the authoritative one for its own storage, and
-            # refusing it left the bridge stuck at 403 forever.
-            ext_id = _extension_origin(request)
-            if not ext_id:
-                raise HTTPException(status_code=403, detail="token mismatch")
-            s = settings_mgr.get()
-            s.cookie_bridge_token = token
-            settings_mgr.save(s)
-            logger.info("cookie bridge re-paired from extension origin=%s", ext_id)
+    # Pairing is a blocking critical section: `_PAIR_LOCK` is a threading.Lock
+    # and `settings_mgr.save` does a read + three-way merge + atomic replace
+    # under a per-file OS lock (services/settings.py::save). Both used to run
+    # inline here, so a pairing push parked every route behind file IO on the
+    # event loop -- the same defect 23c600f9 fixed for the store itself. One
+    # worker thread, one lock acquisition, exactly as before.
+    await run_in_threadpool(_pair_token, token, _extension_origin(request))
     cookies = body.get("cookies")
     if not isinstance(cookies, list):
         raise HTTPException(status_code=422, detail="cookies must be a list")
@@ -1327,6 +1344,31 @@ _BROWSER_USER_DATA = {
 }
 
 
+def _extract_browser_cookies(profile_dir: Optional[Path]) -> tuple[dict[str, list[dict]], str, str]:
+    """Read this machine's Chromium cookies (blocking; runs off-loop).
+
+    Returns `(cookies_by_platform, reason, source)`. An explicit
+    `profile_dir` is honoured rather than silently answering from a different
+    browser's DevTools port.
+    """
+    if profile_dir is not None:
+        cookies, reason = browser_cookie_extract.extract_platform_cookies(profile_dir)
+        return cookies, reason, "profile"
+    # Preferred: ask a running browser over the DevTools Protocol. The browser
+    # hands back plaintext, so this works on profiles whose file store is
+    # app-bound encrypted (v20) or locked by the running browser - the two
+    # reasons the on-disk reader returns nothing on a modern install. Measured
+    # 2026-10-20: 26 youtube + 18 kick + 14 twitch cookies from a Chrome on
+    # :9222 while its file store was unreadable.
+    cookies, reason = browser_cookie_cdp.fetch_platform_cookies()
+    if cookies:
+        return cookies, reason, "cdp"
+    file_cookies, file_reason = browser_cookie_extract.extract_platform_cookies(None)
+    if file_cookies:
+        return file_cookies, "", "profile"
+    return cookies, reason or file_reason, "cdp"
+
+
 @router.post("/api/session/cookies/import-browser")
 async def session_cookies_import_browser(request: Request, body: Optional[dict] = None):
     """Import cookies straight from THIS machine's Chromium profile.
@@ -1370,31 +1412,10 @@ async def session_cookies_import_browser(request: Request, body: Optional[dict] 
             raise HTTPException(status_code=404, detail=f"{browser} user data not found")
         profile_dir = candidate
 
-    cookies: dict[str, list[dict]]
-    reason: str
-    source: str
-    if profile_dir is not None:
-        # An explicit browser was requested: honour it rather than silently
-        # answering from a different browser's DevTools port.
-        cookies, reason = browser_cookie_extract.extract_platform_cookies(profile_dir)
-        source = "profile"
-    else:
-        # Preferred: ask a running browser over the DevTools Protocol. The
-        # browser hands back plaintext, so this works on profiles whose file
-        # store is app-bound encrypted (v20) or locked by the running browser
-        # - the two reasons the on-disk reader returns nothing on a modern
-        # install. Measured 2026-10-20: 26 youtube + 18 kick + 14 twitch
-        # cookies from a Chrome on :9222 while its file store was unreadable.
-        cookies, reason = browser_cookie_cdp.fetch_platform_cookies()
-        source = "cdp"
-        if not cookies:
-            file_cookies, file_reason = browser_cookie_extract.extract_platform_cookies(
-                None
-            )
-            if file_cookies:
-                cookies, reason, source = file_cookies, "", "profile"
-            else:
-                reason = reason or file_reason
+    # Reading the browser is blocking twice over: a SQLite read + DPAPI
+    # decrypt of the profile store, or an HTTP round trip to a DevTools port
+    # with its own timeouts. Off-loop, or a Settings click parks every route.
+    cookies, reason, source = await run_in_threadpool(_extract_browser_cookies, profile_dir)
     if not cookies:
         return {
             "ok": False,
