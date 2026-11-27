@@ -9,6 +9,20 @@ declared="${GATE_DECLARED:-}"
 msg_file="$(git rev-parse --git-path COMMIT_EDITMSG 2>/dev/null)"
 if [ -z "$declared" ] && [ -f "$msg_file" ]; then declared="$(cat "$msg_file")"; fi
 
+# RUNTIME-UNDEFINED-NAMES FENCE (ruff F821) -- the SIM cause `runtime-undefined-names`.
+# Measured 2026-11-27: a name used but never bound turns a feature into a no-op behind a bare `except`, and the
+# tree carried 66 of them before that sweep. Only the staged Python files are read, so this costs a fraction of
+# a second; an absent set exits 0 and a docs-only commit is untouched. Escape hatch: `git commit --no-verify`
+# (visible in the reflog), never a weakened rule.
+py_files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+if [ -n "$py_files" ]; then
+  f821_out=$(python -m ruff check --select F821 --no-cache --quiet $py_files 2>&1) || {
+    printf '%s\n' "$f821_out" | head -20 >&2
+    echo "pre-commit REFUSED: a name is used but never bound (ruff F821, see above). Fix the site." >&2
+    exit 1
+  }
+fi
+
 # REVIVAL-SIM-PRECOMMIT-GATE (runs before the gate: `exec` used to shadow it)
 if [ "${SIM_GATE_BYPASS:-0}" != "1" ]; then
   python "C:/Users/Administrador/.agents/skills/project-revival/scripts/sim_memory.py" \
