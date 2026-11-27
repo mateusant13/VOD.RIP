@@ -58,6 +58,16 @@ Rules that follow, and that outrank any "fast enough" judgement:
    with 66 channels the measured passes were 38.9-112.9 s (one 388.6) — the loop was continuous, ~66
    fetches/min. Twitch `streams?user_login=` takes 100 logins per request: the ceiling is one request per
    platform per pass, and a new per-item fetch needs that batch checked before it lands.
+11. **A count names its population; a commit's numstat comes from `git show --stat`.** Measured
+    2026-11-27: `codeintel gate --base f79f5b0b` reported "28 changed, 241 line(s)" for a commit whose
+    `git show --numstat` is 27 files / +154 / -9. The gate grades the base diff PLUS the working tree, so
+    a foreign dirty file (`tools/smoke_paired.py`, 78 lines) was inside the count, and the same command
+    re-run minutes later said 51 files because other lanes keep writing. Quote commit size from git and
+    gate size as "what the gate graded at <instant>", never as the commit's diff.
+12. **A line number comes from `grep -n` on the symbol, never from a `sed -n` window read by eye.**
+    Same day, the same receipt cited `POLL_INTERVAL_SEC` at :36 (true :39) and `MAX_LOOKUPS_IN_FLIGHT`
+    at :105 (true :98; :105 is `def max_lookups_in_flight()`). A reviewer's diff of 3 and 7 lines is a
+    citation defect, and it makes every number beside it suspect.
 
 ## Private commit above 6.0 GiB is a card, and the lever is cooperative release (owner order 2026-11-24)
 
