@@ -1965,9 +1965,9 @@ Follow this exact decision tree on **every** user message before touching code:
 | `e2e` | 14 | Environment variables / config -> Structured stdout / logs | backend, runs, src |
 | `root-entrypoints` | 3 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, scripts |
 | `runs` | 38 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
-| `scripts` | 154 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
+| `scripts` | 155 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
 | `src` | 134 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
-| `src/components` | 91 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
+| `src/components` | 92 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
 | `src/hooks` | 18 | Caller arguments / internal API -> Structured stdout / logs | backend, runs, scripts |
 | `src/lib` | 13 | Caller arguments / internal API -> Return values / side effects | backend, runs, src |
 | `src/panels` | 6 | Caller arguments / internal API -> Return values / side effects | backend, runs, scripts |
