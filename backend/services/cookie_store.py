@@ -1,4 +1,4 @@
-"""Session cookie bridge store — per-platform keep-listed cookies, encrypted at rest.
+r"""Session cookie bridge store — per-platform keep-listed cookies, encrypted at rest.
 
 The local extension (Get-cookies.txt-LOCALLY fork) pushes cookie diffs for
 kick.com / youtube.com / twitch.tv; this service keeps only the names each
@@ -18,6 +18,7 @@ across on first open; the old file is left where it is.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -253,6 +254,10 @@ _schema_ready = False
 # as archive_db._conns.
 _conns: list[sqlite3.Connection] = []
 
+# Last accepted normalized payload hash per (database file, platform). Keyed by
+# path so a rebound test DB cannot inherit a hit from a previous file.
+_payload_cache: dict[tuple[str, str], str] = {}
+
 
 def get_conn() -> sqlite3.Connection:
     """Shared WAL connection, schema initialized on first use (same pattern
@@ -319,6 +324,7 @@ def close_connections() -> int:
     with _lock:
         _conn = None
         _schema_ready = False
+        _payload_cache.clear()
         conns, _conns[:] = list(_conns), []
     closed = 0
     for conn in conns:
@@ -400,6 +406,7 @@ def _purge_row(platform: str, name: str, domain: str) -> None:
             (platform, name, domain),
         )
         get_conn().commit()
+        _payload_cache.pop((str(_db_path()), platform), None)
 
 
 def _purge_undecryptable_rows(platform: Optional[str] = None) -> int:
@@ -450,60 +457,93 @@ def upsert_cookies(cookies: list[dict]) -> tuple[int, int]:
     (name charset, value length, domain/path shape, expirationDate type) — the
     extension pre-filters; this is the authoritative second gate.
     Returns (accepted, dropped).
+
+    Heartbeat de-dupe: a payload whose normalized (name, domain, path, value,
+    expirationDate) tuples hash to the last accepted payload for EVERY platform
+    in it opens no connection and starts no transaction. Expiry is INCLUDED
+    deliberately: a genuine expiry refresh changes the hash and is written; a
+    byte-identical extension heartbeat costs nothing. Counts are recomputed
+    from that same payload, so a hit returns exactly the previous counts.
     """
     accepted = 0
-    dropped = 0
+    pending: dict[str, list[tuple]] = {}
+    fingerprints: dict[str, list[tuple]] = {}
+    db_key = str(_db_path())
+
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        name = (c.get("name") or "").strip()
+        domain = (c.get("domain") or "").strip().lower()
+        value = c.get("value")
+        path = str(c.get("path") or "/")
+        expires = c.get("expirationDate")
+        if (
+            value is None
+            or not _valid_cookie_name(name)
+            or not _valid_domain(domain)
+            or not _valid_path(path)
+            or not _valid_expiration(expires)
+            or not isinstance(value, str)
+            or len(value) > _MAX_COOKIE_VALUE_LEN
+        ):
+            continue
+        platform = platform_for_domain(domain)
+        if platform is None or not is_kept(platform, name):
+            continue
+        try:
+            expires_f = float(expires) if expires is not None else None
+        except (TypeError, ValueError):
+            continue
+        fingerprints.setdefault(platform, []).append(
+            (name, domain, path, value, expires_f)
+        )
+        pending.setdefault(platform, []).append((
+            platform, name, domain, path,
+            1 if c.get("secure") else 0,
+            1 if c.get("httpOnly") else 0,
+            value, expires_f, _now_iso(),
+        ))
+        accepted += 1
+    dropped = len(cookies or []) - accepted
+
+    hashes = {
+        p: hashlib.sha256(repr(sorted(items)).encode("utf-8")).hexdigest()
+        for p, items in fingerprints.items()
+    }
     with _lock:
-        conn = get_conn()
-        with conn:  # one transaction per POST
-            for c in cookies or []:
-                if not isinstance(c, dict):
-                    dropped += 1
-                    continue
-                name = (c.get("name") or "").strip()
-                domain = (c.get("domain") or "").strip().lower()
-                value = c.get("value")
-                path = str(c.get("path") or "/")
-                expires = c.get("expirationDate")
-                if (
-                    value is None
-                    or not _valid_cookie_name(name)
-                    or not _valid_domain(domain)
-                    or not _valid_path(path)
-                    or not _valid_expiration(expires)
-                    or not isinstance(value, str)
-                    or len(value) > _MAX_COOKIE_VALUE_LEN
-                ):
-                    dropped += 1
-                    continue
-                platform = platform_for_domain(domain)
-                if platform is None or not is_kept(platform, name):
-                    dropped += 1
-                    continue
-                try:
-                    expires_f = float(expires) if expires is not None else None
-                except (TypeError, ValueError):
-                    dropped += 1
-                    continue
-                now = _now_iso()
-                conn.execute(
-                    """INSERT INTO session_cookies
-                       (platform, name, domain, path, secure, http_only,
-                        value_enc, expires, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(platform, name, domain) DO UPDATE SET
-                         path=excluded.path, secure=excluded.secure,
-                         http_only=excluded.http_only,
-                         value_enc=excluded.value_enc,
-                         expires=excluded.expires, updated_at=excluded.updated_at""",
-                    (
-                        platform, name, domain, path,
-                        1 if c.get("secure") else 0,
-                        1 if c.get("httpOnly") else 0,
-                        encrypt_token(value), expires_f, now,
-                    ),
-                )
-                accepted += 1
+        stale = [
+            p for p, digest in hashes.items()
+            if _payload_cache.get((db_key, p)) != digest
+        ]
+    if not stale:
+        return accepted, dropped
+
+    rows: list[tuple] = []
+    for platform in stale:
+        for row in pending[platform]:
+            head, value, tail = row[:-3], row[-3], row[-2:]
+            rows.append(head + (encrypt_token(value),) + tail)
+    # get_conn() takes _lock itself for its open/schema/migrate work. Holding
+    # the outer lock across it made a slow first open (or a patched leaf)
+    # serialise every concurrent read; here it covers only the transaction.
+    conn = get_conn()
+    with _lock:
+        with conn:  # one commit per POST, all rows or none
+            conn.executemany(
+                """INSERT INTO session_cookies
+                   (platform, name, domain, path, secure, http_only,
+                    value_enc, expires, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(platform, name, domain) DO UPDATE SET
+                     path=excluded.path, secure=excluded.secure,
+                     http_only=excluded.http_only,
+                     value_enc=excluded.value_enc,
+                     expires=excluded.expires, updated_at=excluded.updated_at""",
+                rows,
+            )
+        for platform in stale:
+            _payload_cache[(db_key, platform)] = hashes[platform]
     return accepted, dropped
 
 
@@ -516,6 +556,7 @@ def clear(platform: Optional[str] = None) -> int:
         else:
             cur = conn.execute("DELETE FROM session_cookies")
         conn.commit()
+        _payload_cache.clear()
         return cur.rowcount
 
 
@@ -669,7 +710,7 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
     # Contract invariants must hold on import. Runs against a throwaway DB so the
     # real archive.db is never touched.
     import tempfile  # noqa: E402
-    
+
     _selfcheck_env = os.environ.get("VODRIP_COOKIE_DB")
     # Disk hygiene: mktemp leaked a .db per import when a process was killed
     # mid-selfcheck (~120 in %TEMP%). A TemporaryDirectory is cleaned on normal
@@ -682,7 +723,7 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
         # crypto roundtrip
         _secret = "sup3r-s3cret-kick-token"
         assert decrypt_token(encrypt_token(_secret)) == _secret, "crypto roundtrip must hold"
-    
+
         # keep-list filtering: random youtube cookies are dropped, SID is kept
         _a, _d = upsert_cookies([
             {"name": "SID", "domain": ".youtube.com", "path": "/", "secure": True,
@@ -697,7 +738,7 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
         _y = list_cookies("youtube")
         assert [c["name"] for c in _y] == ["SID"], f"youtube keep-list must hold only SID, got {_y}"
         assert _y[0]["value"] == "youtube-sid-value", "decrypted value must round-trip"
-    
+
         # netscape serialization: httpOnly prefix + flags
         _txt = pull_netscape("kick")
         assert _txt.startswith("# Netscape HTTP Cookie File"), "netscape header required"
@@ -707,7 +748,7 @@ if os.environ.get("VODRIP_COOKIE_SELFCHECK", "0") == "1":
         _t = pull_netscape("twitch")
         assert "auth-token\ttwitch-token" in _t.replace("#HttpOnly_", ""), "twitch pull must contain auth-token"
         assert "random_tracker" not in pull_netscape("youtube"), "dropped cookies must never appear"
-    
+
         # platform mapping boundaries
         assert platform_for_domain("kick.com") == "kick"
         assert platform_for_domain(".youtube.com") == "youtube"

@@ -47,6 +47,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
+from fastapi.concurrency import run_in_threadpool
 from deps import settings_mgr
 from services import browser_cookie_cdp, browser_cookie_extract, cookie_store, hidden_spawn
 from services.disk_hygiene import data_dir
@@ -1093,7 +1094,7 @@ async def session_cookies_auto_install(body: Optional[dict] = None):
     # proceeds once the pair lands. Best-effort: any parse error falls through
     # to the real installer.
     try:
-        twitch = (cookie_store.status().get("twitch") or {})
+        twitch = ((await run_in_threadpool(cookie_store.status)).get("twitch") or {})
         last_grab = (twitch.get("lastGrabAt") or "").strip()
         if last_grab:
             try:
@@ -1175,7 +1176,7 @@ async def session_cookies_status(request: Request):
     return {
         "paired": bool(_paired_token()),
         "enabled": bool(settings_mgr.get().cookie_bridge_enabled),
-        "platforms": cookie_store.status(),
+        "platforms": await run_in_threadpool(cookie_store.status),
         # YouTube bot-gate cooldown state — read-only mirror of yt_gate; the
         # any-tab banner polls these. Gating/freeze logic stays in yt_gate.
         "youtube_gate_active": gate_sec > 0,
@@ -1253,7 +1254,7 @@ async def session_cookies_ingest(request: Request, body: dict):
     cookies = body.get("cookies")
     if not isinstance(cookies, list):
         raise HTTPException(status_code=422, detail="cookies must be a list")
-    accepted, dropped = cookie_store.upsert_cookies(cookies)
+    accepted, dropped = await run_in_threadpool(cookie_store.upsert_cookies, cookies)
     # A push that carried an extension Origin is the strongest install proof
     # there is: the extension IS loaded, it just talked to us. Record the id it
     # actually has (folder-derived for an unpacked load, and different from
@@ -1277,7 +1278,7 @@ async def session_cookies_pull(request: Request, platform: str, token: Optional[
     _require_bridge_auth(request, token)
     p = _require_platform(platform)
     return PlainTextResponse(
-        cookie_store.pull_netscape(p),
+        await run_in_threadpool(cookie_store.pull_netscape, p),
         media_type="text/plain",
     )
 
@@ -1314,7 +1315,7 @@ async def session_cookies_clear(request: Request, token: Optional[str] = None):
     """Delete all stored bridge cookies (explicit revoke). Same auth as pull."""
     _require_loopback(request)
     _require_bridge_auth(request, token)
-    cleared = cookie_store.clear()
+    cleared = await run_in_threadpool(cookie_store.clear)
     return {"cleared": cleared}
 
 
@@ -1404,8 +1405,8 @@ async def session_cookies_import_browser(request: Request, body: Optional[dict] 
         }
 
     flat = [c for group in cookies.values() for c in group]
-    accepted, dropped = cookie_store.upsert_cookies(flat)
-    counts = cookie_store.counts()
+    accepted, dropped = await run_in_threadpool(cookie_store.upsert_cookies, flat)
+    counts = await run_in_threadpool(cookie_store.counts)
     logger.info(
         "browser cookie import: accepted=%d dropped=%d platforms=%s",
         accepted,

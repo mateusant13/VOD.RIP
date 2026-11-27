@@ -32,9 +32,28 @@ import asyncio
 import logging
 import sys
 import threading
+import os
 import time
 import traceback
 from typing import Optional
+
+# A continuous stall past this ceiling is unrecoverable: a synchronous call on
+# the loop cannot be interrupted by another callback, and the supervisor's
+# health probe tolerates 300 s of silence ("slow but serving"). 120 s is 2.7x
+# the longest legitimate blocked sweep measured on this box (45 s, 2026-11-27),
+# so a real sweep recovers long before the exit fires.
+_STALL_EXIT_DEFAULT_S = 120.0
+
+
+def _stall_ceiling_s() -> float:
+    """Env override for the terminal ceiling; <=0 disables the exit."""
+    raw = os.environ.get("VODRIP_LOOP_STALL_EXIT_S")
+    if raw is None:
+        return _STALL_EXIT_DEFAULT_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return _STALL_EXIT_DEFAULT_S
 
 # Module-level on purpose: the watchdog thread and the event loop are in the
 # same process, and this must be readable without awaiting anything (a loop that
@@ -93,6 +112,7 @@ def install_lag_watchdog(
     stop = _LAG_STOP
     logger = log or logging.getLogger("VOD.RIP")
     limit_s = threshold_ms / 1000.0
+    exit_s = _stall_ceiling_s()
     redump_s = 5.0
     max_per_episode = 5
 
@@ -114,6 +134,19 @@ def install_lag_watchdog(
                 stop.wait(0.25)
                 continue
             peak = max(peak, stalled)
+            # `stalled` is the CONTINUOUS age of the last beat: any beat sets
+            # _BEAT_AT and this arm resets. A warning nobody reads cannot
+            # resurrect a loop stuck in a synchronous call, so end this
+            # live-but-dead accept path and let the supervisor respawn us.
+            if exit_s > 0 and stalled >= exit_s:
+                try:
+                    logger.critical(
+                        "EVENT LOOP STALL EXIT: loop silent for %.1fs (> %.1fs ceiling, beats=%d) "
+                        "— no callback can recover a wedged loop; loop thread stack:\n%s",
+                        stalled, exit_s, snapshot()[1], loop_thread_stack(),
+                    )
+                finally:
+                    os._exit(3)
             now = time.monotonic()
             if warns >= max_per_episode or (last_warn and now - last_warn < redump_s):
                 stop.wait(0.25)
@@ -126,7 +159,7 @@ def install_lag_watchdog(
                     stalled * 1000.0, threshold_ms, snapshot()[1], loop_thread_stack(),
                 )
             except Exception:  # noqa: BLE001 - a diagnostic must never fail the loop
-                pass
+                logger.debug("lag warning could not be logged", exc_info=True)
             stop.wait(0.25)
 
     threading.Thread(target=_watch, name="loop-lag-watchdog", daemon=True).start()
@@ -241,6 +274,7 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         sink = open(path, "a", buffering=1, encoding="utf-8")
     except Exception:  # noqa: BLE001 - a diagnostic must never fail the boot
+        logging.getLogger("VOD.RIP").debug("stall dump sink unavailable", exc_info=True)
         return
 
     def _rotate_if_big() -> None:
@@ -250,7 +284,7 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                 os.replace(path, path + ".1")
                 return open(path, "a", buffering=1, encoding="utf-8")
         except Exception:  # noqa: BLE001
-            pass
+            logging.getLogger("VOD.RIP").debug("stall dump rotation failed", exc_info=True)
         return sink
 
     _MAX_DUMPS_PER_EPISODE = 5
@@ -275,7 +309,7 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                         )
                         sink.flush()
                     except Exception:  # noqa: BLE001
-                        pass
+                        logging.getLogger("VOD.RIP").debug("recovered-dump write failed", exc_info=True)
                 peak = 0.0
                 last_dump = 0.0
                 time.sleep(0.2)
@@ -315,7 +349,7 @@ def install_stall_dump(path: str = "tmp/loop-stall.log", threshold_s: float = _S
                 sink.flush()
                 sink = _rotate_if_big()
             except Exception:  # noqa: BLE001
-                pass
+                logging.getLogger("VOD.RIP").debug("stall dump write failed", exc_info=True)
             time.sleep(0.2)
 
     _threading.Thread(target=_watch, name="loop-stall-dump", daemon=True).start()
