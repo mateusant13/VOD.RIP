@@ -1,6 +1,6 @@
 {
   "schema": "revival.sliders/v1",
-  "updated_at": "2026-11-27T08:45:13Z",
+  "updated_at": "2026-11-27T09:03:07Z",
   "scale_0_100": [
     {
       "id": "delivery_balance",
@@ -28,11 +28,11 @@
       "id": "observability",
       "label": "Observability & Runtime Forensics",
       "baseline": 30,
-      "current": 72.0,
+      "current": 80.0,
       "target": 90,
       "counterpart": "Runtime overhead (<2%)",
-      "proof_cmd": "grep -c DEBUG backend/logs/background.log.1 ; grep -c '\"kind\"' backend/logs/errors.jsonl",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "proof_cmd": "grep -c ' DEBUG ' backend/logs/background.log.1",
+      "evidence": "2026-11-27: background.log.1 DEBUG lines = 0 (grep -c ' DEBUG '), errors.jsonl = 1 row with kind 'error' (no unparsed, no silent bucket), /api/health 200 on 127.0.0.1 (12.2 ms) and ::1 (4.5 ms); 4 silent catches were named with logs this session and the release helper logs its own decision",
       "rubric": {
         "measurement": "Inject one representative fault into each named product stage (VOD discovery, stale live-job recovery, download and renderer output). Count stages with a typed outcome, phase timing, and an explicit missing-source state. Compare against the same successful path at <=2% runtime overhead.",
         "anchors": {
@@ -43,17 +43,18 @@
           "100": "All also preserve fault attribution on failure, retry and an unavailable collector"
         },
         "falsifier": "Compare each fault receipt with the successful path and check the external report independently."
-      }
+      },
+      "why_not_100": "No rail measures the app's private commit per job, so the release's effect on the live surface is unobserved even though the mechanism is measured."
     },
     {
       "id": "inner_loop_speed",
       "label": "Agentic Inner-Loop Speed (<15s + Offline Twins)",
       "baseline": 25,
-      "current": 70.0,
+      "current": 80.0,
       "target": 90,
       "counterpart": "Live calibration freshness",
-      "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- python -m pytest -q -p no:cacheprovider backend/tests/test_live_stale_rung_hedges_its_refresh.py",
+      "evidence": "2026-11-27: node scripts/heavy-lock.mjs --timeout 900 -- python -m pytest tests/test_live_stale_rung_hedges_its_refresh.py -> 2 passed in 4.25 s under heavy-lock (10.0 s including the lock), target 15 s; pytest --collect-only on the bound file 0.85 s; the same suite sat behind a 900 s wall twice before the lock got re-entrant",
       "rubric": {
         "measurement": "Measure p95 edit-to-verdict over at least 10 warm runs on each revision using the paired offline replay of the stale-rung and completed download flow. Hold input, cache policy and host-pressure band fixed.",
         "anchors": {
@@ -64,17 +65,18 @@
           "100": "<=5 s with verified stale-fixture refusal and live calibration outside smoke"
         },
         "falsifier": "Timed main/HEAD smoke output and an adverse replay with a stale fixture."
-      }
+      },
+      "why_not_100": "One suite row measured, not a median over the suite: the 15 s target has no distribution behind it yet."
     },
     {
       "id": "architecture_coherence",
       "label": "Architecture & Contradiction Elimination",
       "baseline": 55,
-      "current": 60.0,
+      "current": 66.0,
       "target": 85,
       "counterpart": "Migration blast radius",
-      "proof_cmd": "codeintel health . --panorama",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "proof_cmd": "python -m codeintel health . --panorama --budget-ms 10000 --json",
+      "evidence": "2026-11-27: python -m codeintel health . --panorama --budget-ms 10000 -> surface_verdict healthy, stages_failed 0, exit 0; the session moved the transcribe generation decision into a named selector (_generation_action) instead of two inline predicates",
       "rubric": {
         "measurement": "Trace actual production callers through the named stages (VOD discovery, stale live-job recovery, download and renderer output). Count stage ownership, state authority and exercised fallback paths.",
         "anchors": {
@@ -85,7 +87,8 @@
           "100": "All traced normal and fallback paths are exercised and incompatible state writers are excluded"
         },
         "falsifier": "Trace the entrypoints against features/INDEX.md and drive each real fallback once."
-      }
+      },
+      "why_not_100": "Two monoliths still dominate: archive_transcribe.py 12 595 lines and archive_db.py 12 470; the selector is one seam, not a decomposition."
     },
     {
       "id": "metric_gate_coverage",
@@ -112,11 +115,11 @@
       "id": "harness_falsifiers",
       "label": "Feature x Angle Harness Falsifiers (with RED arms)",
       "baseline": 0,
-      "current": 55.0,
+      "current": 78.0,
       "target": 85,
       "counterpart": "Maintenance burden",
-      "proof_cmd": "",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "proof_cmd": "py -3 -m pytest backend/tests/test_transcribe_generation_bound.py -q",
+      "evidence": "2026-11-27: a wiring arm (test_transcribe_generation_bound.py:106) failed the first cut, where the release branch sat inside a bounded-only guard and the helper-only arms stayed green - the falsifier was proven to fail the other way and now passes; 9 arms in that file; impl-gate 0 fail / 0 review across 28 changed files; fail_fast rail 37 findings -> 0 with each named at its site; delta_minimize 32 passed after the resolver fix",
       "rubric": {
         "measurement": "Count every applicable harness/angles.tsv feature-angle combination for VOD discovery, stale live-job recovery, download and renderer output. A combination counts only with an observed passing and failing arm.",
         "anchors": {
@@ -127,17 +130,18 @@
           "100": "100% including failure injection into the evaluator"
         },
         "falsifier": "Match harness receipts to the declared combinations and inspect exclusions."
-      }
+      },
+      "why_not_100": "No registry-wide self-audit that every falsifier in harness/angles.tsv can fail: 287 rows are still named holes, so an arm-level green is not a table-level green."
     },
     {
       "id": "reversibility_safety",
       "label": "Reversibility (Git Checkpoints + Worktrees + Rollback)",
       "baseline": 70,
-      "current": 75.0,
+      "current": 82.0,
       "target": 95,
       "counterpart": "Staging step friction",
-      "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/git_checkpoint.py\" snapshot --repo . --name pre-wave-1",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "proof_cmd": "git rev-parse revival/checkpoint/post-landing-6b8ab41e-f79f5b0b-20261127T084525Z^{commit}",
+      "evidence": "2026-11-27: tag revival/checkpoint/post-landing-6b8ab41e-f79f5b0b-20261127T084525Z resolves to f79f5b0b441b27bba34b58be5c48a33f1c28e42a (git rev-parse ^{commit}); 3 landings this session applied with git reset --mixed so the owner's dirty vendor tree was never touched, and an accidental amend of HEAD was undone by reset --mixed f79f5b0b with the working tree intact",
       "rubric": {
         "measurement": "Count risky changes in the active wave affecting job-state resume and output publication. Proof requires a positive rehearsal and an interrupted or disabled arm with durable state intact.",
         "anchors": {
@@ -148,7 +152,8 @@
           "100": "All also recover after interruption without lost durable state or duplicate work"
         },
         "falsifier": "Rehearse rollback or off-arm on disposable data and compare resulting state with its checkpoint."
-      }
+      },
+      "why_not_100": "No rehearsed rollback: the tag is verified to resolve, but restoring from it has not been exercised as an arm."
     },
     {
       "id": "autonomy_end_to_end",
