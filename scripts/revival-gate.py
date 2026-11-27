@@ -48,10 +48,14 @@ MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
 # (platform-switching/A2) and 16.70 s (boot/A2); 98 of the 336 rows take the
 # machine-wide heavy lock. The prior serial estimate is 2900 s, with 84.72 s and
 # 41.17 s slowest locked rows; --budget 700 starved ~50 rows and the 780 s
-# ceiling killed the child before JSON. Budget = 2900 * 1.15 = 3335 s; ceiling
-# = budget + 300 s (9.0% margin) so the child can print JSON inside the wrapper.
-ANGLES_BUDGET_S = 3335
-ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 3635
+# ceiling killed the child before JSON. MEASURED 2026-11-27: a full pass over all
+# 336 rows finished in 1395.25 s and came back with three NAMED bad rows
+# (worker-transcribe/A3-steady-state-decay, worker-transcribe/A16-resource-ceiling,
+# platform-switching/A9-stale-cache) instead of a starved table, so the estimate
+# above was 2x the truth and a 3335 s budget would sit idle for half an hour.
+# Budget = 1395 * 1.29 = 1800 s; ceiling = budget + 300 s (14.3% margin).
+ANGLES_BUDGET_S = 1800
+ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 2100
 
 # MEASURED 2026-11-27: the bare `codeintel` binary DOES resolve here
 # (H:/Python311/Scripts/codeintel.exe) and `python -m codeintel` resolves too,
@@ -339,9 +343,9 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         # The table has 336 executable rows across 14 features (24 each); 98 of
         # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
         # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
-        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. The 2900 s serial
-        # estimate with 84.72 s / 41.17 s outliers is the basis for the 3335 s
-        # budget and 3635 s ceiling above; --budget 700 starved ~50 rows.
+        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. A FULL pass then
+        # finished in 1395.25 s, so the 2900 s serial estimate is retired and the
+        # 1800 s budget / 2100 s ceiling above are that measurement plus margin.
         rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
         payload = _json_tail(out)
         detail = _angle_detail(script, rc, out, payload)
@@ -370,13 +374,13 @@ def _selfcheck() -> None:
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
     assert _angle_detail("s", 3, "{}", {"unreachable": ["f/A1"]}) == "s; bad rows: f/A1"
-    assert _angle_detail("s", 3, "TimeoutExpired: 3635s", {}) == "s; rc=3 (TimeoutExpired: 3635s)"
+    assert _angle_detail("s", 3, f"TimeoutExpired: {ANGLES_CEILING_S}s", {}) == f"s; rc=3 (TimeoutExpired: {ANGLES_CEILING_S}s)"
     # A child killed at the ceiling may have printed partial prose but no JSON;
     # the last line is the only evidence of which row it was running.
     truncated = "PASS boot/A1\nbooting channel-discovery/A7; lock queued"
     assert _angle_detail("s", 3, truncated, {}) == "s; rc=3 (booting channel-discovery/A7; lock queued)"
     args = _angles_args()
-    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "3335"
+    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "1800"
     assert os.path.join("harness", "angulos.tsv") in args
     assert ANGLES_CEILING_S > ANGLES_BUDGET_S and ANGLES_CEILING_S - ANGLES_BUDGET_S == 300
     assert _capped("short") == "short"
