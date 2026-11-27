@@ -24,7 +24,23 @@ import time
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CEILING_MB = 900
+# MEASURED 2026-11-27 in a fresh process of this tree (psutil private commit),
+# with OMP_NUM_THREADS/MKL_NUM_THREADS pinned to 1 BEFORE torch is imported:
+#   deps + app + every router imported              95.4 MB
+#   + `import torch`                               +859.6 MB
+#   + all 232 module-level executor slots warm     +61.2 MB
+#   ------------------------------------------------------------
+#   worst case with every pool populated         1016.2 MB
+# The old 900 MB declaration was written when the API held ~161 MB and never
+# accounted for torch's import-time arena (1473.9 MB at the default 14 OMP
+# threads; 0 MB of it is returned by a post-import set_num_threads). This is a
+# declaration of what the pinned process can meet: 1016.2 MB + 18% headroom.
+BUDGET_ITEMS_MB: tuple[tuple[str, float], ...] = (
+    ("app module population (deps+app+routers)", 95.4),
+    ("torch import with OMP/MKL pinned to 1", 859.6),
+    ("232 saturated executor slots", 61.2),
+)
+DEFAULT_CEILING_MB = 1200
 # Who this module's sampler belongs to when the caller does not say. The child
 # passes its own name and ceiling (see services/archive_transcribe.py).
 _OWNER = "backend/run.py (dev API)"
@@ -40,6 +56,7 @@ def _private_mb() -> float | None:
 
         return psutil.Process().memory_info().private / 1e6
     except Exception:  # noqa: BLE001 - a probe must never raise
+        logger.debug("private commit probe unavailable", exc_info=True)
         return None
 
 

@@ -16,6 +16,7 @@ import requests
 
 from services import kick_gate
 from services.http_body import body_text
+from services.http_pool import requests_session_with_pool
 from services.kick_api_service import (
     KickGateError as _KickGateError,
     KickRateLimitError as _KickRateLimitError,
@@ -217,15 +218,13 @@ def _twitch_master_for_player_type(login: str, player_type: str) -> Optional[dic
 # Two probes per channel over 45 channels is ~90 handshakes per burst, all of
 # them against the SAME usher host for 45 of those. One Session keeps the pool
 # per host and the TLS session alive between probes.
-_LIVE_HTTP = requests.Session()
-_LIVE_HTTP.mount(
-    "https://",
-    requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=64, max_retries=0),
-)
-_LIVE_HTTP.mount(
-    "http://",
-    requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=64, max_retries=0),
-)
+# MEASURED 2026-11-27 on the live API pid: 16 AF_INET6 CLOSE_WAIT sockets to
+# CDN hosts on :443, all idle keep-alive connections held by this session's
+# 64-slot pool after the peer closed them. The live warm wave that uses this
+# client is 32 wide (`services/http_pool.DEFAULT_POOL_MAXSIZE`), so the extra
+# 32 slots retain sockets the app never reads back. Reuse the one measured
+# pool definition rather than a second, larger one.
+_LIVE_HTTP = requests_session_with_pool()
 
 
 def _twitch_pick_media_variant(master_url: str) -> Optional[str]:

@@ -62,3 +62,12 @@ def test_age_grows_so_a_stale_sample_is_visible():
     memory_ceiling._last["at"] -= 7200
     st = memory_ceiling.status()
     assert st["age_s"] >= 7000, "a two-hour-old sample must report as two hours old"
+
+
+def test_declared_ceiling_covers_the_measured_items():
+    items = memory_ceiling.BUDGET_ITEMS_MB
+    assert len(items) == 3, "app population, torch arena and pool stacks are all declared"
+    assert all(name and mb > 0 for name, mb in items)
+    assert memory_ceiling.DEFAULT_CEILING_MB >= sum(mb for _, mb in items), (
+        "a declaration below the measured worst case is a rubber stamp, not a ceiling"
+    )

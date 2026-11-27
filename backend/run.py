@@ -31,12 +31,26 @@ import traceback
 # dm-1f3d20c7df981c6c3f6b, dm-02e496da — three reports, one cause). The API's
 # vector work is tiny (search rerank over a few thousand floats), so two BLAS
 # threads cost nothing measurable in latency and remove the reservation.
-# Declared ceiling for this process: **<= 900 MB private commit**, lifetime = the
-# lifetime of the dev server; anything above that is a leak, not a pool.
+# 2026-11-27: the declaration below was written when the API held ~161 MB and
+# the 900 MB line covered the BLAS reservation. It no longer describes this
+# process: live-caption translation imports torch here, and torch reserves
+# per-thread arenas at IMPORT. MEASURED in a fresh process of this tree
+# (psutil private commit): default import 1494.7 MB / 14 threads, with
+# OMP_NUM_THREADS=1 + MKL_NUM_THREADS=1 set BEFORE import 881.2 MB / 1 thread,
+# and `torch.set_num_threads(1)` AFTER import returns 0 MB (1494.7 MB stays).
+# Declared ceiling with the pin: services/memory_ceiling.py (1200 MB).
 for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
                   "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
     os.environ.setdefault(_blas_var, "2")
 del _blas_var
+
+# Assignment, not setdefault: an inherited OMP setting must NOT win here, and
+# this runs before any torch import. The detached archive worker is unaffected:
+# worker_server._child_env() ASSIGNS 2 to all five BLAS vars for the child, so
+# ASR keeps its own measured thread count.
+for _api_var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[_api_var] = "1"
+del _api_var
 
 from services import loop_beat as _loop_beat
 from services import memory_ceiling as _memory_ceiling
@@ -529,6 +543,7 @@ def _reclaim_wedged_listener(host: str, port: int) -> bool:
                 cmdline = " ".join(proc.cmdline())
                 cwd = proc.cwd()
             except Exception:
+                logger.debug("port probe: cannot read cmdline/cwd of pid %s", conn.pid, exc_info=True)
                 continue
             if "run.py" not in cmdline:
                 continue
@@ -536,6 +551,7 @@ def _reclaim_wedged_listener(host: str, port: int) -> bool:
                 if os.path.normcase(os.path.abspath(cwd)) != os.path.normcase(here):
                     continue
             except Exception:
+                logger.debug("port probe: cannot compare cwd of pid %s", proc.pid, exc_info=True)
                 continue
             victims[proc.pid] = proc
     except Exception:
