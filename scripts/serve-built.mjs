@@ -59,6 +59,20 @@ function rotateLogIfBig() {
 }
 const BUDGET_MS = 10 * 60 * 1000;
 
+/* A live-but-not-serving child is invisible to an `exit` listener: MEASURED
+ * 2026-11-26, this supervisor printed READY at 22:48:44 and the surface then
+ * accepted TCP connections for an hour while every route timed out — process
+ * alive, MainThread idle in asyncio's select(), 0 % CPU, no loop-stall entry
+ * (the loop was not busy, it was not accepting). The watchdog is what turns
+ * that silent wedge into a restart.
+ *
+ * A slow answer is NOT a wedge: under a saturated box /api/health answered in
+ * 1.4 s cold and ~750 ms warm, so one 20 s probe separates "busy" from "dead".
+ */
+const WATCH_MS = Number(arg('--watch-ms', process.env.VODRIP_WATCH_MS || '15000'));
+const WATCH_FAILS = Number(arg('--watch-fails', process.env.VODRIP_WATCH_FAILS || '3'));
+const WATCH_SLOW_MS = 20_000;
+
 mkdirSync(dirname(LOG), { recursive: true });
 // A supervisor that dies from its own log line is not supervising anything
 // (measured 2026-11-26): the harness's pipe reader went away, the child exited,
@@ -116,12 +130,70 @@ async function healthy(timeoutMs) {
   return false;
 }
 
+/* One decision, pure enough to test: a fast miss twice over is only a wedge if a
+ * 20 s wait cannot get an answer either. Returns 'restart' | 'slow' | null. */
+function verdict(fast_ok, slow_ok) {
+  if (fast_ok) return null;
+  return slow_ok ? 'slow' : 'restart';
+}
+
+let watch = null;
+let misses = 0;
+
+function start_watchdog() {
+  if (watch) clearInterval(watch);
+  misses = 0;
+  watch = setInterval(async () => {
+    // ONE tick at a time: the 20 s slow probe outlives the 15 s interval,
+    // and MEASURED 2026-11-26 a second tick logged `health miss 4/3` and
+    // could have issued a second kill for a restart already in flight.
+    if (ticking) return;
+    ticking = true;
+    try {
+      await tick();
+    } finally {
+      ticking = false;
+    }
+  }, WATCH_MS);
+}
+
+let ticking = false;
+
+async function tick() {
+    if (!child || child.exitCode !== null) return;
+    const fast = await healthy(2500);
+    if (fast) {
+      if (misses) say(`health recovered after ${misses} miss(es)`);
+      misses = 0;
+      return;
+    }
+    misses += 1;
+    say(`health miss ${misses}/${WATCH_FAILS} on :${PORT}`);
+    if (misses < WATCH_FAILS) return;
+    const slow = await healthy(WATCH_SLOW_MS);
+    const what = verdict(false, slow);
+    misses = 0;
+    if (what !== 'restart') {
+      say(`slow but serving (no answer at 2.5 s, ${WATCH_SLOW_MS / 1000} s wait OK): not a wedge`);
+      return;
+    }
+    say(`WEDGED: no answer in ${WATCH_SLOW_MS / 1000} s on :${PORT}; killing child ${child.pid} to restart it`);
+    try {
+      child.kill();
+    } catch {
+      /* already gone: the exit listener still fires the restart */
+    }
+}
+
 let restarts = [];
 let child = null;
 
 async function launch() {
   const env = { ...process.env, KICK_SERVE_UI: '1' };
-  child = spawn('py', ['-3', '-X', 'faulthandler', 'run.py'], {
+  child = // `-u`: a piped child block-buffers, so the durable log stayed EMPTY for
+  // 120 s while a booting app printed its banner — measured 2026-11-26, the
+  // supervisor's own record had no line to diagnose a NOT READY from.
+  spawn('py', ['-3', '-u', '-X', 'faulthandler', 'run.py'], {
     cwd: BACKEND,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -137,14 +209,12 @@ async function launch() {
   };
   child.stdout.on('data', sink);
   child.stderr.on('data', sink);
-  say(`spawned pid ${child.pid}; waiting for real health on :${PORT}`);
-
-  if (await healthy(120_000)) {
-    say(`READY pid ${listenerPid()} on :${PORT} (child ${child.pid})`);
-  } else {
-    say(`NOT READY after 120 s on :${PORT}; the child stays up for diagnosis`);
-  }
-
+  if (watch) { clearInterval(watch); watch = null; }
+  // (no kill here: launch() is only called when the previous child has exited)
+  // The exit listener goes on BEFORE the readiness wait: MEASURED 2026-11-26,
+  // a child that died during boot was invisible — no `child exited` line, no
+  // restart, and the supervisor then reported "the child stays up for diagnosis"
+  // about a process that was already gone, for 120 s.
   child.on('exit', (code, signal) => {
     const now = Date.now();
     restarts = restarts.filter((t) => now - t < BUDGET_MS);
@@ -157,6 +227,14 @@ async function launch() {
     say(`restarting in 2 s (${restarts.length}/${MAX_RESTARTS} in this window)`);
     setTimeout(launch, 2000);
   });
+
+  if (await healthy(120_000)) {
+    say(`READY pid ${listenerPid()} on :${PORT} (child ${child.pid})`);
+    start_watchdog();
+  } else {
+    say(`NOT READY after 120 s on :${PORT}; the child stays up for diagnosis`);
+  }
+
 }
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
