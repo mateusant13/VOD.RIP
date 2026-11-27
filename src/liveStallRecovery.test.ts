@@ -40,6 +40,52 @@ describe('liveStallRecoveryTarget — forward only, nearest first', () => {
     expect(liveStallRecoveryTarget({ currentTime: 10, buffered: [{ start: 4, end: 8 }] })).toBeNull();
   });
 });
+  // RED arm for the 2026-11-27 freeze on :7961. Geometry copied from the
+  // ledger at the second waiting: ct 29.98, buffered [20.1, 30.07],
+  // seekableEnd 32.07, hls edge sn 581 loaded and never appended. Every
+  // pre-fix candidate was forward-only; the correct move is INTO the buffer.
+  it('recovers backward when the playhead is dry and no forward media exists', () => {
+    const target = liveStallRecoveryTarget({
+      currentTime: 29.98,
+      buffered: [{ start: 20.1, end: 30.07 }],
+      seekableEnd: 32.07,
+      recoverBackwardWhenDry: true,
+    });
+    expect(target).toBe(28.07);
+    // The FIXED-run freeze, :7961 2026-11-27: only one 2 s segment behind the
+    // playhead (ct 30.00, buffered 28.07->30.07, edge 30.08). The old target
+    // fell just outside the range and refused to move at all.
+    expect(liveStallRecoveryTarget({
+      currentTime: 30.00,
+      buffered: [{ start: 28.07, end: 30.07 }],
+      seekableEnd: 30.08,
+      recoverBackwardWhenDry: true,
+    })).toBe(28.07);
+  });
+
+  // A dry playhead with less than the runway to give up must stay put: a
+  // 0.2 s backward hop from a 0.6 s buffer would replace a freeze with another.
+  it('does not rewind a buffer too short to leave a runway', () => {
+    const target = liveStallRecoveryTarget({
+      currentTime: 29.5,
+      buffered: [{ start: 29.0, end: 30.0 }],
+      seekableEnd: 32.0,
+      recoverBackwardWhenDry: true,
+    });
+    expect(target).toBeNull();
+  });
+
+  // Forward candidates still win when they exist — recovery is a last resort,
+  // not a general rewind. Pre-fix callers pass no opt-in and see no change.
+  it('keeps a forward snap when the playhead is dry but media follows', () => {
+    const target = liveStallRecoveryTarget({
+      currentTime: 29.98,
+      buffered: [{ start: 20.1, end: 30.07 }, { start: 30.2, end: 32.07 }],
+      seekableEnd: 32.07,
+      recoverBackwardWhenDry: true,
+    });
+    expect(target).toBe(30.2);
+  });
 
 describe('attachLiveStallRecovery — one handler, one forward move', () => {
   const makeEmitter = () => {
@@ -53,6 +99,7 @@ describe('attachLiveStallRecovery — one handler, one forward move', () => {
       emitter,
       fire: (d: { fatal?: boolean; details?: string }) => listeners.get('hlsError')?.('hlsError', d),
       count: () => listeners.size,
+
     };
   };
 

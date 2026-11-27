@@ -38,6 +38,7 @@
  *    that window a build-time fact rather than a comment.
  */
 import { LIVE_DELAY_AIM_RESERVE_SEC, LIVE_DELAY_MAX_LATENCY_SEC } from './livePlayerLevels';
+import { LIVE_HLS_LOAD_TARGET_SEC } from './liveHlsConfig';
 
 /**
  * How far INSIDE the newest seekable second a recovery lands, in seconds.
@@ -72,6 +73,13 @@ export const LIVE_STALL_RECOVERY_MIN_GAP_MS = 3_000;
 /** A move smaller than this is not worth dropping the buffer for: hls.js's own
  *  nudge (0.1 s steps) is the cheaper tool at that size. */
 export const LIVE_STALL_RECOVERY_MIN_GAIN_SEC = 1;
+/** A playhead with less forward runway than this is dry: at 0.75x a 0.08 s
+ *  lead is one decode frame, so the next `waiting` is seconds away, not
+ *  minutes. Measured 2026-11-27 on :7961 at ct 29.98 with buffered 30.07. */
+export const LIVE_DRY_FORWARD_MAX_SEC = 0.25;
+/** Do not spend a backward seek unless it restores at least this much runway.
+ *  A 0.2 s hop leaves the playhead dry and buys another freeze. */
+export const LIVE_BACKWARD_MIN_RUNWAY_SEC = 2;
 
 /** hls.js 1.6.2 `ErrorDetails` values that mean "the playhead is stuck on the
  *  buffer". Strings, not the enum, so this module stays import-free and
@@ -120,16 +128,23 @@ export interface LiveRange {
  * WHERE A STALLED LIVE PLAYHEAD SHOULD GO — pure, so the decision is testable
  * without a media element.
  *
- * Two candidate kinds, both FORWARD of the playhead, and the NEAREST wins:
+ * Candidates, in priority order:
  *  1. SNAP (free): a buffered range that starts past the playhead. That media
  *     is already appended, so landing on it costs no fetch and no buffer — a
  *     0.04 s snap into the next fragment is the correct answer to a playhead
  *     parked 0.04 s before it, which is the shape every row of the owner's
  *     ledger has. NO minimum gain applies here: refusing a free snap is what
  *     left the stall to drain into a 4.4 s freeze.
- *  2. EDGE (`seekableEnd - cushionSec`): recovers a dry playhead at the end of
- *     the buffered range, but it costs a buffer drop, so it keeps a real
- *     minimum gain — a 0.4 s edge hop is not worth losing the runway.
+ *  2. BACKWARD (opt-in): when the forward runway is thinner than
+ *     `dryForwardSec` and there is no snap, move INTO the buffered media
+ *     behind the playhead. This is not a "rewind to catch up" — it is the
+ *     only way to restore a decode cushion when the live frontier has
+ *     advanced but the fragment in flight was aborted and the playhead is
+ *     parked at the buffer end. Measured 2026-11-27: ct 29.98, buffered
+ *     [20.1, 30.07], forward 0.08 s, no next range, and 30 s of no progress
+ *     while every existing recovery candidate was forward-only.
+ *  3. EDGE (`seekableEnd - cushionSec`): the last resort. It is a FORWARD
+ *     seek off the end of the buffer, so it discards runway and costs a fetch.
  * `null` means "no move worth making": stay put and let hls.js's own nudge and
  * the next fragment land.
  */
@@ -139,6 +154,9 @@ export function liveStallRecoveryTarget(opts: {
   seekableEnd?: number | null;
   cushionSec?: number;
   minGainSec?: number;
+  dryForwardSec?: number;
+  recoverBackwardWhenDry?: boolean;
+  backwardRunwaySec?: number;
 }): number | null {
   const ct = opts.currentTime;
   if (!Number.isFinite(ct) || ct < 0) return null;
@@ -148,9 +166,10 @@ export function liveStallRecoveryTarget(opts: {
   const minGain = Number.isFinite(opts.minGainSec)
     ? (opts.minGainSec as number)
     : LIVE_STALL_RECOVERY_MIN_GAIN_SEC;
+  const end = opts.seekableEnd;
   let best: number | null = null;
   const take = (pos: number) => {
-    if (pos <= ct) return;
+    if (!Number.isFinite(pos)) return;
     if (best === null || pos < best) best = pos;
   };
   // 1. FREE SNAPS — any buffered range starting past the playhead.
@@ -158,8 +177,43 @@ export function liveStallRecoveryTarget(opts: {
     if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
     if (r.start > ct + HOLE_EPS_SEC) take(r.start);
   }
-  // 2. THE EDGE — only when it is a real move, not a sideways hop.
-  const end = opts.seekableEnd;
+  // 2. BACKWARD — opt-in, LAST RESORT, and only when no free forward snap
+  //    exists and the forward runway is dry. Land below hls.js's
+  //    `liveSyncPosition` (edge - liveSyncDuration): with the playhead parked
+  //    PAST that load frontier hls.js refuses to fetch another fragment, so a
+  //    rewind that stops short of it leaves the player deadlocked. MEASURED
+  //    2026-11-27: ct 30.00, buffered [28.07, 30.07], edge 30.08, no request
+  //    after the last fragment, 30 s of frozen clock.
+  if (opts.recoverBackwardWhenDry && best === null) {
+    const dry = Number.isFinite(opts.dryForwardSec)
+      ? (opts.dryForwardSec as number)
+      : LIVE_DRY_FORWARD_MAX_SEC;
+    const runway = Number.isFinite(opts.backwardRunwaySec)
+      ? (opts.backwardRunwaySec as number)
+      : LIVE_BACKWARD_MIN_RUNWAY_SEC;
+    let forward = 0;
+    for (const r of opts.buffered ?? []) {
+      if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
+      if (ct >= r.start - HOLE_EPS_SEC && ct <= r.end + HOLE_EPS_SEC) {
+        forward = Math.max(forward, r.end - ct);
+      }
+    }
+    if (forward <= dry) {
+      const loadFrontier = typeof end === 'number' && Number.isFinite(end)
+        ? end - LIVE_HLS_LOAD_TARGET_SEC - 0.5
+        : Number.POSITIVE_INFINITY;
+      for (const r of opts.buffered ?? []) {
+        if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
+        // A range shorter than the runway cannot give a usable cushion.
+        if (r.end - r.start < runway) continue;
+        const wanted = Math.min(loadFrontier, r.end - runway, ct - 0.25);
+        const target = Math.max(r.start, wanted);
+        if (target < ct - HOLE_EPS_SEC) take(target);
+      }
+    }
+  }
+  // 3. THE EDGE — only when it is a real move, not a sideways hop. Forward
+  //    only, so it can never win over a backward recovery inside the buffer.
   if (typeof end === 'number' && Number.isFinite(end)) {
     const edgeTarget = Math.max(0, end - cushion);
     if (edgeTarget - ct >= minGain) take(edgeTarget);

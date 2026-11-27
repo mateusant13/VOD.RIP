@@ -42,6 +42,8 @@ import { createTwitchAdRotationHandler } from '../twitchAdBlock';
 import { LIVE_BACK_BUFFER_SEC, buildLiveHlsConfig } from '../liveHlsConfig';
 import {
   attachLiveStallRecovery,
+  liveStallRecoveryTarget,
+  type LiveRange,
   type LiveStallMedia,
 } from '../liveStallRecovery';
 import {
@@ -541,6 +543,16 @@ function forwardBufferSec(video: HTMLVideoElement | null): number | null {
   } catch {
     return null;
   }
+}
+
+/** The playhead's own buffered ranges, as plain values for the pure decision. */
+function bufferedRanges(video: HTMLVideoElement): LiveRange[] {
+  const out: LiveRange[] = [];
+  try {
+    const b = video.buffered;
+    for (let i = 0; i < b.length; i += 1) out.push({ start: b.start(i), end: b.end(i) });
+  } catch { /* detached element */ }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1776,7 +1788,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   /** The rate the governor applied last, and when — see LIVE_DELAY_RATE_HOLD_MS. */
   const rateHoldRef = useRef<{ rate: number; at: number }>({ rate: 1, at: 0 });
   const edgeFloorActiveRef = useRef(false);
-  /** Latest measured real delay, for the HUD. null = not measured yet. */
+  /** Rate-limits backward recovery seeks: one per 4 s, so a healthy stream is
+   *  never walked backwards while a fragment is merely in flight. */
+  const lastBackwardSeekMsRef = useRef(0);
   const [liveDelaySec, setLiveDelaySec] = useState<number | null>(null);
   /** How stale the playlist itself is (`edgeAgeSec`) — the floor the governor
    *  cannot beat, so the HUD does not colour the source's hold-back as our miss. */
@@ -1855,6 +1869,29 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     const nearEdge = seekableEnd != null
       && (fromEdge < LIVE_EDGE_FLOOR_SEC
         || (edgeFloorActiveRef.current && fromEdge < LIVE_EDGE_FLOOR_SEC + 0.5));
+
+    // MEASURED 2026-11-27 (:7961): at the edge floor the playhead sat 0.08 s
+    // from the buffer end, the next fragment was aborted, and every existing
+    // candidate was forward-only — 30 s of no progress. Restore a decode
+    // cushion by seeking INTO buffered media, rate-limited and only when dry.
+    const aheadSec = forwardBufferSec(video);
+    if (nearEdge && aheadSec != null && aheadSec <= 0.25 && aheadSec > 0
+      && performance.now() - lastBackwardSeekMsRef.current >= 4000) {
+      const recovery = liveStallRecoveryTarget({
+        currentTime: video.currentTime,
+        buffered: bufferedRanges(video),
+        seekableEnd,
+        recoverBackwardWhenDry: true,
+      });
+      if (recovery != null && recovery < video.currentTime) {
+        lastBackwardSeekMsRef.current = performance.now();
+        lastSeekMsRef.current = Date.now();
+        noteDiag('live', `dry-backward ct=${video.currentTime.toFixed(2)} -> ${recovery.toFixed(2)} ahead=${aheadSec.toFixed(2)}`);
+        video.currentTime = recovery;
+        return;
+      }
+    }
+
     const held = rateHoldRef.current;
     const { rate, seekTo } = liveDelayCorrection({
       trueDelaySec: delay,
@@ -1868,7 +1905,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // The buffer the playhead actually has ahead of it. MEASURED 2026-11-20:
       // without it the governor held 1.1x on a 1.99 s buffer (one segment) and
       // every segment boundary was a dry `waiting`.
-      forwardBufferSec: forwardBufferSec(video),
+      forwardBufferSec: aheadSec,
     });
     // INVARIANT: never let the playhead reach the live frontier at 1x. The
     // loader stops at the edge too, so there is no fragment left to append
@@ -3197,8 +3234,24 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         if (Date.now() - lastFreezeRestartRef.current < LIVE_FREEZE_RESTART_GAP_MS) return;
         lastFreezeRestartRef.current = Date.now();
         const at = v.currentTime;
+        // `startLoad(at)` at a dry playhead is a no-op: hls.js is already
+        // loading there. Move INTO buffered media so the next fragment has
+        // time to append while the playhead still has frames to decode.
+        const seekable = v.seekable;
+        const nowMs = performance.now();
+        const recovery = liveStallRecoveryTarget({
+          currentTime: at,
+          buffered: bufferedRanges(v),
+          seekableEnd: seekable && seekable.length ? seekable.end(seekable.length - 1) : null,
+          recoverBackwardWhenDry: true,
+        });
+        if (recovery !== null && recovery < at && nowMs - lastBackwardSeekMsRef.current >= 4000) {
+          lastBackwardSeekMsRef.current = nowMs;
+          noteDiag('live', `freeze-backward ct=${at.toFixed(2)} -> ${recovery.toFixed(2)} rs=${v.readyState}`);
+          try { v.currentTime = recovery; } catch { /* detached element */ }
+        }
         noteDiag('note', `live_freeze_recovery restart@${at.toFixed(2)} rs=${v.readyState}`);
-        hls.startLoad(at);
+        hls.startLoad(v.currentTime);
       }, LIVE_FREEZE_RESTART_MS);
     };
     const onFreezeWait = () => { armFreezeWatchdog(); };
