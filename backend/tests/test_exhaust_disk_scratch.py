@@ -12,6 +12,7 @@ Mock-only tests:
 """
 import os
 import subprocess
+from services.hidden_spawn import no_window_kwargs
 import sys
 import time
 from pathlib import Path
@@ -377,16 +378,16 @@ def test_transcribe_selfcheck_gated_behind_env():
 
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True,
-        env=base_env,
-    )
+        env=base_env, timeout=300,
+     **no_window_kwargs(),)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "0", "no probe when the selfcheck is not opted in"
 
     env_on = dict(base_env, VODRIP_TRANSCRIBE_SELFCHECK="1")
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True,
-        env=env_on,
-    )
+        env=env_on, timeout=300,
+     **no_window_kwargs(),)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "1", "selfcheck opt-in must run the probe"
 

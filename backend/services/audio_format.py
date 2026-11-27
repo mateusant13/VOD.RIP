@@ -36,6 +36,11 @@ property — it always succeeded, and always succeeded expensively.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 #: yt-dlp format selector for "audio only, and fail rather than take video".
 AUDIO_ONLY_FORMAT_SPEC = "bestaudio/best[vcodec=none][acodec!=none]"
 
@@ -193,7 +198,9 @@ def probe_audio(path: str) -> "dict | None":
         ffprobe = _resolve_ffprobe_exe(_resolve_ffmpeg_exe())
         if not ffprobe:
             return None
-        proc = subprocess.run(
+        from services import hidden_spawn  # noqa: PLC0415 - keeps this module a leaf
+
+        proc = hidden_spawn.run(
             [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries",
              "stream=codec_name,bit_rate:format=format_name,bit_rate",
              "-of", "json", path],
@@ -216,5 +223,6 @@ def probe_audio(path: str) -> "dict | None":
             "codec": stream.get("codec_name") or None,
             "bitrate_kbps": round(int(bitrate) / 1000) if bitrate else None,
         }
-    except Exception:  # noqa: BLE001 - a measurement failure is not a download failure
+    except Exception as _swallowed:  # noqa: BLE001 - a measurement failure is not a download failure
+        logger.debug("audio stream probe skipped: %s", _swallowed)
         return None

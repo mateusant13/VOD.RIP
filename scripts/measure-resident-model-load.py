@@ -18,6 +18,11 @@ Run:
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import hashlib
 import json
 import os
@@ -94,7 +99,7 @@ def _run_arm(arm: str, deadline: float) -> dict:
         cwd=str(BACKEND), env=_arm_env(),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
-    )
+     **no_window_kwargs({}), )
     child = psutil.Process(proc.pid)
     marks: dict = {}
     lines: queue.Queue = queue.Queue()

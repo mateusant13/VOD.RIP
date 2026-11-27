@@ -50,20 +50,20 @@ async def client():
 
 @pytest.mark.asyncio
 async def test_cache_dir_roundtrip(client):
-    resp = await client.post("/api/settings", json={"cache_dir": "D:/caches"})
+    resp = await client.post("/api/settings", json={"cache_dir": "D:/caches"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cache_dir"] == "D:/caches"
 
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cache_dir"] == "D:/caches"
 
 
 @pytest.mark.asyncio
 async def test_cache_dir_blank_returns_to_auto(client):
-    resp = await client.post("/api/settings", json={"cache_dir": "D:/caches"})
+    resp = await client.post("/api/settings", json={"cache_dir": "D:/caches"}, timeout=10.0)
     assert resp.status_code == 200
-    resp = await client.post("/api/settings", json={"cache_dir": "   "})
+    resp = await client.post("/api/settings", json={"cache_dir": "   "}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cache_dir"] == "", "whitespace cache_dir means auto"
 
@@ -80,7 +80,7 @@ async def test_whisper_cache_routed_by_own_setting(client, monkeypatch):
     resp = await client.post(
         "/api/settings",
         json={"cache_dir": "D:/caches", "whisper_model_cache": "H:/VOD.RIP-models"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert disk_hygiene.whisper_cache_dir() == Path("H:/VOD.RIP-models")
     assert archive_transcribe._cache_dir() == Path("H:/VOD.RIP-models")
@@ -92,7 +92,7 @@ async def test_whisper_cache_routed_by_own_setting(client, monkeypatch):
     monkeypatch.setattr("services.settings.cache_root", lambda: None)
     resp = await client.post(
         "/api/settings", json={"cache_dir": "D:/caches", "whisper_model_cache": ""}
-    )
+    , timeout=10.0)
     assert resp.status_code == 200
     assert disk_hygiene.whisper_cache_dir() == disk_hygiene._get_appdata_dir() / "whisper-models"
 
@@ -101,7 +101,7 @@ async def test_whisper_cache_routed_by_own_setting(client, monkeypatch):
 async def test_ytdlp_cache_routed_through_cache_dir(client, tmp_path, monkeypatch):
     monkeypatch.delenv("VODRIP_CACHE_DIR", raising=False)
     caches = tmp_path / "caches"
-    resp = await client.post("/api/settings", json={"cache_dir": str(caches)})
+    resp = await client.post("/api/settings", json={"cache_dir": str(caches)}, timeout=10.0)
     assert resp.status_code == 200
     assert ytdlp_cache._get_cache_dir() == caches / "yt-dlp-cache"
     assert (caches / "yt-dlp-cache").is_dir()
@@ -115,9 +115,24 @@ async def test_preview_root_routed_through_data_dir(client, monkeypatch):
     monkeypatch.delenv("VODRIP_DATA_DIR", raising=False)
     resp = await client.post(
         "/api/settings", json={"cache_dir": "C:/heavy", "data_dir": "D:/data"}
-    )
+    , timeout=10.0)
     assert resp.status_code == 200
     assert preview_root() == Path("D:/data") / "kd_preview"
+
+
+def _pin_models_root(monkeypatch, root):
+    """Pin the disk probe that decides WHICH drive holds model.onnx.
+
+    `_cache_dir()` asks `models_root_with()` for the root (the 2026-11-11 fix:
+    the embedder's own file decides its drive), so on a dev box whose weights
+    sit on another drive the un-stubbed probe answers THAT drive and every
+    expectation below turns into a fact about the machine. These arms are about
+    precedence and migration, so the probe is pinned and the subject stays live.
+    """
+    def probe(rel, *a, **kw):
+        return Path(str(root))
+    probe.cache_clear = lambda: None   # cache_dir_changed() clears the real one
+    monkeypatch.setattr("services.disk_hygiene.models_root_with", probe)
 
 
 def test_embed_models_follow_models_folder_not_cache_dir(monkeypatch, tmp_path):
@@ -127,6 +142,11 @@ def test_embed_models_follow_models_folder_not_cache_dir(monkeypatch, tmp_path):
     monkeypatch.delenv("VODRIP_EMBED_CACHE", raising=False)
     monkeypatch.delenv("VODRIP_WHISPER_CACHE", raising=False)  # env cleared so the setting wins
     monkeypatch.setenv("VODRIP_CACHE_DIR", str(tmp_path / "cache"))
+    # models_root_with() prefers the drive that actually HOLDS model.onnx (the
+    # 2026-11-11 fix), so on a dev box whose weights sit on another drive the
+    # un-stubbed probe answers that drive. Pin the probe to the settings root:
+    # this arm is about cache_dir never winning, not about the file search.
+    _pin_models_root(monkeypatch, "H:/VOD.RIP-models")
     with patch("deps.settings_mgr") as mgr:
         mgr.get.return_value = SimpleNamespace(
             cache_dir="D:/caches", whisper_model_cache="H:/VOD.RIP-models"
@@ -140,7 +160,10 @@ def test_embed_models_auto_under_models_drive(monkeypatch, tmp_path):
     monkeypatch.delenv("VODRIP_EMBED_CACHE", raising=False)
     monkeypatch.delenv("VODRIP_WHISPER_CACHE", raising=False)
     monkeypatch.setenv("VODRIP_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr("services.disk_hygiene.best_model_cache_drive", lambda: "H:\\")
+    # The auto-picked models drive is what models_root_with() answers; pin it so
+    # "auto" means the models root, not this box's weight location.
+    _pin_models_root(monkeypatch, "H:/VOD.RIP-models")
+    archive_embed.cache_dir_changed()   # drop the lru from any earlier arm
     with patch("deps.settings_mgr") as mgr:
         mgr.get.return_value = SimpleNamespace(cache_dir="D:/caches", whisper_model_cache="")
         assert archive_embed._cache_dir() == Path("H:\\VOD.RIP-models") / "embed-models"
@@ -153,6 +176,8 @@ def test_embed_models_legacy_cache_dir_reused_until_migrated(monkeypatch, tmp_pa
     monkeypatch.delenv("VODRIP_EMBED_CACHE", raising=False)
     monkeypatch.delenv("VODRIP_WHISPER_CACHE", raising=False)
     monkeypatch.setenv("VODRIP_CACHE_DIR", str(tmp_path / "cache"))
+    _pin_models_root(monkeypatch, tmp_path / "models")
+    archive_embed.cache_dir_changed()
     legacy = tmp_path / "cache" / "embed-models"
     (legacy / "e5-small-int8").mkdir(parents=True)
     with patch("deps.settings_mgr") as mgr:
@@ -193,6 +218,9 @@ def test_embed_cache_dir_memoized_per_env(monkeypatch, tmp_path):
     monkeypatch.delenv("VODRIP_EMBED_CACHE", raising=False)
     monkeypatch.delenv("VODRIP_WHISPER_CACHE", raising=False)
     monkeypatch.setenv("VODRIP_CACHE_DIR", str(tmp_path / "cache"))
+    # models_root_with() calls whisper_cache_dir() itself when it is not pinned;
+    # counting it here would then measure two consumers, not the memo.
+    _pin_models_root(monkeypatch, tmp_path / "models")
     archive_embed.cache_dir_changed()
     calls = {"n": 0}
     real = disk_hygiene.whisper_cache_dir
@@ -230,7 +258,7 @@ async def test_probe_file_lands_under_whisper_model_cache(client, tmp_path, monk
     monkeypatch.delenv("VODRIP_CACHE_DIR", raising=False)
     resp = await client.post(
         "/api/settings", json={"whisper_model_cache": str(tmp_path / "caches" / "VOD.RIP-models")}
-    )
+    , timeout=10.0)
     assert resp.status_code == 200
 
     cache = disk_hygiene.whisper_cache_dir()

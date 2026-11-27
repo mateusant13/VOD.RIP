@@ -421,7 +421,7 @@ async def client():
 
 
 async def test_get_plugins_payload_shape(client: AsyncClient) -> None:
-    r = await client.get("/api/plugins")
+    r = await client.get("/api/plugins", timeout=10.0)
     assert r.status_code == 200
     j = r.json()
     assert set(j) == {"plugins", "alwaysOn", "totals", "enabled"}
@@ -450,7 +450,7 @@ async def test_get_plugins_totals_respect_shares(client: AsyncClient) -> None:
             "plugin_live_preview": False,
         }
     })
-    r = await client.get("/api/plugins")
+    r = await client.get("/api/plugins", timeout=10.0)
     assert r.status_code == 200
     j = r.json()
     assert [p["id"] for p in j["plugins"]] == [
@@ -469,7 +469,7 @@ async def test_get_plugins_totals_respect_shares(client: AsyncClient) -> None:
 
 
 async def test_post_plugin_persists_via_route(client: AsyncClient) -> None:
-    r = await client.post("/api/plugins", json={"id": "transcribe", "enabled": True})
+    r = await client.post("/api/plugins", json={"id": "transcribe", "enabled": True}, timeout=10.0)
     assert r.status_code == 200
     assert _on_disk()["plugins"]["plugin_transcribe"] is True
     j = r.json()
@@ -479,20 +479,20 @@ async def test_post_plugin_persists_via_route(client: AsyncClient) -> None:
     # enabled), so the totals carry its 400 MB VRAM / 600 MB RAM as well.
     assert j["totals"] == {"disk_mb": 397, "vram_mb": 2448, "ram_mb": 3160}
     # and off again through the same route
-    r2 = await client.post("/api/plugins", json={"id": "transcribe", "enabled": False})
+    r2 = await client.post("/api/plugins", json={"id": "transcribe", "enabled": False}, timeout=10.0)
     assert r2.status_code == 200
     assert _on_disk()["plugins"]["plugin_transcribe"] is False
     assert "transcribe" not in r2.json()["enabled"]
 
 
 async def test_post_plugin_refuses_unknown_and_malformed(client: AsyncClient) -> None:
-    r = await client.post("/api/plugins", json={"id": "no-such-plugin", "enabled": True})
+    r = await client.post("/api/plugins", json={"id": "no-such-plugin", "enabled": True}, timeout=10.0)
     assert r.status_code == 400
     assert enabled_map() == {p.id: p.defaultOn for p in PLUGINS}
-    assert (await client.post("/api/plugins", json={"id": "transcribe"})).status_code == 400
-    assert (await client.post("/api/plugins", json={"enabled": True})).status_code == 400
-    assert (await client.post("/api/plugins", json={"id": 7, "enabled": True})).status_code == 400
-    assert (await client.post("/api/plugins", json={"id": "transcribe", "enabled": "yes"})).status_code == 400
+    assert (await client.post("/api/plugins", json={"id": "transcribe"}, timeout=10.0)).status_code == 400
+    assert (await client.post("/api/plugins", json={"enabled": True}, timeout=10.0)).status_code == 400
+    assert (await client.post("/api/plugins", json={"id": 7, "enabled": True}, timeout=10.0)).status_code == 400
+    assert (await client.post("/api/plugins", json={"id": "transcribe", "enabled": "yes"}, timeout=10.0)).status_code == 400
 
 
 # ── 10. registry <-> frontend mirror drift ──────────────────────────────────

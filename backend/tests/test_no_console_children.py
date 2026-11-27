@@ -34,6 +34,7 @@ import ast
 import re
 import shutil
 import subprocess
+from services.hidden_spawn import no_window_kwargs
 import sys
 from pathlib import Path
 
@@ -148,7 +149,7 @@ def find_invisible_program_spawns(path: Path) -> list[str]:
     spawned its law arms with `CREATE_NO_WINDOW` and no STARTUPINFO, and
     `scripts/lib/orphan_guard.ChildGuard.spawn` spawned with no flags at all.
     Both passed this file. The rule is the backend's: a raw spawn is allowed only
-    when the call itself proves it is hidden — it unpacks ``hidden_kwargs(...)``
+    when the call itself proves it is hidden — it unpacks ``no_window_kwargs(...)``
     or passes ``startupinfo``.
     """
     tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
@@ -183,9 +184,9 @@ def find_invisible_program_spawns(path: Path) -> list[str]:
             continue
         # A GUARD PASSED AS A VARIABLE IS STILL A GUARD (measured 2026-11-12: the detector accused
         # `measure-warm-coverage.py`, whose `creationflags=flags` comes straight from
-        # `hidden_kwargs`, and a gate that accuses a correct site loses its authority).
+        # `no_window_kwargs`, and a gate that accuses a correct site loses its authority).
         dumped = ast.dump(node)
-        if ("hidden_kwargs" in dumped or "startupinfo" in dumped
+        if ("no_window_kwargs" in dumped or "startupinfo" in dumped
                 or "creationflags" in dumped or "hidden_exec" in dumped or "hidden_spawn" in dumped):
             continue
         if inherits_console and any(k.arg == "env" for k in node.keywords):
@@ -307,7 +308,7 @@ def test_no_invisible_program_spawn_in_tools():
         offenders.extend(find_invisible_program_spawns(path))
     assert not offenders, (
         "a raw subprocess spawn must carry the hidden flags — use hidden_exec.run/popen\n"
-        "or unpack **hidden_kwargs(...) on the same call:\n" + "\n".join(offenders)
+        "or unpack **no_window_kwargs(...) on the same call:\n" + "\n".join(offenders)
     )
 
 
@@ -366,7 +367,7 @@ def test_the_two_new_scanners_are_not_vacuous(tmp_path: Path):
         "def go(argv):\n"
         "    return subprocess.Popen(['x'])\n"
         "def also(argv):\n"
-        "    return subprocess.run(argv, **hidden_kwargs({'timeout': 5}))\n"
+        "    return subprocess.run(argv, **no_window_kwargs({'timeout': 5}))\n"
         "def guarded(argv):\n"
         "    return subprocess.Popen(argv, creationflags=0x08000000)\n",
         encoding="utf-8",
@@ -374,7 +375,7 @@ def test_the_two_new_scanners_are_not_vacuous(tmp_path: Path):
     py_hits = find_invisible_program_spawns(bad_py)
     assert len(py_hits) == 1, py_hits
     assert "bad_spawn.py:3" in py_hits[0], "the BARE spawn (line 3) must be the one reported"
-    assert "also" not in py_hits[0], "a **hidden_kwargs spawn must be accepted"
+    assert "also" not in py_hits[0], "a **no_window_kwargs spawn must be accepted"
     assert "guarded" not in py_hits[0], "an explicit creationflags spawn must be accepted"
 
     bad_ps1 = tmp_path / "bad.ps1"
@@ -439,24 +440,30 @@ def test_the_harness_shell_spawn_is_patched_and_a_revert_is_named(tmp_path: Path
     bundle = Path("H:/bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js")
     if not bundle.exists():
         return  # no omp install on this machine: nothing to detect, and not a failure
-    ok = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True)
+    ok = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True,
+                        timeout=120, **no_window_kwargs())
     assert ok.returncode == 0, (
         "the installed omp bundle lost the console guard - the owner's desktop will get windows "
         "again; run `py -3 scripts/harness-console-hide.py --apply`:\n" + ok.stdout
     )
     text = bundle.read_text(encoding="utf-8", errors="surrogateescape")
-    marker = "let r=!0,i=await smc"
-    assert marker in text, "the adn() guard shape changed; update scripts/harness-console-hide.py"
+    # Shape, not identifier: the bundle renames its functions every release
+    # (adn -> Xhn, smc -> yPc between 2026-11-12 and 2026-11-17), and a
+    # name-pinned marker reports a revert for a bundle that is merely newer.
+    marker = "let r=!0,i=await "
+    assert marker in text, "the spawn-wrapper guard shape changed; update scripts/harness-console-hide.py"
     copy = tmp_path / "cli.js"
-    copy.write_text(text.replace(marker, "let r=!t.hostHasInheritableConsole,i=await smc", 1),
-                    encoding="utf-8", errors="surrogateescape")
+    copy.write_text(
+        text.replace(marker, "let r=!t.hostHasInheritableConsole,i=await ", 1),
+        encoding="utf-8", errors="surrogateescape")
     bad = subprocess.run([sys.executable, str(script), "--check", "--bundle", str(copy)],
-                         capture_output=True, text=True)
-    assert bad.returncode == 1 and "adn-windowsHide" in bad.stdout, (
+                         capture_output=True, text=True, timeout=120, **no_window_kwargs())
+    assert bad.returncode == 1 and "spawn-wrapper-never-inherits" in bad.stdout, (
         "the revert detector passed a bundle whose shell spawn is un-hidden:\n" + bad.stdout
     )
 
 
 if __name__ == "__main__":
-    rc = subprocess.run([sys.executable, "-m", "pytest", str(Path(__file__)), "-q"]).returncode
+    rc = subprocess.run([sys.executable, "-m", "pytest", str(Path(__file__)), "-q"],
+                        timeout=900).returncode
     raise SystemExit(rc)

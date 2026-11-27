@@ -195,7 +195,7 @@ async def test_disks_route_response(client, monkeypatch):
     monkeypatch.setattr(disk_detect, "disk_inventory", lambda: inv)
     monkeypatch.setattr(disk, "biggest_fixed_drive", lambda: "I:\\")
     monkeypatch.setattr(disk, "best_model_cache_drive", lambda: "H:\\")
-    resp = await client.get("/api/disks")
+    resp = await client.get("/api/disks", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert len(data["drives"]) == 2
@@ -327,7 +327,7 @@ async def test_settings_route_persists_data_dir(client):
         resp = await client.post(
             "/api/settings",
             json={"cache_dir": "", "data_dir": "D:\\VOD.RIP-data"},
-        )
+         timeout=10.0)
     assert resp.status_code == 200
     assert dm.apply_settings.called
     saved = resp.json()
@@ -337,6 +337,6 @@ async def test_settings_route_persists_data_dir(client):
 
     # Blank data_dir clears back to auto ('').
     with patch("routers.settings.settings_mgr", mgr), patch("routers.settings.download_mgr"):
-        resp = await client.post("/api/settings", json={"data_dir": "  "})
+        resp = await client.post("/api/settings", json={"data_dir": "  "}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["data_dir"] == ""

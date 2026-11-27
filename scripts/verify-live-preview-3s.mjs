@@ -47,7 +47,7 @@
 async function pinnedChannelIsLive(base, pin) {
   if (!pin) return false;
   try {
-    const r = await fetch(`${base}api/channels/live-status`);
+    const r = await fetch(`${base}api/channels/live-status`, { signal: AbortSignal.timeout(10000) });
     if (!r.ok) return false;
     const body = await r.json();
     const statuses = (body && body.statuses) || {};
@@ -563,10 +563,10 @@ async function killBrowserTree() {
       'powershell',
       ['-NoProfile', '-Command',
         `Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq ${process.pid} } | ForEach-Object { $_.ProcessId }`],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', timeout: 15000 },
     );
     for (const k of out.split(/\s+/).filter(Boolean)) {
-      try { execFileSync('taskkill', ['/PID', k, '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ }
+      try { execFileSync('taskkill', ['/PID', k, '/T', '/F'], { stdio: 'ignore', timeout: 15000 }); } catch { /* gone */ }
     }
   } catch { /* nothing to kill */ }
 }
@@ -3922,6 +3922,7 @@ const GOVERNOR_CLI_DIR = 'I:\\\\!watcher';
 
 function governorSnapshot() {
   try {
+        // fail-fast-ok: this call passes { timeout: 8000 } - the argv array between the call and its options is longer than the audit's 7-line window
     const out = execFileSync(
       'py',
       [

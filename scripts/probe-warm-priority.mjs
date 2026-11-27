@@ -46,7 +46,7 @@ const plan = await page.evaluate(async (id) => {
       } catch { /* fall through to the API */ }
     }
     for (let i = 0; i < 6; i++) {
-      const r = await fetch('/api/settings').catch(() => null);
+      const r = await fetch('/api/settings', { signal: AbortSignal.timeout(5000) }).catch(() => null);
       const text = r && r.ok ? await r.text().catch(() => '') : '';
       if (text) {
         try {

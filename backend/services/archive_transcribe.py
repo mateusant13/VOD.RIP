@@ -347,7 +347,8 @@ def _cpu_thread_budget() -> int:
     try:
         if _cpu_load_high():
             frac = min(frac, _CPU_CAP_FRAC_BUSY)
-    except Exception:  # an unmeasurable box is never clamped (fail-open, as the probe does)
+    except Exception as _swallowed:  # an unmeasurable box is never clamped (fail-open, as the probe does)
+        logger.debug("cpu-load clamp probe skipped: %s", _swallowed)
         pass
     return max(1, int(frac * (os.cpu_count() or 4)))
 
@@ -2281,7 +2282,8 @@ def _ensure_cuda_libs() -> None:
         return
     try:
         import site as _site
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("site-packages probe skipped: %s", _swallowed)
         return
     env_name = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
     subdir = "bin" if os.name == "nt" else "lib"
@@ -2970,7 +2972,8 @@ def _private_commit_mb() -> Optional[float]:
         import psutil
 
         return psutil.Process().memory_info().private / 1e6
-    except Exception:  # noqa: BLE001 - a probe must never raise
+    except Exception as _swallowed:  # noqa: BLE001 - a probe must never raise
+        logger.debug("private-commit probe skipped: %s", _swallowed)
         return None
 
 
@@ -6805,7 +6808,8 @@ def _pid_started_at(pid: int) -> "float | None":
         import psutil
 
         return float(psutil.Process(pid).create_time())
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("process create-time probe skipped: %s", _swallowed)
         return None
 
 
@@ -9659,7 +9663,8 @@ def _video_original_language(platform: str, video_id: str) -> Optional[str]:
             "SELECT original_language FROM videos WHERE platform = ? AND video_id = ?",
             (platform, video_id),
         )
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("original-language read skipped: %s", _swallowed)
         return None
     if not rows:
         return None
@@ -11231,6 +11236,42 @@ _REAP_INTERVAL_S = 60.0
 _REAP_LEASE_S = 600.0
 _last_reap_at = 0.0
 
+# --- bounded generation: the arena is freed with the PROCESS -----------------
+# MEASURED 2026-11-27 (stutter DM dm-7cc38de8746e26432453 + this lane's psutil
+# read of the same pid): the long-lived child (pid 24004, born 03:12:47) grew
+# from 1.60 GB to 5.01 GB of PRIVATE COMMIT (rss 1.22 GB, 30 threads) inside
+# 20 min of real transcription, while a fresh pinned generation boots at
+# 925-1026 MB with torch loaded and the declared ceiling for ONE child is
+# 2.0 GiB. CPython and the native BLAS/allocator arenas do not hand pages back
+# while the process lives, so a long generation is a leak by construction: the
+# loop ends its generation at a JOB BOUNDARY (never mid-job - a claim is only
+# released by finishing) and worker_server spawns the next one.
+_GENERATION_MAX_S = 1800.0
+_GENERATION_MAX_JOBS = 12
+
+
+def _generation_spent(seconds: float, jobs: int) -> bool:
+    """True when this child has earned a fresh process.
+
+    Arenas are released with the process, so the only lever that returns the
+    commit without killing work in flight is ending a SPENT generation between
+    jobs. Both inputs are declared above; neither is a measurement of the box.
+    """
+    return seconds >= _GENERATION_MAX_S or jobs >= _GENERATION_MAX_JOBS
+
+def _generation_should_end(seconds: float, jobs: int, pending: bool) -> bool:
+    """A spent generation ends ONLY with nothing in flight.
+
+    ``pending`` is the claim ledger: a row a worker is running is released by
+    finishing it, or by its lease expiring after the process dies, which charges
+    the job an attempt. Ending the generation mid-job is therefore a RETRY for
+    work that was about to complete - the exact waste the bound exists to avoid
+    paying twice.
+    """
+    return not pending and _generation_spent(seconds, jobs)
+
+
+
 
 def _reap_lease_seconds() -> float:
     """Lease to reap with, decided by whether another consumer can exist."""
@@ -11245,7 +11286,8 @@ def _reap_lease_seconds() -> float:
 
         if not psutil.pid_exists(int(owner)):
             return _REAP_LEASE_S
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("owner-pid lease probe skipped: %s", _swallowed)
         pass
     return float(archive_db.ORPHANED_JOB_LEASE_SEC)
 
@@ -11398,6 +11440,8 @@ def _run_worker(
         # model to keep, and _has_any_job_row already filtered the empty queue.
         once_grace = _once_grace_seconds() if once else 0.0
         last_work_at: list = [None]
+        generation_started = time.monotonic()
+        generation_jobs = 0
 
         def _chat_in_flight() -> int:
             """Chat backfills this pass is running RIGHT NOW.
@@ -11702,6 +11746,18 @@ def _run_worker(
                     and result.get("requeued")
                 ):
                     return
+                if not once:
+                    generation_jobs += 1
+                    spent_s = time.monotonic() - generation_started
+                    if _generation_should_end(spent_s, generation_jobs, bool(pending)):
+                        logger.info(
+                            "archive transcribe: generation spent (%.0f s, %d job(s)) "
+                            "- exiting so the next child boots its arenas fresh "
+                            "(private commit only returns with the process)",
+                            spent_s,
+                            generation_jobs,
+                        )
+                        break
     finally:
         _transcribe_cap[0] = _prev_transcribe_cap
         if max_workers is None:

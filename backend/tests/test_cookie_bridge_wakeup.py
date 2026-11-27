@@ -226,7 +226,7 @@ async def test_enable_route_launches_no_browser(client, monkeypatch):
         return real_popen.__new__(real_popen)
 
     monkeypatch.setattr(subprocess, "Popen", spy)
-    resp = await client.post("/api/session/cookies/enable")
+    resp = await client.post("/api/session/cookies/enable", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"enabled": True}
     assert launched == [], f"enable route launched: {launched}"

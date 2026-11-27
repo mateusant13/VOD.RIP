@@ -275,7 +275,7 @@ async def test_extension_reload_directive_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
 
     async with _directive_test_client() as client:
-        st = await client.get("/api/extension/status")
+        st = await client.get("/api/extension/status", timeout=10.0)
         assert st.status_code == 200
         body = st.json()
         assert body["ok"] is True
@@ -284,28 +284,28 @@ async def test_extension_reload_directive_roundtrip(monkeypatch, tmp_path):
         assert body["version"], "status must resolve the bundled extension version"
         version = body["version"]
 
-        r = await client.post("/api/extension/reload", json={"to": version})
+        r = await client.post("/api/extension/reload", json={"to": version}, timeout=10.0)
         assert r.status_code == 200
         assert r.json()["ok"] is True
         assert (data_dir() / cb._RELOAD_DIRECTIVE_FILE).is_file(), (
             "directive must persist under the data dir"
         )
 
-        st = await client.get("/api/extension/status")
+        st = await client.get("/api/extension/status", timeout=10.0)
         assert st.json()["reloadTo"] == version
 
         # A mismatched version must NOT clear the directive (the SW only
         # confirms after its manifest version matches the staged copy).
-        r = await client.post("/api/extension/reload-done", json={"version": "0.0.0"})
+        r = await client.post("/api/extension/reload-done", json={"version": "0.0.0"}, timeout=10.0)
         assert r.status_code == 200
         assert r.json()["cleared"] is False
-        st = await client.get("/api/extension/status")
+        st = await client.get("/api/extension/status", timeout=10.0)
         assert st.json()["reloadTo"] == version
 
-        r = await client.post("/api/extension/reload-done", json={"version": version})
+        r = await client.post("/api/extension/reload-done", json={"version": version}, timeout=10.0)
         assert r.status_code == 200
         assert r.json()["cleared"] is True
-        st = await client.get("/api/extension/status")
+        st = await client.get("/api/extension/status", timeout=10.0)
         assert st.json()["reloadTo"] is None
 
 
@@ -314,7 +314,7 @@ async def test_extension_reload_requires_version(monkeypatch, tmp_path):
     monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path))
     async with _directive_test_client() as client:
         for bad in ({}, {"to": ""}, {"to": "x" * 65}):
-            r = await client.post("/api/extension/reload", json=bad)
+            r = await client.post("/api/extension/reload", json=bad, timeout=10.0)
             assert r.status_code == 422, f"expected 422 for {bad}"
-        st = await client.get("/api/extension/status")
+        st = await client.get("/api/extension/status", timeout=10.0)
         assert st.json()["reloadTo"] is None

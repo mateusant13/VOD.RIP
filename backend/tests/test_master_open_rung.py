@@ -95,7 +95,7 @@ def _opening_rung(session, master: str) -> str:
     """
     first = _master_urls(master)[0]
     rid = first.rsplit("id=", 1)[-1]
-    return session.resource_map.get(rid, first)
+    return session.resource_map.get(rid, first)  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
 
 
 # ---------------------------------------------------------------------------

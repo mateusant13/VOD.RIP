@@ -104,7 +104,7 @@ async def test_history_shape_order_and_channel_scope(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "twitch", "slug": "chan", "limit": 50},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     msgs = resp.json()["messages"]
     # Oldest→newest across the synthetic live capture AND the archived VOD;
@@ -127,7 +127,7 @@ async def test_history_respects_limit(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "twitch", "slug": "chan", "limit": 3},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     msgs = resp.json()["messages"]
     assert [m["text"] for m in msgs] == ["old vod msg", "mid vod msg", "new vod msg"]
@@ -147,7 +147,7 @@ async def test_history_fallback_order_for_ts_missing_rows(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "kick", "slug": "chan", "limit": 10},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert [m["text"] for m in resp.json()["messages"]] == ["first", "second", "third"]
     assert all(m["ts"] is None for m in resp.json()["messages"])
@@ -197,7 +197,7 @@ async def test_history_youtube_matches_bare_and_at_handle_slugs(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "youtube", "slug": "titiltei", "limit": 50},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     msgs = resp.json()["messages"]
     assert [m["text"] for m in msgs] == [
@@ -216,7 +216,7 @@ async def test_history_youtube_matches_bare_and_at_handle_slugs(client):
     resp2 = await client.get(
         "/api/chat/history",
         params={"platform": "youtube", "slug": "@titiltei", "limit": 50},
-    )
+     timeout=10.0)
     assert resp2.status_code == 200
     assert [m["text"] for m in resp2.json()["messages"]] == [m["text"] for m in msgs]
 
@@ -226,7 +226,7 @@ async def test_history_empty_db_returns_empty(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "twitch", "slug": "chan"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"messages": []}
 
@@ -237,7 +237,7 @@ async def test_history_unknown_channel_returns_empty(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "twitch", "slug": "nobody"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"messages": []}
 
@@ -246,7 +246,7 @@ async def test_history_rejects_unknown_platform(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "myspace", "slug": "chan"},
-    )
+     timeout=10.0)
     assert resp.status_code == 400
 
 
@@ -255,5 +255,5 @@ async def test_history_rejects_out_of_range_limit(client):
     resp = await client.get(
         "/api/chat/history",
         params={"platform": "twitch", "slug": "chan", "limit": 0},
-    )
+     timeout=10.0)
     assert resp.status_code == 422

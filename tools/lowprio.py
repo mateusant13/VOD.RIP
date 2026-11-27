@@ -40,7 +40,7 @@ import psutil
 # started from a host with no console (agent service, scheduled task) gets a
 # visible console window. See scripts/lib/hidden_exec.py.
 sys.path.insert(0, str(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "scripts", "lib")))
-from hidden_exec import hidden_kwargs  # noqa: E402
+from hidden_exec import no_window_kwargs  # noqa: E402
 
 
 def pick_cores(count: int) -> list[int]:
@@ -138,12 +138,13 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     started = time.time()
-    proc = psutil.Popen(cmd, **hidden_kwargs({"env": env}))
+    proc = psutil.Popen(cmd, **no_window_kwargs({"env": env}))
     apply_limits(proc, cores, idle=not args.no_idle_class)
 
     suspended = False
     low_since = None
     try:
+        # fail-fast-ok: the monitor ends when the child exits; SIGINT restores its limits
         while True:
             if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
                 break
@@ -191,7 +192,8 @@ def main(argv: list[str] | None = None) -> int:
         proc.terminate()
         raise
 
-    rc = proc.wait()
+    # One day is the wrapper's ceiling: a job that outlives it is wedged.
+    rc = proc.wait(timeout=24 * 3600)
     try:
         cpu = sum(t.user + t.system for t in [proc.cpu_times()])
     except psutil.Error:

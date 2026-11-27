@@ -1,0 +1,28 @@
+# C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\.watcher-project.toml — written by `python tools/project_prep.py`.
+# Derived from the governor's own [[projects]] entry; re-run the tool rather
+# than editing the derived keys by hand.
+#
+# LEFT DELIBERATELY EMPTY: [[launchers]], [[expect]] and [budget]. They need
+# evidence about what this project runs and what it costs. The journal now
+# supplies it: `project_launch` rows with launcher="(undeclared)" name every
+# process the attribution ladder placed here that no declaration covers.
+# Read `python -m watcher project <id> --explain` and declare what you see.
+schema = 1
+id = "vodrip"
+name = "VOD.RIP"
+kind = "media"
+roots = ["C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP"]
+
+[governance]
+allow_ecoqos = true
+allow_duty_cycle = true
+gpu_sensitive = false
+browser_sensitive = false
+gaming_commit_cap_gb = 5.0
+
+[[watch]]
+path = "state"
+note = "runtime state the project writes"
+[[watch]]
+path = "docs"
+note = "decisions and measurements"

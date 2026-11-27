@@ -163,7 +163,7 @@ async def test_returns_timed_rows_for_best_lang(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["has_subtitles"] is True
@@ -189,7 +189,7 @@ async def test_prefers_manual_subtitles_over_auto_same_family(client, monkeypatc
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://youtu.be/abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["has_subtitles"] is True
@@ -207,7 +207,7 @@ async def test_no_captions_returns_explicit_empty(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {
         "url": "https://www.youtube.com/watch?v=abc123XYZ",
@@ -237,7 +237,7 @@ async def test_skips_merged_and_junk_codes(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["lang"] == "pt"
     assert fake.urlopen_calls == ["http://x/pt.vtt"]
@@ -269,7 +269,7 @@ async def test_vtt_429_retries_then_falls_back_to_json3(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["has_subtitles"] is True
@@ -297,7 +297,7 @@ async def test_falls_through_to_next_candidate_when_best_fails(client, monkeypat
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["lang"] == "en"
@@ -314,7 +314,7 @@ async def test_non_youtube_url_rejected(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://twitch.tv/videos/12345", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 400
     assert fake.extract_calls == 0  # rejected before any yt-dlp work
     _clear_cache()
@@ -327,7 +327,7 @@ async def test_youtube_url_without_video_id_rejected(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 400
     assert fake.extract_calls == 0
     _clear_cache()
@@ -344,7 +344,7 @@ async def test_positive_and_negative_results_are_cached(client, monkeypatch):
         resp = await client.get(
             "/api/subtitles",
             params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-        )
+         timeout=10.0)
         assert resp.status_code == 200
         assert resp.json()["has_subtitles"] is True
     assert fake.extract_calls == 1  # second call served from cache
@@ -356,7 +356,7 @@ async def test_positive_and_negative_results_are_cached(client, monkeypatch):
         resp = await client.get(
             "/api/subtitles",
             params={"url": "https://www.youtube.com/watch?v=empty0001", "langs": "en,pt,es"},
-        )
+         timeout=10.0)
         assert resp.json()["has_subtitles"] is False
     assert fake2.extract_calls == 1
     _clear_cache()
@@ -376,11 +376,11 @@ async def test_concurrent_requests_share_one_fetch(client, monkeypatch):
         client.get(
             "/api/subtitles",
             params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-        ),
+         timeout=10.0),
         client.get(
             "/api/subtitles",
             params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-        ),
+         timeout=10.0),
     )
     assert resp_a.status_code == 200 and resp_b.status_code == 200
     assert resp_a.json() == resp_b.json()
@@ -399,6 +399,6 @@ async def test_extract_failure_is_502(client, monkeypatch):
     resp = await client.get(
         "/api/subtitles",
         params={"url": "https://www.youtube.com/watch?v=abc123XYZ", "langs": "en,pt,es"},
-    )
+     timeout=10.0)
     assert resp.status_code == 502
     _clear_cache()

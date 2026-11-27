@@ -787,7 +787,7 @@ try {
       return;
     }
     try {
-      const resp = await route.fetch();
+      const resp = await route.fetch({ timeout: 30000 });
       const body = await resp.json();
       let flipped = 0;
       for (const key of ['channel_kick_enabled', 'channel_twitch_enabled', 'channel_youtube_enabled']) {
@@ -967,7 +967,7 @@ try {
   let instrumentGap = [];
   try {
     const url = `http://127.0.0.1:${PORT}/api/channel/videos?url=${encodeURIComponent(CHANNEL)}&platform=twitch&limit=25&page=1`;
-    const resp = await fetch(url);
+    const resp = await fetch(url, { signal: AbortSignal.timeout(30000) });
     const body = await resp.json();
     const served = body?.platforms ?? null;
     // The route answers `platforms` as a LIST of names today and a count map in

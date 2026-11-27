@@ -108,7 +108,7 @@ const say = (line) => {
 /** The pid LISTENING on the port, from the OS table, or null. */
 function listenerPid() {
   try {
-    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8' });
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 15000 });
     for (const line of out.split(/\r?\n/)) {
       const parts = line.trim().split(/\s+/);
       if (parts.length < 5 || parts[0] !== 'TCP' || parts[3] !== 'LISTENING') continue;

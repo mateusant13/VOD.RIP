@@ -67,7 +67,10 @@ print(f"transcript rows: {total}")
 t1 = time.time()
 passes = 0
 cum_hits = 0
+max_iter = 200
 while True:
+    if passes >= max_iter:
+        raise SystemExit(f"scan never drained after {passes} passes")
     stats = run_scan_once()
     passes += 1
     cum_hits += stats["hits"]
@@ -107,7 +110,12 @@ eid = archive_db.upsert_watched_entity(
 print(f"\nmanual entity id={eid}; scanning full corpus again "
       f"({time.time()-t1:.1f}s to prep)")
 t1 = time.time()
+passes2 = 0
+max_iter = 200
 while True:
+    if passes2 >= max_iter:
+        raise SystemExit(f"manual scan never drained after {passes2} passes")
+    passes2 += 1
     stats = run_scan_once()
     if stats["scanned"] == 0:
         break

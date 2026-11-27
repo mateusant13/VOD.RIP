@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import hashlib
 import os
 import sys
 import tempfile
 import warnings
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 import pytest
 
@@ -139,7 +142,7 @@ def dead_pid() -> int:
     from services import hidden_spawn
 
     proc = hidden_spawn.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
+    proc.wait(timeout=30)
     return proc.pid
 
 
@@ -459,8 +462,8 @@ def _reset_yt_gate_jobs(request):
     # retarget or miss the wipe.
     try:
         db.execute("DELETE FROM archive_jobs")
-    except Exception:  # noqa: BLE001 — table not created yet in this DB
-        pass
+    except Exception as _swallowed:  # noqa: BLE001 — table not created yet in this DB
+        log.debug("archive_jobs wipe skipped: %s", _swallowed)
 
 
 @pytest.fixture(autouse=True)

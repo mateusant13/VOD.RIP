@@ -88,19 +88,19 @@ def test_resume_clears_a_stale_retry_deadline():
 async def test_pause_resume_prioritise_cancel_round_trip():
     archive_db.enqueue_job("ctl-api", "transcribe", "twitch", "ctl-v1")
     async with _client() as client:
-        r = await client.post("/api/archive/jobs/ctl-api/pause")
+        r = await client.post("/api/archive/jobs/ctl-api/pause", timeout=10.0)
         assert r.status_code == 200 and r.json()["status"] == "paused"
 
         r = await client.post("/api/archive/jobs/ctl-api/priority",
-                              json={"tier": "focus"})
+                              json={"tier": "focus"}, timeout=10.0)
         assert r.status_code == 200
         assert archive_db.get_job("ctl-api")["priority"] == 300
 
-        r = await client.post("/api/archive/jobs/ctl-api/resume")
+        r = await client.post("/api/archive/jobs/ctl-api/resume", timeout=10.0)
         assert r.status_code == 200
         assert archive_db.get_job("ctl-api")["status"] == "queued"
 
-        r = await client.post("/api/archive/jobs/ctl-api/cancel")
+        r = await client.post("/api/archive/jobs/ctl-api/cancel", timeout=10.0)
         assert r.status_code == 200
         row = archive_db.get_job("ctl-api")
         assert row["status"] == "failed" and row["error"] == "cancelled by user"
@@ -115,15 +115,15 @@ async def test_priority_endpoint_accepts_tier_names_and_raw_ints():
         for tier, expected in (("background", 0), ("search", 100),
                                ("preview", 200), ("focus", 300)):
             r = await client.post("/api/archive/jobs/ctl-tier/priority",
-                                  json={"tier": tier})
+                                  json={"tier": tier}, timeout=10.0)
             assert r.status_code == 200, tier
             assert archive_db.get_job("ctl-tier")["priority"] == expected
         r = await client.post("/api/archive/jobs/ctl-tier/priority",
-                              json={"priority": 42})
+                              json={"priority": 42}, timeout=10.0)
         assert r.status_code == 200
         assert archive_db.get_job("ctl-tier")["priority"] == 42
         r = await client.post("/api/archive/jobs/ctl-tier/priority",
-                              json={"tier": "nonsense"})
+                              json={"tier": "nonsense"}, timeout=10.0)
         assert r.status_code == 400
 
 
@@ -139,7 +139,7 @@ async def test_running_job_is_never_preempted():
     async with _client() as client:
         for path in ("pause", "cancel", "priority"):
             r = await client.post(f"/api/archive/jobs/ctl-running/{path}",
-                                  json={"tier": "focus"})
+                                  json={"tier": "focus"}, timeout=10.0)
             assert r.status_code == 409, path
             assert "never preempted" in r.json()["detail"]
     row = archive_db.get_job("ctl-running")
@@ -151,7 +151,7 @@ async def test_running_job_is_never_preempted():
 async def test_control_endpoints_404_on_unknown_job():
     async with _client() as client:
         for path in ("pause", "resume", "cancel"):
-            r = await client.post(f"/api/archive/jobs/ctl-missing/{path}")
+            r = await client.post(f"/api/archive/jobs/ctl-missing/{path}", timeout=10.0)
             assert r.status_code == 404, path
 
 
@@ -161,7 +161,7 @@ async def test_enqueue_endpoint_exposes_priority():
         r = await client.post("/api/archive/jobs", json={
             "id": "ctl-enq", "kind": "transcribe", "platform": "twitch",
             "video_id": "ctl-v1", "priority": 100,
-        })
+        }, timeout=10.0)
         assert r.status_code == 200
     assert archive_db.get_job("ctl-enq")["priority"] == 100
 
@@ -174,13 +174,13 @@ async def test_focus_endpoint_stamps_and_releases():
                            "twitch", "ctl-focus")
     async with _client() as client:
         r = await client.post("/api/archive/focus",
-                              json={"platform": "twitch", "video_id": "ctl-focus"})
+                              json={"platform": "twitch", "video_id": "ctl-focus"}, timeout=10.0)
         assert r.status_code == 200
         assert r.json()["focus"] == {"platform": "twitch", "video_id": "ctl-focus"}
         from services import queue_policy
         assert queue_policy.active_focus() == ("twitch", "ctl-focus")
         # An empty body is the 'user navigated away' signal.
-        r = await client.post("/api/archive/focus", json={})
+        r = await client.post("/api/archive/focus", json={}, timeout=10.0)
         assert r.status_code == 200 and r.json()["focus"] is None
         assert queue_policy.active_focus() is None
 
@@ -191,7 +191,7 @@ async def test_focus_bumps_the_focused_job_priority():
                            "twitch", "ctl-hot")
     async with _client() as client:
         await client.post("/api/archive/focus",
-                          json={"platform": "twitch", "video_id": "ctl-hot"})
+                          json={"platform": "twitch", "video_id": "ctl-hot"}, timeout=10.0)
     assert archive_db.get_job("transcribe-twitch-ctl-hot")["priority"] == 300
 
 

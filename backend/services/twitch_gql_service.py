@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlencode, urljoin
 
 # Imported at module scope: rate_budget pulls NOTHING from services at module
@@ -1688,7 +1688,8 @@ def get_channel_stream_status_sync(login: str) -> Optional[dict]:
         stream = user.get("stream")
         from services import archive_db
         archive_db.upsert_channel_avatar("twitch", login, user.get("profileImageURL"))
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("avatar upsert failed for %s: %s, login", _swallowed)
         return None
     if not stream:
         return {"live": False, "started_at": None}
@@ -1714,7 +1715,8 @@ def twitch_video_created_at(vod_id_or_url: str) -> Optional[str]:
         data = _gql_request(VIDEO_INFO_QUERY, {"id": vid})
         video = (data or {}).get("video") or {}
         return video.get("createdAt") or None
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("video info lookup failed for %s: %s, vid", _swallowed)
         return None
 
 

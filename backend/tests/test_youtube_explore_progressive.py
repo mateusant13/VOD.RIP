@@ -28,7 +28,7 @@ def _create_explore_session(client: TestClient, url: str) -> dict:
             "crop_end": EXPLORE_CROP_END,
             "prefer_height": 720,
         },
-    )
+     timeout=10.0)
     if r.status_code == 500:
         detail = (r.json().get("detail") or "").lower()
         if "unavailable" in detail or "try again" in detail:
@@ -62,7 +62,7 @@ def test_long_explore_serves_window_hls_with_full_ladder():
         assert body.get("kind") == "hls", body
         assert max(body.get("variant_heights") or [0]) >= 1080, body
 
-        master = client.get(f"/api/preview/hls/{sid}/master.m3u8")
+        master = client.get(f"/api/preview/hls/{sid}/master.m3u8", timeout=10.0)
         assert master.status_code == 200, master.text[:200]
         assert master.text.lstrip().startswith("#EXTM3U")
         assert "/resource?id=" in master.text
@@ -72,11 +72,11 @@ def test_long_explore_serves_window_hls_with_full_ladder():
         mid = client.post(
             f"/api/preview/session/{sid}/seek",
             json={"position_sec": 900.0},
-        )
+         timeout=10.0)
         assert mid.status_code == 200, mid.text[:200]
         assert mid.json().get("ok") is True, mid.text[:200]
 
-        client.delete(f"/api/preview/session/{sid}")
+        client.delete(f"/api/preview/session/{sid}", timeout=10.0)
 
 
 def test_long_explore_muxed_pick_accepts_single_low_tier():

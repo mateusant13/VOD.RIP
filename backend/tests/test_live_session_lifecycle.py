@@ -89,7 +89,7 @@ async def test_status_reports_expires_in_for_fresh_session(client, no_auto_clean
     try:
         resp = await client.get(
             f"/api/preview/session/{session.session_id}/status"
-        )
+        , timeout=10.0)
         assert resp.status_code == 200
         body = resp.json()
         assert SESSION_TTL_SEC - 2 <= body["expires_in"] <= SESSION_TTL_SEC
@@ -107,7 +107,7 @@ async def test_status_expires_in_counts_real_idle_age(client, no_auto_cleanup):
         session.last_access = time.time() - 500
         resp = await client.get(
             f"/api/preview/session/{session.session_id}/status"
-        )
+        , timeout=10.0)
         assert resp.status_code == 200
         assert 1295 <= resp.json()["expires_in"] <= 1300
     finally:
@@ -121,7 +121,7 @@ async def test_status_expires_in_zero_when_ttl_elapsed(client, no_auto_cleanup):
         session.last_access = time.time() - (SESSION_TTL_SEC + 100)
         resp = await client.get(
             f"/api/preview/session/{session.session_id}/status"
-        )
+        , timeout=10.0)
         assert resp.status_code == 200
         assert resp.json()["expires_in"] == 0
     finally:
@@ -137,7 +137,7 @@ async def test_status_404_after_expiry_sweep(client, no_auto_cleanup):
         _manager._cleanup_stale_sessions()
         resp = await client.get(
             f"/api/preview/session/{session.session_id}/status"
-        )
+        , timeout=10.0)
         assert resp.status_code == 404
         assert "expired" in resp.json()["detail"].lower()
     finally:

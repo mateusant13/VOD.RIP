@@ -34,6 +34,7 @@ os.environ["VODRIP_ARCHIVE_DB"] = str(
 import pytest  # noqa: E402
 
 from services import archive_db, hidden_spawn  # noqa: E402  (env must be set first)
+from services.hidden_spawn import no_window_kwargs
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -226,8 +227,8 @@ def test_a_dead_pid_is_settled_and_becomes_reclaimable():
     import subprocess as sp
     import sys
 
-    done = sp.Popen([sys.executable, "-c", "pass"])
-    done.wait()
+    done = sp.Popen([sys.executable, "-c", "pass"], **no_window_kwargs())
+    done.wait(timeout=30)
     _running_row("dead-pid", worker_pid=done.pid, seconds_ago=2 * 24 * 3600)
 
     settled = archive_db.requeue_dead_owner_jobs()

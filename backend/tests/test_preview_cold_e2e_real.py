@@ -162,15 +162,15 @@ def _fetch_cold(
     response and the exact URL chain, reused verbatim by the warm arm."""
     if contract == "mp4":
         chain = [playback_url]
-        final = client.get(playback_url, headers=MP4_RANGE)
+        final = client.get(playback_url, headers=MP4_RANGE, timeout=10.0)
         _check_final(final, contract, reasons)
         return final, chain
 
     start = master_url or playback_url
     if not start:
         reasons.append("hls session returned no master_url/playback_url")
-        return client.get(BASE_URL), []
-    master = client.get(start, headers=HLS_RANGE)
+        return client.get(BASE_URL, timeout=10.0), []
+    master = client.get(start, headers=HLS_RANGE, timeout=10.0)
     if master.status_code not in (200, 206):
         reasons.append(f"hls master HTTP {master.status_code}: {master.text[:120]!r}")
         return master, [start]
@@ -183,7 +183,7 @@ def _fetch_cold(
         reasons.append("hls master has no absolute/leading-slash child URI")
         return master, chain
     child_url = urljoin(str(master.url), child_uri)
-    child = client.get(child_url, headers=HLS_RANGE)
+    child = client.get(child_url, headers=HLS_RANGE, timeout=10.0)
     chain.append(child_url)
     if child.content.startswith(b"#EXTM3U"):
         grand_uri = _first_uri(child.text)
@@ -191,7 +191,7 @@ def _fetch_cold(
             reasons.append("hls media playlist has no absolute/leading-slash segment URI")
             return child, chain
         segment_url = urljoin(str(child.url), grand_uri)
-        final = client.get(segment_url, headers=HLS_RANGE)
+        final = client.get(segment_url, headers=HLS_RANGE, timeout=10.0)
         chain.append(segment_url)
     else:
         final = child
@@ -209,7 +209,7 @@ def _fetch_warm(
         reasons.append("no warm chain to replay")
         return None
     headers = MP4_RANGE if contract == "mp4" else HLS_RANGE
-    responses = [client.get(url, headers=headers) for url in chain]
+    responses = [client.get(url, headers=headers, timeout=10.0) for url in chain]
     final = responses[-1]
     if contract == "hls" and not responses[0].content.startswith(b"#EXTM3U"):
         reasons.append("warm hls master has no #EXTM3U")
@@ -225,7 +225,7 @@ def _measure(client: httpx.Client, platform: str, video_id: str, url: str) -> di
         resp = client.post(
             "/api/preview/session",
             json={"platform": platform, "video_id": video_id, "url": url},
-        )
+         timeout=10.0)
         row["create_ms"] = int((time.monotonic() - t0) * 1000)
         if resp.status_code != 200:
             reasons.append(f"create HTTP {resp.status_code}: {resp.text[:160]!r}")
@@ -243,7 +243,7 @@ def _measure(client: httpx.Client, platform: str, video_id: str, url: str) -> di
                 poll_start = time.monotonic()
                 while time.monotonic() - poll_start < RESOLVE_POLL_TIMEOUT_SEC:
                     time.sleep(0.1)
-                    polled = client.get(f"/api/preview/session/{sid}")
+                    polled = client.get(f"/api/preview/session/{sid}", timeout=10.0)
                     if polled.status_code != 200:
                         reasons.append(f"poll HTTP {polled.status_code}")
                         break
@@ -355,8 +355,8 @@ def test_hls_rule_rejects_broken_segment_url(client: httpx.Client):
         "/api/preview/session",
         json={"platform": "kick", "video_id": NEG_CONTROL_URL.rsplit("/", 1)[-1],
               "url": NEG_CONTROL_URL},
-    ).json()
-    master = client.get(session["master_url"], headers=HLS_RANGE)
+     timeout=10.0).json()
+    master = client.get(session["master_url"], headers=HLS_RANGE, timeout=10.0)
     assert master.content.startswith(b"#EXTM3U"), "negative control needs a real master"
     child_uri = _first_uri(master.text)
     assert child_uri, "negative control needs a real child URI"
@@ -366,7 +366,7 @@ def test_hls_rule_rejects_broken_segment_url(client: httpx.Client):
     broken = urlunsplit(
         (parts.scheme, parts.netloc, head + "/" + tail[:-1], parts.query, parts.fragment)
     )
-    resp = client.get(broken, headers=HLS_RANGE)
+    resp = client.get(broken, headers=HLS_RANGE, timeout=10.0)
     reasons: list[str] = []
     _check_final(resp, "hls", reasons)
 

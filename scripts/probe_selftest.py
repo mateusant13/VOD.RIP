@@ -16,6 +16,11 @@ now calls the real function, and the ones that need a bad body FAKE one.
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import importlib.util
 import json
 import os
@@ -90,7 +95,7 @@ def main() -> int:
             f.write("https://www.youtube.com/watch?v=AAAAAAAAAAA\n")
             path = f.name
         out = subprocess.run([sys.executable, str(ROOT / "probe.py"), "matrix", path,
-                              "--allow-busy"], capture_output=True, text=True, timeout=180)
+                              "--allow-busy"], capture_output=True, text=True, timeout=180, **no_window_kwargs({}), )
         check("matrix: a no-media run does not exit 0", out.returncode != 0,
               f"exit={out.returncode}")
         check("matrix: the summary names what was served",
@@ -104,7 +109,7 @@ def main() -> int:
     if up:
         out = subprocess.run([sys.executable, str(ROOT / "probe.py"), "get",
                               "/api/channels/live-status", "live"],
-                             capture_output=True, text=True, timeout=120)
+                             capture_output=True, text=True, timeout=120, **no_window_kwargs({}), )
         check("get: a wrong key exits 3", out.returncode == 3, f"exit={out.returncode}")
         check("get: the real keys are named", "payload actually has" in out.stdout,
               out.stdout[:160])
@@ -193,10 +198,10 @@ def main() -> int:
         [sys.executable, "-c",
          f"import time,sys; sys.argv=['{decoy}']; time.sleep(6)"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+     **no_window_kwargs({}), )
     try:
         out = subprocess.run([sys.executable, str(ROOT / "prockill.py"), "--exe", decoy],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=60, **no_window_kwargs({}), )
         check("prockill: an argv decoy is never selected by --exe",
               "no process matches" in out.stdout and out.returncode == 2,
               f"exit={out.returncode} {out.stdout[:120]}")
@@ -209,19 +214,19 @@ def main() -> int:
     #     and say so rather than kill the pid it was handed.
     out = subprocess.run([sys.executable, str(ROOT / "prockill.py"),
                           "--pid", str(child.pid), "--under", "I:/NoSuchVendor"],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, **no_window_kwargs({}), )
     check("prockill: --pid does not discard --under",
           "no process matches" in out.stdout and out.returncode == 2,
           f"exit={out.returncode} {out.stdout[:120]}")
 
     # 10. An empty filter is an instrument fault, not a purge.
     out = subprocess.run([sys.executable, str(ROOT / "prockill.py")],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, **no_window_kwargs({}), )
     check("prockill: an empty filter exits 3", out.returncode == 3, f"exit={out.returncode}")
 
     # 11. DEFAULT IS A DRY RUN.
     out = subprocess.run([sys.executable, str(ROOT / "prockill.py"), "--exe", "python.exe"],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, **no_window_kwargs({}), )
     check("prockill: the default is a dry run", out.returncode == 2 or "Nothing was terminated" in out.stdout,
           f"exit={out.returncode} {out.stdout[-120:]}")
 
@@ -232,13 +237,13 @@ def main() -> int:
     # runner. A safety test must not hold the thing it tests by the throat:
     # it now spawns its own decoy and protects THAT.
     victim = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **no_window_kwargs({}), )
     exe_name = os.path.basename(sys.executable)  # Popen has no `.name`
     try:
         out = subprocess.run([sys.executable, str(ROOT / "prockill.py"),
                               "--pid", str(victim.pid), "--protect", exe_name,
                               "--yes"],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=60, **no_window_kwargs({}), )
         check("prockill: --protect aborts the whole run, exit 2",
               out.returncode == 2 and "PROTECTION TRIPPED" in out.stdout,
               f"exit={out.returncode} {out.stdout[:120]}")
@@ -252,7 +257,7 @@ def main() -> int:
     # 13. THE KILL EXIT CODE (review finding 9): a target that cannot be
     #     terminated must not report success. PID 4 (System) is untouchable.
     out = subprocess.run([sys.executable, str(ROOT / "prockill.py"), "--pid", "4", "--yes"],
-                         capture_output=True, text=True, timeout=90)
+                         capture_output=True, text=True, timeout=90, **no_window_kwargs({}), )
     check("prockill: an incomplete kill is not exit 0", out.returncode != 0,
           f"exit={out.returncode} {out.stdout[-160:]}")
 

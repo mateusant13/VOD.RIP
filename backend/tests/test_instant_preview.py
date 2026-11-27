@@ -478,7 +478,7 @@ def test_remove_channel_previews_deletes_every_clip_of_the_channel(_previews, mo
 @pytest.mark.asyncio
 async def test_previews_status_empty_when_no_files(_previews):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/previews/status")
+        resp = await client.get("/api/previews/status", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"previews": []}
 
@@ -499,7 +499,7 @@ async def test_previews_status_shape_and_media_range(_previews):
     }), encoding="utf-8")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/previews/status")
+        resp = await client.get("/api/previews/status", timeout=10.0)
     assert resp.status_code == 200
     previews = resp.json()["previews"]
     assert len(previews) == 1
@@ -517,21 +517,21 @@ async def test_previews_status_shape_and_media_range(_previews):
     assert p["generated_at"] == "2026-08-13T00:00:00Z"
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        full = await client.get("/api/previews/ch1/media")
+        full = await client.get("/api/previews/ch1/media", timeout=10.0)
     assert full.status_code == 200
     assert full.headers["content-type"].startswith("video/mp4")
     assert full.content == body
     assert full.headers["accept-ranges"] == "bytes"
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        rng = await client.get("/api/previews/ch1/media", headers={"range": "bytes=100-199"})
+        rng = await client.get("/api/previews/ch1/media", headers={"range": "bytes=100-199"}, timeout=10.0)
     assert rng.status_code == 206
     assert rng.content == body[100:200]
     assert rng.headers["content-range"] == f"bytes 100-199/{len(body)}"
     assert int(rng.headers["content-length"]) == 100
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        open_ended = await client.get("/api/previews/ch1/media", headers={"range": "bytes=1000-"})
+        open_ended = await client.get("/api/previews/ch1/media", headers={"range": "bytes=1000-"}, timeout=10.0)
     assert open_ended.status_code == 206
     assert open_ended.content == body[1000:]
     assert open_ended.headers["content-range"] == f"bytes 1000-1023/{len(body)}"
@@ -545,7 +545,7 @@ async def test_previews_status_omits_sidecar_without_mp4(_previews):
         "video_id": None, "generated_at": "2026-08-13T00:00:00Z", "duration_sec": 6.0,
     }), encoding="utf-8")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/previews/status")
+        resp = await client.get("/api/previews/status", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"previews": []}
 
@@ -553,7 +553,7 @@ async def test_previews_status_omits_sidecar_without_mp4(_previews):
 @pytest.mark.asyncio
 async def test_previews_media_404_for_unknown_channel(_previews):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/previews/nope/media")
+        resp = await client.get("/api/previews/nope/media", timeout=10.0)
     assert resp.status_code == 404
 
 
@@ -572,9 +572,9 @@ async def test_settings_update_keeps_previews_of_removed_channels_in_grace(_prev
 
     ch = lambda cid: {"id": cid, "displayName": cid, "twitchSlug": cid}  # noqa: E731
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        first = await client.post("/api/settings", json={"saved_channels": [ch("gone"), ch("kept")]})
+        first = await client.post("/api/settings", json={"saved_channels": [ch("gone"), ch("kept")]}, timeout=10.0)
         assert first.status_code == 200
-        second = await client.post("/api/settings", json={"saved_channels": [ch("kept")]})
+        second = await client.post("/api/settings", json={"saved_channels": [ch("kept")]}, timeout=10.0)
     assert second.status_code == 200
 
     # Kept, and recorded as an orphan so the boot/periodic sweep owns it.

@@ -85,7 +85,7 @@
       "bound": "caller-supplied timeout"
     },
     "SPAWN-NO-TIMEOUT|tools/perf_probe.py|cmd_spy": {
-      "why": "the timeout is passed through hidden_kwargs({'timeout': args.seconds + 90}); the detector cannot see a dict-built kwarg",
+      "why": "the timeout is passed through no_window_kwargs({'timeout': args.seconds + 90}); the detector cannot see a dict-built kwarg",
       "bound": "args.seconds + 90 s (the sample window plus a teardown margin)"
     },
     "UNBOUNDED-WALK|scripts/laws/lawchecks.py|iter_source_files": {

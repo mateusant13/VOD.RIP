@@ -76,8 +76,8 @@ def test_two_clicks_inside_the_ttl_reach_upstream_once(monkeypatch):
     monkeypatch.setattr(live_router, "twitch_live_info", fake_twitch)
 
     client = _client()
-    first = client.get("/api/live/twitch", params={"login": "SomeChan"})
-    second = client.get("/api/live/twitch", params={"login": "somechan"})
+    first = client.get("/api/live/twitch", params={"login": "SomeChan"}, timeout=10.0)
+    second = client.get("/api/live/twitch", params={"login": "somechan"}, timeout=10.0)
 
     assert first.status_code == 200, first.text[:300]
     assert second.status_code == 200, second.text[:300]
@@ -101,7 +101,7 @@ def test_the_ttl_is_a_window_not_a_permanent_answer(monkeypatch):
     monkeypatch.setattr(live_router, "twitch_live_info", fake_twitch)
 
     client = _client()
-    assert client.get("/api/live/twitch", params={"login": "ttlchan"}).headers[
+    assert client.get("/api/live/twitch", params={"login": "ttlchan"}, timeout=10.0).headers[
         "X-Vodrip-Live-Cache"
     ] == "miss"
 
@@ -109,7 +109,7 @@ def test_the_ttl_is_a_window_not_a_permanent_answer(monkeypatch):
     ts, payload = live_router._live_resolve_memo[key]
     live_router._live_resolve_memo[key] = (ts - live_router._LIVE_RESOLVE_TTL_SEC - 1.0, payload)
 
-    refreshed = client.get("/api/live/twitch", params={"login": "ttlchan"})
+    refreshed = client.get("/api/live/twitch", params={"login": "ttlchan"}, timeout=10.0)
     assert refreshed.headers["X-Vodrip-Live-Cache"] == "miss"
     assert len(calls) == 2, f"an expired entry must be re-resolved, calls={calls}"
 
@@ -126,12 +126,12 @@ def test_an_offline_answer_is_not_memoised(monkeypatch):
     monkeypatch.setattr(live_router, "twitch_live_info", fake_twitch)
 
     client = _client()
-    offline = client.get("/api/live/twitch", params={"login": "offlinechan"})
+    offline = client.get("/api/live/twitch", params={"login": "offlinechan"}, timeout=10.0)
     assert offline.status_code == 200
     assert offline.json()["is_live"] is False
     assert ("twitch", "offlinechan") not in live_router._live_resolve_memo, "a negative was stored"
 
-    recovered = client.get("/api/live/twitch", params={"login": "offlinechan"})
+    recovered = client.get("/api/live/twitch", params={"login": "offlinechan"}, timeout=10.0)
     assert recovered.json()["is_live"] is True, "the second call must retry upstream"
     assert len(calls) == 2, f"the offline answer was served from the memo, calls={calls}"
 
@@ -157,8 +157,8 @@ def test_a_blocked_payload_is_not_memoised(monkeypatch):
     monkeypatch.setattr(live_router, "kick_live_info", fake_kick)
 
     client = _client()
-    first = client.get("/api/live/kick", params={"slug": "blockedchan"})
-    second = client.get("/api/live/kick", params={"slug": "blockedchan"})
+    first = client.get("/api/live/kick", params={"slug": "blockedchan"}, timeout=10.0)
+    second = client.get("/api/live/kick", params={"slug": "blockedchan"}, timeout=10.0)
     assert first.status_code == 200 and second.status_code == 200
     assert first.json()["is_live"] is False and first.json()["reason_code"] == "kick_blocked"
     assert calls == ["blockedchan:user", "blockedchan:user"], f"blocked answer was memoised: {calls}"

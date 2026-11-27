@@ -38,7 +38,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from hidden_exec import hidden_kwargs  # noqa: E402
+from hidden_exec import no_window_kwargs  # noqa: E402
 
 
 def _pid_alive(pid: int) -> bool:
@@ -224,20 +224,20 @@ def main(argv: list[str]) -> int:
     # cleared by one re-run on a frozen tree. Same rule as `--max-wall`'s "a cut
     # run is never GREEN": detect it, say it, exit 3.
     before = _tree_stamp()
-    # hidden_kwargs: a console child spawned from a console-less parent makes
+    # no_window_kwargs: a console child spawned from a console-less parent makes
     # Windows allocate a NEW console and Windows Terminal paints it on the
     # owner's screen. The repo's own census (test_no_console_children) caught this
     # file doing it with a bare creationflags=, which its AST check does not read
     # as proof. The flag set is the only guard - `detached` is not.
     try:
         # timeout= is a REAL keyword of the call, not a key inside the
-        # hidden_kwargs dict: the census reads the AST, and an option buried in
+        # no_window_kwargs dict: the census reads the AST, and an option buried in
         # a dict literal is invisible to it (SPAWN-NO-TIMEOUT fired on the
         # first shape and not on this one).
         rc = subprocess.call(
             cmd,
             timeout=RUN_CEILING_S,
-            **hidden_kwargs({"cwd": str(REPO), "env": env}),
+            **no_window_kwargs({"cwd": str(REPO), "env": env}),
         )
         _summarise(report, rc)
         moved = _tree_moved(before)

@@ -37,7 +37,7 @@ let guardInstalled = false;
 function killSync(pid) {
   try {
     if (process.platform === "win32") {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { ...HIDDEN, stdio: "ignore" });
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { timeout: 15000, ...HIDDEN, stdio: "ignore" });
     } else {
       process.kill(pid, "SIGKILL");
     }
@@ -84,7 +84,7 @@ export function releaseHiddenChild(child) {
 
 /** `spawnSync`, with a private console that is never shown. */
 export function hiddenSpawnSync(command, args = [], options = {}) {
-  return spawnSync(command, args, { ...HIDDEN, ...options });
+  return spawnSync(command, args, { timeout: 30000, ...HIDDEN, ...options });
 }
 
 /** `execFile`, promisified, with a private console that is never shown. */
@@ -104,5 +104,5 @@ export function hiddenExecFile(command, args = [], options = {}) {
 
 /** `execFileSync`, with a private console that is never shown. */
 export function hiddenExecFileSync(command, args = [], options = {}) {
-  return execFileSync(command, args, { ...HIDDEN, ...options });
+  return execFileSync(command, args, { timeout: 30000, ...HIDDEN, ...options });
 }

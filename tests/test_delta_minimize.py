@@ -21,6 +21,12 @@ import tempfile
 import time
 from pathlib import Path
 
+# Every console child here goes through the one hidden launcher: a console
+# program started from a host with no console paints a window on the owner's
+# desktop. See scripts/lib/hidden_exec.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "lib"))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "delta_minimize.py"
 
 ORACLE = r'''import pathlib, subprocess, sys, time
@@ -121,7 +127,7 @@ def _reduce(tmp: Path, elements, mode: str, *extra, timeout="20", max_trials="20
             "--cmd", _cmd(oracle, mode), "--timeout", timeout,
             "--max-trials", max_trials, *extra]
     proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=120)
+                          errors="replace", timeout=120, **no_window_kwargs())
     report = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else None
     return proc.returncode, report, out
 
@@ -153,7 +159,7 @@ def test_positive_pair_is_reduced_and_a_passing_neighbour_is_kept():
             replay.write_text(text, encoding="utf-8", newline="\n")
             return subprocess.run(
                 [sys.executable, str(oracle), str(replay), "pair"],
-                capture_output=True).returncode
+                capture_output=True, timeout=120, **no_window_kwargs()).returncode
 
         assert run(minimal) != 0, "minimal case does not reproduce"
         assert run(neighbour) == 0, "neighbour does not pass"
@@ -424,7 +430,7 @@ def test_input_sha256_is_the_raw_file_digest():
             [sys.executable, str(TOOL), "--input", str(case), "--out-dir", str(out),
              "--cmd", _cmd(oracle, "pair"), "--timeout", "20"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120)
+            timeout=120, **no_window_kwargs())
         report = json.loads(proc.stdout)
         assert proc.returncode == 0, (proc.returncode, report)
         assert report["input_sha256"] == hashlib.sha256(case.read_bytes()).hexdigest()
@@ -441,7 +447,7 @@ def test_failed_rerun_does_not_present_stale_minimized_report():
              "--out-dir", str(out), "--cmd", _cmd(tmp / "oracle.py", "pair"),
              "--timeout", "20"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120)
+            timeout=120, **no_window_kwargs())
         assert proc.returncode == 1, proc.returncode
         top = json.loads((out / "report.json").read_text(encoding="utf-8"))
         assert top["verdict"] == "UNKNOWN", top["verdict"]
@@ -495,7 +501,7 @@ def test_preexisting_hardlink_is_refused_not_followed():
             [sys.executable, str(TOOL), "--input", str(case), "--out-dir", str(out),
              "--cmd", _cmd(oracle, "pair"), "--timeout", "20"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120)
+            timeout=120, **no_window_kwargs())
         assert proc.returncode == 1, (proc.returncode, proc.stderr)
         assert outside.read_text(encoding="utf-8") == "keep\n"
         assert (out / "candidate.txt").read_text(encoding="utf-8") == "keep\n"
@@ -528,7 +534,7 @@ def test_disable_fail_match_mutation_turns_positive_control_red():
              "--out-dir", str(out), "--cmd", _cmd(oracle, "signature"),
              "--timeout", "20", "--fail-match", "BOOM-REAL-SIGNATURE"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120)
+            timeout=120, **no_window_kwargs())
         report = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else None
         assert not (proc.returncode == 0 and report
                     and report.get("verdict") == "MINIMIZED"), \
@@ -551,7 +557,7 @@ def test_report_claims_no_result_when_publication_fails():
             [sys.executable, str(TOOL), "--input", str(case), "--out-dir", str(out),
              "--cmd", _cmd(oracle, "pair"), "--timeout", "20"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120)
+            timeout=120, **no_window_kwargs())
         report = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else None
         assert proc.returncode == 1, (proc.returncode, report)
         assert report["verdict"] == "UNKNOWN", report["verdict"]
@@ -575,13 +581,13 @@ def _two_writers(tmp: Path, tool=TOOL):
     argv = [sys.executable, str(tool), "--input", str(case), "--out-dir", str(out),
             "--cmd", _cmd(oracle, "slow"), "--timeout", "20", "--max-trials", "200"]
     first = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, encoding="utf-8")
+                             text=True, encoding="utf-8", **no_window_kwargs())
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not (out / "report.json").exists():
         time.sleep(0.02)
     assert (out / "report.json").exists(), "the first writer never published its latch"
     second = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, encoding="utf-8")
+                              text=True, encoding="utf-8", **no_window_kwargs())
     out1, err1 = first.communicate(timeout=180)
     out2, err2 = second.communicate(timeout=180)
     return first.returncode, out1, err1, second.returncode, out2, err2, out
@@ -745,7 +751,7 @@ def test_selftest_leaves_no_temp_directory():
     before = {p.name for p in parent.glob("delta-min-selftest-*")}
     proc = subprocess.run([sys.executable, str(TOOL), "--selftest"],
                           capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=180)
+                          errors="replace", timeout=180, **no_window_kwargs())
     after = {p.name for p in parent.glob("delta-min-selftest-*")}
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert after - before == set(), after - before
@@ -763,7 +769,7 @@ def test_trial_budget_is_a_ceiling():
 def test_cli_selftest_passes():
     proc = subprocess.run([sys.executable, str(TOOL), "--selftest"],
                           capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=180)
+                          errors="replace", timeout=180, **no_window_kwargs())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "DELTA-MINIMIZE-SELFTEST PASS" in proc.stdout
 
@@ -771,7 +777,7 @@ def test_cli_selftest_passes():
 def test_help_documents_every_verdict():
     proc = subprocess.run([sys.executable, str(TOOL), "--help"],
                           capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=30)
+                          errors="replace", timeout=30, **no_window_kwargs())
     assert proc.returncode == 0
     for token in ("MINIMIZED", "UNKNOWN", "NO-REPRO", "USAGE", "{case}"):
         assert token in proc.stdout, token

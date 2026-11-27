@@ -251,14 +251,14 @@ def test_api_crud_hits_ack(fresh_conn, monkeypatch):
     monkeypatch.setattr(ew, "start_entity_watcher", lambda *a, **k: None)
 
     with TestClient(app) as client:
-        r = client.post("/api/entities", json={"text": "o guiven é muito ruim"})
+        r = client.post("/api/entities", json={"text": "o guiven é muito ruim"}, timeout=10.0)
         assert r.status_code == 200, r.text
         eid = r.json()["id"]
 
-        r = client.post("/api/entities", json={"text": ""})
+        r = client.post("/api/entities", json={"text": ""}, timeout=10.0)
         assert r.status_code == 422
 
-        r = client.get("/api/entities")
+        r = client.get("/api/entities", timeout=10.0)
         assert r.status_code == 200
         body = r.json()
         assert any(e["id"] == eid and e["kind"] == "manual" for e in body["entities"])
@@ -266,31 +266,31 @@ def test_api_crud_hits_ack(fresh_conn, monkeypatch):
         _seed_transcript(fresh_conn, "kick", "v-api", [
             {"seg_idx": 0, "start_sec": 1.0, "end_sec": 5.0, "text": "o guiven é muito ruim cara"},
         ])
-        r = client.post("/api/entities/scan")
+        r = client.post("/api/entities/scan", timeout=10.0)
         assert r.status_code == 200 and r.json()["hits"] >= 1
 
-        r = client.get("/api/entities/hits", params={"entity_id": eid})
+        r = client.get("/api/entities/hits", params={"entity_id": eid}, timeout=10.0)
         hits = r.json()["hits"]
         assert len(hits) >= 1
         hit = hits[0]
         assert hit["video_title"] == "v-api title"
 
-        r = client.post(f"/api/entities/hits/{hit['id']}/ack")
+        r = client.post(f"/api/entities/hits/{hit['id']}/ack", timeout=10.0)
         assert r.status_code == 200
-        r = client.get("/api/entities/hits", params={"entity_id": eid, "unacked_only": True})
+        r = client.get("/api/entities/hits", params={"entity_id": eid, "unacked_only": True}, timeout=10.0)
         assert all(h["acked"] == 0 for h in r.json()["hits"])
 
         # Disabling an entity stops new detections.
-        r = client.put(f"/api/entities/{eid}", json={"enabled": False, "aliases": ["o guiven é ruim"]})
+        r = client.put(f"/api/entities/{eid}", json={"enabled": False, "aliases": ["o guiven é ruim"]}, timeout=10.0)
         assert r.status_code == 200
         ent = r.json()["entity"]
         assert ent["enabled"] == 0 and ent["aliases"] == ["o guiven é ruim"]
         _seed_transcript(fresh_conn, "kick", "v-api2", [
             {"seg_idx": 0, "start_sec": 0.0, "end_sec": 4.0, "text": "o guiven é muito ruim de novo"},
         ])
-        r = client.post("/api/entities/scan")
+        r = client.post("/api/entities/scan", timeout=10.0)
         assert r.status_code == 200 and r.json()["hits"] == 0
 
-        r = client.delete(f"/api/entities/{eid}")
+        r = client.delete(f"/api/entities/{eid}", timeout=10.0)
         assert r.status_code == 200
-        assert client.get("/api/entities/hits", params={"entity_id": eid}).json()["hits"] == []
+        assert client.get("/api/entities/hits", params={"entity_id": eid}, timeout=10.0).json()["hits"] == []

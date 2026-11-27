@@ -72,19 +72,19 @@ async def client():
 
 @pytest.mark.asyncio
 async def test_yt_subtitles_first_roundtrip(client):
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["yt_subtitles_first"] is True, "default must be captions-first"
 
-    resp = await client.post("/api/settings", json={"yt_subtitles_first": False})
+    resp = await client.post("/api/settings", json={"yt_subtitles_first": False}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["yt_subtitles_first"] is False
 
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["yt_subtitles_first"] is False, "toggle must persist"
 
-    resp = await client.post("/api/settings", json={"yt_subtitles_first": True})
+    resp = await client.post("/api/settings", json={"yt_subtitles_first": True}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["yt_subtitles_first"] is True
 

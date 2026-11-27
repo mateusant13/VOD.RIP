@@ -1,0 +1,9 @@
+#!/bin/sh
+# The intent of a push is the messages of the commits it carries, not the tip one.
+upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null)"
+if [ -n "$upstream" ]; then
+  declared="$(git log --format=%B "$upstream"..HEAD 2>/dev/null)"
+else
+  declared="$(git log --format=%B -20 2>/dev/null)"
+fi
+exec python -m codeintel gate --tier t2 --declared "$declared"

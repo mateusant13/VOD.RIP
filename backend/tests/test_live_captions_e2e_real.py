@@ -28,6 +28,7 @@ import os
 import pathlib
 import shutil
 import subprocess as sp
+from services.hidden_spawn import no_window_kwargs
 import sys
 import tempfile
 import threading
@@ -74,7 +75,7 @@ def _make_segment(path: pathlib.Path) -> None:
             "-c:a", "aac", "-b:a", "48k", "-f", "mpegts", str(path),
         ],
         check=True, capture_output=True, timeout=120,
-    )
+     **no_window_kwargs(),)
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -259,8 +260,8 @@ async def known_answer_probe() -> None:
                   "from": first["start"] - 1, "to": first["end"] + 1}
         asr_before = state["asr"]
         async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as client:
-            r1 = await client.get("/api/live/captions/blocks", params=params)
-            r2 = await client.get("/api/live/captions/blocks", params=params)
+            r1 = await client.get("/api/live/captions/blocks", params=params, timeout=10.0)
+            r2 = await client.get("/api/live/captions/blocks", params=params, timeout=10.0)
         asr_after = state["asr"]
         body = r1.json()
         assert r1.status_code == r2.status_code == 200
@@ -337,7 +338,7 @@ async def known_answer_probe() -> None:
         parakeet = lc._parakeet_model_dir_probe()
         async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as client:
             resp = await client.get("/api/live/captions/available",
-                                    params={"platform": "twitch", "channel": "probe"})
+                                    params={"platform": "twitch", "channel": "probe"}, timeout=10.0)
         body = resp.json()
         assert present and available is True, (present, available)
         assert resp.status_code == 200 and body["translation_available"] is True, body
@@ -356,7 +357,7 @@ async def known_answer_probe() -> None:
             runtime_present = runtime_available()
             async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as client:
                 resp2 = await client.get("/api/live/captions/available",
-                                         params={"platform": "twitch", "channel": "probe"})
+                                         params={"platform": "twitch", "channel": "probe"}, timeout=10.0)
             body2 = resp2.json()
             assert runtime_present is True, runtime_present
             assert resp2.status_code == 200 and body2["available"] is True, body2

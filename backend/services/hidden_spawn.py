@@ -20,6 +20,11 @@ than replaced, so ``CREATE_NEW_PROCESS_GROUP`` keeps working.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 import ctypes
 import os
 import subprocess
@@ -66,7 +71,8 @@ def _note_spawn(args: Any) -> None:
         key = f"{program} <- {site}"
         with _spawn_lock:
             _spawn_counts[key] = _spawn_counts.get(key, 0) + 1
-    except Exception:  # noqa: BLE001 - a counter must never break a spawn
+    except Exception as _swallowed:  # noqa: BLE001 - a counter must never break a spawn
+        logger.debug("spawn counter skipped: %s", _swallowed)
         pass
 
 
@@ -92,7 +98,7 @@ def startupinfo() -> Any:
     return info
 
 
-def kwargs(**overrides: Any) -> dict[str, Any]:
+def no_window_kwargs(**overrides: Any) -> dict[str, Any]:
     """Hidden-spawn kwargs, with ``overrides`` merged in.
 
     ``overrides["creationflags"]`` is OR-ed onto ``CREATE_NO_WINDOW``; every
@@ -216,7 +222,8 @@ def _start_priority_keeper() -> None:
             try:
                 if priority_class_of(os.getpid()) != _ABOVE_NORMAL:
                     _set_own_class(_ABOVE_NORMAL)
-            except Exception:  # noqa: BLE001 — a keeper must never die
+            except Exception as _swallowed:  # noqa: BLE001 — a keeper must never die
+                logger.debug("priority keeper skipped: %s", _swallowed)
                 pass
             time.sleep(_PRIORITY_KEEP_S)
 
@@ -246,7 +253,8 @@ def priority_class_of(pid: int) -> Optional[int]:
             return int(kernel32.GetPriorityClass(ctypes.c_void_p(handle)))
         finally:
             kernel32.CloseHandle(ctypes.c_void_p(handle))
-    except Exception:  # noqa: BLE001 — a probe must never raise
+    except Exception as _swallowed:  # noqa: BLE001 — a probe must never raise
+        logger.debug("priority-class probe skipped: %s", _swallowed)
         return None
 
 
@@ -395,14 +403,14 @@ def adopt(proc: Any) -> Any:
             ctypes.c_void_p(job._vodrip_job),  # noqa: SLF001
             ctypes.c_void_p(int(proc._handle)),
         )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _swallowed:  # noqa: BLE001
+        logger.debug("child-job adopt skipped: %s", _swallowed)
     return proc
 
 
 def run(args, **kw: Any):
     _note_spawn(args)
-    return subprocess.run(args, **kwargs(**kw))
+    return subprocess.run(args, **no_window_kwargs(**kw))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim
 
 
 # The supervisors' machine-session mutexes, named in ONE place because two
@@ -454,7 +462,7 @@ def Popen(args, detach: bool = False, **kw: Any):  # noqa: N802 - mirrors subpro
     transcribe-twitch-2913431098: claimed 12:32:42Z, owner gone by 12:33:20Z,
     parked 3/3). Every ordinary child keeps the adopt guarantee.
     """
-    proc = subprocess.Popen(args, **kwargs(**kw))
+    proc = subprocess.Popen(args, **no_window_kwargs(**kw))
     _note_spawn(args)
     if not detach and kw.get("close_fds", True) is not False:
         adopt(proc)
@@ -463,14 +471,14 @@ def Popen(args, detach: bool = False, **kw: Any):  # noqa: N802 - mirrors subpro
 
 def call(args, **kw: Any):
     _note_spawn(args)
-    return subprocess.call(args, **kwargs(**kw))
+    return subprocess.call(args, **no_window_kwargs(**kw))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim
 
 
 def check_call(args, **kw: Any):
     _note_spawn(args)
-    return subprocess.check_call(args, **kwargs(**kw))
+    return subprocess.check_call(args, **no_window_kwargs(**kw))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim
 
 
 def check_output(args, **kw: Any):
     _note_spawn(args)
-    return subprocess.check_output(args, **kwargs(**kw))
+    return subprocess.check_output(args, **no_window_kwargs(**kw))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim

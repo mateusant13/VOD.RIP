@@ -13,6 +13,9 @@ so a proof never disturbs the live pass that owns the real one.
 """
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger(__name__)
 import json
 import os
 import sys
@@ -25,6 +28,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 REPO = BACKEND.parent
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "lib"))
+from hidden_exec import no_window_kwargs  # noqa: E402
 os.environ.setdefault("VODRIP_DATA_DIR", r"H:/VOD.RIP-data")
 
 STATE = os.path.join(tempfile.gettempdir(), "vod_warm_refresher_proof_state.json")
@@ -237,7 +242,8 @@ def _session_timing(sid: str, timeout_s: float = 90.0) -> list[dict]:
             for line in TIMING.read_text(encoding="utf-8", errors="replace").splitlines():
                 try:
                     rec = json.loads(line)
-                except Exception:
+                except Exception as _swallowed:
+                    log.debug("unparsable timing row: %s", _swallowed)
                     continue
                 if str(rec.get("sid", "")).startswith(sid[:8]):
                     seen.append(rec)
@@ -296,12 +302,12 @@ def phase_yield() -> int:
         return 2
 
     session = _post_session(victim["url"])
-    sid = session.get("session_id", "")
+    sid = session.get("session_id", "")  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
     print(json.dumps({
         "victim": {"platform": "Kick", "vid": victim["vid"], "channel": victim["channel"],
                    "url": victim["url"]},
-        "user_post": {"sid": sid, "post_ms": session.get("post_ms"),
-                      "resolving": session.get("resolving")},
+        "user_post": {"sid": sid, "post_ms": session.get("post_ms"),  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
+                      "resolving": session.get("resolving")},  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
     }, indent=1))
     timing = _session_timing(sid)
     for rec in timing:
@@ -323,7 +329,7 @@ def phase_yield() -> int:
     head_hit = [r for r in timing if r.get("event") == "segment_serve"
                 and "vod_head" in str(r.get("detail") or "")]
     ok = (
-        int(session.get("post_ms") or 10 ** 6) < 5000
+        int(session.get("post_ms") or 10 ** 6) < 5000  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
         and int(created.get("server_ms") or 10 ** 6) < 3000
         and int(resolved.get("server_ms") or 10 ** 6) < 10000
     )

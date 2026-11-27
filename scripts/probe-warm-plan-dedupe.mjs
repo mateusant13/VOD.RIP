@@ -31,7 +31,7 @@ const out = await page.evaluate(async (onlyId) => {
   };
   let chans = readLocal();
   for (let i = 0; !chans && i < 8; i++) {
-    const r = await fetch('/api/settings').catch(() => null);
+    const r = await fetch('/api/settings', { signal: AbortSignal.timeout(5000) }).catch(() => null);
     const text = r && r.ok ? await r.text().catch(() => '') : '';
     try {
       const parsed = JSON.parse(text);

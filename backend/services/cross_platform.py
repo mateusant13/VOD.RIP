@@ -22,10 +22,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-import subprocess
+from services import hidden_spawn
 import time
 import threading
-from typing import Callable
+from typing import Any, Callable, Optional
 from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ def audio_fingerprint(
         cmd += ["-t", f"{duration:.2f}"]
     cmd += ["-vn", "-ac", "1", "-ar", "11025",
             "-f", "chromaprint", "-fp_format", "0", "-"]
-    p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    p = hidden_spawn.run(cmd, capture_output=True, timeout=timeout)
     if not p.stdout:
         raise RuntimeError("chromaprint produced nothing")
     raw = p.stdout

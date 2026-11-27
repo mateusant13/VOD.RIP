@@ -24,7 +24,7 @@ async def test_fast_clip_reports_capability_honestly():
             res = await client.post(
                 "/api/live/clip",
                 json={"platform": platform, "slug": "srdogg", "duration_sec": 30},
-            )
+             timeout=10.0)
             assert res.status_code == 200, res.text
             body = res.json()
             assert body["available"] is False
@@ -38,21 +38,21 @@ async def test_fast_clip_rejects_bad_platform_and_duration():
         res = await client.post(
             "/api/live/clip",
             json={"platform": "facebook", "slug": "x", "duration_sec": 30},
-        )
+         timeout=10.0)
         assert res.status_code == 400
 
         for bad in (0, -5, 61, 999):
             res = await client.post(
                 "/api/live/clip",
                 json={"platform": "twitch", "slug": "srdogg", "duration_sec": bad},
-            )
+             timeout=10.0)
             assert res.status_code == 422, (bad, res.text)
 
         # Default duration is 30 (within range) — no 422.
         res = await client.post(
             "/api/live/clip",
             json={"platform": "kick", "slug": "srdoglol"},
-        )
+         timeout=10.0)
         assert res.status_code == 200
         assert res.json()["available"] is False
 

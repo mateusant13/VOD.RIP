@@ -1,0 +1,18 @@
+#!/bin/sh
+# The declared intent is the message being written: the t1 boundary check needs it
+# to tell an edited test from an unannounced boundary crossing (gate_checks.py
+# detect_tamper), and a hook that passes no intent refuses every test edit.
+# `git commit -F file` / `-m` writes COMMIT_EDITMSG only AFTER this hook, so the
+# message being written is not always on disk yet: GATE_DECLARED carries the same
+# text, and an absent intent is still refused (never defaulted to "allowed").
+declared="${GATE_DECLARED:-}"
+msg_file="$(git rev-parse --git-path COMMIT_EDITMSG 2>/dev/null)"
+if [ -z "$declared" ] && [ -f "$msg_file" ]; then declared="$(cat "$msg_file")"; fi
+
+# REVIVAL-SIM-PRECOMMIT-GATE (runs before the gate: `exec` used to shadow it)
+if [ "${SIM_GATE_BYPASS:-0}" != "1" ]; then
+  python "C:/Users/Administrador/.agents/skills/project-revival/scripts/sim_memory.py" \
+    --repo "$(git rev-parse --show-toplevel)" gate --staged || exit 1
+fi
+
+exec python -m codeintel gate --tier t1 --declared "$declared"

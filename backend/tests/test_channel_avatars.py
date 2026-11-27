@@ -44,7 +44,7 @@ def scratch_archive(tmp_path, monkeypatch):
 
 def test_empty_db_returns_no_items(client):
     assert archive_db.channel_avatars(["srdogg"]) == []
-    resp = client.get("/api/archive/channel-avatars", params={"channels": "srdogg"})
+    resp = client.get("/api/archive/channel-avatars", params={"channels": "srdogg"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"items": []}
 
@@ -61,7 +61,7 @@ def test_upsert_then_read_prefers_twitch_and_normalizes_channel(client):
     }]
     assert list(rows[0]["avatars"]) == ["twitch", "kick", "youtube"]
 
-    resp = client.get("/api/archive/channel-avatars", params={"channels": "SrDogg"})
+    resp = client.get("/api/archive/channel-avatars", params={"channels": "SrDogg"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["items"][0]["avatars"]["twitch"] == TWITCH
 
@@ -83,7 +83,7 @@ def test_legacy_ref_and_composite_display_name_resolve(client):
     expected_yt = [{"channel": "cellbitlives", "avatars": {"youtube": yt}}]
     for ref in ("@CellbitLives", legacy, "cellbitlives"):
         assert archive_db.channel_avatars([ref]) == expected_yt, ref
-        resp = client.get("/api/archive/channel-avatars", params={"channels": ref})
+        resp = client.get("/api/archive/channel-avatars", params={"channels": ref}, timeout=10.0)
         assert resp.json()["items"][0]["avatars"]["youtube"] == yt, ref
     # A saved display name's first slug is the canonical channel.
     assert archive_db.channel_avatars(["cellbit / cellbitlives"]) == [
@@ -119,23 +119,23 @@ def test_sixty_channel_cap_and_cache_identity(client, monkeypatch):
     monkeypatch.setattr(archive_db, "channel_avatars", spy)
     many = [f"ch{i}" for i in range(75)]
 
-    resp = client.get("/api/archive/channel-avatars", params={"channels": ",".join(many)})
+    resp = client.get("/api/archive/channel-avatars", params={"channels": ",".join(many)}, timeout=10.0)
     assert resp.status_code == 200
     assert len(calls) == 1 and len(calls[0]) == 60, calls
 
     # same set in the opposite order -> same cache key
-    client.get("/api/archive/channel-avatars", params={"channels": ",".join(reversed(many))})
+    client.get("/api/archive/channel-avatars", params={"channels": ",".join(reversed(many))}, timeout=10.0)
     assert len(calls) == 1, "sorted key must make the reversed list a cache hit"
 
     # a different channel set -> a real second read
-    client.get("/api/archive/channel-avatars", params={"channels": "other"})
+    client.get("/api/archive/channel-avatars", params={"channels": "other"}, timeout=10.0)
     assert len(calls) == 2
 
     # expire that one entry -> read again
     key = archive_router._avatar_key(["other"])
     stamp, items = archive_router._avatar_cache[key]
     archive_router._avatar_cache[key] = (stamp - archive_router.AVATAR_CACHE_TTL_S - 1, items)
-    client.get("/api/archive/channel-avatars", params={"channels": "other"})
+    client.get("/api/archive/channel-avatars", params={"channels": "other"}, timeout=10.0)
     assert len(calls) == 3
 
 
@@ -168,13 +168,13 @@ def test_slug_edit_invalidation_red_green(client):
     new = "https://static-cdn.jtvnw.net/necros-300x300.jpeg"
     archive_db.upsert_channel_avatar("twitch", "necrosow", old)
     saved = {"twitchSlug": "necrosow"}
-    primed = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    primed = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"}, timeout=10.0)
     assert primed.json()["items"][0]["avatars"]["twitch"] == old
 
     # RED — the pre-fix commit only patches the slug. No avatar row or GET
     # cache entry is touched, so the OLD url is still served afterwards.
     saved["twitchSlug"] = "necros"
-    stale = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    stale = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"}, timeout=10.0)
     assert stale.json()["items"][0]["avatars"]["twitch"] == old
     assert archive_db.channel_avatars([saved["twitchSlug"]]) == []  # new slug has no row
 
@@ -184,12 +184,12 @@ def test_slug_edit_invalidation_red_green(client):
         "DELETE",
         "/api/archive/channel-avatars",
         json={"channels": ["necrosow"], "platform": "twitch"},
-    )
+     timeout=10.0)
     assert removed.status_code == 200
     assert removed.json() == {"removed": 1}
-    after = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"})
+    after = client.get("/api/archive/channel-avatars", params={"channels": "necrosow"}, timeout=10.0)
     assert after.json() == {"items": []}
 
     archive_db.upsert_channel_avatar("twitch", saved["twitchSlug"], new)
-    refreshed = client.get("/api/archive/channel-avatars", params={"channels": "necros"})
+    refreshed = client.get("/api/archive/channel-avatars", params={"channels": "necros"}, timeout=10.0)
     assert refreshed.json()["items"][0]["avatars"]["twitch"] == new

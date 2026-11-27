@@ -47,6 +47,7 @@ from services.preview.session import (
     _playlist_cache,
     _playlist_cache_touch,
     _cache_raw_playlist,
+    _live_prewarm_targets,
     _read_raw_playlist,
     _read_cache,
     _write_cache,
@@ -2098,8 +2099,8 @@ def _start_live_keepwarm() -> None:
                 time.sleep(LIVE_KEEPWARM_TICK_SEC)
                 try:
                     _live_keepwarm_pass()
-                except Exception as exc:  # noqa: BLE001 - a keeper must never die
-                    logger.debug("live keepwarm pass failed: %s", exc)
+                except Exception as _swallowed:  # noqa: BLE001 - a keeper must never die
+                    logger.debug("live keepwarm pass failed: %s", _swallowed)
 
         # The event is set only AFTER the thread is really up: setting it first
         # meant a failed start was permanent and silent (review 2026-10-30).
@@ -2262,6 +2263,15 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
             logger.debug("preview playlist body %s", detail)
     except Exception:  # noqa: BLE001 - an audit line must never fail a serve
         logger.debug("hls: swallowed in a best-effort path", exc_info=True)
+
+
+# Once-per-(session, url, body-hash) dedupe for the warm-on-serve hook.
+# These two names were REFERENCED here for weeks without ever being declared:
+# every call raised NameError into the hook's own bare `except`, so the warm
+# silently never ran (found 2026-11-27 by `ruff check --select F821` on this
+# file). The cap is a count, not a TTL: the oldest key is dropped first.
+_WARM_ON_SERVE_SEEN: dict[tuple[str, str, str], float] = {}
+_WARM_ON_SERVE_SEEN_MAX = 512
 
 
 def _warm_served_live_tail(session, upstream_url: str, served_body: bytes) -> None:
@@ -2889,8 +2899,8 @@ def proxy_segment(
                 session_id=session_id or "",
                 detail=f"upstream_ttfb_timeout key={str(key)[:24]}",
             )
-        except Exception:
-            pass  # the timing ledger never blocks a serve path
+        except Exception as _swallowed:
+            logger.debug("timing ledger write skipped: %s", _swallowed)  # the timing ledger never blocks a serve path
         raise RuntimeError(f"Upstream segment stalled: {exc}") from exc
     finally:
         if event is not None:

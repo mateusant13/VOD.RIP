@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from services import archive_db, archive_transcribe
+from services.hidden_spawn import no_window_kwargs
 
 
 def _iso(seconds_ago: float) -> str:
@@ -215,9 +216,12 @@ def test_a_stalled_socket_fails_within_the_rw_timeout(monkeypatch, tmp_path):
     held: list = []
 
     def _accept_forever() -> None:
+        srv.settimeout(30.0)
         while True:
             try:
                 conn, _ = srv.accept()
+            except socket.timeout:
+                return
             except OSError:
                 return
             held.append(conn)  # accepted, never writes a byte: a stalled read
@@ -268,16 +272,29 @@ def test_importing_the_events_module_does_not_import_numpy():
     backend_dir = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(backend_dir)
+    # The child is a FETCH-ONLY production child, and backend/conftest.py sets
+    # VODRIP_ARCHIVE_SELFCHECK=1 to make the suite exercise archive_db's
+    # import-time self-check.  That self-check legitimately runs the fuzzy
+    # title fold, which imports numpy - so copying the flag made this arm
+    # measure the test harness instead of the child it exists to protect
+    # (MEASURED 2026-11-27: numpy imported from the selfcheck path, not from
+    # archive_events/archive_transcribe load).
+    env.pop("VODRIP_ARCHIVE_SELFCHECK", None)
     code = (
         "import sys\n"
         "import services.archive_events\n"
         "import services.archive_transcribe\n"
-        "assert 'numpy' not in sys.modules, 'numpy imported at load'\n"
+        # Name WHERE numpy came from: "it is imported" alone leaves the
+        # offender unnamed, and this arm has failed for a reason nobody could
+        # see (2026-11-27, numpy present with no top-level import in either
+        # module).
+        "np = sys.modules.get('numpy')\n"
+        "assert np is None, 'numpy imported at load from %s' % getattr(np, '__file__', '?')\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", code], cwd=str(backend_dir), env=env,
         capture_output=True, text=True, timeout=120,
-    )
+     **no_window_kwargs(),)
     assert proc.returncode == 0, proc.stderr[-800:]
 
 

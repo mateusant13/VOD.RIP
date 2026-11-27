@@ -100,7 +100,7 @@ from typing import Any, Callable, Sequence
 # console program started from a host with no console (agent service, scheduled
 # task) shows a window on the owner's desktop. See scripts/lib/hidden_exec.py.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from hidden_exec import hidden_kwargs  # noqa: E402
+from hidden_exec import no_window_kwargs  # noqa: E402
 from hidden_exec import run as hidden_run  # noqa: E402
 
 __all__ = [
@@ -720,7 +720,7 @@ def _spawn(
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         # CREATE_NEW_PROCESS_GROUP so /T-style kills reach the tree; the hidden
-        # flags come from hidden_kwargs() AT THE CALL below -- it OR-s
+        # flags come from no_window_kwargs() AT THE CALL below -- it OR-s
         # CREATE_NO_WINDOW onto this flag AND sets STARTUPINFO/SW_HIDE, and the
         # flag alone is what drifted here before: a console host that reads
         # startup info still paints.
@@ -746,7 +746,7 @@ def _spawn(
                 shell=False,
                 stdout=out_fh,
                 stderr=err_fh,
-                **hidden_kwargs(kwargs),
+                **no_window_kwargs(kwargs),
             )
             try:
                 rc: int | None = proc.wait(timeout=timeout_s)

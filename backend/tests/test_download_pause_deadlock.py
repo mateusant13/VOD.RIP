@@ -76,11 +76,13 @@ def _worker_slot_freed(mgr: DownloadManager) -> bool:
 def _drain(sink: queue.Queue) -> list:
     """Everything currently buffered, leaving the sink empty."""
     events = []
-    while True:
+    max_iter = 1_000_000
+    for _ in range(max_iter):
         try:
             events.append(sink.get_nowait())
         except queue.Empty:
             return events
+    raise AssertionError(f"drain never emptied after {max_iter} events")
 
 
 def _status_events(sink: queue.Queue, data: str) -> list:

@@ -63,7 +63,7 @@ if os.name == "nt":
         """
 
         def __init__(self, args, *p_args, **kwargs):  # type: ignore[no-untyped-def]
-            super().__init__(args, *p_args, **hidden_spawn.kwargs(**kwargs))
+            super().__init__(args, *p_args, **hidden_spawn.no_window_kwargs(**kwargs))
 
     subprocess.Popen = _SilentPopen  # type: ignore[assignment,misc]
 

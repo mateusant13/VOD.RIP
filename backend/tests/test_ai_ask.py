@@ -139,7 +139,7 @@ def _seed_default_archive() -> None:
 class TestAiSettings:
     @pytest.mark.asyncio
     async def test_toggle_on_without_key_rejected(self, client):
-        resp = await client.post("/api/settings", json={"experimental_ai_enabled": True})
+        resp = await client.post("/api/settings", json={"experimental_ai_enabled": True}, timeout=10.0)
         assert resp.status_code == 400
         assert "API key" in resp.json()["detail"]
         # Nothing persisted.
@@ -147,13 +147,13 @@ class TestAiSettings:
 
     @pytest.mark.asyncio
     async def test_key_never_returned_by_get(self, client):
-        resp = await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"})
+        resp = await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"}, timeout=10.0)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ai_api_key_set"] is True
         assert body.get("ai_api_key") == ""
 
-        resp = await client.get("/api/settings")
+        resp = await client.get("/api/settings", timeout=10.0)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ai_api_key_set"] is True
@@ -162,8 +162,8 @@ class TestAiSettings:
 
     @pytest.mark.asyncio
     async def test_toggle_on_after_key_persists(self, client):
-        await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"})
-        resp = await client.post("/api/settings", json={"experimental_ai_enabled": True})
+        await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"}, timeout=10.0)
+        resp = await client.post("/api/settings", json={"experimental_ai_enabled": True}, timeout=10.0)
         assert resp.status_code == 200
         assert resp.json()["experimental_ai_enabled"] is True
         stored = settings_mgr.get()
@@ -172,8 +172,8 @@ class TestAiSettings:
 
     @pytest.mark.asyncio
     async def test_empty_key_clears(self, client):
-        await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"})
-        resp = await client.post("/api/settings", json={"ai_api_key": ""})
+        await client.post("/api/settings", json={"ai_api_key": "sk-secret-42"}, timeout=10.0)
+        resp = await client.post("/api/settings", json={"ai_api_key": ""}, timeout=10.0)
         assert resp.status_code == 200
         assert resp.json()["ai_api_key_set"] is False
         assert settings_mgr.get().ai_api_key == ""
@@ -186,7 +186,7 @@ class TestAiAskGuards:
     async def test_disabled_toggle_forbidden(self, client):
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "quantas vezes?",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 403
 
     @pytest.mark.asyncio
@@ -196,7 +196,7 @@ class TestAiAskGuards:
         settings_mgr.save(s)
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "quantas vezes?",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 400
         assert "API key" in resp.json()["detail"]
 
@@ -205,7 +205,7 @@ class TestAiAskGuards:
         _enable()
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": "myspace", "question": "quantas vezes?",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 400
 
     @pytest.mark.asyncio
@@ -213,7 +213,7 @@ class TestAiAskGuards:
         _enable()
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "x" * 501,
-        })
+        }, timeout=10.0)
         assert resp.status_code == 400
         assert "too long" in resp.json()["detail"]
 
@@ -223,12 +223,12 @@ class TestAiAskGuards:
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "quantas vezes?",
             "scope": "transcricoes",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 400
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "quantas vezes?",
             "days": 0,
-        })
+        }, timeout=10.0)
         assert resp.status_code == 400
 
 
@@ -251,7 +251,7 @@ class TestAiAskRag:
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM,
             "question": "quantas vezes ele recomendou a build do xerath?",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 200
         body = resp.json()
         assert body["answer"] == "Ele recomendou a build do xerath 2 vezes, em Builds da semana 02."
@@ -285,7 +285,7 @@ class TestAiAskRag:
         await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM,
             "question": "build do xerath", "scope": "chat",
-        })
+        }, timeout=10.0)
         # Chat-only context: 'user:' rows present, transcript-only lines absent.
         assert "cellbit: hoje eu recomendei a build do xerath" in captured["context"]
         assert "então gente a build do xerath fica assim" not in captured["context"]
@@ -294,7 +294,7 @@ class TestAiAskRag:
         await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM,
             "question": "build do xerath", "scope": "transcript",
-        })
+        }, timeout=10.0)
         # Transcript-only context: caption lines present, no 'user:' rows.
         assert "então gente a build do xerath fica assim" in captured["context"]
         assert "cellbit: hoje eu recomendei a build do xerath" not in captured["context"]
@@ -315,7 +315,7 @@ class TestAiAskRag:
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM,
             "question": "build do xerath", "days": 7,
-        })
+        }, timeout=10.0)
         assert resp.status_code == 200
         assert "Stream antiga 03" not in captured["context"]
         assert "Recomendação de builds 01" in captured["context"]
@@ -325,7 +325,7 @@ class TestAiAskRag:
         await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM,
             "question": "build do xerath",
-        })
+        }, timeout=10.0)
         assert "Stream antiga 03" in captured["context"]
 
     @pytest.mark.asyncio
@@ -341,7 +341,7 @@ class TestAiAskRag:
         resp = await client.post("/api/ai/ask", json={
             "channel": "canal-sem-archivo", "platform": PLATFORM,
             "question": "build do xerath",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 200
         assert called["n"] == 0
         assert resp.json()["sources"] == []
@@ -365,7 +365,7 @@ class TestAiAskLlmErrors:
         monkeypatch.setattr(ai_router, "_post_chat_completion", fake_post)
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "build do xerath",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 401
         assert "API key rejected" in resp.json()["detail"]
 
@@ -380,7 +380,7 @@ class TestAiAskLlmErrors:
         monkeypatch.setattr(ai_router, "_post_chat_completion", fake_post)
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "build do xerath",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 502
         assert "could not be reached" in resp.json()["detail"]
 
@@ -398,6 +398,6 @@ class TestAiAskLlmErrors:
         monkeypatch.setattr(ai_router, "_post_chat_completion", fake_post)
         resp = await client.post("/api/ai/ask", json={
             "channel": CHANNEL, "platform": PLATFORM, "question": "build do xerath",
-        })
+        }, timeout=10.0)
         assert resp.status_code == 502
         assert "HTTP 500" in resp.json()["detail"]

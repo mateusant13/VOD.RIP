@@ -53,7 +53,7 @@ from pathlib import Path
 import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from hidden_exec import hidden_kwargs  # noqa: E402
+from hidden_exec import no_window_kwargs  # noqa: E402
 
 
 def _cmdline_of(proc) -> str:
@@ -235,10 +235,10 @@ def main(argv: list[str]) -> int:
             print("spawn-census: --run needs a command after `--`", file=sys.stderr)
             return 2
         print("spawn-census: launching %s" % " ".join(shlex.quote(c) for c in cmd))
-        child = subprocess.Popen(cmd, **hidden_kwargs({}))
+        child = subprocess.Popen(cmd, **no_window_kwargs({}))
         result = census(psutil.Process(child.pid), args.interval, args.seconds, args.grace,
                         finished=lambda: child.poll() is not None)
-        rc = child.wait()
+        rc = child.wait(timeout=max(60.0, float(args.seconds) + 300.0))
         result["root"] = {"pid": child.pid, "name": os.path.basename(cmd[0]),
                           "cmdline": " ".join(cmd)[:300]}
         result["workload_exit_code"] = rc

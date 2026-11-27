@@ -177,11 +177,11 @@ async def client():
 
 @pytest.mark.asyncio
 async def test_endpoint_still_requires_slug(client):
-    resp = await client.get("/api/chat/emotes")
+    resp = await client.get("/api/chat/emotes", timeout=10.0)
     assert resp.status_code == 400
-    resp = await client.get("/api/chat/emotes", params={"platform": "twitch"})
+    resp = await client.get("/api/chat/emotes", params={"platform": "twitch"}, timeout=10.0)
     assert resp.status_code == 400
-    resp = await client.get("/api/chat/emotes", params={"slug": "cellbit"})
+    resp = await client.get("/api/chat/emotes", params={"slug": "cellbit"}, timeout=10.0)
     assert resp.status_code == 400
 
 
@@ -194,7 +194,7 @@ async def test_endpoint_shape_unchanged(client, monkeypatch):
         ]
 
     monkeypatch.setattr(ce, "fetch_emotes", fake_fetch)
-    resp = await client.get("/api/chat/emotes", params={"platform": "twitch", "slug": "cellbit"})
+    resp = await client.get("/api/chat/emotes", params={"platform": "twitch", "slug": "cellbit"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"emotes": [
         {"name": "CELLBIT", "provider": "bttv", "url": "u1", "global": False},
@@ -253,7 +253,7 @@ async def test_endpoint_kick_shape(client, monkeypatch):
         return [{"name": "LULW", "provider": "7tv", "url": "u1", "global": False}]
 
     monkeypatch.setattr(ce, "fetch_emotes", fake_fetch)
-    resp = await client.get("/api/chat/emotes", params={"platform": "kick", "slug": "xqc"})
+    resp = await client.get("/api/chat/emotes", params={"platform": "kick", "slug": "xqc"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"emotes": [{"name": "LULW", "provider": "7tv", "url": "u1", "global": False}]}
 

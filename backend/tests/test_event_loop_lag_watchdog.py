@@ -154,7 +154,7 @@ async def test_preview_session_blocking_leaf_runs_off_the_loop(caplog):
             resp = await client.post(
                 "/api/preview/session",
                 json={"url": "https://www.twitch.tv/videos/1", "prefer_height": 360},
-            )
+             timeout=10.0)
         elapsed = time.monotonic() - t0
         running = False
         await beat_task

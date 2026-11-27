@@ -80,7 +80,7 @@ async def test_archive_jobs_rows_carry_shape_and_display_title():
     archive_db.enqueue_job("prog-ui-2", "chat", "twitch", "prog-1002")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/archive/jobs")
+        resp = await client.get("/api/archive/jobs", timeout=10.0)
 
     assert resp.status_code == 200
     jobs = resp.json()["jobs"]
@@ -106,7 +106,7 @@ async def test_archive_jobs_title_empty_when_video_row_absent():
     archive_db.enqueue_job("prog-ui-3", "transcribe", "twitch", "prog-9999")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.get("/api/archive/jobs")
+        resp = await client.get("/api/archive/jobs", timeout=10.0)
 
     assert resp.status_code == 200
     row = next(j for j in resp.json()["jobs"] if j["id"] == "prog-ui-3")
@@ -129,8 +129,8 @@ async def test_archive_jobs_clear_removes_only_terminal_rows():
     archive_db.enqueue_job("prog-ui-clr-que", "events", "twitch", "prog-1001")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp = await client.post("/api/archive/jobs/clear")
-        list_resp = await client.get("/api/archive/jobs")
+        resp = await client.post("/api/archive/jobs/clear", timeout=10.0)
+        list_resp = await client.get("/api/archive/jobs", timeout=10.0)
 
     assert resp.status_code == 200
     assert resp.json()["cleared"] == 2
@@ -148,8 +148,8 @@ async def test_archive_jobs_clear_idempotent():
     archive_db.update_job("prog-ui-clr2", status="done", progress=1)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        first = await client.post("/api/archive/jobs/clear")
-        second = await client.post("/api/archive/jobs/clear")
+        first = await client.post("/api/archive/jobs/clear", timeout=10.0)
+        second = await client.post("/api/archive/jobs/clear", timeout=10.0)
 
     assert first.json()["cleared"] == 1
     assert second.json()["cleared"] == 0

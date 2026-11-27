@@ -65,7 +65,8 @@ def _parse_pdt(text: str) -> Optional[float]:
     try:
         # Go/python both accept the ISO form Twitch and Kick emit.
         return _iso_to_epoch(raw)
-    except Exception:  # noqa: BLE001 - a malformed stamp is simply unusable
+    except Exception as _swallowed:  # noqa: BLE001 - a malformed stamp is simply unusable
+        logger.debug("unusable live stamp %r: %s, raw", _swallowed)
         return None
 
 
@@ -90,7 +91,8 @@ def _state(session):
         st = {"meta": {}, "index": [], "bytes": 0, "dir": None, "next": 0}
         try:
             session._live_dvr = st
-        except Exception:  # noqa: BLE001 - a frozen session simply cannot record
+        except Exception as _swallowed:  # noqa: BLE001 - a frozen session simply cannot record
+            logger.debug("frozen session cannot record: %s", _swallowed)
             return None
     return st
 
@@ -215,7 +217,7 @@ def _trim(session, st, directory: Path) -> None:
         try:
             (directory / oldest["name"]).unlink()
         except OSError:
-            pass
+            logger.debug("live_dvr: evicted segment could not be deleted", exc_info=True)
 
 
 def sweep_stale_rings() -> int:
@@ -331,10 +333,10 @@ def forget(session) -> None:
             try:
                 (directory / entry["name"]).unlink()
             except OSError:
-                pass
+                logger.debug("live_dvr: scratch segment could not be deleted", exc_info=True)
         directory.rmdir()
     except OSError:
-        pass
+        logger.debug("live_dvr: scratch directory could not be removed", exc_info=True)
     st["index"].clear()
     st["bytes"] = 0
     st["dir"] = None

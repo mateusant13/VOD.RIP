@@ -133,7 +133,8 @@ def test_a_failed_splice_surfaces_after_the_cached_head_is_delivered(
     gen = generate()
     delivered = b""
     with pytest.raises(_Boom):
-        while True:
+        max_iter = 10_000
+        for _ in range(max_iter):
             delivered += next(gen)
 
     assert delivered == HEAD, (

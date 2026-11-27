@@ -131,7 +131,7 @@ async def _drain_youtube_warm(expected: int) -> None:
 async def test_first_fetch_persists_and_second_is_served_from_disk(client, _fake_platform_services, _scratch_archive_db):
     calls = _fake_platform_services
 
-    first = await client.get(_videos_url(100))
+    first = await client.get(_videos_url(100), timeout=10.0)
     assert first.status_code == 200
     body = first.json()
     # Cold YouTube never blocks the browse: the first response carries the
@@ -143,7 +143,7 @@ async def test_first_fetch_persists_and_second_is_served_from_disk(client, _fake
 
     # Different limit = different L1 cache key; the index must serve it
     # without touching any platform service again.
-    second = await client.get(_videos_url(50))
+    second = await client.get(_videos_url(50), timeout=10.0)
     assert second.status_code == 200
     body2 = second.json()
     assert len(body2["videos"]) == 6
@@ -165,13 +165,13 @@ async def test_warm_cache_hit_marks_no_priority(client, _fake_platform_services,
         channels, "mark_channel_priority", lambda p, s: marks.append(f"{p}/{s}")
     )
 
-    first = await client.get(_videos_url(100))
+    first = await client.get(_videos_url(100), timeout=10.0)
     assert first.status_code == 200
     # miss path: all three wanted platforms marked
     assert sorted(marks) == ["kick/titiltei", "twitch/titiltei", "youtube/@titiltei"]
 
     marks.clear()
-    second = await client.get(_videos_url(100))
+    second = await client.get(_videos_url(100), timeout=10.0)
     assert second.status_code == 200
     # (the bg YouTube warm re-caches with refreshing=False — compare rows)
     assert second.json()["videos"] == first.json()["videos"]
@@ -179,32 +179,47 @@ async def test_warm_cache_hit_marks_no_priority(client, _fake_platform_services,
 
     # force refresh bypasses the cache: only the requested platform is marked
     marks.clear()
-    forced = await client.get(_videos_url(100, force="1", platforms="Twitch"))
+    forced = await client.get(_videos_url(100, force="1", platforms="Twitch"), timeout=10.0)
     assert forced.status_code == 200
     assert marks == ["twitch/titiltei"], f"expected twitch-only mark, got {marks}"
 
 
 @pytest.mark.asyncio
 async def test_force_refetches_even_when_index_exists(client, _fake_platform_services):
+    """A forced refresh re-fetches every platform — it never answers stale cache.
+
+    The fetch itself is paint-budgeted (routers/channels.py
+    _FORCE_PAINT_BUDGET_SEC, MEASURED 2026-11-27: a forced read of a slow
+    source painted nothing for 10 s), so a `refreshing: False` on the FIRST
+    response would encode this machine's speed rather than the contract. The
+    contract this arm owns is "the re-fetch HAPPENS": the flag says so while
+    the delta runs, and the calls list proves it after the drain.
+    """
     calls = _fake_platform_services
 
-    await client.get(_videos_url(100))
+    await client.get(_videos_url(100), timeout=10.0)
     # Cold YouTube is backgrounded on the first fetch; let it land so the
     # forced fetch sees a warm index and re-fetches all three platforms.
     await _drain_youtube_warm(3)
-    forced = await client.get(_videos_url(100, force="1"))
+    forced = await client.get(_videos_url(100, force="1"), timeout=10.0)
     assert forced.status_code == 200
     body = forced.json()
-    assert len(body["videos"]) == 6
-    assert body["refreshing"] is False
-    assert calls == ["Kick", "Twitch", "YouTube", "YouTube", "Kick", "Twitch", "YouTube", "YouTube"]
+    assert len(body["videos"]) == 6, "the grid is served from the index, nothing waits"
+
+    deadline = asyncio.get_event_loop().time() + 30.0
+    while body["refreshing"]:
+        await asyncio.sleep(0.25)
+        body = (await client.get(_videos_url(90), timeout=10.0)).json()
+        assert asyncio.get_event_loop().time() < deadline, "the forced refresh never landed"
+    assert calls == ["Kick", "Twitch", "YouTube", "YouTube", "Kick", "Twitch", "YouTube", "YouTube"], (
+        "a forced refresh must re-fetch all three platforms, index or not")
 
 
 @pytest.mark.asyncio
 async def test_stale_snapshot_serves_index_and_refreshes_in_background(client, _fake_platform_services, _scratch_archive_db):
     calls = _fake_platform_services
 
-    await client.get(_videos_url(100))
+    await client.get(_videos_url(100), timeout=10.0)
     # Cold YouTube is backgrounded; drain it so the youtube snapshot is fresh
     # before we age everything below (else the bg revisit re-freshens it).
     await _drain_youtube_warm(3)
@@ -222,7 +237,7 @@ async def test_stale_snapshot_serves_index_and_refreshes_in_background(client, _
 
     # New limit to dodge the L1 cache: index serves instantly, refreshing=True,
     # and the delta fetch runs in the background.
-    stale = await client.get(_videos_url(77))
+    stale = await client.get(_videos_url(77), timeout=10.0)
     assert stale.status_code == 200
     body = stale.json()
     assert len(body["videos"]) == 6
@@ -238,7 +253,7 @@ async def test_stale_snapshot_serves_index_and_refreshes_in_background(client, _
     deadline = asyncio.get_event_loop().time() + 30.0
     while True:
         await asyncio.sleep(0.25)
-        fresh = await client.get(_videos_url(88))
+        fresh = await client.get(_videos_url(88), timeout=10.0)
         if fresh.json()["refreshing"] is False:
             break
         assert asyncio.get_event_loop().time() < deadline, "background refresh never completed"
@@ -263,7 +278,7 @@ async def test_route_upsert_never_clobbers_archive_fields(client, _fake_platform
         "status": "ready",
     })
 
-    forced = await client.get(_videos_url(100, force="1"))
+    forced = await client.get(_videos_url(100, force="1"), timeout=10.0)
     assert forced.status_code == 200
 
     row = get_conn().execute(
@@ -330,7 +345,7 @@ async def test_vods_fetch_merges_streams_tab_and_persists_stream_kind(
 
     monkeypatch.setattr(channels, "youtube_list_channel_videos_sync", playlist_aware)
 
-    resp = await client.get(_videos_url(100, platforms="YouTube"))
+    resp = await client.get(_videos_url(100, platforms="YouTube"), timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     # YouTube is cold → the /videos + /streams crawl runs in the background;
@@ -339,7 +354,7 @@ async def test_vods_fetch_merges_streams_tab_and_persists_stream_kind(
     assert body["refreshing"] is True
     await _drain_youtube_warm(2)
     # A warm (indexed) fetch now serves the merged /videos + /streams list.
-    warm = await client.get(_videos_url(50, platforms="YouTube"))
+    warm = await client.get(_videos_url(50, platforms="YouTube"), timeout=10.0)
     assert warm.status_code == 200
     kinds = {v["id"]: v["content_kind"] for v in warm.json()["videos"]}
     assert kinds == {"u1": "vod", "s1": "stream"}
@@ -386,7 +401,7 @@ async def test_vods_excludes_watchdog_synthetic_rows(
 
     # Twitch-only: the index already holds a real row, so the response is
     # served from the accumulated index (no blocking fetch).
-    resp = await client.get(_videos_url(50, platforms="Twitch"))
+    resp = await client.get(_videos_url(50, platforms="Twitch"), timeout=10.0)
     assert resp.status_code == 200
     ids = [v["id"] for v in resp.json()["videos"]]
     assert "1234567890" in ids
@@ -394,7 +409,7 @@ async def test_vods_excludes_watchdog_synthetic_rows(
 
     # All platforms: the Kick synthetic row must not leak either (Kick has no
     # real index rows, so the fake fetcher supplies the real ones).
-    resp_all = await client.get(_videos_url(50))
+    resp_all = await client.get(_videos_url(50), timeout=10.0)
     assert resp_all.status_code == 200
     ids_all = [v["id"] for v in resp_all.json()["videos"]]
     assert not any(vid.startswith(("twitch-live-", "kick-live-", "youtube-live-")) for vid in ids_all)
@@ -434,7 +449,7 @@ async def test_an_index_only_mention_row_never_becomes_a_vod(
         "status": "known",
     })
 
-    r = await client.get(_videos_url(100, platforms="Twitch", force="1"))
+    r = await client.get(_videos_url(100, platforms="Twitch", force="1"), timeout=10.0)
     assert r.status_code == 200
     videos = r.json()["videos"]
     ids = [v["id"] for v in videos]
@@ -473,7 +488,7 @@ async def test_content_archives_returns_only_broadcast_archives(client, monkeypa
 
     monkeypatch.setattr(channels, "twitch_list_channel_videos_sync", fake_twitch)
 
-    r = await client.get(_videos_url(50, platforms="Twitch", content="archives", force="1"))
+    r = await client.get(_videos_url(50, platforms="Twitch", content="archives", force="1"), timeout=10.0)
     assert r.status_code == 200
     body = r.json()
     assert body["content"] == "archives"
@@ -484,7 +499,7 @@ async def test_content_archives_returns_only_broadcast_archives(client, monkeypa
 
     # `vods` keeps the mixed list AND names each row's type.
     seen.clear()
-    r2 = await client.get(_videos_url(50, platforms="Twitch", content="vods", force="1"))
+    r2 = await client.get(_videos_url(50, platforms="Twitch", content="vods", force="1"), timeout=10.0)
     mixed_rows = r2.json()["videos"]
     assert [v["id"] for v in mixed_rows] == ["a1", "h1", "a2"], mixed_rows
     assert {v["broadcast_type"] for v in mixed_rows} == {"ARCHIVE", "HIGHLIGHT"}
@@ -514,7 +529,7 @@ async def test_streams_serves_the_index_before_a_slow_youtube_crawl(
     })
     calls = _fake_platform_services
 
-    r = await client.get(_videos_url(24, platforms="YouTube", content="streams"))
+    r = await client.get(_videos_url(24, platforms="YouTube", content="streams"), timeout=10.0)
     assert r.status_code == 200
     body = r.json()
     ids = [v["id"] for v in body["videos"]]
@@ -539,7 +554,7 @@ async def test_streams_serves_the_index_before_a_slow_youtube_crawl(
             "force": "1",
         }.items()
     )
-    r2 = await client.get(fresh_url)
+    r2 = await client.get(fresh_url, timeout=10.0)
     assert r2.status_code == 200
     ids2 = [v["id"] for v in r2.json()["videos"]]
     assert "y1" in ids2, ids2

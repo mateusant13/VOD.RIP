@@ -15,6 +15,11 @@
 # and `cd: .../tools\r/..` — so the gate could not run at all.
 *.sh text eol=lf
 
+# Hooks are executed by sh too, so a CRLF checkout breaks them the same way
+# (measured 2026-11-27: `.githooks/pre-commit` was written CRLF and the
+# hook handed `t1\r` to the gate).
+.githooks/* text eol=lf
+
 # Bend sources are read by the WSL binary and by the ledger script; keep them LF
 # like the gate script. Measured 2026-11-09: `tools/bend_verify.sh` had been
 # rewritten CRLF in the worktree and the gate could not run (bash: `$'\r': command

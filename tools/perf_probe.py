@@ -40,6 +40,11 @@ Upgrade path if a third consumer appears: fold ``spy`` into an MCP tool.
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 import argparse
 import json
 import os
@@ -56,7 +61,7 @@ LEDGER = ROOT / "runs" / "perf-ledger.jsonl"
 # commands are console programs, and a console program started from a host with
 # no console (agent service, scheduled task) shows a window on the desktop.
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
-from hidden_exec import hidden_kwargs  # noqa: E402
+from hidden_exec import no_window_kwargs  # noqa: E402
 
 
 def _psutil():
@@ -77,7 +82,8 @@ def _disk_latency_ms(psutil) -> float | None:
         # A single cumulative average, not a delta: this tool snapshots.
         write_ms = counters.write_time / counters.write_count * 1000 if counters.write_count else 0.0
         return round(write_ms, 2)
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("write-time counter probe skipped: %s", _swallowed)
         return None
 
 
@@ -162,7 +168,7 @@ def cmd_spy(args) -> int:
     if getattr(args, "nonblocking", False):
         cmd.insert(-2, "--nonblocking")
     try:
-        subprocess.run(cmd, **hidden_kwargs({"check": False, "timeout": args.seconds + 90}))
+        subprocess.run(cmd, **no_window_kwargs({"check": False, "timeout": args.seconds + 90}))
     except subprocess.TimeoutExpired:
         # py-spy can wedge when the target is saturated: the sample window
         # never finishes but the JSON has already been written. Analyse what
@@ -231,9 +237,9 @@ def cmd_ab(args) -> int:
         # CREATE_NO_WINDOW hides the cmd.exe that shell=True starts - without it
         # that cmd.exe is a console program and therefore a window.
         # timeout as a literal kwarg, not inside the dict: a detector (and a
-        # reader) must see the ceiling without evaluating hidden_kwargs
+        # reader) must see the ceiling without evaluating no_window_kwargs
         rc = subprocess.run(cmds[which], shell=True, timeout=_timeout,
-                            **hidden_kwargs({})).returncode
+                            **no_window_kwargs({})).returncode
         results[which].append(((time.process_time() - cpu0) * 1000, (time.time() - wall0) * 1000))
         print(f"{which} rc={rc} cpu={(results[which][-1][0]):.0f} ms wall={results[which][-1][1]:.0f} ms")
     for which in ("A", "B"):

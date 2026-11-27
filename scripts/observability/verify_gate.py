@@ -146,7 +146,7 @@ class Check:
                     self.exit_code = proc.wait(timeout=timeout_s)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait()
+                    proc.wait(timeout=10)
                     raise
         except subprocess.TimeoutExpired:
             self.exit_code = None
@@ -498,33 +498,75 @@ class LawsRunnerCheck(Check):
         return all(isinstance(r.get("name"), str) and r.get("name")
                    for r in rows)
 
+    def registry(self) -> tuple[Path, int | None]:
+        """The registry this run was asked about, and the law count it declares.
+
+        A gate must tell "this repo declares no laws" (nothing to measure) from
+        "this repo's law suite could not run" (a red).  The registry file is the
+        only honest signal for that, so it is read, never guessed: an empty repo
+        has no registry and no population, while a repo that ships one has a
+        population the runner failed to reach.
+        """
+        rel = Path(self.laws_file) if self.laws_file else Path(LAWS_REGISTRY_REL)
+        path = rel if rel.is_absolute() else Path(self.cwd) / rel
+        count: int | None = None
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            laws = doc.get("laws") if isinstance(doc, dict) else doc
+            if isinstance(laws, list):
+                count = len(laws)
+        except (OSError, ValueError):
+            pass
+        return path, count
+
     def verdict(self) -> dict:
         """The runner-level check: usable means fold the rows, else not measured.
 
-        This is what the gate records when the runner itself could not run. It is
-        NOT_MEASURED - a law suite that never ran is not a green one - and the
-        reason names the runner's exit code, because 3 and 4 mean different
-        things and only one of them is the runner's own refusal.
+        Two different failures share this path and must not share a verdict:
+
+        * no registry in this repo - there IS no population, so NOT_MEASURED with
+          reason_class "absent" (an empty repo cannot be red for a suite it never
+          declared);
+        * a registry that ships while the runner exits 3 or 4 - the population is
+          known and was not measured, so the laws.md contract folds it as FAILED,
+          with n set to the declared count.  The recorded n_measured is the number
+          of rows the runner did report (often 0), which is why this FAIL carries
+          an "absent" reason_class: a red for nothing measured is only legal when
+          the measurement itself is absent, and the verdict validator enforces it.
         """
         detail = {k: self.detail.get(k) for k in (
             "report", "report_error", "law_summary")}
+        registry, declared = self.registry()
+        population = declared if declared is not None else 0
+
+        if not registry.exists():
+            return law_check_shape(
+                self.name, core.NOT_MEASURED,
+                f"not measured: {registry} does not exist, so this repo declares "
+                f"no laws and nothing about a law suite was learned "
+                f"(the runner exited {self.exit_code})",
+                "absent", 0, 0, **detail)
 
         if self.exit_code in self.CONTRACT_FAILURE_EXIT_CODES:
             why = ("the runner refused its own report (exit 4)" if self.exit_code == 4
                    else "the runner could not run the suite (exit 3)")
+            measured = len(self.detail.get("rows") or [])
+            if declared:
+                measured = min(measured, declared)
             return law_check_shape(
                 self.name, core.FAIL,
-                f"failed: {why}, so no law in {self.laws_file or LAWS_REGISTRY_REL} "
-                f"was measured and the laws.md contract folds that as failed - "
-                f"see {self.detail.get('log')}",
-                "not_run", 0, 0, **detail)
+                f"failed: {why}, so {population} declared law(s) in {registry} "
+                f"were not measured and the laws.md contract folds that as failed "
+                f"- see {self.detail.get('log')}",
+                "not_run" if measured else "absent",
+                population, measured, **detail)
 
         return law_check_shape(
             self.name, core.NOT_MEASURED,
             f"not measured: the law runner produced no usable report (exit "
-            f"{self.exit_code}); every law in {self.laws_file or LAWS_REGISTRY_REL} "
-            f"was left unmeasured - see {self.detail.get('log')}",
-            "not_run", 0, 0, **detail)
+            f"{self.exit_code}); every law in {registry} was left unmeasured - "
+            f"see {self.detail.get('log')}",
+            "not_run", population, 0, **detail)
 
 
 
@@ -742,6 +784,13 @@ def live_pytest_processes(exclude_pids: set[int] | None = None) -> list[dict]:
         proc = hidden_run(ps_cmd, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"pytest guard query failed: {type(exc).__name__}: {exc}")
+    if proc.returncode != 0:
+        # An empty stdout from a broken query would read as "clear to run",
+        # which is the fail-open this guard exists to refuse.  A non-zero exit
+        # is "unknown", and unknown must raise.
+        tail = (proc.stderr or proc.stdout or "").strip()[-600:]
+        raise RuntimeError(
+            f"pytest guard query failed: powershell exited {proc.returncode}: {tail}")
     out: list[dict] = []
     for line in (proc.stdout or "").splitlines():
         parts = line.split("\t", 2)

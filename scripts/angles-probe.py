@@ -8,6 +8,11 @@ arms as its false-green guard. Real-channel and real-VOD paths belong to metric-
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import argparse
 import json
 import os
@@ -107,7 +112,7 @@ def cmd_shell(args) -> int:
             errors="replace",
             timeout=args.timeout,
             cwd=REPO,
-        )
+         **no_window_kwargs({}), )
     except subprocess.TimeoutExpired:
         return cannot(f"command timed out after {args.timeout}s")
     tail = " | ".join((proc.stdout or proc.stderr).strip().splitlines()[-1:])

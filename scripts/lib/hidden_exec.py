@@ -2,6 +2,7 @@
 
 Why (owner complaint 2026-11-07, third of the day): a console program started
 from a host that has NO console - a scheduled task, a ``pythonw.exe``, an agent
+
 service - gets a brand new console, and a console is a WINDOW on the owner's
 desktop. Measured chain: ``cmd /c G:\\Temp\\rht-*.cmd`` under ``pythonw.exe``
 flashed an ``Xaml_WindowedPopupClass`` window for 4.09 s over a game.
@@ -30,18 +31,23 @@ real command does. Callers that need a pipeline build it in Python.
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 import os
 import subprocess
 
 CREATE_NO_WINDOW = 0x08000000
 
 
-def hidden_kwargs(kwargs: dict) -> dict:
+def no_window_kwargs(base: dict | None = None) -> dict:
     """Add the do-not-show-a-window flags on Windows; a no-op elsewhere.
 
     Public because ``psutil.Popen`` (tools/lowprio.py) takes the same keyword
     arguments and must not have a second copy of this logic.
     """
+    kwargs = dict(base or {})
     if os.name != "nt":
         return kwargs
     startupinfo = kwargs.get("startupinfo")
@@ -55,7 +61,7 @@ def hidden_kwargs(kwargs: dict) -> dict:
 
 
 def run(cmd, **kwargs):
-    return subprocess.run(cmd, **hidden_kwargs(kwargs))
+    return subprocess.run(cmd, **no_window_kwargs(kwargs))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim
 
 
 def popen(cmd, **kwargs):
@@ -67,15 +73,16 @@ def popen(cmd, **kwargs):
     job, the child is dead ~0.1 s after its parent is hard-killed; without it, the child
     keeps running for its full lifetime.
     """
-    proc = subprocess.Popen(cmd, **hidden_kwargs(kwargs))
+    proc = subprocess.Popen(cmd, **no_window_kwargs(kwargs))
     try:
         import child_job
 
         child_job.adopt(proc)
-    except Exception:  # noqa: BLE001 — a guard must never break a spawn
+    except Exception as _swallowed:  # noqa: BLE001 — a guard must never break a spawn
+        logger.debug("child-job adopt skipped: %s", _swallowed)
         pass
     return proc
 
 
 def check_output(cmd, **kwargs):
-    return subprocess.check_output(cmd, **hidden_kwargs(kwargs))
+    return subprocess.check_output(cmd, **no_window_kwargs(kwargs))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim

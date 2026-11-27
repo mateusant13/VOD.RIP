@@ -72,13 +72,13 @@ def _wipe_messages() -> None:
 
 
 async def _record(client, url: str, **extra):
-    res = await client.post("/api/twitch/clips/record", json={"url": url, **extra})
+    res = await client.post("/api/twitch/clips/record", json={"url": url, **extra}, timeout=10.0)
     assert res.status_code == 200, res.text
     return res.json()["id"]
 
 
 async def _chat(client, slug: str):
-    res = await client.get(f"/api/twitch/clips/{slug}/chat")
+    res = await client.get(f"/api/twitch/clips/{slug}/chat", timeout=10.0)
     assert res.status_code == 200, res.text
     return res.json()
 
@@ -142,7 +142,7 @@ async def test_clip_chat_without_vod_metadata_returns_empty(_isolated_data_dir):
 @pytest.mark.anyio
 async def test_clip_chat_unknown_slug_404(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.get("/api/twitch/clips/NeverRecorded1/chat")
+        res = await client.get("/api/twitch/clips/NeverRecorded1/chat", timeout=10.0)
     assert res.status_code == 404
 
 

@@ -36,6 +36,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import subprocess as sp
+from services.hidden_spawn import no_window_kwargs
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -127,8 +128,8 @@ def _row(job_id: str) -> dict:
 
 def _dead_pid() -> int:
     """A pid that HAS existed and is now gone — the live ghost's shape."""
-    proc = sp.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
+    proc = sp.Popen([sys.executable, "-c", "pass"], **no_window_kwargs())
+    proc.wait(timeout=30)
     return proc.pid
 
 

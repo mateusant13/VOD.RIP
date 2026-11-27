@@ -82,7 +82,7 @@ function cpuBusyPercent(windowMs = 1000) {
 }
 
 const j = async (p, init) => {
-  const r = await fetch(`${CDP}${p}`, init);
+  const r = await fetch(`${CDP}${p}`, { ...init, signal: AbortSignal.timeout(30000) });
   if (!r.ok) throw new Error(`${p} -> HTTP ${r.status}`);
   return r.json();
 };
@@ -785,7 +785,7 @@ try {
       // of the pass/fail count.
       const liveNow = await evaluate(`(async () => {
         try {
-          const r = await fetch('/api/channels/live-status', { cache: 'no-store' });
+          const r = await fetch('/api/channels/live-status', { cache: 'no-store', signal: AbortSignal.timeout(30000) });
           const d = await r.json();
           const per = {};
           for (const st of Object.values(d.statuses || {})) {

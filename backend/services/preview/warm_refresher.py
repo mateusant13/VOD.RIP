@@ -1531,7 +1531,7 @@ def _ledger(record: Dict[str, Any]) -> None:
             if path.stat().st_size > _LEDGER_MAX_BYTES:
                 os.replace(path, path.with_suffix(".jsonl.1"))
         except OSError:
-            pass
+            logger.debug("warm_refresher: ledger rotation skipped", exc_info=True)
         record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -3214,8 +3214,8 @@ def _cold_twitch_rows(rows: Sequence[dict]) -> List[dict]:
         try:
             if vod_playback_is_cached(url):
                 continue
-        except Exception:  # noqa: BLE001 - an unreadable cache is a cold cache
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 - an unreadable cache is a cold cache
+            logger.debug("cache probe unreadable, treating as cold: %s", _swallowed)
         order.append(row)
     return order
 

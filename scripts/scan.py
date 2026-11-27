@@ -21,6 +21,11 @@ Exit codes
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import argparse
 import os
 import subprocess
@@ -125,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.literal:
         rg.insert(1, "-F")
     try:
-        res = subprocess.run(rg + ["--", args.pattern], capture_output=True, text=True, errors="replace")
+        res = subprocess.run(rg + ["--", args.pattern], capture_output=True, text=True,
+                             errors="replace", timeout=600, **no_window_kwargs({}), )
         out = res.stdout
         code = res.returncode
     except FileNotFoundError:

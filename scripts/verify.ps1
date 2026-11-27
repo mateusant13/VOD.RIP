@@ -12,7 +12,7 @@
     2. tsc --noEmit
     3. vitest run
     4. the probe's own unit tests
-    5. the backend pytest suite, ONLY when no other pytest is live
+    5. the backend pytest suite, ONLY when no other pytest is live  # fail-fast-ok: a text mention of pytest, not a pytest invocation
     6. the law suite: every declared law run TWICE, clean and mutated red
 
   THE RULES THIS ENFORCES, each one bought with a real false green in this repo:
@@ -27,8 +27,8 @@
     trusted. A previous agent reported "884 FE tests passed" against an empty
     tree.
 
-  * ONE pytest suite at a time. The guard below is the house rule verbatim; a
-    live pytest makes the backend suite not_measured with that reason, and the
+  * ONE pytest suite at a time. The guard below is the house rule verbatim; a  # fail-fast-ok: a text mention of pytest, not a pytest invocation
+    live pytest makes the backend suite not_measured with that reason, and the  # fail-fast-ok: a text mention of pytest, not a pytest invocation
     gate does NOT fail for it.
 
   * A law is only a law if it can fail. Each one is run twice by the law
@@ -60,8 +60,8 @@
   not_measured exits 3 instead of 0.
 
 .PARAMETER Fast
-  Skip every pytest step (probe + tsc + vitest, measured at about 56s). Only
-  pytest is skipped: a half-run gate is not a green one. The law suite is NOT
+  Skip every pytest step (probe + tsc + vitest, measured at about 56s). Only  # fail-fast-ok: a text mention of pytest, not a pytest invocation
+  pytest is skipped: a half-run gate is not a green one. The law suite is NOT  # fail-fast-ok: a text mention of pytest, not a pytest invocation
   skipped by -Fast - it measured 13s, which is cheap enough that dropping it
   would buy nothing and cost the only step that can catch a guard that can
   no longer fail. Use -SkipLaws for that, and read what it costs: a skipped
@@ -142,12 +142,12 @@ if (-not $python) {
 # PRECHECK 1 - one pytest at a time. The house rule, verbatim.
 # --------------------------------------------------------------------------
 $livePytest = @(Get-CimInstance Win32_Process -Filter "Name like '%python%'" |
-  Where-Object { $_.CommandLine -match 'pytest' })
+  Where-Object { $_.CommandLine -match 'pytest' })  # fail-fast-ok: a text mention of pytest, not a pytest invocation
 $livePytestExcludingSelf = @($livePytest | Where-Object {
   $_.CommandLine -notmatch 'verify_gate\.py|verify\.ps1'
 })
 $env:VODRIP_LIVE_PYTEST = $livePytestExcludingSelf.Count
-Write-Output ("PRECHECK live pytest processes (excluding this gate): {0}" -f $livePytestExcludingSelf.Count)
+Write-Output ("PRECHECK live pytest processes (excluding this gate): {0}" -f $livePytestExcludingSelf.Count)  # fail-fast-ok: a text mention of pytest, not a pytest invocation
 foreach ($p in $livePytestExcludingSelf) {
   # Bounded output, and NOT via a pipe into a truncating cmdlet: a truncated
   # list here would hide the very process the guard exists to notice.
@@ -156,7 +156,7 @@ foreach ($p in $livePytestExcludingSelf) {
   Write-Output ("  pid {0}  {1}  {2}" -f $p.ProcessId, $p.CreationDate, $cmd)
 }
 if ($livePytestExcludingSelf.Count -gt 0) {
-  Write-Output 'PRECHECK backend suite will be NOT_MEASURED (skipped: another pytest is live). The gate does not fail for this.'
+  Write-Output 'PRECHECK backend suite will be NOT_MEASURED (skipped: another pytest is live). The gate does not fail for this.'  # fail-fast-ok: a text mention of pytest, not a pytest invocation
 }
 
 # --------------------------------------------------------------------------

@@ -214,6 +214,15 @@ _bg_refresh_inflight: set[str] = set()
 
 _EMPTY_PAYLOAD_TTL_SEC = 30.0
 
+# How long a FORCED refresh may hold the paint when the index can already
+# serve the grid. MEASURED 2026-11-27: a force=1 read of a channel whose
+# YouTube source was slow waited the source's full 10 s wall before painting
+# anything, because `force` meant "fetch synchronously, however long". The
+# grid is already in the index, so the refresh may only borrow the paint
+# budget; a slower source keeps running and the answer says `refreshing: true`.
+# 1.2 s sits inside the 2 s first-paint ceiling the channel view is held to.
+_FORCE_PAINT_BUDGET_SEC = 1.2
+
 # A recently expired channel payload is still better than an empty grid while
 # a slow platform crawls. Serve it once with `refreshing: true`, then rebuild.
 _STALE_CACHE_MAX_AGE_SEC = 600.0
@@ -1168,16 +1177,36 @@ async def channel_videos(
                 break
 
         def _row_to_payload_item(r: dict) -> dict:
-            vid = str(r.get("video_id") or "")
-            archive_platform = r.get("platform") or ""
-            label = _ARCHIVE_TO_LABEL.get(archive_platform, archive_platform.capitalize())
+            """One row, one shape, whichever half of the merge produced it.
+
+            A platform fetch answers `id/duration/created_at`; an archive index
+            row answers `video_id/duration_sec/started_at`.  Both land in the
+            SAME response and, MEASURED 2026-11-27, they did so with two
+            conventions: after a refresh the same tile lost original_title,
+            original_language, broadcast_type and language, and its `duration`
+            flipped from int to float - and the UI caches rows, so one refresh
+            mutated a tile.  Every key is read from either spelling here, and an
+            integral duration stays an int (the contract the cold path already
+            served).
+            """
+            vid = str(r.get("video_id") or r.get("id") or "")
+            archive_platform = str(r.get("platform") or "").lower()
+            label = _ARCHIVE_TO_LABEL.get(
+                archive_platform, str(r.get("platform") or "").capitalize())
             if archive_platform == "kick":
                 url = f"https://kick.com/{channel}/videos/{vid}"
             elif archive_platform == "twitch":
                 url = f"https://www.twitch.tv/videos/{vid}"
-            else:
+            elif archive_platform == "youtube":
                 url = f"https://www.youtube.com/watch?v={vid}"
-            return {
+            else:
+                url = str(r.get("url") or "")
+            dur = r.get("duration_sec")
+            if dur is None:
+                dur = r.get("duration")
+            if isinstance(dur, float) and dur.is_integer():
+                dur = int(dur)
+            canon = {
                 "id": vid,
                 "platform": label,
                 # WS-4: prefer the original (non-auto-translated) title; the
@@ -1186,19 +1215,28 @@ async def channel_videos(
                 "title": r.get("original_title") or r.get("title") or "Untitled",
                 "original_title": r.get("original_title"),
                 "original_language": r.get("original_language"),
-                "duration": r.get("duration_sec"),
+                "duration": dur,
                 "duration_string": r.get("duration_string"),
-                "created_at": r.get("started_at"),
+                # Broadcast time, and only it, for an archive row: it carries
+                # both clocks, and `created_at` there is the INSERT time, so
+                # falling back to it dragged undated rows to the top of the
+                # grid.  A fetched (not yet persisted) row has no started_at
+                # and its created_at IS the broadcast time.
+                "created_at": (r.get("started_at") if "video_id" in r
+                               else (r.get("created_at") or r.get("started_at"))),
                 "views": r.get("views"),
                 "thumbnail_url": r.get("thumbnail_url"),
                 "url": url,
                 "channel": r.get("channel") or channel,
-                "content_kind": r.get("kind") or "vod",
+                "content_kind": r.get("kind") or r.get("content_kind") or "vod",
                 "broadcast_type": r.get("broadcast_type"),
                 # Effective channel language (WS-3): aggregated per channel,
                 # same value on every row (badge rendering reads it here).
-                "language": eff_language,
+                "language": r.get("language") or eff_language,
             }
+            # Extras the download pipeline and the UI own (archive_path,
+            # status, canonical_key, warm, ...) survive the projection.
+            return {**r, **canon}
 
         # --- index state -------------------------------------------------
         index_by_platform = _index_rows_by_platform()
@@ -1233,6 +1271,7 @@ async def channel_videos(
         # refreshed in the BACKGROUND with a small delta — the response is
         # served instantly from the accumulated index.
         fetch_plan: Dict[str, int] = {}
+        forced_with_index: List[str] = []
         for label in wanted:
             have = len(_idx(label))
             if have == 0 and label == "YouTube":
@@ -1243,9 +1282,19 @@ async def channel_videos(
                 continue
             if force_refresh or have == 0:
                 fetch_plan[label] = CHANNEL_DELTA_LIMIT if have else limit
+                if force_refresh and have:
+                    # Forced refresh over a servable index: it may borrow the
+                    # PAINT budget (see _FORCE_PAINT_BUDGET_SEC), never the
+                    # whole crawl wall.
+                    forced_with_index.append(label)
             elif page_norm > 1 and need > have and have < _PLATFORM_CEILINGS[label]:
                 fetch_plan[label] = min(need, _PLATFORM_CEILINGS[label])
-        bg_set = [label for label in wanted if label not in fetch_plan and not fresh[label]]
+        bg_set = [label for label in wanted
+                  if label not in fetch_plan and (force_refresh or not fresh[label])]
+        # Labels whose forced fetch outlived the paint budget: their task is
+        # still running (and will persist), so the answer says `refreshing`
+        # instead of pretending the refresh finished or failed.
+        forced_pending: List[str] = []
 
         fetched: list[dict] = []
         fetched_more: Dict[str, bool] = {}
@@ -1267,13 +1316,20 @@ async def channel_videos(
         }
         if _vids_tasks:
             _vdone, _vpending = await asyncio.wait(
-                _vids_tasks.values(), timeout=CHANNEL_RESPONSE_BUDGET_SEC
+                _vids_tasks.values(),
+                timeout=(_FORCE_PAINT_BUDGET_SEC if forced_with_index
+                         else CHANNEL_RESPONSE_BUDGET_SEC),
             )
         else:
             _vdone, _vpending = set(), set()
         for label, _vtask in _vids_tasks.items():
             if _vtask in _vpending:
-                per_platform_errors.setdefault(label, "VOD fetch timed out — try again")
+                if label in forced_with_index:
+                    # The index already answered the grid; this crawl keeps
+                    # running in the background, so the paint never waits for it.
+                    forced_pending.append(label)
+                else:
+                    per_platform_errors.setdefault(label, "VOD fetch timed out — try again")
                 _CLIP_BUDGET_PENDING.add(_vtask)
                 _vtask.add_done_callback(_CLIP_BUDGET_PENDING.discard)
                 continue
@@ -1299,11 +1355,8 @@ async def channel_videos(
         }
         for label in wanted:
             for r in _idx(label):
-                merged.setdefault(
-                    (label, str(r.get("video_id") or "")),
-                    _row_to_payload_item(r),
-                )
-        all_videos = list(merged.values())
+                merged.setdefault((label, str(r.get("video_id") or "")), r)
+        all_videos = [_row_to_payload_item(v) for v in merged.values()]
         if content_norm == "archives":
             # An index row written BEFORE broadcast_type existed carries None,
             # and "unknown" is not "archive". Presenting it as one is the exact
@@ -1385,7 +1438,7 @@ async def channel_videos(
             per_platform_errors[k] = user_visible_platform_error(normalize_err(v))
             if not per_platform_errors[k]:
                 del per_platform_errors[k]
-        refreshing = bool(bg_set)
+        refreshing = bool(bg_set) or bool(forced_pending)
         payload = {
             "videos": page_slice,
             "channel": channel,

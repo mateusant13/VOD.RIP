@@ -8,6 +8,8 @@ logged, never fatal.
 
 from __future__ import annotations
 
+from typing import Optional
+
 import functools
 import logging
 import os

@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 

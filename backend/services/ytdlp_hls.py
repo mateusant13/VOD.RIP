@@ -323,8 +323,8 @@ def _fold_error_text(text: str) -> str:
             ch for ch in unicodedata.normalize("NFKD", folded)
             if not unicodedata.combining(ch)
         )
-    except Exception:  # noqa: BLE001 - a classifier must never raise
-        pass
+    except Exception as _swallowed:  # noqa: BLE001 - a classifier must never raise
+        logger.debug("fold classifier raised, keeping original: %s", _swallowed)
     return folded
 # Negative cache for fatal extracts — a members-only row in a channel list gets
 # warmed, clicked, and re-clicked; don't re-run the whole chain every time.
@@ -3492,13 +3492,14 @@ def _refresh_progressive_url(
     (video, client), so a cache hit would hand back the same dead URL — the
     workaround is to extract with a fresh options dict that bypasses the cache.
     """
-    vid = extract_video_id(old_url) if "extract_video_id" in globals() else None
+    vid = None
     if not vid:
         try:
             from services.youtube_innertube import extract_video_id as _ev
 
             vid = _ev(old_url)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("extract_video_id failed for %r: %s, old_url", _swallowed)
             return None
     if not vid:
         return None
@@ -5527,7 +5528,7 @@ def _download_hls_clip(
                 try:
                     os.unlink(f"{output_path}{suffix}")
                 except OSError:
-                    pass
+                    logger.debug("ytdlp_hls: stale %s could not be removed", suffix, exc_info=True)
 
 
 def ytdlp_section_mux_to_ts(

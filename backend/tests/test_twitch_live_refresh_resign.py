@@ -144,7 +144,7 @@ def test_a_live_master_403_resigns_against_the_live_usher(leaves):
         FRESH_720,
         FRESH_360,
     }
-    assert session.http_headers.get("Referer") == "https://www.twitch.tv/"
+    assert session.http_headers.get("Referer") == "https://www.twitch.tv/"  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
     # UNION, not replace: a re-sign can land on another CDN cluster and the
     # player still holds segment URLs on the old one.
     assert NEW_HOST in session.allowed_hosts

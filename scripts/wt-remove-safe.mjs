@@ -38,7 +38,7 @@ import process from "node:process";
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1"), "..");
 
 function git(args, cwd = ROOT) {
-  return spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+  return spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true, timeout: 120000 });
 }
 
 /** Remove a link itself. `fs.rmdirSync` never follows a directory reparse point. */
@@ -74,7 +74,7 @@ function mergedCleanWorktrees() {
     if (path.resolve(p) === ROOT) continue;
     const branch = br ? br.slice(7).replace("refs/heads/", "").trim() : "";
     if (!merged.has(branch)) continue;
-    const dirty = spawnSync("git", ["-C", p, "status", "--porcelain"], { encoding: "utf8", windowsHide: true }).stdout.trim();
+    const dirty = spawnSync("git", ["-C", p, "status", "--porcelain"], { encoding: "utf8", windowsHide: true, timeout: 120000 }).stdout.trim();
     if (dirty) continue;
     out.push(p);
   }
@@ -101,7 +101,7 @@ for (const p of targets) {
       continue;
     }
   }
-  const r = spawnSync("git", ["worktree", "remove", "--force", p], { cwd: ROOT, encoding: "utf8", windowsHide: true });
+  const r = spawnSync("git", ["worktree", "remove", "--force", p], { cwd: ROOT, encoding: "utf8", windowsHide: true, timeout: 120000 });
   if (r.status !== 0) {
     console.error(`failed ${p}: ${(r.stderr || "").trim().slice(0, 200)}`);
     failed++;

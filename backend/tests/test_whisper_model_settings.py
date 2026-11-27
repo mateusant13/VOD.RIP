@@ -67,12 +67,12 @@ async def test_settings_roundtrip_models_root(client):
     """whisper_model_cache (the AI-models root) still roundtrips."""
     resp = await client.post("/api/settings", json={
         "whisper_model_cache": "I:/produtos202608/BrandOps/dashboard/cache/huggingface/hub",
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["whisper_model_cache"] == "I:/produtos202608/BrandOps/dashboard/cache/huggingface/hub"
 
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["whisper_model_cache"] == "I:/produtos202608/BrandOps/dashboard/cache/huggingface/hub"
@@ -84,12 +84,12 @@ async def test_settings_whisper_model_field_is_gone(client):
     from GET and a stray POST key is ignored (no download default to set)."""
     resp = await client.post("/api/settings", json={
         "whisper_model": "Systran/faster-whisper-medium",
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert "whisper_model" not in data
 
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     data = resp.json()
     assert "whisper_model" not in data
     # The model itself is no longer configurable in the schema either.
@@ -98,11 +98,11 @@ async def test_settings_whisper_model_field_is_gone(client):
 
 @pytest.mark.asyncio
 async def test_settings_cache_blank_cleared_to_none(client):
-    resp = await client.post("/api/settings", json={"whisper_model_cache": "C:/some/cache"})
+    resp = await client.post("/api/settings", json={"whisper_model_cache": "C:/some/cache"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["whisper_model_cache"] == "C:/some/cache"
 
-    resp = await client.post("/api/settings", json={"whisper_model_cache": "   "})
+    resp = await client.post("/api/settings", json={"whisper_model_cache": "   "}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["whisper_model_cache"] is None
 

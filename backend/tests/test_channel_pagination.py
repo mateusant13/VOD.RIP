@@ -235,7 +235,7 @@ async def _walk(client, url, limit, key="videos"):
     pages_with_more = 0
     last = None
     while True:
-        resp = await client.get(url(limit, page))
+        resp = await client.get(url(limit, page), timeout=10.0)
         assert resp.status_code == 200
         last = resp.json()
         batch = [v["id"] for v in last[key]]
@@ -255,7 +255,7 @@ async def _walk(client, url, limit, key="videos"):
 @pytest.mark.asyncio
 async def test_vods_twitch_first_page_has_more_and_next_pages_append(client, _paged_services):
     # First page — the exact shape that used to hard-cap at ~100/103.
-    first = await client.get(_videos_url(100, 1, "Twitch"))
+    first = await client.get(_videos_url(100, 1, "Twitch"), timeout=10.0)
     assert first.status_code == 200
     body = first.json()
     assert len(body["videos"]) == 100
@@ -263,7 +263,7 @@ async def test_vods_twitch_first_page_has_more_and_next_pages_append(client, _pa
     assert body["page"] == 1
 
     # Page 2 appends the next 100, no id repeats.
-    second = await client.get(_videos_url(100, 2, "Twitch"))
+    second = await client.get(_videos_url(100, 2, "Twitch"), timeout=10.0)
     body2 = second.json()
     assert len(body2["videos"]) == 100
     assert body2["has_more"] is True
@@ -308,14 +308,14 @@ async def test_vods_kick_index_grows_on_deeper_fetch(client, _paged_services):
     grows (the old 'never refetch' plan dead-ended at the first fetch).
     Page 2 serves the pool tail past 100, page 3 is empty + has_more False."""
     calls, _ = _paged_services
-    first = await client.get(_videos_url(100, 1, "Kick"))
+    first = await client.get(_videos_url(100, 1, "Kick"), timeout=10.0)
     assert first.json()["has_more"] is True
     assert len(first.json()["videos"]) == 100
-    second = await client.get(_videos_url(100, 2, "Kick"))
+    second = await client.get(_videos_url(100, 2, "Kick"), timeout=10.0)
     body2 = second.json()
     assert len(body2["videos"]) == 20
     assert body2["has_more"] is False
-    third = await client.get(_videos_url(100, 3, "Kick"))
+    third = await client.get(_videos_url(100, 3, "Kick"), timeout=10.0)
     body3 = third.json()
     assert body3["videos"] == [] and body3["has_more"] is False
     # Depth-truncation: pages 1..3 each re-ask deeper (100 → 200 → 300).
@@ -337,7 +337,7 @@ async def test_vods_twitch_exhausts_before_ceiling(client, _paged_services):
 
 @pytest.mark.asyncio
 async def test_clips_twitch_paginate_until_exhausted(client, _paged_services):
-    first = await client.get(_clips_url(25, 1, "Twitch"))
+    first = await client.get(_clips_url(25, 1, "Twitch"), timeout=10.0)
     assert first.status_code == 200
     body = first.json()
     assert len(body["clips"]) == 25

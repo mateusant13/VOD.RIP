@@ -88,7 +88,7 @@ async def test_cold_empty_answer_is_not_cached(client, monkeypatch):
     monkeypatch.setattr(channels, "youtube_list_channel_videos_sync", fake_youtube)
 
     url = _videos_url(12)
-    first = await client.get(url)
+    first = await client.get(url, timeout=10.0)
     assert first.status_code == 200
     body = first.json()
     # Cold YouTube never blocks the browse: an empty index + a warming flag.
@@ -98,7 +98,7 @@ async def test_cold_empty_answer_is_not_cached(client, monkeypatch):
     # Same exact request while the crawl is still running. A cache hit would
     # answer `refreshing: False` (the cached payload strips that flag), which
     # is the poison: the empty list presented as the channel's real answer.
-    second = await client.get(url)
+    second = await client.get(url, timeout=10.0)
     assert second.status_code == 200
     assert second.json()["refreshing"] is True, (
         "empty cold payload was served from the cache as an authoritative answer"
@@ -112,7 +112,7 @@ async def test_cold_empty_answer_is_not_cached(client, monkeypatch):
 
     for _ in range(int(deadline / 0.25)):
         await asyncio.sleep(0.25)
-        third = await client.get(url)
+        third = await client.get(url, timeout=10.0)
         if third.json()["videos"]:
             break
     assert len(third.json()["videos"]) == 12

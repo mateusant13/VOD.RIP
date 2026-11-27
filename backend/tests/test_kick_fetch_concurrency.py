@@ -36,7 +36,7 @@ async def test_kick_list_and_clue_run_concurrently(client, monkeypatch):
     monkeypatch.setattr(ch, "kick_get_channel_language_sync", slow_clue)
     url = "/api/channel/videos?url=kick-concurrency-probe&limit=25&page=1&days=0&platforms=Kick&content=vods&kick_slug=kick-concurrency-probe&force=1"
     t0 = time.perf_counter()
-    r = await client.get(url)
+    r = await client.get(url, timeout=10.0)
     wall = time.perf_counter() - t0
     assert r.status_code == 200, r.text[:200]
     assert len(r.json().get("videos") or []) == 3

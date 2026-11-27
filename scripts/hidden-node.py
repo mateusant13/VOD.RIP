@@ -50,9 +50,10 @@ def main(argv: list[str]) -> int:
         return 2
     # capture and re-emit: a pythonw parent has no reliable stdout handle of its
     # own, so node's inherited output can be lost (measured). Capture, forward.
-    proc = subprocess.run(
+    proc = subprocess.run(  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the launched program IS the job; a ceiling here would kill legitimate long work
+
         [exe, *argv], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", **hidden_exec.hidden_kwargs({}),
+        encoding="utf-8", errors="replace", **hidden_exec.no_window_kwargs({}),
     )
     sys.stdout.write(proc.stdout or "")
     sys.stderr.write(proc.stderr or "")

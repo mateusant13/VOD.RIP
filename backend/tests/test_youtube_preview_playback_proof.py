@@ -35,7 +35,7 @@ def _create_session(client: TestClient, url: str) -> dict:
     r = client.post(
         "/api/preview/session",
         json={"url": url, "crop_start": 0, "crop_end": 60, "prefer_height": 720},
-    )
+     timeout=10.0)
     if r.status_code == 500:
         detail = (r.json().get("detail") or "").lower()
         if "unavailable" in detail or "try again" in detail:
@@ -79,7 +79,7 @@ def _prove_hls_playback(client: TestClient, master_path: str) -> None:
     the media playlist until a segment reference appears (98-byte minimal
     playlist = mux still landing), then fetch the segment like <video> would.
     """
-    master = client.get(master_path)
+    master = client.get(master_path, timeout=10.0)
     assert master.status_code == 200, master.text[:300]
     text = master.text
     assert text.lstrip().startswith("#EXTM3U"), "HLS master must be a playlist"
@@ -96,7 +96,7 @@ def _prove_hls_playback(client: TestClient, master_path: str) -> None:
     seg_url: str | None = None
     deadline = time.monotonic() + _HLS_MUX_POLL_SEC
     while time.monotonic() < deadline:
-        media = client.get(first_resource)
+        media = client.get(first_resource, timeout=10.0)
         assert media.status_code == 200, media.text[:200]
         body = media.content
         if not body.lstrip().startswith(b"#EXTM3U"):
@@ -109,7 +109,7 @@ def _prove_hls_playback(client: TestClient, master_path: str) -> None:
         time.sleep(0.5)
     assert seg_url, "media playlist never referenced a segment (window mux failed)"
 
-    seg_resp = client.get(seg_url, headers={"Range": "bytes=0-8191"})
+    seg_resp = client.get(seg_url, headers={"Range": "bytes=0-8191"}, timeout=10.0)
     assert seg_resp.status_code in (200, 206), seg_resp.text[:200]
     assert len(seg_resp.content) > 256, "HLS segment body empty"
     assert not seg_resp.content.lstrip().startswith(b"#EXTM3U"), (
@@ -120,7 +120,7 @@ def _prove_hls_playback(client: TestClient, master_path: str) -> None:
 def _prove_progressive_playback(client: TestClient, sid: str, path: str) -> None:
     total = 0
     for rng in _PLAYBACK_RANGES:
-        resp = client.get(path, headers={"Range": rng})
+        resp = client.get(path, headers={"Range": rng}, timeout=10.0)
         assert resp.status_code in (200, 206), (
             f"range {rng} returned {resp.status_code}: {resp.text[:200]}"
         )
@@ -131,9 +131,9 @@ def _prove_progressive_playback(client: TestClient, sid: str, path: str) -> None
             assert _is_mp4_head(chunk), f"not MP4: head={chunk[:16]!r}"
     assert total > 16_384, "playback proof needs >16KB across ranges"
 
-    refresh = client.post(f"/api/preview/session/{sid}/refresh", json={})
+    refresh = client.post(f"/api/preview/session/{sid}/refresh", json={}, timeout=10.0)
     assert refresh.status_code == 200, refresh.text
-    again = client.get(path, headers={"Range": "bytes=0-8191"})
+    again = client.get(path, headers={"Range": "bytes=0-8191"}, timeout=10.0)
     assert again.status_code in (200, 206)
     assert _is_mp4_head(again.content), "post-refresh stream must still be MP4"
 
@@ -163,7 +163,7 @@ def test_youtube_preview_playback_proof():
             except AssertionError as exc:
                 errors.append(f"{url}: {exc}")
             finally:
-                client.delete(f"/api/preview/session/{sid}")
+                client.delete(f"/api/preview/session/{sid}", timeout=10.0)
     if all("session create blocked" in err for err in errors):
         pytest.skip("YouTube extract blocked for all probe URLs")
     pytest.fail("\n".join(errors))

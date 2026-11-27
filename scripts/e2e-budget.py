@@ -23,6 +23,11 @@ parse failure prints an `error` key instead of inventing a zero.
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import json
 import re
 import subprocess
@@ -34,7 +39,7 @@ ROOT = __file__.rsplit("scripts", 1)[0].rstrip("\\/")
 def _run(argv: list[str], timeout: float) -> tuple[int, str]:
     try:
         proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+                              encoding="utf-8", errors="replace", timeout=timeout, **no_window_kwargs({}), )
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, f"{type(exc).__name__}: {exc}"

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from services.hidden_spawn import no_window_kwargs
 
 
 from routers import archive
@@ -141,7 +142,8 @@ def _make_clip(path, seconds: int) -> None:
             "-b:v", "1M", "-c:a", "aac", "-b:a", "128k", str(path),
         ],
         check=True,
-    )
+        timeout=120,
+     **no_window_kwargs(),)
 
 
 def test_join_download_concatenates_parts(tmp_path, monkeypatch):
@@ -171,6 +173,7 @@ def test_join_download_concatenates_parts(tmp_path, monkeypatch):
     probe = subprocess.run(
         [ffmpeg, "-hide_banner", "-i", str(out)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+        timeout=120,
+     **no_window_kwargs(),)
     assert "Duration: 00:00:0" in probe.stderr
     assert "00:00:04." in probe.stderr or "00:00:03." in probe.stderr

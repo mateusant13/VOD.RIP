@@ -13,7 +13,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
+
+if TYPE_CHECKING:  # annotation-only; session imports warm, so never at runtime
+    from services.preview.session import PreviewSession
 from urllib.parse import urljoin, urlparse
 logger = logging.getLogger(__name__)
 

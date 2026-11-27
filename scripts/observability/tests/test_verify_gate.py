@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -73,11 +74,23 @@ class TestOnePytestAtATime:
             [sys.executable, "-c", "import time; time.sleep(30)  # pytest"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            try:
-                seen = gate.live_pytest_processes()
-            except RuntimeError as exc:  # pragma: no cover - broken host only
-                pytest.skip(f"guard query unavailable: {exc}")
-            pids = {entry["pid"] for entry in seen}
+            # WMI enumerates a process a moment AFTER CreateProcess returns, and
+            # a saturated box stretches that lag past a second (measured
+            # 2026-11-27: the same query answered in 2.6 s and saw the child,
+            # while this arm read [] and failed). The retry is bounded and the
+            # assertion stays strict: the query must SEE the live child, so a
+            # query that is genuinely blind still fails the arm.
+            deadline = time.monotonic() + 10.0
+            pids: set[int] = set()
+            while True:
+                try:
+                    seen = gate.live_pytest_processes()
+                except RuntimeError as exc:  # pragma: no cover - broken host only
+                    pytest.skip(f"guard query unavailable: {exc}")
+                pids = {entry["pid"] for entry in seen}
+                if proc.pid in pids or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.25)
             assert proc.pid in pids, (
                 f"the guard did not see live pid {proc.pid}, whose command line "
                 f"mentions pytest; it saw {sorted(pids)}"
@@ -89,7 +102,7 @@ class TestOnePytestAtATime:
             )
         finally:
             proc.kill()
-            proc.wait()
+            proc.wait(timeout=10)
 
     def test_a_step_records_the_pid_it_spawned(self):
         """The exclusion has something to exclude only if run() keeps the pid."""

@@ -91,4 +91,4 @@ def ensure_caged(cpu: int = DEFAULT_CPU) -> None:
     # from a shell, so it INHERITS that console. Hiding it gave the watcher
     # parent a fresh hidden console and every line of the child's output went
     # there (measured 2026-11-10: `--check` printed only the cage line).
-    raise SystemExit(subprocess.run(argv, env=env).returncode)
+    raise SystemExit(subprocess.run(argv, env=env, timeout=3600).returncode)  # impl-gate: allow-SUBPROCESS-NO-CONSOLE - inherits the caller's console (above)

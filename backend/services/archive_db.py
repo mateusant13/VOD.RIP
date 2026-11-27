@@ -36,7 +36,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from services import settings as _settings
 from services.language_names import display_name_to_code
@@ -893,8 +893,8 @@ def _init_schema() -> None:
             from services.channel_language import reset_tally_cache
 
             reset_tally_cache()
-        except Exception:  # noqa: BLE001 - a rebind must never fail on a cache reset
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 - a rebind must never fail on a cache reset
+            logger.debug("tally cache reset skipped: %s", _swallowed)
         _migrate_db_to_data_dir(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         _conn = _open_conn(path, cache_kib=_WRITE_CACHE_KIB)
@@ -2735,8 +2735,8 @@ def upsert_video(video: dict) -> None:
                     from services.channel_language import invalidate_tally
 
                     invalidate_tally(row["platform"], chan)
-                except Exception:  # noqa: BLE001 - a cache drop must not fail a write
-                    pass
+                except Exception as _swallowed:  # noqa: BLE001 - a cache drop must not fail a write
+                    logger.debug("tally invalidate skipped for %s/%s: %s, row['platform'], chan", _swallowed)
 
 
 _CHANNEL_VIDEO_UPSERT_SQL = """INSERT INTO videos (platform, video_id, channel, title, started_at,
@@ -2832,8 +2832,8 @@ def upsert_channel_videos_bulk(videos: list[dict], chunk: int = 500) -> int:
 
             for plat, chan in moved:
                 invalidate_tally(plat, chan)
-        except Exception:  # noqa: BLE001 - an upsert must not fail on a cache drop
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 - an upsert must not fail on a cache drop
+            logger.debug("tally invalidate skipped for moved rows: %s", _swallowed)
     # _bump_content_ref retires the search memo for EVERY table (it calls
     # _bump_search_gen() with no table), so the batch writer needs no second
     # bump — and this is what lets the folded-title cache key on the videos
@@ -4446,7 +4446,8 @@ def invalidate_tally_for_video(platform: str, video_id: str) -> None:
             "SELECT channel FROM videos WHERE platform = ? AND video_id = ?",
             (platform, video_id),
         )
-    except Exception:  # noqa: BLE001 - a cache drop must never fail a write
+    except Exception as _swallowed:  # noqa: BLE001 - a cache drop must never fail a write
+        logger.debug("channel lookup for %s/%s failed: %s, platform, video_id", _swallowed)
         return
     channel = rows[0]["channel"] if rows else None
     if not channel:
@@ -4455,8 +4456,8 @@ def invalidate_tally_for_video(platform: str, video_id: str) -> None:
         from services.channel_language import invalidate_tally
 
         invalidate_tally(platform, channel)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _swallowed:  # noqa: BLE001
+        logger.debug("tally invalidate skipped for %s/%s: %s, platform, channel", _swallowed)
 
 
 def delete_transcripts(platform: str, video_id: str) -> int:
@@ -5053,8 +5054,8 @@ def delete_video(platform: str, video_id: str) -> Optional[str]:
             from services.channel_language import invalidate_tally
 
             invalidate_tally(platform, channel)
-        except Exception:  # noqa: BLE001 - a delete must not fail on a cache drop
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 - a delete must not fail on a cache drop
+            logger.debug("tally invalidate skipped on delete for %s/%s: %s, platform, channel", _swallowed)
     if path:
         release_archive_path(path)
     return path
@@ -11300,7 +11301,8 @@ def _load_vocab_disk(table: str) -> Optional[tuple[int, dict[int, list[tuple[str
         if time.time() - saved_at > _VOCAB_DISK_TTL_S:
             return None
         return int(saved_rows), by_len
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("vocabulary disk cache unreadable: %s", _swallowed)
         return None
 
 
@@ -12447,8 +12449,8 @@ def _run_module_selfcheck() -> None:
         _sc_conn = get_conn()
         with _sc_conn:
             _sc_conn.execute("DELETE FROM messages WHERE video_id=?", (_collapse_video,))
-    
-    
+
+
     # cleanup selfcheck rows
     with _lock:
         conn = get_conn()

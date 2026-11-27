@@ -30,11 +30,15 @@ does not.
 
 from __future__ import annotations
 
+import logging
 import hashlib
 import os
+import time
 import re
 import urllib.request
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 import pytest
 import yt_dlp
@@ -103,15 +107,15 @@ class _RangeSpy:
             try:
                 headers = dict(getattr(req, "headers", {}) or {})
                 rec["range"] = headers.get("Range") or headers.get("range")
-            except Exception:  # noqa: BLE001 - a probe must never break a download
-                pass
+            except Exception as _swallowed:  # noqa: BLE001 - a probe must never break a download
+                log.debug("range probe failed: %s", _swallowed)
             resp = real(_ydl, req, *a, **kw)
             try:
                 rec["status"] = getattr(resp, "status", None)
                 rec["content_range"] = resp.headers.get("Content-Range")
                 rec["content_length"] = resp.headers.get("Content-Length")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _swallowed:  # noqa: BLE001
+                log.debug("response probe failed: %s", _swallowed)
             log.append(rec)
             return resp
 
@@ -149,7 +153,10 @@ def reference_digest(cdn_source, tmp_path_factory) -> tuple[int, str]:
     dest = tmp_path_factory.mktemp("reference") / "source.bin"
     with urllib.request.urlopen(url, timeout=_HEAD_TIMEOUT_S) as resp, \
             open(dest, "wb") as fh:
+        deadline = time.monotonic() + _TIMEOUT_S
         while True:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"reference fetch exceeded {_TIMEOUT_S}s")
             block = resp.read(1 << 16)
             if not block:
                 break

@@ -33,11 +33,11 @@ def test_youtube_preview_session_post_warm_under_3s():
             r = client.post(
                 "/api/preview/session",
                 json={"url": url, "crop_start": 0, "crop_end": 60, "prefer_height": 480},
-            )
+             timeout=10.0)
             ms = int((time.monotonic() - t0) * 1000)
             if r.status_code == 200:
                 assert ms <= POST_WARM_BUDGET_MS, f"{url} took {ms}ms (limit {POST_WARM_BUDGET_MS})"
-                client.delete(f"/api/preview/session/{r.json()['session_id']}")
+                client.delete(f"/api/preview/session/{r.json()['session_id']}", timeout=10.0)
                 return
             last_err = r.text
         pytest.skip(f"YouTube extract blocked for titiltei probes: {last_err[:200]}")

@@ -488,27 +488,27 @@ async def test_kill_switch_blocks_ingest(client):
             "name": "auth_token", "value": "v", "domain": "kick.com",
             "path": "/", "secure": True, "httpOnly": True,
         }],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["accepted"] == 1
 
-    resp = await client.post("/api/session/cookies/disable")
+    resp = await client.post("/api/session/cookies/disable", timeout=10.0)
     assert resp.json() == {"enabled": False}
 
-    status = await client.get("/api/session/cookies/status")
+    status = await client.get("/api/session/cookies/status", timeout=10.0)
     assert status.json()["enabled"] is False
 
     # ingest now refused even with the correct token
     resp = await client.post("/api/session/cookies", json={
         "token": "tok-1", "cookies": [],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 403
 
-    resp = await client.post("/api/session/cookies/enable")
+    resp = await client.post("/api/session/cookies/enable", timeout=10.0)
     assert resp.json() == {"enabled": True}
     resp = await client.post("/api/session/cookies", json={
         "token": "tok-1", "cookies": [],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
 
 async def _pair_with_token(client, token: str = "tok-1"):
@@ -518,7 +518,7 @@ async def _pair_with_token(client, token: str = "tok-1"):
             "name": "auth_token", "value": "v", "domain": "kick.com",
             "path": "/", "secure": True, "httpOnly": True,
         }],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
     return resp
 
@@ -527,7 +527,7 @@ async def test_repair_rejected_when_token_differs(client):
     await _pair_with_token(client, "tok-1")
     resp = await client.post("/api/session/cookies", json={
         "token": "tok-2", "cookies": [],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 403
     assert resp.json()["detail"] == "token mismatch"
     assert settings_mgr.get().cookie_bridge_token == "tok-1"
@@ -535,7 +535,7 @@ async def test_repair_rejected_when_token_differs(client):
 
 async def test_pull_requires_bridge_auth(client):
     await _pair_with_token(client, "tok-1")
-    resp = await client.get("/api/session/cookies/pull", params={"platform": "kick"})
+    resp = await client.get("/api/session/cookies/pull", params={"platform": "kick"}, timeout=10.0)
     assert resp.status_code == 403
     assert resp.json()["detail"] == "invalid or missing bridge token"
 
@@ -546,7 +546,7 @@ async def test_pull_accepts_header_token(client):
         "/api/session/cookies/pull",
         params={"platform": "kick"},
         headers={"X-Cookie-Bridge-Token": "tok-1"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert "auth_token" in resp.text
 
@@ -556,7 +556,7 @@ async def test_pull_accepts_query_token(client):
     resp = await client.get(
         "/api/session/cookies/pull",
         params={"platform": "kick", "token": "tok-1"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert "auth_token" in resp.text
 
@@ -566,7 +566,7 @@ async def test_pull_rejects_wrong_token(client):
     resp = await client.get(
         "/api/session/cookies/pull",
         params={"platform": "kick", "token": "wrong"},
-    )
+     timeout=10.0)
     assert resp.status_code == 403
 
 
@@ -583,7 +583,7 @@ async def test_token_serves_the_loopback_app_without_a_token(client):
     below on /pull and /cookies.
     """
     await _pair_with_token(client, "tok-1")
-    resp = await client.get("/api/session/cookies/token")
+    resp = await client.get("/api/session/cookies/token", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["token"] == "tok-1"
 
@@ -593,7 +593,7 @@ async def test_token_accepts_header_token(client):
     resp = await client.get(
         "/api/session/cookies/token",
         headers={"X-Cookie-Bridge-Token": "tok-1"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["token"] == "tok-1"
 
@@ -604,19 +604,19 @@ async def test_pull_rejects_a_wrong_token(client):
     resp = await client.get(
         "/api/session/cookies/pull",
         params={"platform": "kick", "token": "wrong"},
-    )
+     timeout=10.0)
     assert resp.status_code == 403
     assert resp.json()["detail"] == "invalid or missing bridge token"
 
 
 async def test_pull_blocked_when_disabled(client):
     await _pair_with_token(client, "tok-1")
-    resp = await client.post("/api/session/cookies/disable")
+    resp = await client.post("/api/session/cookies/disable", timeout=10.0)
     assert resp.status_code == 200
     resp = await client.get(
         "/api/session/cookies/pull",
         params={"platform": "kick", "token": "tok-1"},
-    )
+     timeout=10.0)
     assert resp.status_code == 403
     assert resp.json()["detail"] == "cookie bridge disabled"
 
@@ -643,7 +643,7 @@ async def test_token_rejects_remote_client(client):
 
 async def test_clear_requires_bridge_auth(client):
     await _pair_with_token(client, "tok-1")
-    resp = await client.post("/api/session/cookies/clear", json={})
+    resp = await client.post("/api/session/cookies/clear", json={}, timeout=10.0)
     assert resp.status_code == 403
 
 
@@ -653,34 +653,34 @@ async def test_clear_deletes_stored_cookies(client):
         "/api/session/cookies/clear",
         json={},
         headers={"X-Cookie-Bridge-Token": "tok-1"},
-    )
+     timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cleared"] == 1
-    body = (await client.get("/api/session/cookies/status")).json()
+    body = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert body["platforms"] == {}
 
 
 async def test_settings_roundtrip_flag(client):
-    resp = await client.post("/api/settings", json={"cookie_bridge_enabled": False})
+    resp = await client.post("/api/settings", json={"cookie_bridge_enabled": False}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cookie_bridge_enabled"] is False
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.json()["cookie_bridge_enabled"] is False
 
 
 async def test_settings_roundtrip_auto_install_flag(client):
     """auto_install_extension round-trips through GET/POST /api/settings."""
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.json()["auto_install_extension"] is True, "default is ON"
-    resp = await client.post("/api/settings", json={"auto_install_extension": False})
+    resp = await client.post("/api/settings", json={"auto_install_extension": False}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["auto_install_extension"] is False
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.json()["auto_install_extension"] is False
 
 async def test_settings_does_not_return_bridge_token(client):
     await _pair_with_token(client, "tok-secret")
-    resp = await client.get("/api/settings")
+    resp = await client.get("/api/settings", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["cookie_bridge_token"] == ""
 
@@ -696,13 +696,13 @@ async def test_auto_install_short_circuits_when_extension_proven(client, monkeyp
 
     resp = await client.post("/api/session/cookies", json={
         "token": "tok-1", "cookies": [],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
 
     monkeypatch.setattr(cb, "_extension_is_loaded", lambda: True)
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
@@ -710,7 +710,7 @@ async def test_auto_install_short_circuits_when_extension_proven(client, monkeyp
     assert body["installed"] is True
     assert _auto_install_threads(captured) == [], "no thread may spawn when the extension is proven loaded"
 
-    status = (await client.get("/api/session/cookies/status")).json()
+    status = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert status["auto_install"]["installed"] is True
 
 
@@ -725,7 +725,7 @@ async def test_auto_install_runs_when_paired_but_extension_unproven(client, monk
 
     resp = await client.post("/api/session/cookies", json={
         "token": "tok-1", "cookies": [],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
 
     src = tmp_path / "ext-src"
@@ -737,7 +737,7 @@ async def test_auto_install_runs_when_paired_but_extension_unproven(client, monk
 
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["started"] is True
@@ -760,17 +760,17 @@ async def test_extension_origin_can_repair_a_mismatched_token(client):
     """
     from routers import cookie_bridge as cb
 
-    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []})
+    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []}, timeout=10.0)
     assert first.status_code == 200
 
     resp = await client.post(
         "/api/session/cookies",
         json={"token": "tok-2", "cookies": []},
         headers={"Origin": _EXT_ORIGIN},
-    )
+     timeout=10.0)
     assert resp.status_code == 200, resp.text
     assert cb._paired_token() == "tok-2", "the extension's token is adopted"
-    status = (await client.get("/api/session/cookies/status")).json()
+    status = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert status["paired"] is True
     assert status["auto_install"]["installed"] is True, "an accepted push proves the install"
     assert status["auto_install"]["extension_id"] == _EXT_ORIGIN.rsplit("/", 1)[-1]
@@ -778,24 +778,24 @@ async def test_extension_origin_can_repair_a_mismatched_token(client):
 
 async def test_plain_web_origin_still_cannot_repair(client):
     """The repair is extension-only: a web page's Origin must not re-pair."""
-    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []})
+    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []}, timeout=10.0)
     assert first.status_code == 200
 
     resp = await client.post(
         "/api/session/cookies",
         json={"token": "tok-2", "cookies": []},
         headers={"Origin": "http://localhost:5173"},
-    )
+     timeout=10.0)
     assert resp.status_code == 403
     assert resp.json()["detail"] == "token mismatch"
 
 
 async def test_token_endpoint_serves_extension_origin(client):
     """The extension must be able to LEARN the token; pages still need it."""
-    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []})
+    first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []}, timeout=10.0)
     assert first.status_code == 200
 
-    ok = await client.get("/api/session/cookies/token", headers={"Origin": _EXT_ORIGIN})
+    ok = await client.get("/api/session/cookies/token", headers={"Origin": _EXT_ORIGIN}, timeout=10.0)
     assert ok.status_code == 200
     assert ok.json()["token"] == "tok-1"
 
@@ -805,7 +805,7 @@ async def test_token_endpoint_serves_extension_origin(client):
         "/api/session/cookies/pull",
         params={"platform": "kick"},
         headers={"Origin": "http://localhost:5173"},
-    )
+     timeout=10.0)
     assert denied.status_code == 403
 
 
@@ -822,13 +822,13 @@ async def test_auto_install_skips_when_extension_active_but_depaired(client, mon
     ])
     assert accepted == 1 and dropped == 0
 
-    status = (await client.get("/api/session/cookies/status")).json()
+    status = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert status["paired"] is False, "no bridge token -> not paired"
     assert status["platforms"]["twitch"]["count"] == 1
 
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
@@ -867,7 +867,7 @@ async def test_auto_install_spawns_when_extension_inactive(client, monkeypatch, 
 
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["started"] is True
     assert len(_auto_install_threads(captured)) == 1, "stale push must still run the installer"
@@ -885,7 +885,7 @@ async def test_auto_install_spawns_background_install(client, monkeypatch, tmp_p
 
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True and body["started"] is True
@@ -898,7 +898,7 @@ async def test_auto_install_spawns_background_install(client, monkeypatch, tmp_p
     assert kwargs["args"] == ("chrome", src)
     assert kwargs["daemon"] is True
 
-    status = (await client.get("/api/session/cookies/status")).json()
+    status = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert status["auto_install"]["state"] == "running"
 
 
@@ -914,7 +914,7 @@ async def test_auto_install_no_browser_error(client, monkeypatch, tmp_path):
 
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is False
@@ -931,7 +931,7 @@ async def test_auto_install_missing_extension_package(client, monkeypatch, tmp_p
     monkeypatch.setattr(cb, "_materialize_ext_src", lambda: empty)
     captured: list = []
     monkeypatch.setattr("routers.cookie_bridge.threading.Thread", _capture_thread(captured))
-    resp = await client.post("/api/session/cookies/auto-install")
+    resp = await client.post("/api/session/cookies/auto-install", timeout=10.0)
     body = resp.json()
     assert body["ok"] is False
     assert "package" in (body["error"] or "")
@@ -1055,7 +1055,7 @@ def _auto_install_threads(captured: list) -> list:
 
 
 async def test_status_shape(client):
-    resp = await client.get("/api/session/cookies/status")
+    resp = await client.get("/api/session/cookies/status", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["paired"] is False
@@ -1070,7 +1070,7 @@ async def test_status_reports_youtube_gate(client):
 
     yt_gate.note_youtube_gate("test arm", freeze_sec=60)
     try:
-        body = (await client.get("/api/session/cookies/status")).json()
+        body = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
         assert body["youtube_gate_active"] is True
         assert 0 < body["youtube_gate_remaining_sec"] <= 60
     finally:
@@ -1083,10 +1083,10 @@ async def test_status_shape_with_stored_cookies(client):
             "name": "auth_token", "value": "v", "domain": "kick.com",
             "path": "/", "secure": True, "httpOnly": True,
         }],
-    })
+    }, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["accepted"] == 1
-    body = (await client.get("/api/session/cookies/status")).json()
+    body = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert body["paired"] is True
     assert set(body["platforms"]) == {"kick"}
     kick = body["platforms"]["kick"]

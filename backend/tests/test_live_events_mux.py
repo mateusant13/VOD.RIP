@@ -117,7 +117,7 @@ def mux(monkeypatch):
 async def _frames(session, count: int, timeout: float = 5.0) -> list:
     out = []
     for _ in range(count):
-        frame = await asyncio.wait_for(session.out.get(), timeout=timeout)
+        frame = await asyncio.wait_for(session.out.get(), timeout=timeout)  # fail-fast-ok: session.get() is an in-process mapping/queue access, not an HTTP request
         event, data = frame.split("\n")[0][len("event: "):], frame.split("\n")[1][len("data: "):]
         out.append((event, json.loads(data)))
     return out
@@ -324,9 +324,9 @@ async def test_subs_before_the_stream_exists_is_404(mux):
     from httpx import ASGITransport, AsyncClient
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.post("/api/live/subs", params={"mux": "nope"}, json={"subs": []})
+        res = await client.post("/api/live/subs", params={"mux": "nope"}, json={"subs": []}, timeout=10.0)
         assert res.status_code == 404
-        res = await client.post("/api/live/subs", json={"subs": []})
+        res = await client.post("/api/live/subs", json={"subs": []}, timeout=10.0)
         assert res.status_code == 400
 
 
@@ -354,7 +354,7 @@ async def test_http_subs_then_stream_carries_chat_and_captions(mux):
                     {"kind": "caption", "platform": "twitch", "channel": "alanzoka"},
                 ]
             },
-        )
+         timeout=10.0)
         assert res.status_code == 200 and res.json() == {"ok": True, "active": 2}
 
         _FakeSink.last.emit([{"username": "u", "text": "sse"}])

@@ -14,11 +14,13 @@ window just comes back and the owner sees it before any instrument does. So:
     py -3 scripts/harness-console-hide.py --check    # exit 0 = patched, 1 = REVERTED (names which site)
     py -3 scripts/harness-console-hide.py --apply    # idempotent re-apply, then node --check
 
-Four markers, each one a place where the wrong premise was used:
-  adn()  `let r=<anything>` -> `let r=!0`            (the shell spawn: every bash call)
-  ZSt()  always true on win32                        (python / ida children)
-  lFa()  `windowsHide:!0`                            (module-init spawn flags)
-  tmc()  a pseudoconsole is NOT an inheritable console (GetClassNameW contains PseudoConsole)
+Four markers, each one a place where the wrong premise was used (the names are
+the CLASS, because the bundle mangles its identifiers every release):
+  spawn-wrapper-never-inherits  `let r=<anything>` -> `let r=!0`   (the shell spawn: every bash call)
+  kernel-hide-always-true       always hide on win32               (python / ida children)
+  module-init-hide-true         `windowsHide:!0`                   (module-init spawn flags)
+  conpty-not-inheritable        a pseudoconsole is NOT an inheritable console
+                                (GetClassNameW contains PseudoConsole)
 """
 from __future__ import annotations
 
@@ -35,22 +37,35 @@ from lib import hidden_exec  # repo-local hidden launcher (no console window)
 
 PKG = Path("H:/bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js")
 
+# The marker names are the CLASS they guard, not the function name: the bundle
+# mangles its identifiers every release (adn/ZSt/lFa/tmc in the 2026-11-12
+# build, Xhn/nRt/l5a/pPc in the 2026-11-17 one), so a name-based marker reports
+# MISS for a bundle that is merely newer.  Each entry accepts either shape.
 MARKERS = {
-    "adn-windowsHide": re.compile(r'function adn\(e,t\)\{.{0,300}?let r=!0,'),
-    "ZSt-always-hide": re.compile(r'function ZSt\(e\)\{if\(e\.platform!=="win32"\)return!1;return!0\}'),
-    "lFa-always-hide": re.compile(r'return\{detached:!1,windowsHide:!0\}'),
+    # A marker must match the PATCHED text only: an "either shape" pattern
+    # reports OK for a bundle that was never patched (measured 2026-11-27 -
+    # the apply printed OK while the spawn wrapper still read
+    # `let r=t.hostHasInheritableConsole===void 0?!0:!t.hostHasInheritableConsole`).
+    "spawn-wrapper-never-inherits": re.compile(
+        r'function (?:adn|Xhn)\(e,t?\)\{.{0,300}?let r=!0,'
+    ),
+    "kernel-hide-always-true": re.compile(
+        r'function (?:ZSt|nRt)\(e\)\{if\(e\.platform!=="win32"\)return!1;return!0\}'
+    ),
+    "module-init-hide-true": re.compile(r'return\{detached:!1,windowsHide:!0\}'),
     "conpty-not-inheritable": re.compile(r'PseudoConsole'),
 }
 
 PATCHES = [
     # (name, pattern, replacement)
-    ("adn-windowsHide",
-     re.compile(r'(function adn\(e,t\)\{let n=e\.args\?\?\[\];if\(t\.platform!=="win32"\).{0,200}?)let r=[^,;]+?,'),
+    ("spawn-wrapper-never-inherits",
+     re.compile(r'(function (?:adn|Xhn)\(e,t?\)\{.{0,300}?)'
+                r'(?:let r=[^,;]+?,|let r=t\.hostHasInheritableConsole===void 0\?!0:!t\.hostHasInheritableConsole,)'),
      r'\1let r=!0,'),
-    ("ZSt-always-hide",
-     re.compile(r'function ZSt\(e\)\{if\(e\.platform!=="win32"\)return!1;return!e\.hostHasInheritableConsole\}'),
-     'function ZSt(e){if(e.platform!=="win32")return!1;return!0}'),
-    ("lFa-always-hide",
+    ("kernel-hide-always-true",
+     re.compile(r'function (ZSt|nRt)\(e\)\{if\(e\.platform!=="win32"\)return!1;return!e\.hostHasInheritableConsole\}'),
+     r'function \1(e){if(e.platform!=="win32")return!1;return!0}'),
+    ("module-init-hide-true",
      re.compile(r'return\{detached:!1,windowsHide:!e\.hostHasInheritableConsole\}'),
      'return{detached:!1,windowsHide:!0}'),
 ]
@@ -100,20 +115,32 @@ def apply(path: Path) -> int:
                 text = new_text
                 changed.append(name)
     if "conpty-not-inheritable" in before:
-        old = ('function tmc(){if(odn)return odn.value;let e=null;try{'
-               'let t=Zfc("kernel32.dll",{GetConsoleWindow:{args:[],returns:emc.ptr}});'
-               'try{let n=t.symbols.GetConsoleWindow();e=n!==null&&n!==0}finally{t.close()}}'
-               'catch{e=null}return odn={value:e},e}')
-        new = ('function tmc(){if(odn)return odn.value;let e=null;try{'
-               'let t=Zfc("kernel32.dll",{GetConsoleWindow:{args:[],returns:emc.ptr}});'
-               'try{let n=t.symbols.GetConsoleWindow();e=n!==null&&n!==0;'
-               'if(e){try{let r=Zfc("user32.dll",{GetClassNameW:{args:[emc.ptr,emc.ptr,"u32"],returns:"i32"}});'
-               'try{let i=new Uint16Array(64),o=r.symbols.GetClassNameW(n,i,64);'
-               'let a="";for(let l=0;l<o;l++)a+=String.fromCharCode(i[l]);'
-               'if(a.indexOf("PseudoConsole")>=0)e=!1}finally{r.close()}}catch{}}}'
-               'finally{t.close()}}catch{e=null}return odn={value:e},e}')
-        if old in text:
-            text = text.replace(old, new, 1)
+        # The probe is one function whatever the release calls it (tmc on the
+        # 2026-11-12 build, pPc on the 2026-11-17 one): read GetConsoleWindow,
+        # cache the boolean.  A pseudoconsole ANSWERS non-zero there, which is
+        # the whole defect, so the window class has to be consulted - by
+        # pattern, because a literal drifts with every mangled identifier.
+        probe = re.compile(
+            r'function (\w+)\(\)\{if\((\w+)\)return \2\.value;let e=null;try\{let t=(\w+)\("kernel32\.dll",'
+            r'\{GetConsoleWindow:\{args:\[\],returns:(\w+)\.ptr\}\}\);try\{let n=t\.symbols\.GetConsoleWindow\(\);'
+            r'e=n!==null&&n!==0\}')
+
+        def _with_conpty_class(m: "re.Match[str]") -> str:
+            fn, cache, dlopen, ffi = m.group(1), m.group(2), m.group(3), m.group(4)
+            probe_body = (
+                'e=n!==null&&n!==0;if(e){try{let r=' + dlopen + '("user32.dll",'
+                '{GetClassNameW:{args:[' + ffi + '.ptr,' + ffi + '.ptr,"u32"],returns:"i32"}});'
+                'try{let i=new Uint16Array(64),o=r.symbols.GetClassNameW(n,i,64);'
+                'let a="";for(let l=0;l<o;l++)a+=String.fromCharCode(i[l]);'
+                'if(a.indexOf("PseudoConsole")>=0)e=!1}finally{r.close()}}catch{}}')
+            return (
+                'function ' + fn + '(){if(' + cache + ')return ' + cache + '.value;let e=null;try{let t='
+                + dlopen + '("kernel32.dll",{GetConsoleWindow:{args:[],returns:' + ffi + '.ptr}});'
+                'try{let n=t.symbols.GetConsoleWindow();' + probe_body + '}')
+
+        new_text, n = probe.subn(_with_conpty_class, text, count=1)
+        if n:
+            text = new_text
             changed.append("conpty-not-inheritable")
     text = text.replace("\r\n", "\n")
     path.write_text(text, encoding="utf-8", errors="surrogateescape")

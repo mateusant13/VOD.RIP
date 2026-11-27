@@ -6,7 +6,7 @@
 // this file needs no client library at all: Node 24 ships WebSocket.
 
 
-const list = await (await fetch('http://127.0.0.1:9222/json/list')).json();
+const list = await (await fetch('http://127.0.0.1:9222/json/list', { signal: AbortSignal.timeout(5000) })).json();
 const tab = list.find(t => (t.url || '').includes('7897'));
 if (!tab) { console.log('NO-VERDICT: no app tab'); process.exit(3); }
 console.log('SURFACE: owner tab', tab.url);
@@ -16,7 +16,7 @@ console.log('SURFACE: owner tab', tab.url);
 // every channel fetch came back empty, so all six VOD/clip cells read
 // UNREACHABLE. `Target.activateTarget` on the tab is what unfreezes it; without
 // this line the instrument reports a machine artifact as a product gap.
-const ver = await (await fetch('http://127.0.0.1:9222/json/version')).json();
+const ver = await (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(5000) })).json();
 {
   const bw = new WebSocket(ver.webSocketDebuggerUrl);
   await new Promise((res, rej) => { bw.addEventListener('open', res); bw.addEventListener('error', rej); });
@@ -104,7 +104,7 @@ for (const [cell, item] of Object.entries(targets)) {
     const s = await evalInPage(`(async () => {
       const t = performance.now();
       const r = await fetch('/api/preview/session',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:${JSON.stringify(item.u)},prefer_height:360})}).then(x=>x.json());
+        signal:AbortSignal.timeout(30000),body:JSON.stringify({url:${JSON.stringify(item.u)},prefer_height:360})}).then(x=>x.json());
       return { ms: Math.round(performance.now()-t), sid: r.session_id, err: r.detail };
     })()`);
     if (!s || !s.sid) { samples.push({ ms: s?.ms ?? 0, error: s?.err || 'no session' }); continue; }
@@ -164,7 +164,7 @@ for (const [cell, plat, slug] of liveTargets) {
       if (!d.is_live || !d.url) return { resolve, notLive: true };
       const t1 = performance.now();
       const s = await fetch('/api/preview/live',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:d.url,platform:${JSON.stringify(plat)},headers:d.headers||{}})}).then(x=>x.json());
+        signal:AbortSignal.timeout(30000),body:JSON.stringify({url:d.url,platform:${JSON.stringify(plat)},headers:d.headers||{}})}).then(x=>x.json());
       return { resolve, create: Math.round(performance.now()-t1), sid: s.session_id };
     })()`);
     if (!r || r.notLive) { samples.push({ notLive: true }); continue; }

@@ -82,7 +82,7 @@ async def test_newest_first_from_index(client):
         ("undated-old", None),
     ], fresh=True)
 
-    body = (await client.get(_url())).json()
+    body = (await client.get(_url(), timeout=10.0)).json()
     ids = [v["id"] for v in body["videos"]]
     assert ids == ["newest", "middle", "oldest", "undated-new", "undated-old"], ids
     assert body["refreshing"] is False
@@ -100,11 +100,11 @@ async def test_cached_channel_paints_without_waiting_for_slow_source(client, mon
     _seed([("newest", "2026-11-24T06:00:00Z"), ("older", "2026-11-20T06:00:00Z")], fresh=False)
 
     try:
-        first = (await client.get(_url())).json()
+        first = (await client.get(_url(), timeout=10.0)).json()
         assert [v["id"] for v in first["videos"]] == ["newest", "older"]
 
         t0 = time.perf_counter()
-        forced = await client.get(_url(force=True))
+        forced = await client.get(_url(force=True), timeout=10.0)
         elapsed = time.perf_counter() - t0
         body = forced.json()
 
@@ -137,7 +137,7 @@ async def test_canonical_handle_reuses_one_cache_entry(client, monkeypatch):
     # spelling even though the request said `cellbitlives`.
     first: dict = {}
     for _ in range(40):
-        first = (await client.get(_url())).json()
+        first = (await client.get(_url(), timeout=10.0)).json()
         if first["videos"]:
             break
         await asyncio.sleep(0.1)
@@ -146,6 +146,6 @@ async def test_canonical_handle_reuses_one_cache_entry(client, monkeypatch):
 
     # The other spelling hits the same key: no second crawl, same rows.
     before = len(calls)
-    other = (await client.get(_url(handle="CellbitLives"))).json()
+    other = (await client.get(_url(handle="CellbitLives"), timeout=10.0)).json()
     assert [v["id"] for v in other["videos"]] == ["one"]
     assert len(calls) == before

@@ -38,13 +38,13 @@ def _skip_clip_gql_enrich(monkeypatch):
 
 
 async def _history(client):
-    res = await client.get("/api/twitch/clips/history")
+    res = await client.get("/api/twitch/clips/history", timeout=10.0)
     assert res.status_code == 200
     return res.json()
 
 
 async def _record(client, body):
-    return await client.post("/api/twitch/clips/record", json=body)
+    return await client.post("/api/twitch/clips/record", json=body, timeout=10.0)
 
 
 # --- history: legacy /create rows are dropped -----------------------------
@@ -184,7 +184,7 @@ async def test_delete_history_removes_rows(_isolated_data_dir):
         await _record(client, {"url": "https://clips.twitch.tv/CuteSlothOMG1"})
         await _record(client, {"url": "https://clips.twitch.tv/AnotherClip2"})
 
-        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": ["CuteSlothOMG1"]})
+        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": ["CuteSlothOMG1"]}, timeout=10.0)
         assert res.status_code == 200
         assert res.json() == {"ok": True, "removed": 1}
 
@@ -192,14 +192,14 @@ async def test_delete_history_removes_rows(_isolated_data_dir):
         assert [r["id"] for r in rows] == ["AnotherClip2"]
 
         # deleting again removes nothing
-        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": ["CuteSlothOMG1"]})
+        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": ["CuteSlothOMG1"]}, timeout=10.0)
         assert res.json()["removed"] == 0
 
 
 @pytest.mark.anyio
 async def test_delete_history_requires_ids(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": []})
+        res = await client.request("DELETE", "/api/twitch/clips/history", json={"ids": []}, timeout=10.0)
         assert res.status_code == 422
 
 
@@ -208,14 +208,14 @@ async def test_delete_history_requires_ids(_isolated_data_dir):
 @pytest.mark.anyio
 async def test_clip_events_validation(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        res = await client.post("/api/debug/clip-events", json={"src": "nope", "event": "x"})
+        res = await client.post("/api/debug/clip-events", json={"src": "nope", "event": "x"}, timeout=10.0)
         assert res.status_code == 422
-        res = await client.post("/api/debug/clip-events", json={"src": "app", "event": ""})
+        res = await client.post("/api/debug/clip-events", json={"src": "app", "event": ""}, timeout=10.0)
         assert res.status_code == 422
         res = await client.post(
             "/api/debug/clip-events",
             json={"src": "app", "event": "x", "data": {"blob": "z" * 9000}},
-        )
+         timeout=10.0)
         assert res.status_code == 422
 
 
@@ -239,12 +239,12 @@ async def test_clip_event_echoes_to_logger(caplog, _isolated_data_dir):
         res = await client.post(
             "/api/debug/clip-events",
             json={"src": "ext", "event": "ext_start", "data": {"startSec": 12, "endSec": 24}},
-        )
+         timeout=10.0)
         assert res.status_code == 200
         quiet = await client.post(
             "/api/debug/clip-events",
             json={"src": "ext", "event": "trace_dom", "data": {"reason": "mutation"}},
-        )
+         timeout=10.0)
         assert quiet.status_code == 200
     messages = [rec.message for rec in caplog.records]
     assert any("CLIP ext ext_start" in msg and "startSec=12" in msg for msg in messages)
@@ -278,13 +278,13 @@ async def test_clip_endpoints_answer_cors_preflight(_isolated_data_dir):
         r = await client.post(
             "/api/debug/clip-events",
             json={"src": "ext", "event": "ext_start", "data": {"cors": True}},
-        )
+         timeout=10.0)
         assert r.status_code == 200
         assert r.headers.get("access-control-allow-origin") == "https://clips.twitch.tv"
         r = await client.post(
             "/api/twitch/clips/record",
             json={"url": "https://clips.twitch.tv/SomeCorsSlug123"},
-        )
+         timeout=10.0)
         assert r.status_code == 200
         assert r.headers.get("access-control-allow-origin") == "https://clips.twitch.tv"
 
@@ -303,12 +303,12 @@ async def test_clip_record_roundtrip_and_idempotent(_isolated_data_dir):
             "offset_sec": 956,
             "duration_sec": 60,
         }
-        r = await client.post("/api/twitch/clips/record", json=body)
+        r = await client.post("/api/twitch/clips/record", json=body, timeout=10.0)
         assert r.status_code == 200 and r.json()["ok"] is True
         r2 = await client.post(
             "/api/twitch/clips/record",
             json={**body, "url": "https://www.twitch.tv/scriptingkata/clip/ColorfulBlindingEmuPicoMause-2ZWixeGOPIGpLrTL"},
-        )
+         timeout=10.0)
         assert r2.status_code == 200
         rows = await _history(client)
         assert len(rows) == 1, "re-post must not duplicate the row"
@@ -323,17 +323,17 @@ async def test_clip_record_roundtrip_and_idempotent(_isolated_data_dir):
 async def test_clip_record_validates(_isolated_data_dir):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         for bad in ("https://twitch.tv/videos/123", "not-a-url", "https://clips.twitch.tv/"):
-            r = await client.post("/api/twitch/clips/record", json={"url": bad})
+            r = await client.post("/api/twitch/clips/record", json={"url": bad}, timeout=10.0)
             assert r.status_code == 422
         bad_ch = await client.post(
             "/api/twitch/clips/record",
             json={"url": "https://clips.twitch.tv/SomeSlug123", "channel": "not a login!"},
-        )
+         timeout=10.0)
         assert bad_ch.status_code == 422
         bad_dur = await client.post(
             "/api/twitch/clips/record",
             json={"url": "https://clips.twitch.tv/SomeSlug123", "duration_sec": 120},
-        )
+         timeout=10.0)
         assert bad_dur.status_code == 422
         assert (await _history(client)) == []
 
@@ -345,12 +345,12 @@ async def test_clip_record_accepts_query_strings_and_mobile_host(_isolated_data_
         r = await client.post(
             "/api/twitch/clips/record",
             json={"url": "https://clips.twitch.tv/SlugOne?t=10s&tab=clips"},
-        )
+         timeout=10.0)
         assert r.status_code == 200 and r.json()["id"] == "SlugOne"
         r2 = await client.post(
             "/api/twitch/clips/record",
             json={"url": "https://m.twitch.tv/srdogg/clip/SlugTwo#clip"},
-        )
+         timeout=10.0)
         assert r2.status_code == 200 and r2.json()["id"] == "SlugTwo"
         rows = await _history(client)
         assert {row["id"] for row in rows} == {"SlugOne", "SlugTwo"}

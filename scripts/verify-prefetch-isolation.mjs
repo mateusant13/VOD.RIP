@@ -57,7 +57,7 @@ function stats(samples) {
 }
 
 // --- who is serving, and is there a separate worker? ------------------------
-const listeners = await fetch(`${BASE}/api/health`).then((r) => r.json()).catch(() => null);
+const listeners = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => null);
 if (!listeners) { console.error(`no API at ${BASE}`); process.exit(2); }
 
 async function cpuOf(pid, label) {
@@ -72,7 +72,7 @@ const { hiddenExecFileSync: execFileSync } = await import('./lib/hidden-exec.mjs
 // cmd.exe is itself a console program that shows a window even when the
 // powershell it starts is hidden. execFile + windowsHide launches powershell
 // directly, with no console of its own.
-const ps = (script) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' });
+const ps = (script) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout: 30000 });
 
 function findPidOnPort(port) {
   try {

@@ -35,7 +35,7 @@ win_only = pytest.mark.skipif(
 
 @win_only
 def test_kwargs_carry_the_hidden_flags():
-    kw = hidden_spawn.kwargs()
+    kw = hidden_spawn.no_window_kwargs()
     assert kw["creationflags"] & CREATE_NO_WINDOW
     info = kw["startupinfo"]
     assert info.dwFlags & subprocess.STARTF_USESHOWWINDOW
@@ -44,7 +44,7 @@ def test_kwargs_carry_the_hidden_flags():
 
 @win_only
 def test_caller_creationflags_are_or_ed_not_replaced():
-    kw = hidden_spawn.kwargs(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    kw = hidden_spawn.no_window_kwargs(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     assert kw["creationflags"] == (CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 

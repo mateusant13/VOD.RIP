@@ -999,3 +999,49 @@ def test_the_keeper_stops_warming_an_abandoned_session(monkeypatch):
     time.sleep(0.3)
     assert calls["n"] == 1, "the keeper refreshed a session past the abandoned bound"
 
+
+
+def test_the_warm_on_serve_hook_is_wired_to_real_state(monkeypatch):
+    """The hook used three names it never declared (_WARM_ON_SERVE_SEEN,
+    _WARM_ON_SERVE_SEEN_MAX, _live_prewarm_targets). Every call raised
+    NameError into the hook's own `except`, so the warm-on-serve path silently
+    never ran at all -- no error, no log, no effect (found 2026-11-27 by
+    `ruff check --select F821` on backend/services/preview/hls.py).
+
+    Drive the REAL hook. Its dedupe state is the observable: a NameError
+    leaves the map empty, a wired hook records the key once.
+    """
+    import hashlib
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(H, "_read_raw_playlist", lambda *a, **k: None)
+    H._WARM_ON_SERVE_SEEN.clear()
+    sess = SimpleNamespace(session_id="warm-probe")
+    url = "https://cdn.example/live/master.m3u8"
+    body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nv0/index.m3u8\n"
+
+    H._warm_served_live_tail(sess, url, body)
+
+    key = (sess.session_id, url, hashlib.sha256(body).hexdigest()[:12])
+    assert key in H._WARM_ON_SERVE_SEEN, (
+        "the warm-on-serve hook did not record its dedupe key: the state it writes is undeclared"
+    )
+
+
+def test_the_warm_on_serve_dedupe_drops_the_oldest_key_at_the_cap(monkeypatch):
+    """The cap is a count with oldest-first eviction, not a TTL and not a clear."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(H, "_read_raw_playlist", lambda *a, **k: None)
+    monkeypatch.setattr(H, "_WARM_ON_SERVE_SEEN_MAX", 2)
+    H._WARM_ON_SERVE_SEEN.clear()
+    sess = SimpleNamespace(session_id="warm-cap")
+    url = "https://cdn.example/live/160/index.m3u8"
+
+    H._warm_served_live_tail(sess, url, b"#EXTM3U\n#EXTINF:2.0,\na.ts\n")
+    H._warm_served_live_tail(sess, url, b"#EXTM3U\n#EXTINF:2.0,\nb.ts\n")
+    H._warm_served_live_tail(sess, url, b"#EXTM3U\n#EXTINF:2.0,\nc.ts\n")
+
+    assert len(H._WARM_ON_SERVE_SEEN) == 2, (
+        f"cap 2 kept {len(H._WARM_ON_SERVE_SEEN)} keys: the oldest-eviction path did not run"
+    )

@@ -40,7 +40,7 @@ def _dead_pid() -> int:
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    proc.wait()
+    proc.wait(timeout=30)
     return proc.pid
 
 

@@ -729,7 +729,7 @@ async def test_available_endpoint_shape(monkeypatch):
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         monkeypatch.setattr(live_captions, "captions_available", lambda plat: (True, ""))
-        res = await client.get("/api/live/captions/available", params={"platform": "kick", "channel": "srdoglol"})
+        res = await client.get("/api/live/captions/available", params={"platform": "kick", "channel": "srdoglol"}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is True
@@ -737,7 +737,7 @@ async def test_available_endpoint_shape(monkeypatch):
         assert "low_latency" in body  # low-latency subtitle feature
 
         monkeypatch.setattr(live_captions, "captions_available", lambda plat: (False, "model missing"))
-        res = await client.get("/api/live/captions/available", params={"platform": "kick", "channel": "srdoglol"})
+        res = await client.get("/api/live/captions/available", params={"platform": "kick", "channel": "srdoglol"}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is False
@@ -975,7 +975,7 @@ async def test_fast_live_clip_twitch_valid_path_returns_available_false(monkeypa
     from app import app as _app
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.post("/api/live/clip", json={"platform": "twitch", "slug": "srdogg", "duration_sec": 30})
+        res = await client.post("/api/live/clip", json={"platform": "twitch", "slug": "srdogg", "duration_sec": 30}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is False
@@ -1006,7 +1006,7 @@ async def test_fast_live_clip_kick_valid_slug_returns_available_true(monkeypatch
     monkeypatch.setattr("subprocess.run", _fake_run)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.post("/api/live/clip", json={"platform": "kick", "slug": "srdoglol", "duration_sec": 10})
+        res = await client.post("/api/live/clip", json={"platform": "kick", "slug": "srdoglol", "duration_sec": 10}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is True
@@ -1021,7 +1021,7 @@ async def test_fast_live_clip_path_injection_returns_400(monkeypatch):
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
         for bad_slug in ["../etc/passwd", "a/b", "x/../y", "a b"]:
-            res = await client.post("/api/live/clip", json={"platform": "twitch", "slug": bad_slug, "duration_sec": 10})
+            res = await client.post("/api/live/clip", json={"platform": "twitch", "slug": bad_slug, "duration_sec": 10}, timeout=10.0)
             assert res.status_code == 400, f"slug {bad_slug!r} should be 400, got {res.status_code}"
             assert "invalid" in res.json()["detail"].lower() or "channel" in res.json()["detail"].lower()
 
@@ -1032,7 +1032,7 @@ async def test_fast_live_clip_invalid_platform_returns_400(monkeypatch):
     from app import app as _app
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.post("/api/live/clip", json={"platform": "facebook", "slug": "srdogg", "duration_sec": 10})
+        res = await client.post("/api/live/clip", json={"platform": "facebook", "slug": "srdogg", "duration_sec": 10}, timeout=10.0)
         assert res.status_code == 400
         assert "platform" in res.json()["detail"].lower()
 
@@ -1056,7 +1056,7 @@ async def test_fast_live_clip_ffmpeg_failure_returns_available_false(monkeypatch
     monkeypatch.setattr("subprocess.run", _fake_run_fail)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.post("/api/live/clip", json={"platform": "kick", "slug": "srdoglol", "duration_sec": 10})
+        res = await client.post("/api/live/clip", json={"platform": "kick", "slug": "srdoglol", "duration_sec": 10}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is False
@@ -1075,7 +1075,7 @@ async def test_captions_available_returns_false_when_gate_off(monkeypatch):
     monkeypatch.setattr("services.plugin_registry.is_enabled", lambda pid: False)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"})
+        res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is False
@@ -1094,7 +1094,7 @@ async def test_captions_available_returns_false_when_gate_raises(monkeypatch):
     monkeypatch.setattr("services.plugin_registry.is_enabled", _boom)
 
     async with AsyncClient(transport=ASGITransport(app=_app), base_url="http://test") as client:
-        res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"})
+        res = await client.get("/api/live/captions/available", params={"platform": "twitch", "channel": "srdogg"}, timeout=10.0)
         assert res.status_code == 200
         body = res.json()
         assert body["available"] is False
@@ -1264,8 +1264,8 @@ async def test_replay_endpoint_serves_block_twice_without_asr(monkeypatch):
         async with AsyncClient(
             transport=ASGITransport(app=fastapi_app), base_url="http://test"
         ) as client:
-            first = await client.get("/api/live/captions/blocks", params=params)
-            second = await client.get("/api/live/captions/blocks", params=params)
+            first = await client.get("/api/live/captions/blocks", params=params, timeout=10.0)
+            second = await client.get("/api/live/captions/blocks", params=params, timeout=10.0)
         assert first.status_code == second.status_code == 200
         assert first.json() == second.json(), "replay must be stable"
         body = first.json()

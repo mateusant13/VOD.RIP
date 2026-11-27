@@ -12,12 +12,15 @@ Real data exercised (read-only on the copy):
   - twitch/2833943352    — 5,780 chat rows, no transcripts: the chat-only video.
 """
 
+import logging
 import hashlib
 import os
 import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 import pytest
 from fastapi import HTTPException
@@ -74,8 +77,8 @@ def _looks_like_the_archive(path: Path) -> bool:
     finally:
         try:
             con.close()
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            log.debug("connection close failed: %s", _swallowed)
     return "videos" in tables and "transcripts" in tables
 
 
@@ -171,8 +174,8 @@ def _panel_scratch_db():
         if archive_db._conn is not None:
             try:
                 archive_db._conn.close()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                log.debug("archive connection close failed: %s", _swallowed)
             archive_db._conn = None
         archive_db._schema_ready = False
     shutil.rmtree(_TMP, ignore_errors=True)  # module temp copy: never leak
@@ -325,7 +328,7 @@ async def test_panel_http_surface():
     ) as client:
         resp = await client.get(
             "/api/preview/panel/twitch/2833943352", params={"limit": 5}
-        )
+        , timeout=10.0)
         assert resp.status_code == 200
         body = resp.json()
         assert set(body.keys()) == {
@@ -342,12 +345,12 @@ async def test_panel_http_surface():
             assert len(body["chat"]) == 5
             assert body["chat_truncated"] is False
         # Default limit (no ?limit=) resolves through FastAPI — must not 422.
-        resp2 = await client.get("/api/preview/panel/youtube/aexkXGl9Gr4")
+        resp2 = await client.get("/api/preview/panel/youtube/aexkXGl9Gr4", timeout=10.0)
         assert resp2.status_code == 200
         body2 = resp2.json()
         assert body2["has_transcript"] is True
         assert body2["transcript"], "transcript rows must be present"
-        bad = await client.get("/api/preview/panel/vimeo/x")
+        bad = await client.get("/api/preview/panel/vimeo/x", timeout=10.0)
         assert bad.status_code == 400
 
 

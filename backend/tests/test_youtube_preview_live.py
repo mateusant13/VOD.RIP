@@ -23,7 +23,7 @@ async def test_youtube_preview_session_and_stream(url: str):
         create = await client.post(
             "/api/preview/session",
             json={"url": url, "crop_start": 0, "crop_end": 60, "prefer_height": 720},
-        )
+         timeout=10.0)
         if create.status_code == 500:
             detail = (create.json().get("detail") or "").lower()
             if "unavailable" in detail or "try again" in detail:
@@ -39,9 +39,9 @@ async def test_youtube_preview_session_and_stream(url: str):
             stream = await client.get(
                 f"/api/preview/hls/{sid}/stream.mp4",
                 headers={"Range": "bytes=0-4095"},
-            )
+             timeout=10.0)
         else:
-            stream = await client.get(f"/api/preview/hls/{sid}/master.m3u8")
+            stream = await client.get(f"/api/preview/hls/{sid}/master.m3u8", timeout=10.0)
 
         assert stream.status_code in (200, 206), (
             f"{url} kind={kind} stream={stream.status_code} detail={stream.text[:500]}"
@@ -51,18 +51,18 @@ async def test_youtube_preview_session_and_stream(url: str):
         qual = await client.post(
             f"/api/preview/session/{sid}/quality",
             json={"prefer_height": 480},
-        )
+         timeout=10.0)
         assert qual.status_code == 200, qual.text
 
         if kind == "progressive":
             stream2 = await client.get(
                 f"/api/preview/hls/{sid}/stream.mp4",
                 headers={"Range": "bytes=0-4095"},
-            )
+             timeout=10.0)
         else:
-            stream2 = await client.get(f"/api/preview/hls/{sid}/master.m3u8")
+            stream2 = await client.get(f"/api/preview/hls/{sid}/master.m3u8", timeout=10.0)
         assert stream2.status_code in (200, 206), (
             f"after quality {url} status={stream2.status_code} {stream2.text[:500]}"
         )
 
-        await client.delete(f"/api/preview/session/{sid}")
+        await client.delete(f"/api/preview/session/{sid}", timeout=10.0)

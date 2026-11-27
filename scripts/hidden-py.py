@@ -117,14 +117,15 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
 
-    proc = subprocess.run(
+    proc = subprocess.run(  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the launched program IS the job; a ceiling here would kill legitimate long work
+
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=env,
-        **hidden_exec.hidden_kwargs({}),
+        **hidden_exec.no_window_kwargs({}),
     )
     sys.stdout.write(proc.stdout or "")
     sys.stderr.write(proc.stderr or "")

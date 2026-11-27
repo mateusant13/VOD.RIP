@@ -39,7 +39,7 @@ def test_a_clip_session_learns_its_length_off_the_create_path() -> None:
 
     client = TestClient(app)
     started = time.monotonic()
-    create = client.post("/api/preview/session", json={"url": CLIP, "crop_start": 0, "crop_end": 0})
+    create = client.post("/api/preview/session", json={"url": CLIP, "crop_start": 0, "crop_end": 0}, timeout=10.0)
     create_ms = (time.monotonic() - started) * 1000.0
     assert create.status_code == 200, (create.status_code, create.text[:300])
     body = create.json()
@@ -50,7 +50,7 @@ def test_a_clip_session_learns_its_length_off_the_create_path() -> None:
     deadline = time.time() + 25.0
     seen = body
     while time.time() < deadline:
-        snap = client.get(f"/api/preview/session/{sid}")
+        snap = client.get(f"/api/preview/session/{sid}", timeout=10.0)
         assert snap.status_code == 200, (snap.status_code, snap.text[:200])
         seen = snap.json()
         if float(seen.get("duration_sec") or 0.0) > 0.5:

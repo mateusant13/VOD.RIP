@@ -277,7 +277,7 @@ def test_preview_session_switches_a_walled_vod_to_the_mirror(
         resp = client.post("/api/preview/session", json={
             "url": f"https://www.twitch.tv/videos/{TWITCH}",
             "crop_start": 500.0, "crop_end": 700.0, "prefer_height": 360,
-        })
+        }, timeout=10.0)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["master_url"].startswith("/api/preview/hls/mirror-preview/")
@@ -404,7 +404,7 @@ def test_preview_live_mirror_uses_live_path_with_dvr_start(
         resp = client.post("/api/preview/session", json={
             "url": f"https://www.twitch.tv/videos/{TWITCH}",
             "crop_start": 20.0, "crop_end": 0.0, "prefer_height": 360,
-        })
+        }, timeout=10.0)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["mirror_platform"] == "kick"

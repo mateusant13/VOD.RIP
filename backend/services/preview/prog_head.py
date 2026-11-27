@@ -57,7 +57,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from services.disk_hygiene import CACHE_MIN_FREE_BYTES, cache_free_deficit
@@ -66,6 +66,7 @@ from services.preview._state import (
     _YOUTUBE_WARM_LOCK,
     preview_root,
 )
+from services import hidden_spawn
 
 if TYPE_CHECKING:  # session.py imports this module; never the other way round.
     from services.preview.session import PreviewSession
@@ -573,7 +574,8 @@ def hls_only_tier(video_id: str, height: int) -> Optional[dict]:
             ):
                 fresh = body
         return fresh
-    except Exception:  # noqa: BLE001 - a predicate must never raise
+    except Exception as _swallowed:  # noqa: BLE001 - a predicate must never raise
+        logger.debug("head predicate raised: %s", _swallowed)
         return None
 
 
@@ -827,14 +829,12 @@ def _probe_head_seconds(path: Path) -> float:
     planned seconds.
     """
     try:
-        import subprocess as sp
-
         from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe, _resolve_ffprobe_exe
 
         ffprobe = _resolve_ffprobe_exe(_resolve_ffmpeg_exe())
         if not ffprobe:
             return 0.0
-        out = sp.run(
+        out = hidden_spawn.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=nw=1:nk=1", str(path)],
             capture_output=True, text=True, timeout=30,
@@ -1090,7 +1090,8 @@ def _prog_head_lookup(video_id: str, height: int) -> Optional[Tuple[Path, int, d
         if total <= 0 or bin_path.stat().st_size < _head_min_bytes(meta):
             return None
         return bin_path, total, meta
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("head bin unusable: %s", _swallowed)
         return None
 
 
@@ -1167,7 +1168,8 @@ def _best_prog_head(video_id: str) -> Optional[Tuple[Path, int, dict]]:
             if total <= 0:
                 continue
             seconds = float(meta.get("head_seconds") or 0.0)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("head meta unparsable, skipping bin: %s", _swallowed)
             continue
         if seconds > best_sec:
             best, best_sec = (bin_path, total, meta), seconds

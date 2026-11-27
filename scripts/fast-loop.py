@@ -33,6 +33,11 @@ Exit codes: 0 selection ran and pytest passed; the child's rc otherwise;
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import argparse
 import hashlib
 import json
@@ -67,7 +72,7 @@ def _git_changed() -> tuple[set[str], str]:
     out: set[str] = set()
     try:
         for args in (["diff", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]):
-            r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=20, **no_window_kwargs({}))
             if r.returncode != 0:
                 return set(), f"git {args[0]} failed rc={r.returncode}"
             out |= {_norm(p) for p in r.stdout.split() if p.strip()}
@@ -222,7 +227,7 @@ def _run_pytest(files: list[str], timeout_s: int) -> int:
            sys.executable, "-m", "pytest", *[f"backend/tests/{f}" for f in files],
            "-q", "-p", "no:randomly", "-p", "no:cacheprovider"]
     print("fast-loop: " + " ".join(cmd), flush=True)
-    return subprocess.run(cmd, cwd=ROOT).returncode
+    return subprocess.run(cmd, cwd=ROOT, timeout=timeout_s + 120, **no_window_kwargs({})).returncode
 
 
 def main(argv: list[str] | None = None) -> int:

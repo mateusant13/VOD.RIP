@@ -398,8 +398,8 @@ class TestPreviewAPIHTTP:
                 _manager._sessions[sid] = session
 
             # Call the same route the frontend calls
-            resp = await client.get(f"/api/preview/hls/{sid}/master.m3u8")
-            
+            resp = await client.get(f"/api/preview/hls/{sid}/master.m3u8", timeout=10.0)
+
             # If 404: session not found = BUG in session routing
             # If 500/502: session found but upstream unreachable = OK (expected network error)
             # If 200: session found and data fetched = BEST CASE
@@ -433,8 +433,8 @@ class TestPreviewAPIHTTP:
             with _manager._lock:
                 _manager._sessions[sid] = session
 
-            resp = await client.get(f"/api/preview/hls/{sid}/stream.mp4")
-            
+            resp = await client.get(f"/api/preview/hls/{sid}/stream.mp4", timeout=10.0)
+
             assert resp.status_code != 404, (
                 f"BUG: Session {sid} stored in _manager but stream.mp4 returned 404!\n"
                 f"Body: {resp.text[:200]}"
@@ -468,7 +468,7 @@ class TestPreviewAPIHTTP:
             with _manager._lock:
                 _manager._sessions[sid] = session
             # Use the registered resource ID
-            resp = await client.get(f"/api/preview/hls/{sid}/resource?id={rid}")
+            resp = await client.get(f"/api/preview/hls/{sid}/resource?id={rid}", timeout=10.0)
             # Should NOT be 404 - session is found. May return 500/502 (upstream unreachable)
             assert resp.status_code != 404, f"BUG: resource returned 404 for stored session {sid}"
             shutil.rmtree(cache_dir, ignore_errors=True)
@@ -481,7 +481,7 @@ class TestPreviewAPIHTTP:
             resp = await client.post(
                 "/api/preview/session",
                 json={"url": "https://kick.com/test/clip/abc", "crop_start": 10, "crop_end": 5},
-            )
+             timeout=10.0)
             assert resp.status_code == 400
             assert "End must be after start" in resp.json()["detail"]
 
@@ -506,7 +506,7 @@ class TestPreviewAPIHTTP:
                 _manager._sessions[sid] = session
 
             # Delete via API
-            resp = await client.delete(f"/api/preview/session/{sid}")
+            resp = await client.delete(f"/api/preview/session/{sid}", timeout=10.0)
             assert resp.status_code == 200
 
             # Grace window: the session is still resolvable (so in-flight byte
@@ -551,7 +551,7 @@ class TestPreviewManagerSingletonConsistency:
     def test_module_functions_use_same_manager(self):
         """get_session and create_session should use the same _manager instance."""
         from services.preview_service import get_session, create_session, _manager
-        
+
         # Check that get_session is bound to _manager
         assert get_session.__self__ is _manager, (
             f"get_session.__self__ ({id(get_session.__self__)}) should be "

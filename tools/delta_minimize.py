@@ -93,8 +93,26 @@ from pathlib import Path
 # Every child process (the oracle, the CLI selftests) goes through the one hidden
 # launcher: a console program started from a host with no console shows a window
 # on the owner's desktop. See scripts/lib/hidden_exec.py.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "lib"))
-from hidden_exec import hidden_kwargs  # noqa: E402
+def _hidden_lib() -> Path:
+    """`scripts/lib` of the repo that hosts this tool.
+
+    Resolved from ``__file__`` first, then from the cwd's ancestors: the mutation
+    harness in ``tests/test_delta_minimize.py`` copies this file OUT of the tree,
+    and a resolver that only knows ``parents[1]`` makes every copy die on
+    ``import hidden_exec`` before it can be measured - measured 2026-11-27, four
+    arms of that file were red for this reason alone.
+    """
+    tried = []
+    for base in (*Path(__file__).resolve().parents, Path.cwd().resolve(), *Path.cwd().resolve().parents):
+        cand = base / "scripts" / "lib"
+        if (cand / "hidden_exec.py").is_file():
+            return cand
+        tried.append(str(cand))
+    raise RuntimeError("delta_minimize: scripts/lib/hidden_exec.py not found from " + " | ".join(tried[:4]))
+
+
+sys.path.insert(0, str(_hidden_lib()))
+from hidden_exec import no_window_kwargs  # noqa: E402
 from hidden_exec import run as hidden_run  # noqa: E402
 
 PASS = "PASS"
@@ -360,7 +378,7 @@ class _ProcessTreeGuard:
             self.mode = "job-object"
             # CREATE_SUSPENDED (so the job object owns it before it runs a single
             # instruction); the hidden flags are added AT THE POPEN CALL
-            # (**hidden_kwargs), so the proof sits on the spawn itself and cannot
+            # (**no_window_kwargs), so the proof sits on the spawn itself and cannot
             # drift away from it.
             return {"creationflags": _SPAWN_SUSPENDED}
         # A dedicated process group is what the guard signals on POSIX.
@@ -575,7 +593,7 @@ def _run_bounded(argv, timeout: float, first_output_timeout: float, workdir):
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, cwd=workdir, **hidden_kwargs(popen_kwargs),
+            stderr=subprocess.PIPE, cwd=workdir, **no_window_kwargs(popen_kwargs),
         )
     except OSError as exc:
         guard.close()
@@ -595,6 +613,7 @@ def _run_bounded(argv, timeout: float, first_output_timeout: float, workdir):
 
     def pump(pipe, buf):
         try:
+            # fail-fast-ok: the pipe pump ends at EOF when the child's stdout closes
             while True:
                 chunk = pipe.read(4096)
                 if not chunk:
@@ -971,7 +990,11 @@ def _one_minimal(cur, oracle: Oracle):
     """
     neighbor = None
     unknown = []
+    attempts = 0
     while True:
+        attempts += 1
+        if attempts > 100_000:
+            return cur, None, "attempts-exhausted"
         confirm = oracle.run(cur, force=True)
         if confirm.status != FAIL:
             return cur, None, "final-confirm:%s%s" % (
@@ -1154,7 +1177,10 @@ def _next_run_id(out_dir: Path, material) -> str:
         json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     runs = out_dir / "runs"
     suffix = 0
+    max_iter = 100_000
     while True:
+        if suffix >= max_iter:
+            raise RuntimeError(f"no free run id for {base} after {max_iter} suffixes")
         candidate = base if suffix == 0 else "%s-%d" % (base, suffix)
         if not (runs / candidate).exists():
             return candidate

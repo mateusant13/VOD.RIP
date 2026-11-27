@@ -47,7 +47,7 @@ def test_a_real_request_carries_the_header_and_leaves_no_entries():
 
     before = inflight.snapshot()["total"]
     with TestClient(app) as client:
-        resp = client.get("/api/health")
+        resp = client.get("/api/health", timeout=10.0)
         assert resp.status_code == 200
         header = resp.headers.get("x-vodrip-inflight")
         assert header is not None, "every response must carry the in-flight count"

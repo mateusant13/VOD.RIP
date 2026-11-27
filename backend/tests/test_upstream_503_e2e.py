@@ -58,7 +58,7 @@ async def test_upstream_503_retry_after():
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.get(f"/api/preview/hls/{sid}/master.m3u8")
+            resp = await client.get(f"/api/preview/hls/{sid}/master.m3u8", timeout=10.0)
             assert resp.status_code == 503, f"Expected 503 got {resp.status_code}: {resp.text[:200]}"
             assert resp.headers.get("Retry-After") == "30", f"Missing Retry-After header: {dict(resp.headers)}"
     finally:

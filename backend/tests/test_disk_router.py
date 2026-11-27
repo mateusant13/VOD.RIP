@@ -85,7 +85,7 @@ async def test_usage_reports_every_category(scratch_env, client, monkeypatch):
     _write(scratch_env.tmp / "kd_preview" / "sess" / "seg.ts", 128)
     _write(scratch_env.tmp / "VOD.RIP-Updates" / "patch.bin", 300)
 
-    resp = await client.get("/api/disk/usage")
+    resp = await client.get("/api/disk/usage", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["archive_vods"] == 3000
@@ -99,7 +99,7 @@ async def test_usage_reports_every_category(scratch_env, client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_usage_missing_dirs_are_zero(scratch_env, client):
-    resp = await client.get("/api/disk/usage")
+    resp = await client.get("/api/disk/usage", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     for cat in ("archive_vods", "ai_models", "db", "logs", "preview_cache", "update_temps"):
@@ -114,7 +114,7 @@ async def test_status_defaults_keep_count_five(scratch_env, client, monkeypatch)
     with patch("deps.settings_mgr") as mgr:
         mgr.get.return_value = SimpleNamespace()
         monkeypatch.setattr(disk, "_free_bytes", lambda: 100 * 1024**3)
-        resp = await client.get("/api/disk/status")
+        resp = await client.get("/api/disk/status", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["free_bytes"] == 100 * 1024**3
@@ -127,7 +127,7 @@ async def test_status_defaults_keep_count_five(scratch_env, client, monkeypatch)
 async def test_status_low_and_settings_keep_count(scratch_env, client, monkeypatch):
     monkeypatch.setattr(disk, "_free_bytes", lambda: 4 * 1024**3)
     monkeypatch.setattr(disk, "_keep_count", lambda: 3)
-    resp = await client.get("/api/disk/status")
+    resp = await client.get("/api/disk/status", timeout=10.0)
     assert resp.status_code == 200
     data = resp.json()
     assert data["low"] is True
@@ -141,7 +141,7 @@ async def test_cleanup_preview_cache_frees_bytes_keeps_root(scratch_env, client)
     root = scratch_env.tmp / "kd_preview"
     _write(root / "sess1" / "seg.ts", 100)
     _write(root / "sess2" / "a" / "b.ts", 50)
-    resp = await client.post("/api/disk/cleanup", json={"category": "preview_cache"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "preview_cache"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 150}
     assert root.is_dir()
@@ -152,7 +152,7 @@ async def test_cleanup_preview_cache_frees_bytes_keeps_root(scratch_env, client)
 async def test_cleanup_update_temps(scratch_env, client):
     root = scratch_env.tmp / "VOD.RIP-Updates"
     _write(root / "setup.exe", 777)
-    resp = await client.post("/api/disk/cleanup", json={"category": "update_temps"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "update_temps"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 777}
     assert root.is_dir()
@@ -161,7 +161,7 @@ async def test_cleanup_update_temps(scratch_env, client):
 
 @pytest.mark.asyncio
 async def test_cleanup_unknown_category_400(scratch_env, client):
-    resp = await client.post("/api/disk/cleanup", json={"category": "nope"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "nope"}, timeout=10.0)
     assert resp.status_code == 400
 
 
@@ -176,7 +176,7 @@ async def test_cleanup_ai_models_wipes_folder_contents(scratch_env, client):
     _write(cache / "parakeet" / "tokens.txt", 512)
     _write(cache / "embed" / "onnx" / "model.onnx", 8192)
 
-    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 2048 + 512 + 8192}
     assert cache.is_dir(), "the AI-models root itself is kept"
@@ -189,14 +189,14 @@ async def test_cleanup_ai_models_wipes_even_nested_unknown_files(scratch_env, cl
     missing folder frees 0 bytes."""
     cache = scratch_env.appdata / "whisper-models"
     _write(cache / "nested" / "deep" / "file.bin", 10)
-    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 10}
     assert list(cache.iterdir()) == []
 
     empty = scratch_env.appdata / "whisper-models"
     empty.rmdir()
-    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "ai_models"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 0}
 
@@ -227,7 +227,7 @@ async def test_cleanup_archive_vods_db_driven_keeps_newest(scratch_env, client, 
             "status": "ready",
         })
 
-    resp = await client.post("/api/disk/cleanup", json={"category": "archive_vods"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "archive_vods"}, timeout=10.0)
     assert resp.status_code == 200
     assert resp.json() == {"freed_bytes": 100 + 200}  # two oldest gone
     remaining = sorted(p.name for p in root.iterdir())
@@ -256,7 +256,7 @@ async def test_cleanup_archive_vods_prefers_retention_module(scratch_env, client
     _write(root / "old.mp4", 1000)
     _write(root / "new.mp4", 2000)
 
-    resp = await client.post("/api/disk/cleanup", json={"category": "archive_vods"})
+    resp = await client.post("/api/disk/cleanup", json={"category": "archive_vods"}, timeout=10.0)
     assert resp.status_code == 200
     assert called == {"keep_count": 5}
     assert resp.json() == {"freed_bytes": 3000}

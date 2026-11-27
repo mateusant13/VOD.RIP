@@ -36,7 +36,7 @@ async def test_live_rejects_channel_page_url(client):
     resp = await client.post(
         "/api/preview/live",
         json={"url": "https://www.twitch.tv/xqc", "platform": "twitch"},
-    )
+     timeout=10.0)
     assert resp.status_code == 400
     detail = resp.json()["detail"]
     assert ".m3u8" in detail
@@ -51,12 +51,12 @@ async def test_live_rejects_watch_page_url(client):
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "platform": "youtube",
         },
-    )
+     timeout=10.0)
     assert resp.status_code == 400
 
 
 async def test_live_empty_url_keeps_original_error(client):
-    resp = await client.post("/api/preview/live", json={"url": "", "platform": "twitch"})
+    resp = await client.post("/api/preview/live", json={"url": "", "platform": "twitch"}, timeout=10.0)
     assert resp.status_code == 400
     assert resp.json()["detail"] == "Live preview requires a master.m3u8 url"
 
@@ -88,7 +88,7 @@ async def test_status_reports_live_upstream_error(client, monkeypatch):
     session.live_upstream_error = (
         "upstream HTTP 403 for https://usher.ttvnw.net/api/channel/hls/xqc.m3u8"
     )
-    resp = await client.get(f"/api/preview/session/{session.session_id}/status")
+    resp = await client.get(f"/api/preview/session/{session.session_id}/status", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert "403" in body["live_upstream_error"]
@@ -118,7 +118,7 @@ async def test_status_drops_a_ttfb_timeout_once_the_playlist_plays(client):
     original = hls_mod._playlist_cached
     hls_mod._playlist_cached = lambda *a, **k: arrived
     try:
-        resp = await client.get(f"/api/preview/session/{session.session_id}/status")
+        resp = await client.get(f"/api/preview/session/{session.session_id}/status", timeout=10.0)
     finally:
         hls_mod._playlist_cached = original
     assert resp.status_code == 200
@@ -135,7 +135,7 @@ async def test_status_drops_a_ttfb_timeout_once_the_playlist_plays(client):
     )
     hls_mod._playlist_cached = lambda *a, **k: None
     try:
-        resp2 = await client.get(f"/api/preview/session/{session2.session_id}/status")
+        resp2 = await client.get(f"/api/preview/session/{session2.session_id}/status", timeout=10.0)
     finally:
         hls_mod._playlist_cached = original
     assert "no response headers" in resp2.json()["live_upstream_error"]
@@ -143,7 +143,7 @@ async def test_status_drops_a_ttfb_timeout_once_the_playlist_plays(client):
 
 async def test_status_healthy_live_session_has_empty_error(client):
     session = _live_session()
-    resp = await client.get(f"/api/preview/session/{session.session_id}/status")
+    resp = await client.get(f"/api/preview/session/{session.session_id}/status", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["live_upstream_error"] == ""
@@ -154,7 +154,7 @@ async def test_status_vod_session_reports_empty_live_error(client):
     meaningful contract: only a failed live upstream yields non-empty."""
     session = _live_session()
     session.is_live = False
-    resp = await client.get(f"/api/preview/session/{session.session_id}/status")
+    resp = await client.get(f"/api/preview/session/{session.session_id}/status", timeout=10.0)
     assert resp.status_code == 200
     assert resp.json()["live_upstream_error"] == ""
 
@@ -248,7 +248,7 @@ async def test_status_drops_a_hard_403_once_a_local_master_exists(client):
     session.live_upstream_error = (
         "upstream HTTP 403 for https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1"
     )
-    resp = await client.get(f"/api/preview/session/{session.session_id}/status")
+    resp = await client.get(f"/api/preview/session/{session.session_id}/status", timeout=10.0)
     assert resp.status_code == 200
     body = resp.json()
     assert body["live_upstream_error"] == "", body["live_upstream_error"]

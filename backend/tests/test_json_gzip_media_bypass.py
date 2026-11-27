@@ -93,7 +93,7 @@ def client() -> TestClient:
 
 
 def test_json_is_compressed(client: TestClient) -> None:
-    resp = client.get("/api/settings", headers={"Accept-Encoding": "gzip"})
+    resp = client.get("/api/settings", headers={"Accept-Encoding": "gzip"}, timeout=10.0)
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding") == "gzip"
@@ -111,7 +111,7 @@ def test_json_is_compressed(client: TestClient) -> None:
     ],
 )
 def test_media_paths_are_never_compressed(client: TestClient, path: str) -> None:
-    resp = client.get(path, headers={"Accept-Encoding": "gzip"})
+    resp = client.get(path, headers={"Accept-Encoding": "gzip"}, timeout=10.0)
 
     assert resp.headers.get("content-encoding") is None, f"{path} was compressed"
     assert resp.headers["content-length"] == "4000"
@@ -123,7 +123,7 @@ def test_a_ranged_request_is_never_compressed(client: TestClient) -> None:
     resp = client.get(
         "/api/settings",
         headers={"Accept-Encoding": "gzip", "Range": "bytes=0-9"},
-    )
+     timeout=10.0)
 
     assert resp.headers.get("content-encoding") is None
     assert resp.headers.get("content-length") == str(len(BIG))
@@ -133,7 +133,7 @@ def test_a_text_playlist_on_a_streaming_path_is_left_alone(client: TestClient) -
     """Deleting `_BYPASS` must redden here, not pass silently."""
     resp = client.get(
         "/api/preview/hls/abc/master.m3u8", headers={"Accept-Encoding": "gzip"}
-    )
+    , timeout=10.0)
 
     assert resp.headers.get("content-encoding") is None
     assert resp.text.startswith("#EXTM3U")
@@ -141,7 +141,7 @@ def test_a_text_playlist_on_a_streaming_path_is_left_alone(client: TestClient) -
 
 def test_a_body_the_router_already_encoded_is_not_encoded_again(client: TestClient) -> None:
     """Two Content-Encoding passes would be unreadable; the head decides once."""
-    resp = client.get("/api/already-gzipped", headers={"Accept-Encoding": "gzip"})
+    resp = client.get("/api/already-gzipped", headers={"Accept-Encoding": "gzip"}, timeout=10.0)
 
     assert resp.headers.get("content-encoding") == "gzip"
     assert resp.content == BIG, "a second encoding pass would make the body unreadable"
@@ -155,8 +155,8 @@ def test_text_on_a_media_path_is_bypassed_while_text_elsewhere_is_compressed(
     Emptying it has to redden this arm: both paths serve the same `text/plain`
     body, and only the path may decide.
     """
-    media = client.get("/api/previews/ch1/text", headers={"Accept-Encoding": "gzip"})
-    other = client.get("/api/other/text", headers={"Accept-Encoding": "gzip"})
+    media = client.get("/api/previews/ch1/text", headers={"Accept-Encoding": "gzip"}, timeout=10.0)
+    other = client.get("/api/other/text", headers={"Accept-Encoding": "gzip"}, timeout=10.0)
 
     assert media.headers.get("content-encoding") is None
     assert other.headers.get("content-encoding") == "gzip"

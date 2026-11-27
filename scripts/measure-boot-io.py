@@ -24,6 +24,11 @@ process it describes.
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import argparse
 import subprocess
 import sys
@@ -41,8 +46,9 @@ LINE_OPS_PER_S = 20_000.0
 def listener_pid(port: int) -> int | None:
     """The pid LISTENING on `port`, from the OS table - never a cmdline match."""
     out = subprocess.run(
-        ["netstat", "-ano"], capture_output=True, text=True, errors="replace"
-    ).stdout
+        ["netstat", "-ano"], capture_output=True, text=True, errors="replace",
+        timeout=60,
+     **no_window_kwargs({}), ).stdout
     for line in out.splitlines():
         parts = line.split()
         if len(parts) < 5 or parts[0] != "TCP" or parts[3] != "LISTENING":

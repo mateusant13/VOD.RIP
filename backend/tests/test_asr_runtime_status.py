@@ -97,7 +97,7 @@ def client():
 
 
 def _get(client) -> dict:
-    r = client.get("/api/asr/runtime")
+    r = client.get("/api/asr/runtime", timeout=10.0)
     assert r.status_code == 200, r.text
     return r.json()
 

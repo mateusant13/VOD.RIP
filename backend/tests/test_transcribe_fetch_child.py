@@ -18,6 +18,11 @@ mid-fetch), so it is the one child that must be adopted.
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 import ast
 import ctypes
 import sys
@@ -76,7 +81,8 @@ def test_fetch_child_is_adopted_into_the_kill_on_close_job(monkeypatch):
     def _go():
         try:
             at._run_fetch_child(SLEEPER, 25.0)
-        except Exception:  # noqa: BLE001 - killed from the test side
+        except Exception as _swallowed:  # noqa: BLE001 - killed from the test side
+            logger.debug("killed-from-test fetch skipped: %s", _swallowed)
             pass
 
     thread = threading.Thread(target=_go, daemon=True)
@@ -221,7 +227,7 @@ def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch
     release_a = threading.Event()
     release_b = threading.Event()
 
-    def fake_fetch_child(cmd, timeout_s, watch_path=None, stall_s=None):
+    def fake_fetch_child(cmd, timeout_s, watch_path=None, stall_s=None, **kw):
         vid = cmd[1]
         with started_lock:
             started.append(vid)
@@ -291,7 +297,8 @@ def test_the_next_rows_fetch_runs_while_the_running_rows_pull_stalls(monkeypatch
         release_b.set()
         try:
             thread.join(30.0)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("thread join skipped: %s", _swallowed)
             pass
         if "b_future" in locals() and b_future is not None:
             wait([b_future], timeout=15.0)

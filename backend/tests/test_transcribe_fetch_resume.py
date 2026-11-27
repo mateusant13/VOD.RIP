@@ -21,9 +21,13 @@ Four properties, one test each:
 
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger(__name__)
 import ast
 import os
 import subprocess as sp
+from services.hidden_spawn import no_window_kwargs
 import sys
 import tempfile
 import time
@@ -46,8 +50,8 @@ def _make_flac(path: Path, seconds: float) -> Path:
         [ffmpeg, "-y", "-v", "error", "-f", "lavfi",
          "-i", f"sine=frequency=440:sample_rate=16000", "-t", str(seconds),
          *FLAC_ARGS, str(path)],
-        check=True, capture_output=True,
-    )
+        check=True, capture_output=True, timeout=120,
+        **no_window_kwargs(),)
     return path
 
 
@@ -362,8 +366,8 @@ def test_a_wedged_pull_does_not_stamp_a_work_mark(monkeypatch, tmp_path):
         try:
             at._fetch_into_parts("twitch", "wedged", None, tmp_path / "audio.flac",
                                  outdir, job_id)
-        except Exception:  # noqa: BLE001 - the assertion is about the row
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 - the assertion is about the row
+            log.debug("fetch raised as expected: %s", _swallowed)
 
         after = dict(archive_db.query("SELECT * FROM archive_jobs WHERE id=?", (job_id,))[0])
         assert after["heartbeat"] > before["heartbeat"], (
@@ -615,7 +619,7 @@ def test_a_killed_part_has_no_header_and_still_decodes(tmp_path, monkeypatch):
          "-i", "sine=frequency=440:sample_rate=16000", "-ac", "1", "-ar", "16000",
          "-sample_fmt", "s16", "-c:a", "flac", "-f", "flac", str(out)],
         stdout=sp.DEVNULL, stderr=sp.DEVNULL,
-    )
+     **no_window_kwargs(),)
     try:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline and (
@@ -624,7 +628,7 @@ def test_a_killed_part_has_no_header_and_still_decodes(tmp_path, monkeypatch):
             time.sleep(0.05)
     finally:
         proc.kill()
-        proc.wait()
+        proc.wait(timeout=30)
     assert out.exists() and out.stat().st_size > 0, "the killed pull wrote nothing"
     assert at._probe_duration_sec(str(out)) in (None, 0.0), (
         "a killed ffmpeg must leave STREAMINFO at 0/N/A — if it ever closes the "

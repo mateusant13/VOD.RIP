@@ -285,20 +285,20 @@ def _patch_asr(monkeypatch, segments, *, fetch=None):
 async def test_youtube_is_rejected_with_a_pointer_to_the_other_endpoint(client):
     """YouTube has real captions; sending it down the ASR path would cost a
     model load to reproduce what /api/subtitles returns in ~1 s."""
-    r = await client.get("/api/preview/subtitles/youtube/abc123")
+    r = await client.get("/api/preview/subtitles/youtube/abc123", timeout=10.0)
     assert r.status_code == 400
     assert "/api/subtitles" in r.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_unknown_platform_is_rejected(client):
-    r = await client.get("/api/preview/subtitles/tiktok/abc123")
+    r = await client.get("/api/preview/subtitles/tiktok/abc123", timeout=10.0)
     assert r.status_code == 400
 
 
 @pytest.mark.asyncio
 async def test_unknown_video_is_404(client, monkeypatch):
-    r = await client.get("/api/preview/subtitles/twitch/does-not-exist")
+    r = await client.get("/api/preview/subtitles/twitch/does-not-exist", timeout=10.0)
     assert r.status_code == 404
 
 
@@ -306,7 +306,7 @@ async def test_unknown_video_is_404(client, monkeypatch):
 async def test_rows_are_served_and_marked_partial(client, monkeypatch):
     _patch_asr(monkeypatch, [{"start_sec": 0.0, "text": "ola"},
                              {"start_sec": 60.0, "text": "mundo"}])
-    r = await client.get("/api/preview/subtitles/twitch/2892722496")
+    r = await client.get("/api/preview/subtitles/twitch/2892722496", timeout=10.0)
     assert r.status_code == 200
     body = r.json()
     assert body["source"] == "asr"
@@ -328,8 +328,8 @@ async def test_second_call_is_served_from_cache(client, monkeypatch):
                 "rows": [], "covered_sec": 300.0, "partial": True}
 
     _patch_asr(monkeypatch, [], fetch=counting)
-    await client.get("/api/preview/subtitles/twitch/2892722496")
-    await client.get("/api/preview/subtitles/twitch/2892722496")
+    await client.get("/api/preview/subtitles/twitch/2892722496", timeout=10.0)
+    await client.get("/api/preview/subtitles/twitch/2892722496", timeout=10.0)
     assert len(calls) == 1, "a cached head must not re-run ASR"
 
 
@@ -337,8 +337,8 @@ async def test_second_call_is_served_from_cache(client, monkeypatch):
 async def test_platform_is_part_of_the_cache_key(client, monkeypatch):
     """The same numeric id on two platforms must never share a cache entry."""
     _patch_asr(monkeypatch, [{"start_sec": 0.0, "text": "x"}])
-    await client.get("/api/preview/subtitles/twitch/2892722496")
-    await client.get("/api/preview/subtitles/kick/2892722496")
+    await client.get("/api/preview/subtitles/twitch/2892722496", timeout=10.0)
+    await client.get("/api/preview/subtitles/kick/2892722496", timeout=10.0)
     keys = list(subtitles_router._subs_cache._data.keys())
     assert any(k.startswith("asr:twitch:") for k in keys)
     assert any(k.startswith("asr:kick:") for k in keys)
@@ -356,8 +356,8 @@ async def test_head_sec_is_bucketed_so_a_slider_cannot_fill_the_cache(client, mo
                 "rows": [], "covered_sec": 300.0, "partial": True}
 
     _patch_asr(monkeypatch, [], fetch=counting)
-    await client.get("/api/preview/subtitles/twitch/2892722496?head_sec=300")
-    await client.get("/api/preview/subtitles/twitch/2892722496?head_sec=301")
+    await client.get("/api/preview/subtitles/twitch/2892722496?head_sec=300", timeout=10.0)
+    await client.get("/api/preview/subtitles/twitch/2892722496?head_sec=301", timeout=10.0)
     assert len(calls) == 1, "300 and 301 must bucket to the same 30 s slot"
 
 
@@ -365,6 +365,6 @@ async def test_head_sec_is_bucketed_so_a_slider_cannot_fill_the_cache(client, mo
 async def test_head_sec_is_clamped_by_the_query_validator(client, monkeypatch):
     _patch_asr(monkeypatch, [])
     assert (await client.get(
-        "/api/preview/subtitles/twitch/2892722496?head_sec=5")).status_code == 422
+        "/api/preview/subtitles/twitch/2892722496?head_sec=5", timeout=10.0)).status_code == 422
     assert (await client.get(
-        "/api/preview/subtitles/twitch/2892722496?head_sec=99999")).status_code == 422
+        "/api/preview/subtitles/twitch/2892722496?head_sec=99999", timeout=10.0)).status_code == 422

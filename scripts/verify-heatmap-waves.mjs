@@ -200,7 +200,7 @@ async function verifyFixture(platform, videoId, why) {
   const total = [...buckets.values()].reduce((a, b) => a + b, 0);
   if (total === 0) throw new Error('zero chat rows (a tooltip reading 0 would be honest here)');
 
-  const api = await fetch(`${APP}api/preview/heatmap/${platform}/${encodeURIComponent(videoId)}?bucket_sec=${BUCKET_SEC}`).then((r) => {
+  const api = await fetch(`${APP}api/preview/heatmap/${platform}/${encodeURIComponent(videoId)}?bucket_sec=${BUCKET_SEC}`, { signal: AbortSignal.timeout(45000) }).then((r) => {
     if (!r.ok) throw new Error(`heatmap API ${r.status}`);
     return r.json();
   });
@@ -220,7 +220,7 @@ async function verifyFixture(platform, videoId, why) {
 
   // The rail's duration is `videoInfo.duration`; the heatmap's is its own.
   // They must agree or every pointer→second conversion is off.
-  const info = await fetch(`${APP}api/info/video?id=${encodeURIComponent(urlFor(platform, videoId))}`).then((r) =>
+  const info = await fetch(`${APP}api/info/video?id=${encodeURIComponent(urlFor(platform, videoId))}`, { signal: AbortSignal.timeout(45000) }).then((r) =>
     r.ok ? r.json() : null,
   );
   const infoDur = Number(info?.duration) || 0;
@@ -418,7 +418,7 @@ async function armTooltipNarrow(page, geo, fixture) {
 // ── run ────────────────────────────────────────────────────────────────────
 let fixture = null;
 try {
-  const health = await fetch(`${APP}api/health`).then((r) => r.status).catch(() => 0);
+  const health = await fetch(`${APP}api/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.status).catch(() => 0);
   if (health !== 200) throw new Error(`app unreachable: ${APP}api/health -> ${health || 'no response'}`);
   openArchive();
   console.log(`archive: ${ARCHIVE} (readOnly)`);

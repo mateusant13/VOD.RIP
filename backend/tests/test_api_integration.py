@@ -73,7 +73,7 @@ class TestSettingsAPI:
 
     @pytest.mark.asyncio
     async def test_get_settings(self, client):
-        resp = await client.get("/api/settings")
+        resp = await client.get("/api/settings", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert "download_threads" in data
@@ -82,21 +82,21 @@ class TestSettingsAPI:
 
     @pytest.mark.asyncio
     async def test_update_settings(self, client):
-        resp = await client.post("/api/settings", json={"quality": "720p"})
+        resp = await client.post("/api/settings", json={"quality": "720p"}, timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["quality"] == "720p"
 
     @pytest.mark.asyncio
     async def test_update_settings_download_threads(self, client):
-        resp = await client.post("/api/settings", json={"download_threads": 8})
+        resp = await client.post("/api/settings", json={"download_threads": 8}, timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["download_threads"] == 8
 
     @pytest.mark.asyncio
     async def test_update_settings_invalid_threads(self, client):
-        resp = await client.post("/api/settings", json={"download_threads": 100})
+        resp = await client.post("/api/settings", json={"download_threads": 100}, timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["download_threads"] == 16  # clamped to max
@@ -107,12 +107,12 @@ class TestInfoAPI:
 
     @pytest.mark.asyncio
     async def test_info_video_invalid_url(self, client):
-        resp = await client.get("/api/info/video?id=not-a-url")
+        resp = await client.get("/api/info/video?id=not-a-url", timeout=10.0)
         assert resp.status_code == 404
 
     @pytest.mark.asyncio
     async def test_info_clip_invalid_url(self, client):
-        resp = await client.get("/api/info/clip?id=not-a-url")
+        resp = await client.get("/api/info/clip?id=not-a-url", timeout=10.0)
         assert resp.status_code == 404
 
 
@@ -121,12 +121,12 @@ class TestChannelsAPI:
 
     @pytest.mark.asyncio
     async def test_channel_videos_missing_params(self, client):
-        resp = await client.get("/api/channel/videos")
+        resp = await client.get("/api/channel/videos", timeout=10.0)
         assert resp.status_code == 422  # FastAPI validation error
 
     @pytest.mark.asyncio
     async def test_channel_clips_missing_params(self, client):
-        resp = await client.get("/api/channel/clips")
+        resp = await client.get("/api/channel/clips", timeout=10.0)
         assert resp.status_code == 400
 
 
@@ -138,7 +138,7 @@ class TestPreviewAPI:
         resp = await client.post(
             "/api/preview/session",
             json={"url": "https://kick.com/test/clip/abc", "crop_start": 10, "crop_end": 5},
-        )
+         timeout=10.0)
         assert resp.status_code == 400
         assert "End must be after start" in resp.json()["detail"]
 
@@ -147,7 +147,7 @@ class TestPreviewAPI:
         resp = await client.post(
             "/api/preview/session",
             json={"crop_start": 0, "crop_end": 10},
-        )
+         timeout=10.0)
         assert resp.status_code == 422  # FastAPI validation error
 
 
@@ -156,7 +156,7 @@ class TestSystemAPI:
 
     @pytest.mark.asyncio
     async def test_server_info(self, client):
-        resp = await client.get("/api/info")
+        resp = await client.get("/api/info", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert "version" in data
@@ -164,7 +164,7 @@ class TestSystemAPI:
 
     @pytest.mark.asyncio
     async def test_app_version(self, client):
-        resp = await client.get("/api/app/version")
+        resp = await client.get("/api/app/version", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert "version" in data
@@ -172,7 +172,7 @@ class TestSystemAPI:
     @pytest.mark.asyncio
     async def test_health_endpoint(self, client):
         """Aggregate liveness consumed by dev-all / launcher watchdog."""
-        resp = await client.get("/api/health")
+        resp = await client.get("/api/health", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
@@ -194,7 +194,7 @@ class TestSystemAPI:
 
     @pytest.mark.asyncio
     async def test_ytdlp_status(self, client):
-        resp = await client.get("/api/ytdlp/status")
+        resp = await client.get("/api/ytdlp/status", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert "available" in data
@@ -206,7 +206,7 @@ class TestDownloadAPI:
 
     @pytest.mark.asyncio
     async def test_list_downloads_empty(self, client):
-        resp = await client.get("/api/downloads")
+        resp = await client.get("/api/downloads", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert "queue" in data
@@ -219,7 +219,7 @@ class TestDownloadAPI:
         resp = await client.post(
             "/api/download/video",
             json={"url": "not-a-url", "quality": "source"},
-        )
+         timeout=10.0)
         assert resp.status_code == 400
         assert "http" in resp.json()["detail"].lower()
 
@@ -229,18 +229,18 @@ class TestDownloadAPI:
         resp = await client.post(
             "/api/download/clip",
             json={"url": "not-a-url", "quality": "source"},
-        )
+         timeout=10.0)
         assert resp.status_code == 400
         assert "http" in resp.json()["detail"].lower()
 
     @pytest.mark.asyncio
     async def test_download_video_missing_url(self, client):
-        resp = await client.post("/api/download/video", json={})
+        resp = await client.post("/api/download/video", json={}, timeout=10.0)
         assert resp.status_code == 422  # FastAPI validation error
 
     @pytest.mark.asyncio
     async def test_cancel_nonexistent(self, client):
-        resp = await client.post("/api/download/dl_nonexistent/cancel")
+        resp = await client.post("/api/download/dl_nonexistent/cancel", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["cancelled"] is False
@@ -277,7 +277,7 @@ class TestDownloadAPI:
         )
         assert in_worker.wait(10), "worker never reached the download func"
 
-        resp = await client.post(f"/api/download/{dl_id}/cancel")
+        resp = await client.post(f"/api/download/{dl_id}/cancel", timeout=10.0)
         assert resp.status_code == 200
         data = resp.json()
         assert data["cancelled"] is True
@@ -290,7 +290,7 @@ class TestDownloadAPI:
 
     @pytest.mark.asyncio
     async def test_get_nonexistent(self, client):
-        resp = await client.get("/api/download/dl_nonexistent")
+        resp = await client.get("/api/download/dl_nonexistent", timeout=10.0)
         assert resp.status_code == 404
 
 

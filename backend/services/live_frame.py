@@ -42,6 +42,7 @@ from urllib.parse import urljoin, urlparse
 from services.live_captions import _fetch, _parse_media_playlist
 from services.preview._state import preview_root
 from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
+from services import hidden_spawn
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,8 @@ def _prune(keep_buckets: int = 4) -> None:
             if p.stat().st_mtime < cutoff:
                 p.unlink(missing_ok=True)
     except OSError:
-        pass
+        # Best effort: a prune that cannot delete one bucket must not stop the rest.
+        logger.debug("live_frame: prune skipped a frame", exc_info=True)
 
 
 def _lowest_variant_url(text: str, base_url: str) -> Optional[str]:
@@ -155,11 +157,10 @@ def _extract_frame(segment_url: str) -> Optional[bytes]:
         "pipe:1",
     ]
     try:
-        proc = subprocess.run(
+        proc = hidden_spawn.run(
             cmd,
             capture_output=True,
             timeout=_FFMPEG_TIMEOUT_S,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.info("live frame: ffmpeg failed: %s", exc)
@@ -192,7 +193,7 @@ def frame_jpeg(src: str, bucket: Optional[int] = None) -> Optional[bytes]:
         if cached.is_file() and cached.stat().st_size > 1024:
             return cached.read_bytes()
     except OSError:
-        pass
+        logger.debug("live_frame: cached frame unreadable, serving fresh", exc_info=True)
 
     key = f"{src}|{bucket}"
     with _inflight_lock:
@@ -244,7 +245,7 @@ def frame_jpeg(src: str, bucket: Optional[int] = None) -> Optional[bytes]:
             cached.write_bytes(data)
             _prune()
         except OSError:
-            pass
+            logger.debug("live_frame: frame cache write skipped", exc_info=True)
         return data
     finally:
         with _inflight_lock:

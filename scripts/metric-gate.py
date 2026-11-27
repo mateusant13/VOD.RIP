@@ -22,6 +22,11 @@ a redirected file teaches the next reader to ignore it.
 """
 from __future__ import annotations
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'lib'))
+from hidden_exec import no_window_kwargs  # noqa: E402
+
 import argparse
 import csv
 import os
@@ -223,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         levels = len([x for x in args.ramp.split(",") if x.strip()])
         deadline = args.level_seconds * max(1, levels) + 120
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=deadline)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=deadline, **no_window_kwargs({}))
         except subprocess.TimeoutExpired:
             print(f"metric-gate: CANNOT-MEASURE — driver exceeded {deadline}s "
                   f"({levels} level(s) x {args.level_seconds}s + 120s); no scorecard verdict", flush=True)
