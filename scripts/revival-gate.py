@@ -39,6 +39,18 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAILS = os.path.join(ROOT, "harness", "rails")
 MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
+
+# MEASURED 2026-11-27 on this box (watcher run --cpu 6 --io very-low, unique jobs,
+# no full-table run): `angles-harness.py --only boot/ --budget 240` ran 24/24 rows
+# in 44.10 s (1.84 s/row; boot/A2-known-answer 16.70 s). Four named locked rows
+# cost 13.05 s (channel-discovery/A2), 18.17 s (live-preview/A2), 19.12 s
+# (platform-switching/A2) and 16.70 s (boot/A2); 98 of the 336 rows take the
+# machine-wide heavy lock. The prior serial estimate is 2900 s, with 84.72 s and
+# 41.17 s slowest locked rows; --budget 700 starved ~50 rows and the 780 s
+# ceiling killed the child before JSON. Budget = 2900 * 1.15 = 3335 s; ceiling
+# = budget + 300 s (9.0% margin) so the child can print JSON inside the wrapper.
+ANGLES_BUDGET_S = 3335
+ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 3635
 ALL_RAILS = ("budgets:basic", "budgets:subsystem", "feature_map", "loop_friction",
              "codeintel_balance", "angles")
 
@@ -143,6 +155,11 @@ def _angle_detail(script: str, rc: int, out: str, payload: dict) -> str:
     return f"{script}; rc={rc} ({last})"
 
 
+def _angles_args() -> tuple[str, ...]:
+    """The table and the MEASURED total budget; selfcheck pins both numbers."""
+    return ("--file", os.path.join("harness", "angulos.tsv"),
+            "--budget", str(ANGLES_BUDGET_S), "--json")
+
 def _measured(rc: int) -> str:
     """Rail exit codes: 0 green, 1/2 gate refused, 3 could not be judged.
 
@@ -243,19 +260,13 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
                          time.perf_counter() - t0, required))
     else:
-        # The table has 336 executable rows now; the "50 rows / 490 s" note was
-        # written before the empty angle rows were filled with real arms. The 98
-        # rows wrapped in `heavy-lock` serialise on a machine-wide lock: 24 boot
-        # rows measured 51.25 s with their one locked row at 26.75 s, and the two
-        # slowest locked rows measured 84.72 s and 41.17 s alone. A 780 s ceiling
-        # therefore cannot judge this table; parallel workers would only queue
-        # locked rows into "still waiting" CANNOT-MEASURE refusals. Starved rows
-        # must be NAMED by the detail below, never reported as "no row ids".
-        # The ceiling is left at 700/780 until a measured raise lands: the table
-        # is ~2900 s serial, so that raise is a scheduling decision, not a number
-        # to bump. This repo's matrix file is `harness/angulos.tsv`.
-        rc, out = _py(script, "--file", os.path.join("harness", "angulos.tsv"),
-                      "--budget", "700", "--json", timeout=780.0)
+        # The table has 336 executable rows across 14 features (24 each); 98 of
+        # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
+        # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
+        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. The 2900 s serial
+        # estimate with 84.72 s / 41.17 s outliers is the basis for the 3335 s
+        # budget and 3635 s ceiling above; --budget 700 starved ~50 rows.
+        rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
         payload = _json_tail(out)
         detail = _angle_detail(script, rc, out, payload)
         rows.append(_row("angles", _measured(rc),
@@ -283,7 +294,15 @@ def _selfcheck() -> None:
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
     assert _angle_detail("s", 3, "{}", {"unreachable": ["f/A1"]}) == "s; bad rows: f/A1"
-    assert _angle_detail("s", 3, "TimeoutExpired: 780s", {}) == "s; rc=3 (TimeoutExpired: 780s)"
+    assert _angle_detail("s", 3, "TimeoutExpired: 3635s", {}) == "s; rc=3 (TimeoutExpired: 3635s)"
+    # A child killed at the ceiling may have printed partial prose but no JSON;
+    # the last line is the only evidence of which row it was running.
+    truncated = "PASS boot/A1\nbooting channel-discovery/A7; lock queued"
+    assert _angle_detail("s", 3, truncated, {}) == "s; rc=3 (booting channel-discovery/A7; lock queued)"
+    args = _angles_args()
+    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "3335"
+    assert os.path.join("harness", "angulos.tsv") in args
+    assert ANGLES_CEILING_S > ANGLES_BUDGET_S and ANGLES_CEILING_S - ANGLES_BUDGET_S == 300
     assert _capped("short") == "short"
     assert _capped("x" * 305).endswith("(+5 chars omitted)")
     assert _json_tail('noise\n{"a": 1}\ntrailer')["a"] == 1
