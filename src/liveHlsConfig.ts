@@ -23,6 +23,15 @@ import {
   LIVE_DELAY_MAX_LATENCY_SEC,
 } from './livePlayerLevels';
 
+/** hls.js's `liveSyncDuration` is BOTH the startup target and the point up to
+ *  which it keeps loading media (liveSyncPosition = edge - this value). It
+ *  must sit INSIDE the governor's aim, not at it. Measured 2026-11-27 on
+ *  `KickMandiocaa906906` (guest :7897): with 5 s here and a ~6 s governor
+ *  aim, hls stopped at buffered end 24 s while edge was 30 s; the playhead
+ *  reached 23.95 s with 0.05 s ahead, readyState fell 4 -> 2 and the clock
+ *  stayed frozen for 19 s although 6 s of live existed at the edge. At 2 s
+ *  hls loads to edge-2, leaving ~4 s of forward media at the governor aim. */
+export const LIVE_HLS_LOAD_TARGET_SEC = 2;
 /** Retained live back-buffer (hls.js `backBufferLength`) — the ArrowLeft/Right
  *  seek window when the live has NO DVR archive. It is also the only media a
  *  backward seek can land on, so it must stay ≥ the arrow-jump size. */
@@ -90,18 +99,13 @@ export function buildLiveHlsConfig(opts: LiveHlsOptions): Record<string, unknown
       },
     },
     testBandwidth: false,
-    // THE LIVE DELAY CEILING IS A DURATION, NOT A SEGMENT COUNT. Measured
-    // 2026-11-15 (60 s per platform): `liveSyncDurationCount: 3` multiplies
-    // each playlist's own TARGETDURATION — 6 s on Twitch and Kick — for an
-    // 18 s target and a measured true delay of 19.17 / 20.10 s. A count can
-    // only land on 6/12/18 s, so it cannot express the 5 s ceiling.
-    //
-    // AND IT IS A FLOOR, NOT THE AIM: hls.js clamps its own force-seek target
-    // to `edge - targetduration`, so this knob only weights `liveSyncPosition`;
-    // the depth the playhead actually holds belongs to the governor's aim
-    // (`liveDelayAimSec`) and to the buffer gate. Raising it here would turn
-    // hls.js's force-seek into a visible backward jump.
-    liveSyncDuration: LIVE_DELAY_CEILING_SEC,
+    // DURATION-FORM SYNC, NOT A SEGMENT COUNT. Measured 2026-11-15:
+    // `liveSyncDurationCount: 3` means 18 s on a 6 s-target playlist, which
+    // put the playhead ~20 s from the edge. The 5 s owner ceiling lives in
+    // the governor's aim (`liveDelayAimSec`), NOT in this knob: this value is
+    // hls.js's LOAD TARGET (edge - liveSyncDuration), so it must sit well
+    // inside the aim or the playhead parks on the dry end of its own buffer.
+    liveSyncDuration: LIVE_HLS_LOAD_TARGET_SEC,
     // hls.js's own force-seek threshold. MEASURED 2026-11-19: at 2x (10 s) it
     // fired `synchronizeToLiveEdge` mid-playback toward `edge - targetduration`
     // (~6 s back) — a backward jump the viewer reads as a time skip. Held far

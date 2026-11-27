@@ -7,6 +7,7 @@ import { EXPLORE_POPUP_Z, LIVE_POPUP_ACTIVE_Z, SEARCH_POPUP_Z } from '../layoutU
 import { livePrefetchKey } from '../livePrefetch';
 import { registerPreviewPlayback } from '../previewPlaybackBus';
 import { LIVE_DELAY_CEILING_SEC, LIVE_DELAY_MAX_LATENCY_SEC } from '../livePlayerLevels';
+import { LIVE_HLS_LOAD_TARGET_SEC } from '../liveHlsConfig';
 import type { PreviewSessionResponse } from '../types';
 import { dumpDiag, noteDiag, resetDiag } from '../previewDiag';
 import { liveSubsLog, liveSubsNow, resetLiveEventsForTests } from '../lib/liveEvents';
@@ -2010,7 +2011,7 @@ describe('LivePlayerPopup live latency config', () => {
     // duration-form and the count form is explicitly undefined. MEASURED
     // 2026-11-15: the count form put the playhead ~15 s from the edge on its
     // own, which is the 20 s the owner compared against Twitch.
-    expect(hls.config.liveSyncDuration).toBe(LIVE_DELAY_CEILING_SEC);
+    expect(hls.config.liveSyncDuration).toBe(LIVE_HLS_LOAD_TARGET_SEC);
     // hls.js's own force-seek stays out of the governor's way: at 2x the
     // ceiling it fired `synchronizeToLiveEdge` mid-playback and its target is
     // `edge - targetduration` — a VISIBLE backward jump (the owner's time skip).
@@ -2040,6 +2041,20 @@ describe('LivePlayerPopup live latency config', () => {
 
     // Live mode auto-starts.
     expect(hls.config.autoStartLoad).toBe(true);
+  });
+  it('keeps the hls.js LOAD TARGET inside the governor aim (no dry-edge park)', async () => {
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await waitFor(() => expect((window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls).toBeTruthy());
+    const cfg = (window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> }).__livePopupHls!.config;
+    const loadTarget = Number(cfg.liveSyncDuration);
+    // MEASURED 2026-11-27 (guest :7897, KickMandiocaa906906): edge 30 s,
+    // governor aim ~edge-6, hls load target edge-5 -> buffered end 24 s;
+    // the playhead touched 23.95 s with 0.05 s ahead and froze for 19 s
+    // while 6 s of live existed. The loader must keep >=2 s of forward
+    // media at the aim, whatever the playlist's edge age.
+    expect(LIVE_DELAY_CEILING_SEC - loadTarget).toBeGreaterThanOrEqual(2);
+    expect(loadTarget).toBe(LIVE_HLS_LOAD_TARGET_SEC);
   });
 });
 
