@@ -770,6 +770,42 @@ def _requeue_failed_transcribe_job(
     return cur.rowcount == 1
 
 
+def _enqueue_finished_live_transcriptions(now_iso: str, cap: int) -> int:
+    """One bounded leg for finished lives with chat and no transcript.
+
+    The normal enqueue door refuses every live placeholder id, so these rows
+    never got a job at all — the worker's MissingLiveAudio refusal existed but
+    had nothing to refuse. Insert the job row directly (enqueue_job's INSERT
+    minus that one guard) so the absence of audio becomes a visible reason in
+    /api/archive/jobs. Rows with a REAL audio file stay with the VOD leg below,
+    unchanged.
+
+    ponytail: once the placeholder door sits behind the worker's audio
+    verdict, call archive_db.enqueue_job here and delete this INSERT.
+    """
+    enqueued = 0
+    for row in archive_db.finished_live_candidates(require_audio=False):
+        if enqueued >= cap:
+            break
+        plat, vid = row["platform"], row["video_id"]
+        if archive_db.live_audio_path(plat, vid, row["archive_path"]) is not None:
+            continue  # the existing VOD leg already enqueues rows with audio
+        job_id = f"transcribe-{plat}-{vid}"
+        cur = archive_db.execute(
+            """INSERT INTO archive_jobs
+               (id, kind, platform, video_id, status, priority, created_at, updated_at, heartbeat)
+               VALUES (?, 'transcribe', ?, ?, 'queued', ?, ?, ?, ?)
+               ON CONFLICT(id) DO NOTHING""",
+            (job_id, plat, vid, TRANSCRIBE_PRIORITY_LOW, now_iso, now_iso, now_iso),
+        )
+        if getattr(cur, "rowcount", 0):
+            enqueued += 1
+            logger.info(
+                "scheduler enqueued finished live %s/%s (chat, no transcript)", plat, vid
+            )
+    return enqueued
+
+
 def _enqueue_transcriptions() -> None:
     """Top up transcribe jobs — Twitch/Kick (ready with a local file, or any
     row whose audio can be fetched at transcribe time — see
@@ -867,6 +903,10 @@ def _enqueue_transcriptions() -> None:
     elif _pass2_idle_logged is not True:
         logger.info("scheduler transcribe pass-2 active (autonomous enqueue on)")
     _pass2_idle_logged = False
+    # Finished lives with chat and no transcript get a job even without audio:
+    # the worker's typed refusal is what makes them visible. A separate cap
+    # keeps the VOD budget and priority ordering exactly as they were.
+    _enqueue_finished_live_transcriptions(now_iso, budget)
 
     # Pass 2 — fresh candidates. FIX A: twitch/kick rows are candidates
     # WITHOUT a local archive file (the worker downloads the audio at job

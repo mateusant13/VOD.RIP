@@ -25,7 +25,9 @@ os.environ["VODRIP_APP_DATA"] = str(_TMP / "VOD.RIP")
 
 import pytest  # noqa: E402
 
-from services import archive_db, archive_transcribe, queue_policy  # noqa: E402
+from services import (  # noqa: E402
+    archive_db, archive_scheduler, archive_transcribe, plugin_registry, queue_policy,
+)
 
 STAMP = "2026-11-22T06:49:29+00:00"
 LIVE = "twitch-live-cellbit-1795289737000"
@@ -112,9 +114,13 @@ def test_finished_live_without_audio_is_not_selected(scratch_db):
            VALUES ('legacy-live', 'transcribe', 'twitch', ?, 'queued', 0, ?, ?, ?)""",
         (LIVE_NO_AUDIO, STAMP, STAMP, STAMP),
     )
-    assert archive_db.park_live_placeholder_transcribe_jobs() == 1, (
-        "an unfinished/incomplete live must still be parked terminally"
+    # The park keeps it now, and that is the point: "not selectable" (no audio
+    # to run) is not the same as "must disappear". The worker's refusal names
+    # the missing file where /api/archive/jobs reads it.
+    assert archive_db.park_live_placeholder_transcribe_jobs() == 0, (
+        "a finished live with chat must reach the worker, not the park"
     )
+    assert _jobs_for(LIVE_NO_AUDIO)[0]["status"] == "queued"
 
 
 def test_400s_clip_with_audio_is_not_selected(scratch_db):
@@ -237,3 +243,114 @@ def test_in_progress_live_keeps_the_captioner_skip(scratch_db):
     assert result["skipped"] == "live-stream", (
         "an OPEN live is still the captioner's, not a missing-audio refusal"
     )
+
+
+def _tick(monkeypatch):
+    """One transcribe top-up with the plugin gate open (defaults to off)."""
+    monkeypatch.setattr(plugin_registry, "is_enabled", lambda pid: pid == "transcribe")
+    monkeypatch.setenv(queue_policy.ENV_AUTO_TRANSCRIBE, "1")
+    archive_scheduler._enqueue_transcriptions()
+
+
+def _jobs_for(video_id):
+    return archive_db.query(
+        "SELECT id, status, priority FROM archive_jobs WHERE video_id=?", (video_id,)
+    )
+
+
+def test_scheduler_enqueues_finished_live_without_audio(scratch_db, monkeypatch):
+    """A finished live with chat and no transcript gets a job even with no audio.
+
+    Pre-change: zero rows — the placeholder door rejected it, so the worker's
+    MissingLiveAudio refusal had nothing to act on.
+    """
+    _seed(scratch_db, LIVE_NO_AUDIO, kind="live", duration=40432.7, audio_path=None)
+    assert _jobs_for(LIVE_NO_AUDIO) == []
+    assert _candidates() == set(), "default selector still refuses no-audio work"
+
+    _tick(monkeypatch)
+
+    rows = _jobs_for(LIVE_NO_AUDIO)
+    assert len(rows) == 1, rows
+    assert rows[0]["id"] == f"transcribe-twitch-{LIVE_NO_AUDIO}"
+    assert rows[0]["status"] == "queued"
+    assert rows[0]["priority"] == archive_scheduler.TRANSCRIBE_PRIORITY_LOW
+
+
+def test_scheduler_skips_in_progress_live(scratch_db, monkeypatch):
+    """A live still being captured (no ended_at) must never be enqueued."""
+    vid = "twitch-live-in-progress-2"
+    archive_db.execute(
+        """INSERT INTO videos
+           (platform, video_id, channel, title, duration_sec, archive_path,
+            status, kind, created_at, updated_at)
+           VALUES ('twitch', ?, 'cellbit', ?, 120.0, NULL, 'ready', 'live', ?, ?)""",
+        (vid, f"fixture {vid}", STAMP, STAMP),
+    )
+    archive_db.execute(
+        """INSERT INTO messages
+           (platform, video_id, offset_sec, username, text)
+           VALUES ('twitch', ?, 1.0, 'viewer', 'hello')""",
+        (vid,),
+    )
+
+    _tick(monkeypatch)
+
+    assert _jobs_for(vid) == [], "an unfinished live is not transcribe work"
+
+
+def test_scheduler_finished_live_enqueue_is_bounded(scratch_db, monkeypatch):
+    """One tick creates at most the existing per-pass transcribe budget."""
+    for i in range(5):
+        _seed(scratch_db, f"{LIVE_NO_AUDIO}-extra-{i}", kind="live",
+              duration=100.0 + i, audio_path=None)
+
+    _tick(monkeypatch)
+
+    jobs = archive_db.query(
+        "SELECT video_id FROM archive_jobs WHERE video_id LIKE ?",
+        (f"{LIVE_NO_AUDIO}-extra-%",),
+    )
+    assert len(jobs) == archive_scheduler._transcribe_budget(), (
+        f"one tick must enqueue at most the existing budget, got {len(jobs)}"
+    )
+
+
+def _queue_live_job(video_id):
+    archive_db.execute(
+        """INSERT INTO archive_jobs
+           (id, kind, platform, video_id, status, priority, created_at, updated_at, heartbeat)
+           VALUES (?, 'transcribe', 'twitch', ?, 'queued', 0, ?, ?, ?)""",
+        (f"transcribe-twitch-{video_id}", video_id, STAMP, STAMP, STAMP),
+    )
+
+
+def test_park_sweep_keeps_a_finished_live_that_has_no_audio_yet(scratch_db):
+    """Mutation: keep the park's whitelist on `finished_live_eligible` (audio
+    on disk) — this row is flipped to failed before the worker can name why.
+
+    The refusal is the whole point: a job parked by the legacy sweep reports
+    "a livestream row is not a transcribable VOD", which is a lie, while the
+    worker's refusal names the exact missing path.
+    """
+    _seed(scratch_db, LIVE_NO_AUDIO, kind="live", duration=21084.0, audio_path=None)
+    _queue_live_job(LIVE_NO_AUDIO)
+
+    parked = archive_db.park_live_placeholder_transcribe_jobs()
+
+    assert parked == 0, parked
+    rows = _jobs_for(LIVE_NO_AUDIO)
+    assert len(rows) == 1, rows
+    assert rows[0]["status"] == "queued", rows
+
+
+def test_park_sweep_still_parks_an_orphan_live_placeholder(scratch_db):
+    """The narrow exception must not become a hole: a live job with no videos
+    row of its own is still the 40-hour placeholder the sweep exists for."""
+    _queue_live_job("twitch-live-orphan-1")
+
+    parked = archive_db.park_live_placeholder_transcribe_jobs()
+
+    assert parked == 1, parked
+    rows = _jobs_for("twitch-live-orphan-1")
+    assert rows[0]["status"] == "failed", rows

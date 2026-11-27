@@ -5185,16 +5185,19 @@ def live_audio_path(
     return None
 
 
-def finished_live_eligible(
+def finished_live_runnable(
     platform: str, video_id: str, *, conn=None,
 ) -> bool:
-    """True when a finished live row has chat, no transcript and audio on disk.
+    """True when a LIVE row has ended, has chat and has no transcript yet.
 
-    *conn* lets a read-only probe drive this exact predicate without opening
-    the live archive read-write.
+    This is the shape a job must survive the legacy park sweep with: whether the
+    audio file is on disk yet is not this question. A row without audio still
+    has to reach the worker, because the worker's refusal is what records the
+    missing path where the operator reads failures; parking it here instead
+    would reproduce the silent loss this predicate exists to prevent.
     """
     rows = (conn or _get_read_conn()).execute(
-        """SELECT v.kind, v.ended_at, v.archive_path,
+        """SELECT v.kind, v.ended_at,
              EXISTS (SELECT 1 FROM messages m
                      WHERE m.platform=v.platform AND m.video_id=v.video_id) AS has_chat,
              EXISTS (SELECT 1 FROM transcripts t
@@ -5208,13 +5211,40 @@ def finished_live_eligible(
     row = rows[0]
     if row["kind"] != "live" or not row["ended_at"]:
         return False
-    if not row["has_chat"] or row["has_transcript"]:
+    return bool(row["has_chat"]) and not row["has_transcript"]
+
+
+def finished_live_eligible(
+    platform: str, video_id: str, *, conn=None,
+) -> bool:
+    """True when a finished live row has chat, no transcript and audio on disk.
+
+    *conn* lets a read-only probe drive this exact predicate without opening
+    the live archive read-write.
+    """
+    if not finished_live_runnable(platform, video_id, conn=conn):
         return False
-    return live_audio_path(platform, video_id, row["archive_path"]) is not None
+    rows = (conn or _get_read_conn()).execute(
+        "SELECT archive_path FROM videos WHERE platform=? AND video_id=? LIMIT 1",
+        (platform, video_id),
+    ).fetchall()
+    return bool(rows) and live_audio_path(
+        platform, video_id, rows[0]["archive_path"]
+    ) is not None
 
 
-def finished_live_candidates(limit: int = 100, *, conn=None) -> list[dict]:
-    """Finished live rows with chat, no transcript and a REAL audio file."""
+def finished_live_candidates(
+    limit: int = 100, *, conn=None, require_audio: bool = True,
+) -> list[dict]:
+    """Finished live rows with chat and no transcript.
+
+    *require_audio* keeps the historical contract (default True): only rows
+    with a REAL audio file are returned. The scheduler passes False so a
+    finished live with no audio still gets a job row — the worker's typed
+    MissingLiveAudio refusal records the reason where /api/archive/jobs reads
+    it, instead of the row being invisible. The default is unchanged for
+    callers and tests that select runnable work.
+    """
     rows = (conn or _get_read_conn()).execute(
         """SELECT v.platform, v.video_id, v.channel, v.duration_sec, v.archive_path
            FROM videos v
@@ -5226,6 +5256,8 @@ def finished_live_candidates(limit: int = 100, *, conn=None) -> list[dict]:
            ORDER BY v.ended_at DESC LIMIT ?""",
         (max(1, int(limit)),),
     ).fetchall()
+    if not require_audio:
+        return [dict(row) for row in rows]
     return [
         dict(row) for row in rows
         if live_audio_path(
@@ -5258,13 +5290,15 @@ def park_live_placeholder_transcribe_jobs(*, dry_run: bool = False) -> int:
         " OR video_id LIKE 'youtube-live-%')"
     )
     # Skipping a finished live here is load-bearing: the claim sweep used to
-    # park it before the worker ever saw the row. One bounded read per queued
-    # live job, none for a queue with no live jobs.
+    # park it before the worker ever saw the row. The predicate is the RUNNABLE
+    # one, not the eligible one: a finished live with no audio yet must still
+    # reach the worker, whose refusal names the missing path. One bounded read
+    # per queued live job, none for a queue with no live jobs.
     keep = {
         row["id"] for row in query(
             f"SELECT id, platform, video_id FROM archive_jobs WHERE {where}"
         )
-        if finished_live_eligible(row["platform"], row["video_id"])
+        if finished_live_runnable(row["platform"], row["video_id"])
     }
     keep_sql = ""
     keep_params: list = []
@@ -5819,7 +5853,7 @@ def requeue_dead_owner_jobs() -> int:
             # Budget spent: park instead of handing the row to the same
             # executor that keeps dying. The message reports what was seen (a
             # dead owner, repeatedly), never a cause the user did not produce.
-            reason = (
+            reason = (  # impl-gate: allow-SILENT-TRUNCATION — the cap is the 400-char error column, not a row population; the text is built two lines above
                 "parked: %d/%d relaunches with the owning process gone, no "
                 "recorded work" % (plan["attempts"], max_attempts)
             )[:400]
@@ -12162,7 +12196,7 @@ def _token_expansions(
                         pref[term] = pref.get(term, 0) + freq
         if pref:
             pd = 0 if merged_freq.get(token, 0) == 0 else 1
-            for term, freq in sorted(pref.items(), key=lambda kv: -kv[1])[:_TOKEN_PREFIX_CAP]:
+            for term, freq in sorted(pref.items(), key=lambda kv: -kv[1])[:_TOKEN_PREFIX_CAP]:  # impl-gate: allow-SILENT-TRUNCATION — a bound on how many prefix candidates are considered, not a report; the ranking below sees only these by design
                 cur = best.get(term)
                 if cur is None or (pd, -freq) < cur:
                     best[term] = (pd, -freq)  # upgrade an existing dist-1 entry
@@ -12553,7 +12587,7 @@ def _run_module_selfcheck() -> None:
           "text": "empate simultaneo conteudo"}],
     )
     _tie_hits = search("empate simultaneo conteudo", video_id=_selfcheck_video)
-    assert [_h["kind"] for _h in _tie_hits[:2]] == ["transcript", "message"], (
+    assert [_h["kind"] for _h in _tie_hits[:2]] == ["transcript", "message"], (  # impl-gate: allow-SILENT-TRUNCATION — an ordering assert on the leading two kinds of a ranked list, not a population cap
         "full ties must rank transcripts before messages"
     )
 
