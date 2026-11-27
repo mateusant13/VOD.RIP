@@ -1942,3 +1942,14 @@ was a queue position inside a stalled tick, not a rate charged to the process.
   that did not cause it.
 - A run holding a write lease (the indexer names its lease and pid in its own log) is not
   killed mid-flight to install a cap: it finishes, and the NEXT run carries the number.
+- **`--cpu N` is N % of the MACHINE, not of one core** (`watcher/jobs.py::set_cpu_rate`:
+  "0 disables, 10000 = 100% of the machine, 5800 = 58%"; `watcher/launcher.py`:
+  `rate = int(cpu_pct * 100)`). A `watcher profile` reading is **per ONE core**, so convert
+  before comparing: `cores * 100 / os.cpu_count()` = % of the machine. Measured 2026-11-27:
+  `--cpu 40` on a 20-logical box allows 8.0 cores, and the index read 0.44-1.03 cores =
+  **2.2-5.1 % of the machine = 6-13 % of its own allowance** — the cap was in force and never
+  approached; the job is single-core, which is why the cap cannot be the lever.
+- **Declare both halves of the same window: cores AND MB/s.** A CPU cap bounds no bytes —
+  `--io very-low` is IO *priority* (`NtSetInformationProcess(ProcessIoPriority)`), not a rate.
+  Same 10.0 s window, index graph phase: 0.44 cores (2.2 % of machine), read 0.03 MB/s,
+  write 0.24 MB/s, working set **1571 MB** — the cost worth declaring there is memory.
