@@ -95,17 +95,58 @@ _runtime_dir_cached_at = 0.0
 _runtime_dir_refreshing = False
 
 
+def _sibling_model_roots() -> list[Path]:
+    """AI-models roots on every readable drive holding an ``asr-runtime`` dir.
+
+    The ranked answer is not the whole population: a drive can hold every model
+    folder except this payload. Pure directory probe, no PowerShell, no network.
+    """
+    if os.name != "nt":
+        return []
+    roots: list[Path] = []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        base = Path(f"{letter}:/")
+        try:
+            if not base.is_dir():
+                continue
+        except OSError:
+            continue
+        root = base / "VOD.RIP-models"
+        try:
+            if (root / _SUBDIR).is_dir():
+                roots.append(root)
+        except OSError:
+            continue
+    return roots
+
+
 def _resolve_runtime_dir() -> Path:
     """Uncached resolve of the ASR runtime root. BLOCKS.
 
     Reads the settings manager and ranks every fixed drive, which can spawn
     PowerShell. Only the mutating install path and a cold first read may pay
     that; every other caller goes through runtime_dir()'s cached read.
+
+    When the ranked drive holds no COMPLETE install, the sibling model roots are
+    probed before giving up. MEASURED 2026-11-27: the ranking answered
+    G:/VOD.RIP-models (embed, panns, parakeet, translate) while the verified
+    82 MB runtime sat in H:/VOD.RIP-models/asr-runtime, so captions_available()
+    reported "speech runtime is not installed" with an install one drive over.
     """
     # Lazy: keeps this module import-light; whisper_cache_dir probes drives.
     from services.disk_hygiene import whisper_cache_dir
 
-    return whisper_cache_dir() / _SUBDIR
+    ranked = whisper_cache_dir() / _SUBDIR
+    if _is_complete(ranked):
+        return ranked
+    for root in _sibling_model_roots():
+        candidate = root / _SUBDIR
+        if _is_complete(candidate):
+            logger.info(
+                "asr runtime found outside the ranked model root: %s", candidate
+            )
+            return candidate
+    return ranked
 
 
 def _refresh_runtime_dir() -> None:
