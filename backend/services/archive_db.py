@@ -3449,70 +3449,76 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
     runs.append((anchor, count))
 
     accepted = len(batch)
-    with _lock:
-        with write_transaction() as conn:
-            first_anchor, first_count = runs[0]
-            stored = conn.execute(
-                """SELECT id, offset_sec, username, text, spam_count
-                   FROM messages WHERE platform = ? AND video_id = ?
-                   ORDER BY offset_sec DESC, id DESC LIMIT 1""",
-                (platform, video_id),
-            ).fetchone()
-            if stored is not None:
-                same = (
-                    stored["username"] == first_anchor.get("username", "")
-                    and stored["text"] == first_anchor["text"]
+    # MEASURED 2026-11-27: a backfill's insert_messages held _lock AND
+    # BEGIN IMMEDIATE from the first dedupe probe to the final COMMIT (40/40
+    # py-spy dumps over 24 s in the transcribe child, three execute() threads
+    # parked on _lock). Read-only probes belong on the per-thread read conn;
+    # the write lock must cover only the DML it actually guards.
+    first_anchor, first_count = runs[0]
+    stored_rows = query(
+        """SELECT id, offset_sec, username, text, spam_count
+           FROM messages WHERE platform = ? AND video_id = ?
+           ORDER BY offset_sec DESC, id DESC LIMIT 1""",
+        (platform, video_id),
+    )
+    stored = stored_rows[0] if stored_rows else None
+    if stored is not None:
+        same = (
+            stored["username"] == first_anchor.get("username", "")
+            and stored["text"] == first_anchor["text"]
+        )
+        delta = float(first_anchor["offset_sec"]) - float(stored["offset_sec"])
+        if same and 0 < delta <= 60.0:
+            # Continuation of the previous flush's burst: bump the
+            # stored row and re-anchor it at the newest offset (a
+            # re-sent duplicate then lands at delta 0 and is consumed).
+            # COALESCE keeps a stored platform color when the new
+            # anchor carries none.
+            with write_transaction() as conn:
+                conn.execute(
+                    "UPDATE messages SET spam_count = ?, offset_sec = ?, "
+                    "color = COALESCE(?, color) WHERE id = ?",
+                    (int(stored["spam_count"]) + first_count,
+                     first_anchor["offset_sec"], first_anchor.get("color"),
+                     stored["id"]),
                 )
-                delta = float(first_anchor["offset_sec"]) - float(stored["offset_sec"])
-                if same and 0 < delta <= 60.0:
-                    # Continuation of the previous flush's burst: bump the
-                    # stored row and re-anchor it at the newest offset (a
-                    # re-sent duplicate then lands at delta 0 and is consumed).
-                    # COALESCE keeps a stored platform color when the new
-                    # anchor carries none.
-                    conn.execute(
-                        "UPDATE messages SET spam_count = ?, offset_sec = ?, "
-                        "color = COALESCE(?, color) WHERE id = ?",
-                        (int(stored["spam_count"]) + first_count,
-                         first_anchor["offset_sec"], first_anchor.get("color"),
-                         stored["id"]),
-                    )
-                    runs = runs[1:]
-                elif same and delta <= 0:
-                    runs = runs[1:]  # re-send of the stored row — already counted
+            runs = runs[1:]
+        elif same and delta <= 0:
+            runs = runs[1:]  # re-send of the stored row — already counted
 
-            # Cross-writer dedupe: after the first-run merge above, drop any
-            # remaining anchor whose identical (username, text) row is already
-            # stored within +/-_CROSS_FLUSH_DEDUPE_WIN_S. The index bounds the
-            # probe to the few rows in the window; skipped rows are consumed
-            # (accepted still counts them) without touching spam_count — a
-            # parallel writer's copy is not spam continuation.
-            kept: list[tuple[dict, int]] = []
-            for anchor, count in runs:
-                offset = float(anchor["offset_sec"])
-                hit = conn.execute(
-                    """SELECT 1 FROM messages
-                       WHERE platform = ? AND video_id = ?
-                         AND username = ? AND text = ?
-                         AND offset_sec BETWEEN ? AND ?
-                       LIMIT 1""",
-                    (platform, video_id, anchor.get("username", ""), anchor["text"],
-                     offset - _CROSS_FLUSH_DEDUPE_WIN_S,
-                     offset + _CROSS_FLUSH_DEDUPE_WIN_S),
-                ).fetchone()
-                if hit is None:
-                    kept.append((anchor, count))
-            runs = kept
+    # Cross-writer dedupe: after the first-run merge above, drop any
+    # remaining anchor whose identical (username, text) row is already
+    # stored within +/-_CROSS_FLUSH_DEDUPE_WIN_S. The index bounds the
+    # probe to the few rows in the window; skipped rows are consumed
+    # (accepted still counts them) without touching spam_count — a
+    # parallel writer's copy is not spam continuation.
+    kept: list[tuple[dict, int]] = []
+    for anchor, count in runs:
+        offset = float(anchor["offset_sec"])
+        hit = query(
+            """SELECT 1 FROM messages
+               WHERE platform = ? AND video_id = ?
+                 AND username = ? AND text = ?
+                 AND offset_sec BETWEEN ? AND ?
+               LIMIT 1""",
+            (platform, video_id, anchor.get("username", ""), anchor["text"],
+             offset - _CROSS_FLUSH_DEDUPE_WIN_S,
+             offset + _CROSS_FLUSH_DEDUPE_WIN_S),
+        )
+        if not hit:
+            kept.append((anchor, count))
+    runs = kept
 
-            # Chunked commits: a 100k-row batch must not hold the SQLite
-            # write transaction for the whole insert. The cross-flush merge
-            # and dedupe probes ran above, before any insert, so chunk
-            # boundaries cannot change their outcome. On failure mid-batch
-            # only the CURRENT chunk rolls back (earlier chunks stay
-            # committed) — callers are idempotent re-runs (backfill seeds
-            # from MAX(offset_sec), sinks re-send rows the dedupe window
-            # absorbs), so partial batches are safe.
-            for i, (anchor, count) in enumerate(runs, 1):
+    # One short BEGIN IMMEDIATE per chunk: _lock AND SQLite's write lock are
+    # released between chunks, so a 100k-row backfill can no longer park every
+    # writer behind it for the whole batch. Cross-flush merge and dedupe
+    # probes ran above, before any insert, so chunk boundaries cannot change
+    # their outcome. On failure mid-batch only the CURRENT chunk rolls back
+    # (earlier chunks stay committed) — callers are idempotent re-runs, so
+    # partial batches are safe. The messages_ai trigger writes the FTS entry.
+    for start in range(0, len(runs), _MESSAGES_COMMIT_CHUNK):
+        with write_transaction() as conn:
+            for anchor, count in runs[start:start + _MESSAGES_COMMIT_CHUNK]:
                 conn.execute(
                     """INSERT INTO messages (platform, video_id, offset_sec,
                        user_id, username, display_name, text, badges, emotes, ts, color, spam_count)
@@ -3532,9 +3538,6 @@ def insert_messages(platform: str, video_id: str, rows: Iterable[dict]) -> int:
                         count,
                     ),
                 )
-                # FTS index entry is written by the messages_ai trigger.
-                if i % _MESSAGES_COMMIT_CHUNK == 0:
-                    conn.commit()
     if runs:
         # F5.3: a content write invalidates the row-count cache so the next
         # vocab/bigram warm probe sees the new count, not a stale one.
