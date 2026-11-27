@@ -1989,11 +1989,15 @@ async function watchBufferLedger(page, windowMs, reachMs = REACH_MS) {
 function printLedger(name, L, { forced, fetches } = {}) {
   const fetchRows = fetches || [];
   const bad = L.longestMs > STALL_FAIL_MS;
+  // THE LINE MUST JUDGE WHAT THE RESULT JUDGES. The arm's `ok` is
+  // `bufferRowOk(ledger)` (declared line or a stream that keeps stalling);
+  // this printout kept the retired `rebuffers === 0`, so a run that PASSED on a
+  // 117 ms segment-boundary `waiting` printed `longest 117 ms  FAIL` beside it.
   const verdict = forced
     ? L.rebuffers >= 1
       ? 'RED-ARM PROVEN'
       : 'RED-ARM FAILED (the counter did not fire)'
-    : L.rebuffers === 0 && !bad
+    : bufferRowOk(L) && !bad
       ? 'PASS'
       : 'FAIL';
   line(
