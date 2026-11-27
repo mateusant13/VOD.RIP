@@ -75,7 +75,50 @@ import os from 'node:os';
 let CPU_SNAPSHOT = null;
 import { supervisorRestartsBetween } from './devall_resources.mjs';
 
-const BASE = process.env.VODRIP_UI || 'http://localhost:5173/';
+/* THE PORT IS AN INPUT, AND A DEAD DEFAULT IS A LAUNCH DEFECT (2026-11-27).
+ *
+ * Measured: the first run of this arm today defaulted to `:5173` (the dev server,
+ * which was DOWN) and returned NO-VERDICT with zero rows, while the built surface
+ * on `:7897` answered and produced all nine rows on the same box. A verifier that
+ * refuses because it was pointed at the wrong port reads as "the product cannot
+ * be measured" — the refusal then costs an hour and hides the real rows.
+ *
+ * So the default is now resolved at launch: probe the dev surface first, then the
+ * built one, and PRINT which one answered. An explicit VODRIP_UI is never
+ * overridden; when nothing answers we keep the dev default so the NO-VERDICT path
+ * names the port it tried instead of silently measuring a stranger.
+ */
+const EXPLICIT_UI = (process.env.VODRIP_UI || '').trim();
+const DEV_UI = 'http://localhost:5173/';
+const BUILT_UI = 'http://localhost:7897/';
+
+async function answers(base, ms) {
+  try {
+    const res = await fetch(new URL('api/health', base), { signal: AbortSignal.timeout(ms) });
+    return res.ok || res.status === 401 || res.status === 403;
+  } catch {
+    return false;
+  }
+}
+
+async function pickBase() {
+  const budget = Number(process.env.VODRIP_PROBE_MS || 2500);
+  const tried = [];
+  for (const [candidate, what] of [[DEV_UI, 'dev'], [BUILT_UI, 'built']]) {
+    const t0 = Date.now();
+    if (await answers(candidate, budget)) {
+      console.log(`surface: ${candidate} (${what}; auto-selected in ${Date.now() - t0} ms` +
+        `${tried.length ? `; ${tried.join(', ')} did not answer` : ''})`);
+      return candidate;
+    }
+    tried.push(candidate);
+  }
+  console.log(`surface: ${DEV_UI} (default kept — ${tried.join('; ')}); ` +
+    `set VODRIP_UI=<url> to measure another port`);
+  return DEV_UI;
+}
+
+const BASE = EXPLICIT_UI || await pickBase();
 
 /* MEASURE IN A BROWSER THAT IS ALREADY OPEN (the owner's window).
  *
