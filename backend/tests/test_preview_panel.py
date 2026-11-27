@@ -13,7 +13,6 @@ Real data exercised (read-only on the copy):
 """
 
 import logging
-import hashlib
 import os
 import shutil
 import sqlite3
@@ -98,7 +97,10 @@ if not _wants_real_archive_copy():
 
 _TMP = Path(tempfile.mkdtemp(prefix="vodrip-ws2-panel-"))
 _DB = _TMP / "archive.db"
-_SRC_SHA = hashlib.sha256(SRC_DB.read_bytes()).hexdigest()
+# MEASURED 2026-11-27: `_SRC_SHA` used to hash SRC_DB here -- a full 134 MB
+# read_bytes() at import whose value was never compared against anything.
+# Byte identity is not the invariant anyway (the live DB keeps ingesting);
+# the schema snapshot below is. Removed, not kept as a dead variable.
 shutil.copy2(SRC_DB, _DB)
 
 # The real DB is a LIVE database: the running app keeps ingesting chat/videos
@@ -220,9 +222,16 @@ async def test_panel_transcript_video_strict_shape_and_order():
     assert payload["has_transcript"] is True
     assert payload["has_chat"] is True
     assert payload["transcript"], "transcript rows must be present"
-    assert set(payload["events"][0].keys()) == {
-        "offset_sec", "end_sec", "event", "score",
-    } if payload["events"] else True
+    # MEASURED 2026-11-27: this read `assert X == {...} if payload["events"]
+    # else True`, so an EMPTY events list made the arm assert True and the
+    # arm never checked the shape. Acoustic events are OPTIONAL for this
+    # fixture (they come from whisper/panns detection, and a video with no
+    # detection legitimately yields []), so the honest claim is the
+    # implication: IF there are events, every one has the documented shape.
+    assert all(
+        set(ev.keys()) == {"offset_sec", "end_sec", "event", "score"}
+        for ev in payload["events"]
+    ), f"unexpected event shape(s): {[sorted(e) for e in payload['events']]}"
     for row in payload["transcript"]:
         assert set(row.keys()) == {"offset_sec", "text"}
         assert isinstance(row["offset_sec"], float)
