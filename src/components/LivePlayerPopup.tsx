@@ -318,6 +318,16 @@ export function captionMergeLines(prev: CaptionCue[], due: CaptionCue[]): Captio
 const REPLAY_RESNAPSHOT_MS = 30_000;
 /** Live popup start ceiling, including session creation and first frame. */
 const FIRST_FRAME_STALL_MS = 60_000;
+/** LIVE EDGE FLOOR — seconds of real stream the playhead must keep between
+ *  itself and the live edge. The governor only enforces a LATENCY CEILING, so
+ *  it never slows down: measured 2026-11-27 the playhead walked from 4 s to
+ *  0.04 s from the edge, `buffered` ended exactly at the playhead, and the
+ *  clock froze for 12 s although the publisher was at 1.06x and the loader
+ *  had a playlist. `hls.startLoad(currentTime)` did not fetch again. Slow down
+ *  BEFORE the dry point so the loader can extend the buffer; recover with
+ *  0.5 s of hysteresis so the rate cannot chatter at the threshold. */
+const LIVE_EDGE_FLOOR_SEC = 4;
+const LIVE_EDGE_NEAR_RATE = 0.75;
 /** LIVE FREEZE WATCHDOG — hls.js may drop every buffered range mid-playback
  *  (a full SourceBuffer flush) without emitting an ERROR the stall recovery
  *  listens to. Measured 2026-11-27: `buffered 40s -> -1` between two 100ms
@@ -1765,6 +1775,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const lastSeekMsRef = useRef(0);
   /** The rate the governor applied last, and when — see LIVE_DELAY_RATE_HOLD_MS. */
   const rateHoldRef = useRef<{ rate: number; at: number }>({ rate: 1, at: 0 });
+  const edgeFloorActiveRef = useRef(false);
   /** Latest measured real delay, for the HUD. null = not measured yet. */
   const [liveDelaySec, setLiveDelaySec] = useState<number | null>(null);
   /** How stale the playlist itself is (`edgeAgeSec`) — the floor the governor
@@ -1840,6 +1851,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     } catch {
       seekableEnd = null;
     }
+    const fromEdge = seekableEnd != null ? seekableEnd - video.currentTime : Number.POSITIVE_INFINITY;
+    const nearEdge = seekableEnd != null
+      && (fromEdge < LIVE_EDGE_FLOOR_SEC
+        || (edgeFloorActiveRef.current && fromEdge < LIVE_EDGE_FLOOR_SEC + 0.5));
     const held = rateHoldRef.current;
     const { rate, seekTo } = liveDelayCorrection({
       trueDelaySec: delay,
@@ -1855,10 +1870,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // every segment boundary was a dry `waiting`.
       forwardBufferSec: forwardBufferSec(video),
     });
-    if (Math.abs(video.playbackRate - rate) > 0.001) {
-      video.playbackRate = rate;
-      rateHoldRef.current = { rate, at: Date.now() };
+    // INVARIANT: never let the playhead reach the live frontier at 1x. The
+    // loader stops at the edge too, so there is no fragment left to append
+    // and the element stalls with media "in hand" but none ahead.
+    const appliedRate = nearEdge ? Math.min(rate, LIVE_EDGE_NEAR_RATE) : rate;
+    if (Math.abs(video.playbackRate - appliedRate) > 0.001) {
+      video.playbackRate = appliedRate;
+      rateHoldRef.current = { rate: appliedRate, at: Date.now() };
     }
+    edgeFloorActiveRef.current = nearEdge;
     if (seekTo != null) {
       video.currentTime = seekTo;
       lastSeekMsRef.current = Date.now();

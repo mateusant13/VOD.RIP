@@ -3877,3 +3877,49 @@ describe('LivePlayerPopup live freeze guard', () => {
     expect(dumpDiag()).not.toMatch(/live_freeze_recovery/);
   });
 });
+
+// MEASURED 2026-11-27 (guest :7897): ct 33.97, buffered end 34, edge 34.01,
+// ahead 0.03 s, no further fetch and a 12 s frozen clock. The governor only
+// had a latency CEILING; these arms make the EDGE FLOOR falsifiable.
+describe('LivePlayerPopup live edge floor', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function stageAtDistance(edge: number, ct: number) {
+    vi.useFakeTimers();
+    resetDiag();
+    mockFetchWithLiveSrc();
+    renderPopup();
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    const probe = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+    const hls = probe.__livePopupHls;
+    expect(hls).toBeTruthy();
+    Object.assign(hls!, {
+      latestLevelDetails: { edge, age: 0.1, targetduration: 2, live: true },
+    });
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false });
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: { length: 1, start: () => 6, end: () => edge },
+    });
+    Object.defineProperty(video, 'seekable', {
+      configurable: true,
+      value: { length: 1, start: () => 6, end: () => edge },
+    });
+    video.currentTime = ct;
+    act(() => { fireEvent.timeUpdate(video); fireEvent.playing(video); });
+    act(() => { vi.advanceTimersByTime(500); }); // one governor tick
+    return video;
+  }
+
+  it('slows down before the playhead reaches the live edge', async () => {
+    const video = await stageAtDistance(34.02, 33.5); // 0.52 s from the edge
+    expect(video.playbackRate).toBeLessThanOrEqual(0.75);
+  });
+
+  it('leaves a playhead with a full cushion at its normal rate', async () => {
+    const video = await stageAtDistance(42.02, 33.5); // 8.52 s from the edge
+    expect(video.playbackRate).toBeGreaterThanOrEqual(1); // the floor must not slow a healthy playhead
+  });
+});
