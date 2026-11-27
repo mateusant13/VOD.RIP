@@ -42,11 +42,69 @@ def test_log_preview_timing_smoke(caplog):
     assert any("open_ms=1234" in r.message for r in caplog.records)
 
 
-def test_safe_stdout_write_handles_non_encodable_chars():
+def test_safe_stdout_write_handles_non_encodable_chars(monkeypatch):
     """The console writer must not raise on chars the Windows cp1252 console
-    can't encode (e.g. the U+2192 arrow), which previously crashed /api/preview/timing."""
+    can't encode (e.g. the U+2192 arrow), which previously crashed /api/preview/timing.
+
+    "Did not raise" is satisfied by a writer that printed nothing at all, so the
+    claim here is the BYTES: the raw-buffer path emits the line UTF-8 encoded
+    with a newline, an unencodable code point is replaced rather than dropped
+    silently, and the no-buffer fallback still puts the (ASCII-replaced) line
+    on the console instead of losing it.
+    """
+    import io
+    import sys
+
     from services.preview_timing import _safe_stdout_write
 
-    # Should not raise even though '→' is unencodable on a cp1252 stdout.
+    class _Console:
+        """A cp1252-like stdout: `.write` refuses the arrow, `.buffer` takes bytes."""
+
+        def __init__(self) -> None:
+            self.buffer = io.BytesIO()
+
+        def write(self, text):  # the fallback path when there is no buffer
+            text.encode("cp1252")  # raises UnicodeEncodeError on '→', as cp1252 does
+            self.buffer.write(text.encode("cp1252"))
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    console = _Console()
+    monkeypatch.setattr(sys, "stdout", console)
+
     _safe_stdout_write("PREVIEW_TIMING event=seek_ms=12 → arrow")
     _safe_stdout_write("plain line")
+    written = console.buffer.getvalue()
+    assert written == (
+        "PREVIEW_TIMING event=seek_ms=12 → arrow\n" "plain line\n"
+    ).encode("utf-8"), written
+    assert b"\xe2\x86\x92" in written, "the arrow was dropped instead of written as UTF-8"
+
+    # A lone surrogate cannot be UTF-8 encoded at all; "replace" must turn it
+    # into '?' rather than raise, and the rest of the line must still land.
+    console.buffer = io.BytesIO()
+    _safe_stdout_write("bad \ud800 tail")
+    assert console.buffer.getvalue() == b"bad ? tail\n", console.buffer.getvalue()
+
+    # Fallback: an stdout with NO `.buffer` (a captured/redirected stream).
+    # `print` then goes through cp1252, which cannot encode the arrow, and the
+    # ASCII-replace retry is what must keep the line.
+    class _NoBuffer:
+        def __init__(self) -> None:
+            self.lines: list[str] = []
+
+        def write(self, text):
+            if "→" in text:
+                raise UnicodeEncodeError("cp1252", text, 0, 1, "unencodable")
+            self.lines.append(text)
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    bare = _NoBuffer()
+    monkeypatch.setattr(sys, "stdout", bare)
+    _safe_stdout_write("arrow → here")
+    assert "".join(bare.lines) == "arrow ? here\n", bare.lines

@@ -211,7 +211,7 @@ def _db_check() -> None:
     if pathlib.Path(os.environ["VODRIP_ARCHIVE_DB"]) != archive_db._db_path():
         import pytest
 
-        pytest.skip(
+        pytest.skip(  # skip-until: 2027-06-30 <owner: rebind this module's own DB>
             "archive_db already bound to another DB in this process — "
             "run standalone: python tests/test_archive_events.py"
         )
@@ -260,6 +260,7 @@ def _e2e_fixture() -> pathlib.Path | None:
     import subprocess as sp
 
     from services.archive_transcribe import _resolve_ffmpeg_exe
+    from services.hidden_spawn import no_window_kwargs
 
     wav = _TMP / "events_speech.wav"
     ps = (
@@ -270,8 +271,10 @@ def _e2e_fixture() -> pathlib.Path | None:
         "please put your hands together for our incredible guests, and enjoy this "
         "marvelous concert'); $s.Dispose()"
     )
+    # A console-less parent (pytest under the harness) would paint this child.
     proc = sp.run(["powershell", "-NoProfile", "-Command", ps],
-                  capture_output=True, timeout=120)
+                  capture_output=True, timeout=120,
+                  **no_window_kwargs())
     if proc.returncode != 0 or not wav.is_file():
         return None
     return wav
@@ -284,19 +287,18 @@ def _e2e_checkpoint() -> pathlib.Path | None:
     return p if p.is_file() else None
 
 
-def _run_real() -> None:
-    """Full pipeline on a real media fixture: VAD -> SED -> rows in the DB."""
+def _run_real(fixture: pathlib.Path, ckpt: pathlib.Path) -> dict:
+    """Full pipeline on a real media fixture: VAD -> SED -> rows in the DB.
+
+    The prerequisites are the ARM's business, not this helper's: a missing
+    model or fixture is a loud, expiring pytest.skip there. This function
+    runs the real pipeline and returns every OBSERVED value (stats, stored
+    rows, the queue job, the re-run rows, the VAD regions, the decoded
+    duration) so the arm states its own claim over real content instead of
+    trusting a helper's print."""
     from services.archive_transcribe import decode_audio, run_worker, vad_speech_seconds
 
     strict = bool(os.environ.get("VODRIP_EVENTS_FIXTURE", "").strip())
-    fixture = _e2e_fixture()
-    if fixture is None:
-        print("SKIP real E2E: no fixture (TTS unavailable, VODRIP_EVENTS_FIXTURE unset)")
-        return
-    ckpt = _e2e_checkpoint()
-    if ckpt is None:
-        print(f"SKIP real E2E: PANNs checkpoint not found ({_checkpoint_path()})")
-        return
     print(f"=== real E2E: PANNs SED on {fixture.name} (ckpt {ckpt.name}, strict={strict}) ===")
 
     audio = decode_audio(str(fixture))
@@ -315,6 +317,7 @@ def _run_real() -> None:
     wall = time.monotonic() - t0
     print(f"  stats: {stats}")
     rows = archive_db.audio_events_for(PLATFORM, VIDEO_ID)
+    speech = vad_speech_seconds(audio)
 
     # Content assertions, not status-code assertions.
     assert stats["events"] == len(rows), "stats count must match stored rows"
@@ -325,7 +328,6 @@ def _run_real() -> None:
     elif not rows:
         print("  (TTS voice triggered no interest-class events — shape-only assertions)")
     if rows:
-        speech = vad_speech_seconds(audio)
         assert any(s <= r["start_sec"] <= e for r in rows for s, e in speech), (
             "every event must lie inside a VAD speech region (silence is never scored)"
         )
@@ -346,17 +348,89 @@ def _run_real() -> None:
         f"{r['event']}@{r['start_sec']:.1f}s:{r['score']:.2f}" for r in rows[:8]
     ))
     print(f"  wall: {wall:.1f}s | job: {job['status']} | replace-on-rerun: {len(rows2)} rows")
+    return {
+        "stats": stats,
+        "rows": rows,
+        "rows2": rows2,
+        "job": job,
+        "speech": speech,
+        "duration_sec": total_sec,
+    }
 
 
 @pytest.mark.real  # real PANNs SED + worker loop — opt-in
 def test_events_real_e2e() -> None:
+    """The PANNs SED stage on REAL audio: the rows it stores are the claim.
+
+    A missing prerequisite (TTS/fixture, panns_inference, checkpoint) is a
+    loud expiring skip — never a silent pass. With the model present the arm
+    asserts the stored content: count matches the stage's stats, scores are
+    probabilities, boundaries are sane, every row sits inside a VAD speech
+    region, and the events job replaces rather than appends."""
     _db_check()
+    fixture = _e2e_fixture()
+    if fixture is None:
+        pytest.skip(  # skip-until: 2027-06-30 <owner: export VODRIP_EVENTS_FIXTURE
+            # to a real VOD audio slice, or restore System.Speech TTS>
+            "no real media fixture: Windows System.Speech TTS unavailable and "
+            "VODRIP_EVENTS_FIXTURE unset"
+        )
     try:
-        _run_real()
-    except FileNotFoundError as exc:  # checkpoint missing -> soft-skip
-        print(f"SKIP real E2E: {exc}")
+        import panns_inference  # noqa: F401
     except ModuleNotFoundError as exc:
-        print(f"SKIP real E2E: panns_inference not installed: {exc}")
+        pytest.skip(  # skip-until: 2027-06-30 <owner: pip install panns_inference>
+            f"panns_inference not installed ({exc})"
+        )
+    ckpt = _e2e_checkpoint()
+    if ckpt is None:
+        pytest.skip(  # skip-until: 2027-06-30 <owner: download Cnn14_DecisionLevelMax
+            # into <models>/panns_data>
+            f"PANNs Cnn14 checkpoint absent at {_checkpoint_path()}"
+        )
+
+    # A stale row the detector can never produce: the stage deletes the video's
+    # rows BEFORE it inserts what it scored, so this sentinel surviving would
+    # mean the replace-on-rerun contract is broken. Seeding it makes that claim
+    # non-vacuous even on a fixture whose voice triggers no interest class.
+    sentinel = {"start_sec": 9_999.0, "end_sec": 9_999.5,
+                "event": "__stale_sentinel__", "score": 0.001}
+    assert archive_db.insert_audio_events(PLATFORM, VIDEO_ID, [sentinel]) == 1
+
+    obs = _run_real(fixture, ckpt)
+    stats, rows, rows2, job = obs["stats"], obs["rows"], obs["rows2"], obs["job"]
+
+    # The model actually ran — not the <3 s no-speech short circuit.
+    assert "skipped" not in stats, stats
+    assert stats["model"] == "Cnn14_DecisionLevelMax", stats
+    assert stats["classes"] >= 1, stats
+    assert stats["speech_sec"] > 3.0, stats
+    assert abs(stats["total_sec"] - obs["duration_sec"]) < 0.01, (
+        stats["total_sec"], obs["duration_sec"]
+    )
+    # Replace-on-rerun, both halves: the stale row is gone AND exactly the rows
+    # the stage reported are the ones stored.
+    assert stats["events"] == len(rows), (stats["events"], len(rows))
+    assert all(r["event"] != sentinel["event"] for r in rows), (
+        f"the stage must delete the video's stale rows before inserting: {rows}"
+    )
+    # Whatever it stored must be content the configured class set can produce:
+    # an event label outside the interest set means the wrong column was read.
+    from services import archive_events as _ae
+
+    produced = set(event_classes(_ae._labels_of(_ae._sed_model())))
+    assert produced and {r["event"] for r in rows} <= produced, (rows, produced)
+    assert all(0.0 <= r["score"] <= 1.0 for r in rows), rows
+    assert all(r["end_sec"] > r["start_sec"] >= 0.0 for r in rows), rows
+    assert all(any(s <= r["start_sec"] <= e for s, e in obs["speech"]) for r in rows), (
+        "every event must lie inside a VAD speech region (silence is never scored)"
+    )
+    assert job["status"] == "done" and job["progress"] == 1.0, job
+    assert len(rows2) == len(rows), (
+        f"events job re-run must replace, not append: {len(rows)} -> {len(rows2)}"
+    )
+    assert sorted((r["event"], r["start_sec"]) for r in rows2) == sorted(
+        (r["event"], r["start_sec"]) for r in rows
+    ), "re-run must be deterministic in what it reports"
 
 
 def test_events_hook_reuses_decoded_audio() -> None:
@@ -470,8 +544,10 @@ def test_worker_drains_multi_job_queue() -> None:
     fixture = _e2e_fixture()
     ckpt = _e2e_checkpoint()
     if fixture is None or ckpt is None:
-        print("SKIP drain test: no fixture/checkpoint")
-        return
+        pytest.skip(  # skip-until: 2027-06-30 <owner: same prerequisites as
+            # test_events_real_e2e>
+            f"no real media fixture / PANNs checkpoint (fixture={fixture}, ckpt={ckpt})"
+        )
     for i in range(3):
         vid = f"__drain_{i}__"
         archive_db.upsert_video({
@@ -503,5 +579,9 @@ if __name__ == "__main__":
     test_process_job_wires_events_hook()
     test_worker_drains_multi_job_queue()
     print("--- real E2E ---")
-    test_events_real_e2e()
+    for _arm in (test_events_real_e2e, test_worker_drains_multi_job_queue):
+        try:
+            _arm()
+        except pytest.skip.Exception as exc:  # prerequisite absent — loud skip
+            print(f"SKIP {_arm.__name__}: {exc}")
     print("\nEVENTS OK — pure + DB + hook + drain + real E2E verified.")

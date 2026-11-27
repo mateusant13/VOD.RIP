@@ -47,14 +47,6 @@ def _wants_real_archive_copy() -> bool:
 
 APPDATA_VODRIP = Path(os.environ["APPDATA"]) / "VOD.RIP"
 SRC_DB = APPDATA_VODRIP / "archive.db"
-if not SRC_DB.exists():
-    # Collection must stay green on machines without the live archive
-    # (module-level assert would exit 2 on a clean runner).
-    pytest.skip(
-        f"real archive.db missing: {SRC_DB} — this module needs the live "
-        "archive (transcripts/chat) to exercise the panel",
-        allow_module_level=True,
-    )
 
 # THE PATH IS NAMED archive.db; THAT DOES NOT MAKE IT THE ARCHIVE.
 #
@@ -82,6 +74,7 @@ def _looks_like_the_archive(path: Path) -> bool:
 
 
 if SRC_DB.exists() and not _looks_like_the_archive(SRC_DB):
+    # skip-until: 2026-12-27 APPDATA archive.db is the 24KB cookie store, not the video archive
     pytest.skip(
         f"{SRC_DB} exists but is not the video archive (no videos/transcripts "
         "tables) - it is the cookie store's old default filename; this module "
@@ -90,6 +83,7 @@ if SRC_DB.exists() and not _looks_like_the_archive(SRC_DB):
     )
 
 if not _wants_real_archive_copy():
+    # skip-until: 2026-12-27 134MB real archive copy is an explicit opt-in (-m real / VODRIP_REAL_DB_TESTS)
     pytest.skip(
         "134MB archive.db copy is opt-in (-m real or this file)",
         allow_module_level=True,

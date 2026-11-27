@@ -151,15 +151,41 @@ def _fake_session(**over):
         closed=False,
         allowed_hosts=set(),
         http_headers={},
+        # The fields `_prewarm_live_edge` reads off a real `PreviewSession`
+        # (`custom_master`, `resource_map` for the rung rewrite, the rewritten
+        # playlist cache it seeds). Without them every arm here died inside the
+        # warm's broad `except` and asserted against an empty world.
+        custom_master=None,
+        variant_entries=[],
+        resource_map={},
+        resource_map_bodies={},
+        rewritten_playlists={},
+        archive_entry_url=None,
     )
     base.update(over)
     return types.SimpleNamespace(**base)
 
 
 def test_dead_upstream_never_raises(monkeypatch):
-    sess = _fake_session()
+    """A dead edge must not raise AND must leave no partial state behind.
 
-    def boom(_session, _url):
+    "Does not raise" alone is satisfied by a warm that never tried: it would
+    pass here and still leave the click paying the cold fetch it exists to
+    remove. So this arm pins both halves — the fetch for the ONE playlist it
+    needs was attempted, and the failure stored nothing (no segment, no text on
+    the session, no seeded playlist cache).
+    """
+    sess = _fake_session(master_text="")  # the warm must fetch the master itself
+
+    fetched = []
+    stored = []
+
+    def boom(_session, url):
+        fetched.append(url)
+        raise OSError("upstream gone")
+
+    def boom_segment(_sid, url, *a, **k):
+        stored.append(url)
         raise OSError("upstream gone")
 
     monkeypatch.setattr(S, "get_session", lambda _sid: sess)
@@ -169,11 +195,18 @@ def test_dead_upstream_never_raises(monkeypatch):
         types.SimpleNamespace(
             _playlist_raw_bytes=boom,
             _http_get_bytes=boom,
-            fetch_playlist_joining_inflight=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
-            proxy_segment=lambda *_a, **_k: (_ for _ in ()).throw(OSError("no")),
+            fetch_playlist_joining_inflight=boom,
+            proxy_segment=boom_segment,
         ),
     )
-    S._prewarm_live_edge("abcdef1234567890")  # must not raise
+    assert S._prewarm_live_edge("abcdef1234567890") is None  # must not raise
+
+    assert fetched == [BASE], (
+        f"the warm never attempted the upstream fetch it exists for: {fetched}"
+    )
+    assert stored == [], f"a dead upstream still reported stored segments: {stored}"
+    assert sess.master_text == "", "a failed fetch wrote text into the session"
+    assert sess.rewritten_playlists == {}, "a failed fetch seeded the playlist cache"
 
 
 def test_warm_walks_lowest_rung_then_tail_segments(monkeypatch):

@@ -11,12 +11,17 @@ seeded inside the `TestClient` block and survives it.
 
 The second block is the idempotence arm: the lifespan runs again in the same
 process (the TestClient re-enters it per test) and the shutdown must not raise
-while disposing already-empty state.
+while disposing already-empty state — and must leave that state byte-identical
+and call each dispose exactly once.
 
 Both arms read archive_db's connection state from INSIDE the dispose
 (`_lifespan()` wraps `close_connections`), because `close_connections()` is a
 documented RELEASE and the next read re-opens by design — a check made after the
 arm's own `query("SELECT 1")` was measuring the reader, not the teardown.
+
+Each arm states its own claim in its own body (not only through a shared
+helper): a helper that asserts internally proves nothing about the arm that
+merely calls it.
 """
 
 from __future__ import annotations
@@ -137,6 +142,30 @@ def _last(seen: list[dict]) -> dict:
     return seen[-1]
 
 
+def _disposed_state() -> dict:
+    """Every in-memory singleton the shutdown owns, as a comparable value.
+
+    Used by the idempotence arm: the second shutdown must leave this map equal
+    to what the first one left. Connection registries are excluded on purpose —
+    `_assert_disposed` already pins those at the dispose instant, and a live
+    reader thread may legitimately re-register one in between.
+    """
+    return {
+        "channel_cache": dict(_mod("services.channel_cache")._cache._cache),
+        "rate_budget_states": set(_mod("services.rate_budget")._states),
+        "rate_budget_decisions": len(_mod("services.rate_budget")._decisions),
+        "yt_gate_active": _mod("services.yt_gate").youtube_gate_active(),
+        "kick_gate_active": _mod("services.kick_gate").kick_gate_active(),
+        "kick_consecutive": _mod("services.kick_gate")._consecutive,
+        "live_memo": set(_mod("services.live_capture")._yt_live_memo),
+        "live_last_vid": set(_mod("services.live_capture")._YT_LIVE_LAST_VID),
+        "upcoming_backoff": set(_mod("services.live_upcoming_backoff")._states),
+        "encoder_cache_size": (
+            _mod("services.gpu_detect")._cached_encoder_detection.cache_info().currsize
+        ),
+    }
+
+
 def _assert_disposed(at_dispose: dict | None = None) -> None:
     """Every singleton is empty/reset — the shutdown loop really ran.
 
@@ -192,18 +221,57 @@ def _assert_disposed(at_dispose: dict | None = None) -> None:
 
 
 def test_lifespan_shutdown_disposes_process_singletons(monkeypatch):
+    channel_cache = _mod("services.channel_cache")
     with _lifespan() as disposed:
         _seed(monkeypatch)
-    _assert_disposed(at_dispose=_last(disposed))
+        # The seed has to be live DURING the lifespan, or "disposed" is a claim
+        # about a value that never existed.
+        assert channel_cache.get_cached("lifespan-probe") == {"n": 1}, (
+            "the seed never landed in the running lifespan"
+        )
+    at_dispose = _last(disposed)
+    assert channel_cache.get_cached("lifespan-probe") is None, (
+        "the lifespan's shutdown left the seeded channel_cache entry in place"
+    )
+    assert at_dispose["conn"] is None, (
+        "archive_db._conn survived the lifespan shutdown (opener %r)"
+        % at_dispose["opener"]
+    )
+    assert at_dispose["closed"] == at_dispose["registered_before"] > 0, (
+        "close_connections closed %d of %d registered connections (opener %r)"
+        % (at_dispose["closed"], at_dispose["registered_before"], at_dispose["opener"])
+    )
+    _assert_disposed(at_dispose=at_dispose)
 
 
 def test_second_shutdown_is_idempotent(monkeypatch):
+    channel_cache = _mod("services.channel_cache")
+    counts: list[str] = []
+    real_clear = channel_cache.clear
+
+    def _counting_clear() -> None:
+        counts.append("clear")
+        real_clear()
+
+    monkeypatch.setattr(channel_cache, "clear", _counting_clear)
+
     with _lifespan() as disposed:
         _seed(monkeypatch)
     _assert_disposed(at_dispose=_last(disposed))
+    before = _disposed_state()
 
     # Same lifespan, second exit in the same process: disposing empty state
-    # must not raise (TestClient re-enters the lifespan once per test).
+    # must not raise (TestClient re-enters the lifespan once per test) and must
+    # not change the state the first shutdown left.
     with _lifespan() as again:
         pass
+    after = _disposed_state()
+    assert after == before, (
+        "the second shutdown mutated already-disposed state: before=%r after=%r"
+        % (before, after)
+    )
+    assert len(counts) == 2, (
+        f"channel_cache.clear ran {len(counts)} time(s) across two lifespans; "
+        "each shutdown must dispose the singleton exactly once"
+    )
     _assert_disposed(at_dispose=_last(again))

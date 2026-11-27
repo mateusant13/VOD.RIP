@@ -294,14 +294,72 @@ def test_disabling_leaves_unrelated_cache_files_alone(monkeypatch, tmp_path):
     assert pot.exists(), "the purge deleted a POT cache file"
 
 
-def test_purge_never_raises_on_a_missing_or_unwritable_cache(monkeypatch, tmp_path):
-    """A cache problem must not break yt-dlp — it is logged and the run goes on."""
+def test_purge_never_raises_on_a_missing_or_unwritable_cache(monkeypatch, tmp_path, caplog):
+    """A cache problem must not break yt-dlp — it is logged and the run goes on.
+
+    "Never raises" is satisfied by a purge that quietly does nothing at all, so
+    both failure shapes are pinned to their documented outcome: the caller still
+    gets the guard's answer back with the grant emptied, a missing cache dir is
+    NOT created by the purge, and an unremovable solver script survives intact
+    with the reason on the log instead of an exception in the extractor.
+    """
+    import logging
+    import os
+
+    caplog.set_level(logging.WARNING, logger=ytdlp_guard.logger.name)
     monkeypatch.setenv(ENV, "0")
+
+    def _guard_warnings():
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == ytdlp_guard.logger.name and r.levelno >= logging.WARNING
+        ]
+
+    # 1. A path that does not exist (here or anywhere below it).
+    missing = tmp_path / "nope" / "deeper"
     monkeypatch.setattr(ytdlp_guard, "_EJS_PURGE_DONE", False, raising=False)
-    # A path that cannot hold a file, and a plain non-existent dir: neither
-    # may raise out of the egress seam.
-    sanitize_ytdlp_opts({"cachedir": str(tmp_path / "nope" / "deeper")})
-    sanitize_ytdlp_opts({"cachedir": str(tmp_path)})
+    out = sanitize_ytdlp_opts({"cachedir": str(missing)})
+    assert out["remote_components"] == [], "the disabled grant was not cleared"
+    assert not missing.exists(), "the purge created a cache dir as a side effect"
+    assert _guard_warnings() == [], (
+        f"a missing cache dir is the normal case, not a warning: {_guard_warnings()}"
+    )
+
+    # 2. A cache dir that EXISTS and holds the solver script, but the script
+    #    cannot be removed. Windows refuses `unlink` of a read-only FILE
+    #    (WinError 5); POSIX refuses it when the DIRECTORY is not writable —
+    #    both are set, so one code path is an unremovable script on either OS.
+    cachedir = tmp_path / "yt-dlp"
+    solver_dir = cachedir / "challenge-solver"
+    stuck = solver_dir / "lib.json"
+    solver_dir.mkdir(parents=True)
+    stuck.write_text("{}", encoding="utf-8")
+    os.chmod(stuck, 0o444)
+    os.chmod(solver_dir, 0o555)
+    try:
+        caplog.clear()
+        monkeypatch.setattr(ytdlp_guard, "_EJS_PURGE_DONE", False, raising=False)
+        out = sanitize_ytdlp_opts({"cachedir": str(cachedir)})
+        assert out["remote_components"] == []
+        assert stuck.is_file(), "the arm needs the file to survive for it to mean anything"
+        assert stuck.read_text(encoding="utf-8") == "{}"
+        assert any("could not purge cached solver script" in m for m in _guard_warnings()), (
+            "a purge that failed said nothing, so 'off means off' is unfalsifiable: "
+            f"{_guard_warnings()}"
+        )
+    finally:
+        os.chmod(solver_dir, 0o777)
+        os.chmod(stuck, 0o666)
+
+    # 3. Control: the same call DOES remove that file once it is writable, so
+    #    "the file survived" above is the permission, not a purge that never runs.
+    monkeypatch.setattr(ytdlp_guard, "_EJS_PURGE_DONE", False, raising=False)
+    # `core.json` must not exist for the loop to reach `lib.json` on both OSes;
+    # the loop breaks at the first failure, and the control needs a clean pass.
+    sanitize_ytdlp_opts({"cachedir": str(cachedir)})
+    assert not stuck.exists(), "the purge did not remove a writable solver script"
+    assert solver_dir.is_dir(), "the purge removed the cache directory, not just the script"
 
 
 def test_enabling_does_not_purge_the_cache(monkeypatch, tmp_path):

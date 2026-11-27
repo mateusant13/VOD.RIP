@@ -65,9 +65,28 @@ def test_bodies_without_preview_urls_are_ignored(caplog):
 
 
 def test_the_audit_never_raises_on_junk():
-    # A playlist is bytes off the network: the audit must not become a new failure path.
-    hls._audit_playlist_body_sids(None, b"/api/preview/hls/zzz/seg.ts", "")
-    hls._audit_playlist_body_sids("aaaa1111", None, "x")  # type: ignore[arg-type]
+    """A playlist is bytes off the network: the audit must not become a new failure path.
+
+    "Did not raise" is also true of an audit that silently stopped counting, and
+    a stopped counter is exactly the false zero §56.1 exists to prevent. So the
+    claim is the documented clean outcome: junk that is not a preview body is
+    ignored ENTIRELY (no line, no population increment), and a body with no
+    session id to compare against is reported as all-foreign rather than skipped
+    or crashed on.
+    """
+    before = (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS)
+
+    # No served id and no body-with-ids: no line, nothing counted.
+    assert hls._audit_playlist_body_sids(None, b"/api/preview/hls/zzz/seg.ts", "") is None
+    assert hls._audit_playlist_body_sids("aaaa1111", None, "x") is None  # type: ignore[arg-type]
+    assert (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS) == before, (
+        "junk bodies were counted as serves, so a zero population would lie"
+    )
+
+    # A real body served for NO session: every id in it is foreign, and the
+    # documented outcome is one INFO line naming them, not a swallowed call.
+    hls._audit_playlist_body_sids(None, b"#EXTM3U\n/api/preview/hls/cccc3333/seg.ts\n", "")
+    assert (hls._PLAYLIST_AUDITS, hls._PLAYLIST_FOREIGN_AUDITS) == (before[0] + 1, before[1] + 1)
 
 
 def test_proxy_playlist_runs_the_audit_on_the_served_bytes(monkeypatch, caplog):

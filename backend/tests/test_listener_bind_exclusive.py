@@ -15,6 +15,7 @@ Run from `backend/`:
 """
 import os
 import socket
+import time
 
 import pytest
 
@@ -79,11 +80,54 @@ def test_the_old_reuseaddr_bind_would_have_let_it_in():
     )
 
 
+# Declared ceiling for a close -> bind -> connect cycle on loopback. Measured
+# 2026-11-27 on this box: the whole cycle is sub-millisecond; 1.0 s is a bound
+# a TIME_WAIT refusal (or a retry loop) cannot hide under.
+REBIND_BUDGET_S = 1.0
+
+
 def test_close_and_rebind_is_immediate():
-    """A restart must not become a crash loop: no TIME_WAIT refusal on rebind."""
+    """A restart must not become a crash loop: no TIME_WAIT refusal on rebind.
+
+    "It returned without raising" is not the claim — the socket must hold the
+    port AND the kernel must route a fresh connection to it, inside the
+    declared budget.
+    """
     run = pytest.importorskip("run")
     port = _free_port()
     first = run._bind_listener("127.0.0.1", port)
     first.close()
-    rebind = run._bind_listener("127.0.0.1", port)
-    rebind.close()
+
+    started = time.monotonic()
+    rebind = None
+    failure: OSError | None = None
+    try:
+        rebind = run._bind_listener("127.0.0.1", port)
+    except OSError as exc:  # pragma: no cover - the red arm of this gate
+        failure = exc
+    if rebind is None:
+        pytest.fail(f"immediate rebind of 127.0.0.1:{port} was refused: {failure!r}")
+
+    try:
+        assert rebind.getsockname()[:2] == ("127.0.0.1", port), (
+            f"rebind landed on {rebind.getsockname()!r}, not the freed port"
+        )
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            client.settimeout(REBIND_BUDGET_S)
+            try:
+                client.connect(("127.0.0.1", port))
+            except OSError as exc:
+                pytest.fail(
+                    f"the rebound listener at 127.0.0.1:{port} does not answer: "
+                    f"{exc!r} — the socket holds the port without serving it"
+                )
+        finally:
+            client.close()
+        elapsed = time.monotonic() - started
+        assert elapsed < REBIND_BUDGET_S, (
+            f"close + rebind + connect took {elapsed:.3f}s, over the "
+            f"{REBIND_BUDGET_S:.1f}s budget - a restart would stall on the port"
+        )
+    finally:
+        rebind.close()
