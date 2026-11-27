@@ -204,6 +204,12 @@ def test_finished_live_without_audio_is_a_typed_refusal(scratch_db):
     assert result["path"] == str(expected), (
         f"the refusal must name the file it looked for: {result}"
     )
+    refusal = archive_transcribe._live_audio_refusal(
+        "twitch", LIVE_NO_AUDIO, eligible=False,
+    )
+    assert refusal is not None
+    assert "no HLS session" in refusal.reason, refusal.reason
+    assert "no VOD id" in refusal.reason, refusal.reason
     row = archive_db.query(
         "SELECT status, error FROM archive_jobs WHERE id=?", (job_id,),
     )[0]

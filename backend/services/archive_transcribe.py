@@ -6347,13 +6347,14 @@ def _is_live_stream_id(video_id: str) -> bool:
 class MissingLiveAudio(RuntimeError):
     """Typed refusal: a finished live has chat but no audio file to transcribe."""
 
-    def __init__(self, platform: str, video_id: str, path: Path) -> None:
+    def __init__(self, platform: str, video_id: str, path: Path, reason: str) -> None:
         self.platform = platform
         self.video_id = video_id
         self.path = Path(path)
+        self.reason = reason
         super().__init__(
             f"missing-live-audio: {platform}/{video_id} has chat but no audio at "
-            f"{self.path} (archive-file-missing, no VOD to fetch)"
+            f"{self.path} (archive-file-missing; {reason})"
         )
 
 
@@ -6385,7 +6386,13 @@ def _live_audio_refusal(
     path = (Path(archived) if archived else
             archive_db.transcribe_scratch_path(platform, video_id) /
             archive_db.LIVE_AUDIO_NAME)
-    return MissingLiveAudio(platform, video_id, path)
+    reason = (
+        "archived media file is absent; a finished live has no VOD id to fetch"
+        if archived else
+        "no captured live audio on disk; the broadcast ended, so no HLS "
+        "session exists and there is no VOD id to fetch"
+    )
+    return MissingLiveAudio(platform, video_id, path, reason)
 
 
 def _is_remote_permanent_error(exc: Exception) -> bool:

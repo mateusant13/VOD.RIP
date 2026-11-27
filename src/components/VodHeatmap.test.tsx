@@ -908,3 +908,68 @@ describe('deixado de fora report', () => {
       .toEqual(['filler: 12', 'shorter than min_span_sec: 3', 'low score: 1']);
   });
 });
+
+/** Long-range arcs: hour 1 and hour 7 carrying the same thread must be ONE
+ *  visible thing, and cutting it must be one click. Measured 2026-11-27: the
+ *  routes returned 11 events for the cellbit broadcast and the panel rendered
+ *  none of them, so the arc existed only in JSON. */
+describe('long-range arcs', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const spans: MomentSpan[] = [
+    { start_sec: 60, end_sec: 120, duration_sec: 60, score: 4.0, reasons: ['burst'], evidence: {}, bridged: [] },
+    { start_sec: 3700, end_sec: 3760, duration_sec: 60, score: 3.5, reasons: ['caps'], evidence: {}, bridged: [] },
+    { start_sec: 7400, end_sec: 7460, duration_sec: 60, score: 3.0, reasons: ['caps'], evidence: {}, bridged: [] },
+  ];
+  const events = [
+    { event_id: 1, start_sec: 60, end_sec: 120, theme: 'burst', reasons: ['burst'], spans: [1] },
+    { event_id: 2, start_sec: 3700, end_sec: 7460, theme: 'caps', reasons: ['caps'], spans: [2, 3] },
+  ];
+
+  const renderArcs = () => {
+    const heat = busy();
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+      if (String(url).includes('/api/preview/moments/')) return { spans, events };
+      if (String(url).includes('/chat?')) return { messages: [] };
+      return heat;
+    }) as never);
+    const selections: KeptSpan[][] = [];
+    const utils = render(
+      <VodHeatmap
+        platform="twitch"
+        videoId="v9"
+        durationSec={8000}
+        height={14}
+        onKeptSpansChange={(kept) => { selections.push(kept); }}
+      />,
+    );
+    return { ...utils, selections };
+  };
+
+  it('draws one band and one chip per arc, labelled by its theme', async () => {
+    const { container } = renderArcs();
+    await waitFor(() => expect(container.querySelectorAll('[data-event-band]')).toHaveLength(2));
+    expect(container.querySelectorAll('[data-event-chip]')).toHaveLength(2);
+    const chip = container.querySelector('[data-event-chip="2"]') as HTMLElement;
+    expect(chip.textContent).toContain('caps');
+    // The band spans hour 1 to hour 2 of an 8000 s broadcast, not a sliver.
+    const band = container.querySelector('[data-event-band="2"]') as HTMLElement;
+    const widthPct = parseFloat(band.style.width);
+    expect(widthPct).toBeGreaterThan(40);
+  });
+
+  it('cuts an arc in one click and restores it in one more', async () => {
+    const { container, selections } = renderArcs();
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3));
+    await waitFor(() => expect(selections[selections.length - 1]?.map((s) => s.start_sec)).toEqual([60, 3700, 7400]));
+    (container.querySelector('[data-event-chip="2"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([60]));
+    expect(container.querySelector('[data-event-chip="2"]')?.getAttribute('data-event-kept')).toBe('false');
+    (container.querySelector('[data-event-chip="2"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(selections[selections.length - 1].map((s) => s.start_sec)).toEqual([60, 3700, 7400]));
+  });
+});
+

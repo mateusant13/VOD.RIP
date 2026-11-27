@@ -60,6 +60,20 @@ export interface MomentSpan {
   continues?: boolean;
 }
 
+/** One bounded arc of the broadcast, from the same moments payload. Long-range
+ *  continuity (the same rare thread at hour 1 and hour 7) is grouped into these
+ *  by `MAX_EVENT_SEC`, and each carries the reason its adjacent spans agree on.
+ *  Without this the arcs existed only in the JSON: measured 2026-11-27, the
+ *  panel rendered 65 spans and zero of the 11 events. */
+export interface MomentEvent {
+  event_id: number;
+  start_sec: number;
+  end_sec: number;
+  theme: string;
+  reasons?: string[];
+  spans?: unknown[];
+}
+
 /** A region the detector left out, from GET .../dropped. Sorted by how close
  *  it came to the seed floor (1.0 would have been a moment). */
 export interface DroppedGap {
@@ -292,13 +306,15 @@ export default function VodHeatmap({
   // gets its own request and its own state. A malformed answer leaves the
   // panel empty instead of throwing during render (same rule as `data`).
   const [detected, setDetected] = useState<MomentSpan[]>([]);
+  const [events, setEvents] = useState<MomentEvent[]>([]);
   const [cutKeys, setCutKeys] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     setDetected([]);
+    setEvents([]);
     setCutKeys(new Set());
     if (!platform || !videoId) return;
     const ac = new AbortController();
-    apiGet<{ spans?: MomentSpan[] }>(
+    apiGet<{ spans?: MomentSpan[]; events?: MomentEvent[] }>(
       `/api/preview/moments/${platform}/${encodeURIComponent(videoId)}`,
       { signal: ac.signal },
     )
@@ -316,6 +332,15 @@ export default function VodHeatmap({
           reasons: Array.isArray(s?.reasons) ? s.reasons : [],
           evidence: s?.evidence ?? {},
           bridged: Array.isArray(s?.bridged) ? s.bridged : [],
+        })));
+        const arcs = Array.isArray(p?.events) ? p.events : [];
+        setEvents(arcs.map((e, i) => ({
+          event_id: Number(e?.event_id) || i + 1,
+          start_sec: Number(e?.start_sec) || 0,
+          end_sec: Number(e?.end_sec) || 0,
+          theme: typeof e?.theme === 'string' ? e.theme : '',
+          reasons: Array.isArray(e?.reasons) ? e.reasons : [],
+          spans: Array.isArray(e?.spans) ? e.spans : [],
         })));
       })
       .catch(() => {
@@ -374,6 +399,25 @@ export default function VodHeatmap({
   useEffect(() => {
     onKeptRef.current?.(kept);
   }, [kept]);
+
+  // An arc is a control, not a label: cutting "hour 7" must be one click, and
+  // the membership is resolved by TIME (a span belongs to the arc that covers
+  // it), so the panel never depends on an index shape the route could change.
+  const eventSpans = (ev: MomentEvent) =>
+    detected.filter((s) => s.start_sec >= ev.start_sec - 0.5 && s.end_sec <= ev.end_sec + 0.5);
+  const toggleEvent = (ev: MomentEvent) => {
+    const members = eventSpans(ev);
+    if (members.length === 0) return;
+    const allKept = members.every((s) => !cutKeys.has(spanKey(s)));
+    setCutKeys((prev) => {
+      const next = new Set(prev);
+      for (const s of members) {
+        if (allKept) next.add(spanKey(s));
+        else next.delete(spanKey(s));
+      }
+      return next;
+    });
+  };
 
   const exportSelection = () => {
     const payload = {
@@ -602,6 +646,27 @@ export default function VodHeatmap({
         })}
       </div>
       )}
+      {drawable && events.length > 0 && (() => {
+        const total = (durationSec && durationSec > 0 ? durationSec : data?.duration_sec) || 0;
+        if (!(total > 0)) return null;
+        return (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[3px]">
+            {events.map((ev, i) => {
+              const left = Math.max(0, Math.min(100, (ev.start_sec / total) * 100));
+              const width = Math.max(0.4, Math.min(100, (ev.end_sec / total) * 100) - left);
+              return (
+                <div
+                  key={ev.event_id}
+                  data-event-band={ev.event_id}
+                  title={`${ev.theme || 'event'} · ${formatHmsFull(ev.start_sec)}–${formatHmsFull(ev.end_sec)}`}
+                  className="absolute top-0 h-full"
+                  style={{ left: `${left}%`, width: `${width}%`, background: `var(--c${(i % 6) + 1})` }}
+                />
+              );
+            })}
+          </div>
+        );
+      })()}
       {drawable && kept.length > 0 && (
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-full">
           {kept.map((s) => {
@@ -681,6 +746,29 @@ export default function VodHeatmap({
               </button>
             )}
           </div>
+          {events.length > 0 && (
+            <div className="flex flex-wrap gap-1 border-t border-zinc-800 py-0.5">
+              {events.map((ev, i) => {
+                const members = eventSpans(ev);
+                const allKept = members.length > 0 && members.every((s) => !cutKeys.has(spanKey(s)));
+                return (
+                  <button
+                    key={ev.event_id}
+                    type="button"
+                    data-event-chip={ev.event_id}
+                    data-event-kept={allKept}
+                    title={ev.reasons?.join(', ') || ev.theme}
+                    onClick={() => toggleEvent(ev)}
+                    className="flex items-center gap-1 border border-zinc-700 px-1 text-[9px] text-zinc-200 hover:border-zinc-300"
+                  >
+                    <span aria-hidden="true" className="inline-block h-1.5 w-1.5" style={{ background: `var(--c${(i % 6) + 1})` }} />
+                    <span>{ev.theme || `evento ${ev.event_id}`}</span>
+                    <span className="text-zinc-500">{formatHmsFull(ev.start_sec)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {detected.map((s) => {
             const isKept = !cutKeys.has(spanKey(s));
             return (

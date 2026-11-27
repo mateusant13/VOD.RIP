@@ -2,6 +2,10 @@
 
 The plugin is inert unless enabled with ``--impact`` or ``VODRIP_IMPACT=1``;
 see tests/test_impact_selfcheck.py for what it proves.
+
+A per-test wall deadline is OPT-IN via ``VODRIP_TEST_DEADLINE_SEC``: a job
+that can stall forever is a defect, so a configured deadline refuses to park;
+with no value the normal suite is untouched. See tests/test_deadline_guard.py.
 """
 
 import sys
@@ -944,3 +948,76 @@ def _arm_suite_wall_clock() -> None:
 
 
 _arm_suite_wall_clock()
+
+# --- opt-in per-test wall deadline -------------------------------------------
+# Many TestClient calls in this suite carry no per-call timeout, so a wedged
+# route parks the whole run with no verdict. pytest-timeout's thread method
+# cannot interrupt a native call, so arm ONE watchdog around the whole test
+# protocol instead. It is OFF unless VODRIP_TEST_DEADLINE_SEC is set; an
+# ordinary suite then pays nothing for it.
+def _deadline_log_path() -> str:
+    """Where the deadline guard writes its report (an artifact, never a buffer)."""
+    import tempfile as _tempfile
+
+    return os.environ.get("VODRIP_TEST_DEADLINE_LOG") or os.path.join(
+        _tempfile.gettempdir(), "vodrip-test-deadline.log"
+    )
+
+
+def _deadline_seconds() -> float | None:
+    """Parsed per-test deadline in seconds, or None when the guard is off."""
+    raw = os.environ.get("VODRIP_TEST_DEADLINE_SEC")
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"VODRIP_TEST_DEADLINE_SEC must be a number of seconds, got {raw!r}"
+        ) from exc
+    return seconds if seconds > 0 else None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """Refuse to let one test park the suite when a deadline is configured."""
+    deadline = _deadline_seconds()
+    if deadline is None:
+        return (yield)
+
+    import faulthandler
+
+    def _expire() -> None:
+        # The report must survive pytest's OWN capture. MEASURED 2026-11-27: a
+        # hung test under VODRIP_TEST_DEADLINE_SEC=2 exited 4 with an EMPTY
+        # output file -- pytest's default capture mode redirects the OS-level
+        # fd 2 (not just `sys.stderr`), so `os.dup(2)` was still the capture
+        # file and `os._exit` skipped the teardown that would have replayed it.
+        # The guard therefore writes an artifact file whose path the operator
+        # can read, and also tries fd 2 for the `-s` / console case.
+        message = (
+            f"=== VODRIP per-test deadline: {item.nodeid} exceeded "
+            f"{deadline:g} s - refusing to park ===\n"
+        )
+        try:
+            with open(_deadline_log_path(), "a", encoding="utf-8") as log:
+                log.write(message)
+                log.flush()
+                faulthandler.dump_traceback(file=log, all_threads=True)
+                log.flush()
+        except OSError:
+            pass
+        try:
+            os.write(2, message.encode("utf-8", "replace"))
+        except OSError:
+            pass
+        os._exit(4)
+
+    timer = threading.Timer(deadline, _expire)
+    timer.name = "vodrip-test-deadline"
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
