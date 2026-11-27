@@ -179,7 +179,7 @@ function pushControl(event: 'offline' | 'sub-error', platform: string, channel: 
   es.fire(event, JSON.stringify({ platform, channel, detail }));
 }
 
-function mockFetch() {
+function mockFetch(captionsReady = true) {
   const fn = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes('/api/preview/live')) {
@@ -193,7 +193,7 @@ function mockFetch() {
     if (url.includes('/api/live/captions/available')) {
       // Parakeet gate probe — full contract shape; translation enabled.
       return new Response(JSON.stringify({
-        available: true, pending: false, reason: null, translation_available: true, low_latency: false,
+        available: captionsReady, pending: false, reason: null, translation_available: true, low_latency: false,
       }), { status: 200 });
     }
     if (url.includes('/api/preview/session')) {
@@ -3939,5 +3939,54 @@ describe('LivePlayerPopup live edge floor', () => {
   it('leaves a playhead with a full cushion at its normal rate', async () => {
     const video = await stageAtDistance(42.02, 33.5); // 8.52 s from the edge
     expect(video.playbackRate).toBeGreaterThanOrEqual(1); // the floor must not slow a healthy playhead
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P0 2026-11-27 — the enable prompt must NOT be gated on the flag it enables.
+// `captionsAvailable` is false PRECISELY because 'live-subtitles' is off, so a
+// prompt behind it could never appear in the one case it exists for.
+// ---------------------------------------------------------------------------
+describe('LivePlayerPopup captions gate contract (P0 2026-11-27)', () => {
+  it('captions unavailable + live-subtitles OFF shows the prompt AND an enable switch', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    FakeEventSource.instances = [];
+    const fetchMock = mockFetch(false); // the real probe body says available: false
+    setPlugins({ ...PLAYER_PLUGINS_ON, 'live-subtitles': false });
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+
+    // The unavailable probe really was consumed: no CC toggle is painted.
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/live/captions/available'))).toBe(true);
+    expect(screen.queryByTitle('Hide captions')).toBeNull();
+
+    // The prompt lives in its OWN slot, not behind captionsAvailable.
+    const slot = document.querySelector('[data-live-subtitles-prompt]');
+    expect(slot).toBeTruthy();
+    expect(slot?.textContent ?? '').toContain('Live subtitles is off');
+    const prompt = slot?.querySelector('[data-enable-plugin="live-subtitles"]');
+    expect(prompt).toBeTruthy();
+    const enable = slot?.querySelector('[data-enable-plugin-button="live-subtitles"]') as HTMLButtonElement | null;
+    expect(enable).toBeTruthy();
+
+    // The switch is not decoration: clicking it flips the stored plugin state
+    // and unmounts the prompt (query the DOCUMENT — an unmounted `slot` keeps
+    // its old children attached to the detached node).
+    fireEvent.click(enable!);
+    expect(JSON.parse(localStorage.getItem('vodrip.plugins') ?? '{}')['live-subtitles']).toBe(true);
+    await waitFor(() => expect(document.querySelector('[data-enable-plugin="live-subtitles"]')).toBeNull());
+  });
+
+  it('captions unavailable + live-subtitles ON shows no enable prompt', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    FakeEventSource.instances = [];
+    mockFetch(false);
+    setPlugins({ ...PLAYER_PLUGINS_ON });
+    renderPopup();
+    await screen.findByTitle('Fullscreen');
+
+    expect(screen.queryByTitle('Hide captions')).toBeNull();
+    expect(document.querySelector('[data-live-subtitles-prompt]')).toBeNull();
+    expect(document.querySelector('[data-enable-plugin="live-subtitles"]')).toBeNull();
   });
 });
