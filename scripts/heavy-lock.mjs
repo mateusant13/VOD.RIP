@@ -42,20 +42,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const IS_MAIN = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 const argv = process.argv.slice(2);
 let timeoutSec = 900;
+let help = false;
 const cmd = [];
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
   if (a === '--') { cmd.push(...argv.slice(i + 1)); break; }
   if (a === '--timeout') { timeoutSec = Number(argv[++i]); continue; }
-  if (a === '--help' || a === '-h') {
-    console.log('usage: node scripts/heavy-lock.mjs [--timeout SEC] -- <command...>');
-    process.exit(0);
-  }
+  if (a === '--help' || a === '-h') help = true;
   cmd.push(a);
 }
-if (!cmd.length) { console.error('heavy-lock: no command after --'); process.exit(2); }
+// THESE TWO REFUSALS BELONG TO THE CLI, NOT TO THE MODULE. Measured 2026-11-27 by the freeze lane:
+// `import('./heavy-lock.mjs')` from the live arm exited 2 with `no command after --`, because the guard
+// ran at module scope -- so the arm's self-acquire killed the arm before it could measure anything, and
+// the arms I had "proven" were the ones that exit before reaching the import. A guard at import time is
+// a guard against every caller.
+if (IS_MAIN && help) {
+  console.log('usage: node scripts/heavy-lock.mjs [--timeout SEC] -- <command...>');
+  process.exit(0);
+}
+if (IS_MAIN && !cmd.length) { console.error('heavy-lock: no command after --'); process.exit(2); }
 
 const LOCK = join(tmpdir(), process.env.VODRIP_HEAVY_LOCK_NAME || 'vodrip-heavy-check.lock');
 const OWNER = join(LOCK, 'owner.json');
@@ -86,17 +94,28 @@ export async function acquireHeavyLock(label = '') {
       if (err.code !== 'EEXIST') { console.error(`heavy-lock: cannot create ${LOCK}: ${err.message}`); process.exit(2); }
     }
     const h = holder();
-    /* RE-ENTRANT: a job that already holds the machine through an ANCESTOR is not a
-     * second job. MEASURED 2026-11-26: 38 rows of harness/angles.tsv wrap their pytest in
-     * this same lock, so a table run under `heavy-lock` deadlocked on the first of them --
-     * one row ate the whole 900 s budget and the other 334 never ran (the rail greened it).
-     * The token travels in the environment of every descendant, so an outer holder grants
-     * instantly and an unrelated process still queues.
+    /* A REAL TOKEN IN MY ENVIRONMENT MEANS AN ANCESTOR TOOK THE LOCK, even when the holder file
+     * names someone else. MEASURED 2026-11-27: four harness families ran `angles-harness.py
+     * --only <family>/` at once, each holding the fleet lock in turn while its rows wrapped the same
+     * lock in `harness/angles.tsv`; a row whose inherited token no longer matched the CURRENT holder
+     * queued behind a foreign harness, hit `--timeout 300`, and reported FAIL for a row that is green
+     * in isolation (live-preview/A5-freeze-then-thaw, 3/3 PASS when repeated directly). The token can
+     * only come from an ancestor that acquired the lock, so its presence is proof of nesting, and a
+     * nested job must not queue behind its own family.
+     *
+     * The SHAPE matters: a hand-set `VODRIP_HEAVY_LOCK_TOKEN=1` (a lane did exactly that as a
+     * workaround) is not a token -- it is a claim with no ancestor behind it, and honouring it would
+     * let two heavy jobs run at once. Only `<pid>:<epoch-ms>` is accepted.
      */
-    if (h?.token && process.env.VODRIP_HEAVY_LOCK_TOKEN === h.token) {
-      console.log(`heavy-lock: re-entrant (pid ${h.pid} already holds it) -- proceeding`);
+    const token = process.env.VODRIP_HEAVY_LOCK_TOKEN;
+    if (token && /^\d+:\d{10,}$/.test(token)) {
+      const shared = h?.token === token;
+      console.log(`heavy-lock: re-entrant (${shared ? `pid ${h.pid} already holds it` : `ancestor took it, held now by pid ${h?.pid ?? 'nobody'}`}) -- proceeding`);
       // The OUTER holder owns the lock dir, so this frame's release must be a no-op.
       return () => {};
+    }
+    if (token) {
+      console.error(`heavy-lock: ignoring VODRIP_HEAVY_LOCK_TOKEN=${JSON.stringify(token)} (not a <pid>:<epoch-ms> token) -- queueing normally`);
     }
     const ageMs = existsSync(LOCK) ? (Date.now() - statSync(LOCK).mtimeMs) : 0;
     if (!alive(h?.pid) && ageMs > 30_000) {
@@ -127,7 +146,6 @@ export function releaseHeavyLock() {
   if (h && h.pid === process.pid) { try { rmSync(LOCK, { recursive: true, force: true }); } catch {} }
 }
 
-const IS_MAIN = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (!IS_MAIN) {
   process.env.VODRIP_HEAVY_LOCK_NAME = process.env.VODRIP_HEAVY_LOCK_NAME || 'vodrip-heavy-check.lock';
 } else {
