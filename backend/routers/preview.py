@@ -513,27 +513,49 @@ _PANEL_MEMO: dict[tuple, tuple[float, dict]] = {}
 _PANEL_MEMO_LOCK = threading.Lock()
 
 
-def _panel_memo_get(key: tuple) -> Optional[dict]:
+def _panel_memo_get(key: tuple, ttl: float = _PANEL_MEMO_TTL_SEC) -> Optional[dict]:
     now = time.monotonic()
     with _PANEL_MEMO_LOCK:
         hit = _PANEL_MEMO.get(key)
         if hit is None:
             return None
-        if now - hit[0] > _PANEL_MEMO_TTL_SEC:
+        if now - hit[0] > ttl:
             _PANEL_MEMO.pop(key, None)
             return None
         return hit[1]
 
 
-def _panel_memo_put(key: tuple, payload: dict) -> None:
+def _panel_memo_put(key: tuple, payload: dict, ttl: float = _PANEL_MEMO_TTL_SEC) -> None:
     now = time.monotonic()
     with _PANEL_MEMO_LOCK:
         if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
-            for k in [k for k, (ts, _) in _PANEL_MEMO.items() if now - ts > _PANEL_MEMO_TTL_SEC]:
+            for k in [k for k, (ts, _) in _PANEL_MEMO.items() if now - ts > ttl]:
                 _PANEL_MEMO.pop(k, None)
             if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
                 _PANEL_MEMO.clear()
         _PANEL_MEMO[key] = (now, payload)
+
+
+# MOMENTS MEMO. The cut panel is a click, not a poll, so it reuses the memo
+# above with its own window: the detector is MEASURED at 9.8 s on an 11 h
+# cellbit broadcast (112 825 chat rows -> 40 433 bins; 5.1 s in `build_bins`,
+# 2.4 s in `score_bins`, 1.7 s in 242 605 `statistics.median` calls), and the
+# `/dropped` replay costs another 3.5 s over the same rows. 30 s is short
+# enough that a live broadcast's growing chat is not frozen for the operator
+# and long enough that opening the panel, then asking what it dropped, pays
+# nothing twice. Every input that changes the answer is in the key.
+_MOMENTS_MEMO_TTL_SEC = 30.0
+
+
+def _moments_memo(route: str, platform: str, video_id: str, duration_sec: Optional[float], compute):
+    """Run `compute` at most once per (route, broadcast, duration) per window."""
+    key = ("moments", route, platform, video_id, duration_sec)
+    hit = _panel_memo_get(key, _MOMENTS_MEMO_TTL_SEC)
+    if hit is not None:
+        return hit
+    payload = compute()
+    _panel_memo_put(key, payload, _MOMENTS_MEMO_TTL_SEC)
+    return payload
 
 
 def _preview_panel_sync(
@@ -1599,7 +1621,9 @@ async def preview_moments(
         payload["spans"] = payload.pop("moments", [])
         return payload
 
-    return await loop.run_in_executor(PANEL_EXECUTOR, _detect)
+    return await loop.run_in_executor(
+        PANEL_EXECUTOR, _moments_memo, "kept", p, video_id, duration_sec, _detect
+    )
 
 
 @router.get("/api/preview/moments/{platform}/{video_id}/dropped")
@@ -1622,7 +1646,13 @@ async def preview_moments_dropped(
         raise HTTPException(status_code=400, detail="Invalid video ID")
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        PANEL_EXECUTOR, moments.detect_dropped, p, video_id, duration_sec
+        PANEL_EXECUTOR,
+        _moments_memo,
+        "dropped",
+        p,
+        video_id,
+        duration_sec,
+        lambda: moments.detect_dropped(p, video_id, duration_sec),
     )
 
 
