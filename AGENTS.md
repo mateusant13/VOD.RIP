@@ -194,6 +194,37 @@ foreign project.
   and a build all go through `heavy-lock.mjs`, including the seat's merge batch, and a chained
   `a; b` is ONE lock acquisition around the chain, not two unprotected runs.**
 
+### A lane's own surface needs its own PORT **and** its own data dir (measured 2026-11-27)
+
+Two failures in one hour, both from a lane that wanted to measure a preview:
+
+- **The port flag never reached the child.** `scripts/serve-built.mjs --port 7961` passed `7961` to its
+  readiness probe and nothing to `backend/run.py`, which binds `int(os.environ.get("PORT", "7897"))`.
+  The lane's child bound the owner's `:7897` and his tab was served by a worktree's backend for minutes.
+  Fixed: `PORT` rides in the child env, and `backend/tests/test_serve_built_port.py` runs the real
+  supervisor against a stub `run.py` and requires the requested port to answer (`6f86eb77`).
+- **A separate port is not isolation.** Ten minutes later the same lane bound `:7961` correctly and the
+  owner's app still could not start: both resolved the same `data_dir()` (`services/disk_hygiene.py`:
+  `VODRIP_DATA_DIR` -> `settings.data_dir` -> fastest drive), so the lane took the `api.pid`
+  single-instance claim and his child exited 75 five times into `REFUSED: 5 restarts inside 10 min`.
+  Fixed: `serve-built` refuses a non-default `--port` unless `VODRIP_DATA_DIR` is set (`f63d3166`).
+
+**A lane that wants a surface exports all four and proves them before measuring:**
+
+```
+VODRIP_DATA_DIR=<worktree>/tmp/lane-data
+VODRIP_ARCHIVE_DB=<worktree>/tmp/lane-data/archive.db
+VODRIP_COOKIE_DB=<worktree>/tmp/lane-data/cookies.db
+PORT=<free port, never 7897>
+```
+
+- Prove it with three readings, not with the env you hoped for: the listener pid on your port is YOUR
+  child, `GET :<port>/api/health` answers, and the owner's `backend/logs/api-seat.log` gains **no** new
+  line during your start. A lane writing into that log is the tell that it took the shared claim.
+- `:7897` is the owner's surface and stays exempt from the data-dir guard, because his app must start
+  with no override. If your measurement needs his archive, COPY the DB into your scratch dir; never point
+  at `H:\VOD.RIP-data` and never restart his process.
+
 ## A ceiling is declared before the job and measured after it, never "we will be careful"
 
 Assume this box is **10x weaker than it looks**: it runs the owner's game, browser, messenger and this
