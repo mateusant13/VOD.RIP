@@ -1051,6 +1051,79 @@ def _vram_cap_bytes() -> int:
     return int(total_vram * _dynamic_gpu_cap_cache)
 
 
+def _win32_memory_counters() -> "tuple[int, int]":
+    """``(working_set_bytes, private_commit_bytes)`` for THIS process on Windows.
+
+    One ctypes call, two numbers, so the RSS path and the private-commit path
+    cannot drift into two different definitions of "memory". ``(0, 0)`` on
+    failure or off Windows — both callers treat 0 as unknown.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX (has PrivateUsage)
+            _fields_ = [  # noqa: RUF012
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+
+        h = ctypes.windll.kernel32.GetCurrentProcess()
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        # argtypes must be set once — psapi variant is the stable one on Win10/11.
+        fn = ctypes.windll.psapi.GetProcessMemoryInfo
+        fn.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+        if fn(h, ctypes.byref(pmc), pmc.cb):
+            return int(pmc.WorkingSetSize), int(pmc.PrivateUsage)
+    except Exception:
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    return 0, 0
+
+
+def _process_private_commit_bytes() -> int:
+    """Current process PRIVATE COMMIT in bytes (0 = unknown).
+
+    This is the number the box's commit charge is spent on, and it is NOT the
+    resident set: MEASURED 2026-11-27 on this tree, a transcribe child parked at
+    1 355 MB private / 32 MB rss (42x), and the watcher's own card for pid 25168
+    read 0.88 GB private against 0.22 GB resident. ``_process_rss_bytes``
+    deliberately returns ``max(WorkingSet, PrivateUsage)``, which cannot tell
+    those two populations apart, so a ceiling expressed in private commit needs
+    its own probe.
+
+    Windows: ``PrivateUsage`` from PROCESS_MEMORY_COUNTERS_EX is exactly the
+    committed private bytes (what Task Manager reports as "Commit size").
+    POSIX: ``/proc/self/statm`` field 3 is the resident page count and field 4
+    the data+stack pages; private commit has no exact equivalent, so RSS is the
+    honest lower bound and callers must treat it as such. Never raises.
+    """
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        return int(psutil.Process().memory_info().private)
+    except Exception:
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    try:
+        if os.name == "nt":
+            return _win32_memory_counters()[1]
+        with open("/proc/self/statm", encoding="utf-8") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
+    return 0
+
+
 def _process_rss_bytes() -> int:
     """Current process RSS in bytes (0 = unknown).
 
@@ -1068,36 +1141,12 @@ def _process_rss_bytes() -> int:
     # stdlib fallback: no extra dependency, works in the frozen exe.
     try:
         if os.name == "nt":
-            import ctypes
-            from ctypes import wintypes
-
-            class _PMC(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX (has PrivateUsage)
-                _fields_ = [  # noqa: RUF012
-                    ("cb", wintypes.DWORD),
-                    ("PageFaultCount", wintypes.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t),
-                    ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t),
-                    ("PeakPagefileUsage", ctypes.c_size_t),
-                    ("PrivateUsage", ctypes.c_size_t),
-                ]
-
-            h = ctypes.windll.kernel32.GetCurrentProcess()
-            pmc = _PMC()
-            pmc.cb = ctypes.sizeof(_PMC)
-            # argtypes must be set once — psapi variant is the stable one on Win10/11.
-            fn = ctypes.windll.psapi.GetProcessMemoryInfo
-            fn.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
-            fn.restype = wintypes.BOOL
-            if fn(h, ctypes.byref(pmc), pmc.cb):
+            ws, private = _win32_memory_counters()
+            if ws:
                 # PrivateUsage is the committed private bytes — closer to RSS than
                 # WorkingSet (which is trimmed under pressure). Use the larger of
                 # the two so the cap never silently under-reports.
-                return int(max(pmc.WorkingSetSize, pmc.PrivateUsage))
+                return int(max(ws, private))
         else:
             # POSIX: /proc/self/statm page 1 is VmRSS in pages; resource fallback.
             try:
@@ -11290,6 +11339,27 @@ def _generation_should_end(seconds: float, jobs: int, pending: bool) -> bool:
     """
     return not pending and _generation_spent(seconds, jobs)
 
+
+def _private_commit_over_ceiling() -> int:
+    """Private commit in MB when it exceeds the declared idle ceiling, else 0.
+
+    The exit is triggered by the NUMBER, not only by the clock. MEASURED
+    2026-11-27: a child 9.3 minutes old already held 0.88 GB private while the
+    box ran at 89 % commit charge, and this function's predecessor only LOGGED
+    ``IDLE_PRIVATE_COMMIT_CEILING_MB`` inside the 1 800 s branch - so for the
+    first half hour of every generation the declared ceiling bounded nothing.
+    A ceiling that does not refuse is a comment.
+
+    0 means "cannot measure" as well as "under the ceiling": a probe that fails
+    must fall back to the age/job bound rather than exit a healthy worker on a
+    reading it does not have.
+    """
+    mb = _process_private_commit_bytes() // (1024 * 1024)
+    if mb > IDLE_PRIVATE_COMMIT_CEILING_MB:
+        return mb
+    return 0
+
+
 def _generation_action(bounded: bool, spent_s: float, jobs: int, pending) -> str:
     """What a spent generation does: ``exit`` (child) / ``release`` (in-process) / ``keep``.
 
@@ -11752,14 +11822,21 @@ def _run_worker(
                 # alone by design.
                 if not once and bounded_generation:
                     spent_s = time.monotonic() - generation_started
-                    if _generation_should_end(spent_s, generation_jobs, pending):
+                    over_mb = _private_commit_over_ceiling()
+                    # Name the trigger: an operator reading this line must not
+                    # have to guess whether the clock or the number fired.
+                    why = "private commit over ceiling" if over_mb else ""
+                    if not why and _generation_should_end(spent_s, generation_jobs, pending):
+                        why = "generation spent"
+                    if why:
                         logger.info(
-                            "archive transcribe: generation spent (%.0f s, %d job(s)) "
-                            "and idle - exiting; a live idle worker holds ~1 637 MB "
-                            "private, above the %d MB ceiling, and only a process "
-                            "exit returns it",
+                            "archive transcribe: idle generation ending (%s; "
+                            "%.0f s, %d job(s), %d MB private vs %d MB ceiling) - "
+                            "exiting; only a process exit returns native arenas",
+                            why,
                             spent_s,
                             generation_jobs,
+                            _process_private_commit_bytes() // (1024 * 1024),
                             IDLE_PRIVATE_COMMIT_CEILING_MB,
                         )
                         return

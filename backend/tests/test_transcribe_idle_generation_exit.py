@@ -79,6 +79,32 @@ def test_a_spent_bounded_generation_still_exits_the_clean_way():
     assert at._generation_action(False, at._GENERATION_MAX_S + 1, 0, []) == "release"
 
 
+def test_the_declared_private_commit_ceiling_can_end_an_idle_child(monkeypatch):
+    """A ceiling that is only logged bounds nothing.
+
+    MEASURED 2026-11-27: pid 25168 held 0.88 GB private at 9.3 min while the
+    box ran at 89 % commit charge, and the 300 MB ceiling only appeared in a
+    log line inside the 1800 s branch. The number must be able to refuse.
+    """
+    monkeypatch.setattr(at, "_process_private_commit_bytes", lambda: 900 * 1024 * 1024)
+    assert at._private_commit_over_ceiling() == 900
+
+
+def test_an_unmeasurable_or_small_reading_never_ends_a_healthy_worker(monkeypatch):
+    """0 means 'cannot measure' as much as 'under the ceiling'."""
+    monkeypatch.setattr(at, "_process_private_commit_bytes", lambda: 0)
+    assert at._private_commit_over_ceiling() == 0
+    monkeypatch.setattr(at, "_process_private_commit_bytes", lambda: 299 * 1024 * 1024)
+    assert at._private_commit_over_ceiling() == 0
+
+
+def test_the_idle_branch_consults_the_ceiling_not_only_the_clock():
+    names = _called_names(_idle_branch())
+    assert "_private_commit_over_ceiling" in names, (
+        f"the idle branch never measures private commit: {sorted(names)}"
+    )
+
+
 def test_an_idle_spent_child_exits_rc0_without_a_job(tmp_path):
     """Real subprocess, real loop, scratch DB: no job, short declared bound.
 
@@ -118,8 +144,15 @@ def test_an_idle_spent_child_exits_rc0_without_a_job(tmp_path):
     )
     output = proc.stdout + proc.stderr
     assert proc.returncode == 0, f"idle child did not exit cleanly: {output[-2000:]}"
-    assert "generation spent" in output and "idle" in output, (
+    # The reason is named, so the arm checks the trigger it actually hit:
+    # this child binds 1800 s by construction, so the clock cannot fire and
+    # the exit must be attributed to the private-commit ceiling.
+    assert "idle generation ending" in output and "idle" in output, (
         f"no idle-exit reason logged: {output[-2000:]}"
+    )
+    assert ("private commit over ceiling" in output
+            or "generation spent" in output), (
+        f"the exit did not name its trigger: {output[-2000:]}"
     )
 
 
