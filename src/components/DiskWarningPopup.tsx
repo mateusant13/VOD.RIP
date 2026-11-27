@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, HardDrive } from 'lucide-react';
 import { apiGet, apiPost } from '../hooks/useApiClient';
 import { useI18n } from '../i18n';
+import { MODAL_Z } from '../layoutUtils';
 
 export interface DiskBurdenStatus {
   active: boolean;
@@ -97,7 +98,8 @@ export default function DiskWarningPopup({
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="disk-warning-title"
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 p-4"
+      className="fixed inset-0 flex items-center justify-center bg-black/70 p-4"
+      style={{ zIndex: MODAL_Z }}
     >
       <div className="max-w-md w-full border-2 border-amber-600 bg-zinc-950 p-4 flex flex-col gap-3">
         <div className="flex items-center gap-2">

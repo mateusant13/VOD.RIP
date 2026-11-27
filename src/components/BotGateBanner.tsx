@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, BookOpen, Loader2, X } from 'lucide-react';
 import { apiGet } from '../hooks/useApiClient';
 import { useI18n } from '../i18n';
+import { MODAL_Z } from '../layoutUtils';
 import { runSilentCookieExtensionInstall } from '../lib/cookieAutoInstall';
 
 /**
@@ -93,7 +94,10 @@ export default function BotGateBanner({
   const minutes = Math.max(1, Math.ceil(gate.youtube_gate_remaining_sec / 60));
 
   return (
-    <div className="fixed inset-x-0 top-0 z-[20000] flex justify-center pointer-events-none">
+    <div
+      className="fixed inset-x-0 top-0 flex justify-center pointer-events-none"
+      style={{ zIndex: MODAL_Z }}
+    >
       <div className="pointer-events-auto mx-3 mt-3 max-w-2xl bg-zinc-950 border-2 border-amber-500 text-zinc-100 shadow-2xl">
         <div className="flex items-start gap-3 px-4 py-3">
           <AlertTriangle size={18} className="text-amber-400 shrink-0 mt-0.5" aria-hidden />

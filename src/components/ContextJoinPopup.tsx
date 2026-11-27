@@ -22,6 +22,7 @@ import {
   waitForPreviewSessionReady,
 } from '../previewPlayerUtils';
 import type { ContextJoinPlan, ContextJoinSegment } from '../archiveSearchUtils';
+import { MODAL_Z } from '../layoutUtils';
 import { formatHmsFull } from '../utils';
 import { t } from '../i18n';
 import { previewResolveErrorKey } from '../previewResolveError';
@@ -254,7 +255,8 @@ export default function ContextJoinPopup({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80"
+      className="fixed inset-0 flex items-center justify-center bg-black/80"
+      style={{ zIndex: MODAL_Z }}
       role="dialog"
       aria-modal="true"
       aria-label="Context join"
