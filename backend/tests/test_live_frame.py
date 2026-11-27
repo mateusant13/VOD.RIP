@@ -51,7 +51,8 @@ def _first_live_rung(server: str) -> str | None:
     try:
         with urllib.request.urlopen(f"{server}/api/channels/live-status", timeout=120) as resp:
             payload = json.load(resp)
-    except Exception:
+    # Nothing live / app not up: None is the documented answer for this probe.
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT
         return None
     for status in (payload.get("statuses") or {}).values():
         for entry in (status or {}).get("live") or []:
@@ -69,6 +70,7 @@ def test_real_rung_decodes_a_jpeg_and_the_bucket_is_shared() -> None:
     server = os.environ.get("VODRIP_E2E_SERVER", "http://127.0.0.1:7903")
     src = _first_live_rung(server)
     if not src:
+        # skip-until: 2026-12-27 no live preview rung on the local server right now
         pytest.skip("no live entry with a preview rung on this server right now")
 
     t0 = time.time()

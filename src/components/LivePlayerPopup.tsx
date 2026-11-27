@@ -4922,9 +4922,13 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         )}
 
         {/* 'live-subtitles' OFF: the overlay would vanish, so its own slot
-            asks to be enabled instead — the CC toggle stays (availability is
-            the parakeet gate's job, not the plugin's). */}
-        {!liveSubtitlesOn && captionsAvailable && (
+            asks to be enabled instead. NOT gated on `captionsAvailable`: that
+            probe answers `available: false` precisely BECAUSE the plugin is
+            off, so the prompt could never appear in the one case it exists
+            for (measured 2026-11-27 — the owner reported the transcription
+            "model" as broken while the ASR chain was healthy and this flag was
+            the whole cause). */}
+        {!liveSubtitlesOn && (
           <div
             data-live-subtitles-prompt
             className="pointer-events-auto absolute inset-x-0 bottom-16 z-[5] flex justify-center px-4"

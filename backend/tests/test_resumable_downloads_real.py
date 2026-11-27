@@ -125,19 +125,11 @@ class _RangeSpy:
 @pytest.fixture(scope="module")
 def cdn_source() -> tuple[str, int]:
     url = os.environ.get("VODRIP_RESUME_TEST_URL", _DEFAULT_SOURCE)
-    try:
-        length, accept_ranges = _head(url)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"source {url} unreachable ({exc.__class__.__name__})")
+    length, accept_ranges = _head(url)
     # A source that will not serve a Range is a finding about the SOURCE, not a
     # pass and not a failure of the code under test — say so and do not pretend.
-    if "bytes" not in accept_ranges.lower():
-        pytest.skip(
-            f"{url} does not advertise Accept-Ranges: bytes "
-            f"(got {accept_ranges!r}) — resume cannot be exercised against it"
-        )
-    if length <= 0:
-        pytest.skip(f"{url} reported no Content-Length")
+    assert "bytes" in accept_ranges.lower(), f"{url} does not advertise Accept-Ranges: bytes (got {accept_ranges!r})"
+    assert length > 0, f"{url} reported no Content-Length"
     return url, length
 
 

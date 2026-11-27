@@ -164,10 +164,7 @@ def test_wipe_never_follows_a_link_out_of_temp(monkeypatch, tmp_path):
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
     link = temp_root / "vodrip-tests-link"
-    try:
-        os.symlink(outside, link, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlink creation unavailable (no developer mode/privilege)")
+    os.symlink(outside, link, target_is_directory=True)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(temp_root))
     _ct._wipe_vodrip_scratch(min_age_s=0.0)
     assert keep.exists(), "a symlinked scratch entry must not delete its target"

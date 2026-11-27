@@ -28,8 +28,6 @@ import ast
 import importlib.util
 import pathlib
 
-import pytest
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SPEC = ROOT / "vod-rip-asr.spec"
 
@@ -72,15 +70,14 @@ def _module_source(module_name: str) -> pathlib.Path:
     """
     top = module_name.split(".")[0]
     spec = importlib.util.find_spec(top)  # resolves the path, executes nothing
-    if spec is None or not spec.submodule_search_locations:
-        pytest.skip(f"{top} is not installed here")
+    assert spec is not None and spec.submodule_search_locations, f"{top} is not installed here"
     root = pathlib.Path(list(spec.submodule_search_locations)[0])
     parts = module_name.split(".")[1:]
     for candidate in (root.joinpath(*parts).with_suffix(".py"),
                       root.joinpath(*parts, "__init__.py")):
         if candidate.is_file():
             return candidate
-    pytest.skip(f"{module_name} source not found under {root}")
+    raise AssertionError(f"{module_name} source not found under {root}")
 
 
 def _module_scope_imports(module_name: str) -> set[str]:

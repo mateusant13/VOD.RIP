@@ -39,6 +39,7 @@ import pytest
 import yt_dlp
 
 from services import archive_ytdlp
+from services.hidden_spawn import no_window_kwargs
 
 # --- captured from a real production extract, 2026-10-05 --------------------
 # Video A0B8phymXOw (2.0 min, channel necrosow, id from the LIVE archive
@@ -195,8 +196,7 @@ def test_real_download_has_no_video_stream(tmp_path, monkeypatch):
     ffprobe is unavailable or the platform refuses the video outright.
     """
     exe = which("ffprobe")
-    if not exe:
-        pytest.skip("ffprobe not on PATH")
+    assert exe, "ffprobe not on PATH"
     monkeypatch.setenv("VODRIP_CACHE_DIR", str(tmp_path / "cache"))
     outdir = tmp_path / "attempt"
     try:
@@ -204,6 +204,7 @@ def test_real_download_has_no_video_stream(tmp_path, monkeypatch):
             _REAL_EXTRACT_VIDEO_ID, outdir, timeout_s=20 * 60.0)
     except Exception as exc:  # noqa: BLE001
         if "not available" in str(exc).lower() or "age" in str(exc).lower():
+            # skip-until: 2026-12-27 upstream age/geo-refuses the test video on this box
             pytest.skip(f"platform refused the video: {exc}")
         raise
 
@@ -212,8 +213,10 @@ def test_real_download_has_no_video_stream(tmp_path, monkeypatch):
          "-show_entries", "format=format_name,duration,bit_rate,size",
          "-of", "json", str(path)],
         capture_output=True, text=True, timeout=180,
+        **no_window_kwargs(),
     )
     if probe.returncode != 0:
+        # skip-until: 2026-12-27 the downloaded fixture is unreadable by this ffprobe right now
         pytest.skip(f"ffprobe could not read the download: {probe.stderr[:200]}")
     info = json.loads(probe.stdout)
     kinds = [s.get("codec_type") for s in info.get("streams", [])]

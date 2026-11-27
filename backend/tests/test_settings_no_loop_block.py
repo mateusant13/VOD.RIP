@@ -396,6 +396,7 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
      ambient_beat_unfinished, ambient_thread) = await _beat_and_poller(
         client, loop, _idle_window)
     if not ambient_delays or ambient_errors or ambient_beat_unfinished:
+        # skip-until: 2026-12-27 ambient calibration produced no usable beat sample on this host
         pytest.skip(
             "CANNOT-MEASURE: the calibration window produced no usable sample"
             f" (beats={len(ambient_delays)}, errors={ambient_errors!r},"
@@ -403,6 +404,7 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
         )
     ambient_worst = max(ambient_delays)
     if ambient_worst > _LOOP_STALL_BUDGET_S:
+        # skip-until: 2026-12-27 host stalls the un-locked beat longer than the loop budget
         pytest.skip(
             f"CANNOT-MEASURE: this box stalls {ambient_worst * 1000:.0f}ms per "
             f"{_LOOP_BEAT_S * 1000:.0f}ms beat with the SAME beat+poller workload "
@@ -469,6 +471,7 @@ async def test_liveness_endpoints_stay_live_during_busy_settings_save(client):
     # answered in 38ms and the wrapper was "not scheduled (governor
     # throttle/suspension)" for 1.8-2.1s.
     if worst_thread > _LOOP_STALL_BUDGET_S:
+        # skip-until: 2026-12-27 this process was suspended, invalidating the beat measurement
         pytest.skip(
             f"CANNOT-MEASURE: this process itself was suspended for "
             f"{worst_thread * 1000:.0f}ms (an ordinary thread beat is late by "

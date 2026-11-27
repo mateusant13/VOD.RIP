@@ -35,6 +35,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from services import archive_transcribe as at  # noqa: E402
 from services import caption_translate as ct  # noqa: E402
+from services.hidden_spawn import no_window_kwargs  # noqa: E402
 
 JFK_URL = "https://github.com/openai/whisper/raw/main/tests/jfk.flac"
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-caption-translate-"))
@@ -54,16 +55,15 @@ def _download_jfk() -> pathlib.Path:
         [_resolve_ffmpeg_exe(), "-y", "-v", "error", "-i", str(flac),
          "-ar", "16000", "-ac", "1", str(_AUDIO)],
         check=True, capture_output=True, timeout=120,
+        **no_window_kwargs(),
     )
     return _AUDIO
 
 
 @pytest.mark.real
 def test_real_english_speech_translates_to_pt_br() -> None:
-    if at._parakeet_resolve_dir() is None:
-        pytest.skip("parakeet model not installed (run a transcription job to fetch it)")
-    if ct.nllb_dir() is None:
-        pytest.skip("NLLB translation model not installed (run download_models())")
+    assert at._parakeet_resolve_dir() is not None, "parakeet model not installed"
+    assert ct.nllb_dir() is not None, "NLLB translation model not installed"
 
     audio = at.decode_audio(str(_download_jfk()))
     assert len(audio) / 16000 > 8.0, "JFK clip should be ~11 s"

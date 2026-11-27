@@ -260,6 +260,7 @@ def test_window_status_reads_window_hls_once(monkeypatch, tmp_path):
 
 # --- site 4: boot must not spawn `cmd /c ver` ------------------------------
 
+@pytest.mark.skipif(sys.platform != "win32", reason="win32-only boot path")
 def test_boot_platform_probe_never_shells_out(monkeypatch):
     """HEAD: `ver`, `command /c ver`, `cmd /c ver` (EVENT LOOP LAG 6 266 ms).
 
@@ -270,8 +271,6 @@ def test_boot_platform_probe_never_shells_out(monkeypatch):
     is reloaded to its own `_syscmd_ver` first, and only `run.py` is allowed to
     defuse the probe; the harness's patch is restored afterwards.
     """
-    if sys.platform != "win32":
-        pytest.skip("win32-only boot path")
     import importlib
 
     import platform as platform_mod

@@ -25,6 +25,7 @@ import numpy as np
 import pytest
 
 from services import photon_asr
+from services.hidden_spawn import no_window_kwargs
 
 # The model's own files, in kestrel's loader order, with the manifest name
 # that makes the ternary branch load. Sizes are small and declared by the
@@ -243,6 +244,7 @@ def test_real_runner_names_missing_weights_before_the_heavy_import(hermetic, tmp
     proc = sp.run(
         [sys.executable, str(photon_asr.runner_path()), str(req)],
         capture_output=True, timeout=60,
+        **no_window_kwargs(),
     )
 
     assert proc.returncode != 0
@@ -458,10 +460,7 @@ def test_real_weights_resolve_to_a_complete_checkpoint():
     their published bytes, or they raise the named error. Never a hang, never
     a 0-byte checkpoint handed on as if it were a model.
     """
-    try:
-        resolved = photon_asr.resolve_weights()
-    except photon_asr.PhotonWeightsMissing as exc:
-        pytest.skip(f"no local Photon weights on this box: {exc}")
+    resolved = photon_asr.resolve_weights()
 
     assert resolved.is_dir()
     for name in photon_asr._BASE_WEIGHT_FILES:

@@ -15,8 +15,8 @@ import uuid
 
 import pytest
 
-if __import__("os").name != "nt":  # pragma: no cover - Windows-only guard
-    pytest.skip("Windows named-mutex guard", allow_module_level=True)
+pytestmark = pytest.mark.skipif(
+    __import__("os").name != "nt", reason="Windows named-mutex guard")
 
 from background_server import _singleton_mutex_held  # noqa: E402
 

@@ -92,6 +92,7 @@ def test_real_sweep_passes_10_minutes_of_chat(_real_env):
     """The full-chat sweep on a real multi-hour VOD must store chat well
     beyond the old ~6-minute head (bounded by max_messages)."""
     if not _gql_reachable():
+        # skip-until: 2026-12-27 gql.twitch.tv unreachable from this box
         pytest.skip("gql.twitch.tv unreachable — live suite")
 
     archive_db.execute("DELETE FROM messages WHERE platform='twitch' AND video_id=?", (REAL_VIDEO_ID,))

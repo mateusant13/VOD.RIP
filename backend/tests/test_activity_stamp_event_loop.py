@@ -43,9 +43,6 @@ async def _send(_message):
 
 def test_a_wedged_executor_cannot_silence_the_request_path(monkeypatch):
     app_module = pytest.importorskip("app")
-    if not hasattr(app_module, "_ActivityRateLimitASGI"):
-        pytest.skip("app module has no _ActivityRateLimitASGI (import needs the full app)")
-
     release = threading.Event()
     real_submit = concurrent.futures.ThreadPoolExecutor.submit
     wedged_calls = []

@@ -142,7 +142,12 @@ def _transcribe(video_id: str) -> dict:
     return transcribe_video(PLATFORM, video_id)
 
 
-def _run() -> None:
+def _run() -> dict:
+    """Run both decode paths and return the measured partition facts.
+
+    The caller states the claims (see test_transcribe_shards); this helper only
+    measures, so a green arm is a property of the data and not of a print.
+    """
     # Suite-order robustness: a stale probe cache (a transient nvidia-smi
     # failure earlier in this process, or a hermetic test that patched the
     # gates) must not fail the REAL routing below — re-probe fresh.
@@ -154,6 +159,12 @@ def _run() -> None:
     # --- (a) decode iterator + shard file contract -------------------------
     check_dir = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-shardcheck-"))
     try:
+        # POPULATION, measured by the other decode path (f32le full array): the
+        # shard partition below is only a claim against an independent count.
+        import numpy as np
+
+        full = archive_transcribe.decode_audio(str(fixture))
+        population = int(full.size)
         shards = list(_decode_to_shards(str(fixture), shard_sec=SHARD_SEC, out_dir=str(check_dir)))
         files = sorted(check_dir.glob("shard_*.i16"))
         assert len(shards) >= 2, f"fixture must span >= 2 shards: {len(shards)}"
@@ -170,6 +181,43 @@ def _run() -> None:
             "non-tail shards must be exactly fixed-duration"
         )
         assert files[-1].stat().st_size <= full_shard_bytes
+
+        # PARTITION PROPERTY: the shards must tile the whole stream exactly
+        # once — no gap (a sample never yielded) and no overlap (a sample
+        # yielded twice). Each start is checked against the running sample
+        # cursor, so a shard that begins early or late is named.
+        starts = [start for start, _ in shards]
+        assert starts == [i * SHARD_SEC for i in range(len(shards))], (
+            f"shard starts are not the fixed grid: {starts}"
+        )
+        cursor = 0
+        for i, (_, arr) in enumerate(shards):
+            want = i * int(SHARD_SEC * SAMPLE_RATE)
+            assert cursor == want, (
+                f"shard {i} starts at sample {cursor}, expected {want}: the "
+                f"previous shard {'overlapped' if cursor > want else 'left a gap in'} "
+                f"the stream"
+            )
+            assert arr.size > 0, f"shard {i} yielded an empty array"
+            cursor += int(arr.size)
+        assert cursor == population, (
+            f"the shard partition covers {cursor} of {population} samples "
+            f"({population - cursor} unaccounted) — a decode gap is silent "
+            f"audio loss"
+        )
+        # ...and the concatenation IS the waveform the full-array path decodes,
+        # so "covers every sample" means the right samples in the right order.
+        joined = np.concatenate([arr for _, arr in shards])
+        assert np.array_equal(joined, full), (
+            "the shard partition reorders or rewrites the stream: "
+            f"max |diff| = {float(np.abs(joined - full).max())}"
+        )
+        partition = {
+            "population": population,
+            "shard_sizes": [int(arr.size) for _, arr in shards],
+            "starts": starts,
+            "covered": cursor,
+        }
     finally:
         shutil.rmtree(check_dir, ignore_errors=True)
 
@@ -271,6 +319,14 @@ def _run() -> None:
     print("  cleanup: success + failure paths verified (no vodrip-shards-* left)")
 
     shutil.rmtree(_TMP, ignore_errors=True)
+    return {
+        "partition": partition,
+        "shard_count": len(files),
+        "sharded_text": text_a,
+        "full_text": text_b,
+        "events": (len(full_events), len(shard_events)),
+        "total_sec": stats_a["total_sec"],
+    }
 
 
 @pytest.mark.real  # real whisper inference (~50-90s/core) — opt-in
@@ -278,11 +334,32 @@ def test_transcribe_shards() -> None:
     if pathlib.Path(os.environ["VODRIP_ARCHIVE_DB"]) != archive_db._db_path():
         import pytest
 
+        # skip-until: 2026-12-27 merged runs bind archive_db to a scratch DB
         pytest.skip(
             "archive_db already bound to another DB in this process — "
             "run standalone: python tests/test_transcribe_shards.py"
         )
-    _run()
+    facts = _run()
+
+    # The arm's OWN claim, restated on the returned measurement: the shard
+    # partition covers the fixture's samples exactly once and reproduces the
+    # waveform the other decode path produces.
+    partition = facts["partition"]
+    assert facts["shard_count"] >= 2, f"fixture did not span shards: {facts}"
+    assert partition["covered"] == partition["population"] > 0, partition
+    assert sum(partition["shard_sizes"]) == partition["population"], partition
+    assert all(size > 0 for size in partition["shard_sizes"]), partition
+    # No overlap follows from the grid + exact total: a duplicated sample would
+    # have to be paid for by a missing one (the sizes sum to the population)
+    # and every shard starts on its own grid slot.
+    limit = int(SHARD_SEC * SAMPLE_RATE)
+    assert all(size <= limit for size in partition["shard_sizes"]), partition
+    assert partition["starts"] == [i * SHARD_SEC for i in range(facts["shard_count"])], partition
+    assert facts["sharded_text"] == facts["full_text"], (
+        "the decode strategies disagree on the transcript\n"
+        f"  sharded:     {facts['sharded_text']!r}\n"
+        f"  non-sharded: {facts['full_text']!r}"
+    )
 
 
 def test_cpu_limiter_is_thread_reentrant(monkeypatch):

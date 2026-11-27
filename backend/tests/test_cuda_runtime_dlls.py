@@ -47,8 +47,7 @@ def test_cublaslt13_loads_only_after_ensure_cuda_libs():
         for p in Path(root).glob(f"nvidia/cu13/bin/*/{dll}")
         if p.is_file()
     ]
-    if not installed:
-        pytest.skip(f"no cu13 wheel on this box (looked for nvidia/cu13/bin/*/{dll})")
+    assert installed, f"no cu13 wheel on this box (looked for nvidia/cu13/bin/*/{dll})"
 
     at = _fresh_module()
 

@@ -25,6 +25,7 @@ def test_a_real_playable_file_is_still_complete(tmp_path):
     import subprocess
 
     from services.download_cleanup import is_video_complete
+    from services.hidden_spawn import no_window_kwargs
     from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe
 
     ffmpeg = _resolve_ffmpeg_exe()
@@ -33,9 +34,11 @@ def test_a_real_playable_file_is_still_complete(tmp_path):
         [ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x64:rate=10",
          "-pix_fmt", "yuv420p", str(good)],
         capture_output=True, timeout=120,
+        **no_window_kwargs(),
     )
     if not good.exists() or good.stat().st_size < 5_000:
         import pytest as _pytest
+        # skip-until: 2026-12-27 this ffmpeg's 2s/64x64 sample is ~3.5KB, below the 5KB gate
         _pytest.skip("cannot synthesize a sample with this ffmpeg")
     # The 100 KB floor is a separate contract; this arm is about the ffprobe gate.
     assert good.read_bytes().find(b"moov") != -1

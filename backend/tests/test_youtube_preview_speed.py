@@ -40,4 +40,5 @@ def test_youtube_preview_session_post_warm_under_3s():
                 client.delete(f"/api/preview/session/{r.json()['session_id']}", timeout=10.0)
                 return
             last_err = r.text
+        # skip-until: 2026-12-27 all titiltei probe URLs are extract-blocked
         pytest.skip(f"YouTube extract blocked for titiltei probes: {last_err[:200]}")

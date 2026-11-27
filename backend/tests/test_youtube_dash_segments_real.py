@@ -169,5 +169,6 @@ def test_youtube_window_hls_segments_zero_one_two():
             break
 
     if not tested:
+        # skip-until: 2026-12-27 no DASH window-HLS YouTube URL in the candidate set right now
         pytest.skip("no DASH window-HLS YouTube URL in candidates")
     assert not failures, "\n".join(failures)

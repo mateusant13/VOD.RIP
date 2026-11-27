@@ -39,6 +39,7 @@ def _create_session(client: TestClient, url: str) -> dict:
     if r.status_code == 500:
         detail = (r.json().get("detail") or "").lower()
         if "unavailable" in detail or "try again" in detail:
+            # skip-until: 2026-12-27 YouTube bot-gate blocked the extract right now
             pytest.skip(f"YouTube extract blocked: {r.json().get('detail')}")
     assert r.status_code == 200, r.text
     return r.json()
@@ -165,5 +166,6 @@ def test_youtube_preview_playback_proof():
             finally:
                 client.delete(f"/api/preview/session/{sid}", timeout=10.0)
     if all("session create blocked" in err for err in errors):
+        # skip-until: 2026-12-27 all playback-proof probe URLs are extract-blocked
         pytest.skip("YouTube extract blocked for all probe URLs")
     pytest.fail("\n".join(errors))

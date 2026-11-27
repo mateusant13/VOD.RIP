@@ -62,6 +62,7 @@ class TestOnePytestAtATime:
         try:
             live = gate.live_pytest_processes()
         except RuntimeError as exc:  # pragma: no cover - only on a broken host
+            # skip-until: 2026-12-27 WMI guard query unavailable on this host right now
             pytest.skip(f"guard query unavailable: {exc}")
         assert isinstance(live, list)
         for entry in live:
@@ -86,6 +87,7 @@ class TestOnePytestAtATime:
                 try:
                     seen = gate.live_pytest_processes()
                 except RuntimeError as exc:  # pragma: no cover - broken host only
+                    # skip-until: 2026-12-27 WMI guard query unavailable on this host right now
                     pytest.skip(f"guard query unavailable: {exc}")
                 pids = {entry["pid"] for entry in seen}
                 if proc.pid in pids or time.monotonic() >= deadline:
@@ -153,10 +155,7 @@ class TestNodeModules:
         for i in range(gate.MIN_NODE_MODULE_FILES + 5):
             (real / "pkg" / f"f{i}.js").write_text("x", encoding="utf-8")
         link = tmp_path / "node_modules"
-        try:
-            os.symlink(real, link, target_is_directory=True)
-        except (OSError, NotImplementedError, AttributeError) as exc:
-            pytest.skip(f"cannot create a directory link here: {exc}")
+        os.symlink(real, link, target_is_directory=True)
         n, _ = gate.node_modules_state(tmp_path)
         assert n >= gate.MIN_NODE_MODULE_FILES, (
             f"junctioned node_modules counted {n} files, expected >= "
@@ -167,10 +166,7 @@ class TestNodeModules:
         import os
         d = tmp_path / "loop"
         d.mkdir()
-        try:
-            os.symlink(tmp_path, d / "self", target_is_directory=True)
-        except (OSError, NotImplementedError, AttributeError) as exc:
-            pytest.skip(f"cannot create a directory link here: {exc}")
+        os.symlink(tmp_path, d / "self", target_is_directory=True)
         (d / "a.txt").write_text("x", encoding="utf-8")
         assert gate.count_files(d, cap=100) >= 1
 
@@ -464,8 +460,6 @@ class TestRealInputs:
 
     def test_a_real_video_id_comes_from_the_live_archive_read_only(self):
         import probe
-        if not Path(probe.LIVE_ARCHIVE).exists():
-            pytest.skip("live archive not present on this host")
         out = probe.pick_real_youtube_video(probe.LIVE_ARCHIVE)
         assert out["ok"] is True, out
         assert out["video_id"] and isinstance(out["video_id"], str)

@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from services.hidden_spawn import no_window_kwargs
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 LIVE_SLUGS = ("xqc", "kaicenat", "jynxzi", "tarik")
@@ -36,11 +38,14 @@ def _live_master() -> tuple[str, str]:
     for slug in LIVE_SLUGS:
         try:
             info = live_capture.kick_live_info(slug)
-        except Exception:  # noqa: BLE001 - a dead API is a skip, not a failure
+        # A dead channel API is a skip, not a failure: the caller iterates the
+        # next slug, and the arm's own assert names what it needed.
+        except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT
             continue
         url = (info or {}).get("url")
         if url:
             return slug, str(url)
+    # skip-until: 2026-12-27 no live Kick channel is up right now
     pytest.skip("no live Kick channel among %s right now" % (LIVE_SLUGS,))
 
 
@@ -74,6 +79,7 @@ def test_a_cancelled_live_capture_is_a_playable_mp4(tmp_path):
         capture_output=True,
         text=True,
         timeout=60,
+        **no_window_kwargs(),
     )
     assert probe.returncode == 0, f"ffprobe rejected the capture: {probe.stderr[:400]}"
 

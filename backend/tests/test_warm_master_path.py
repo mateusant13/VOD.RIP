@@ -283,10 +283,7 @@ def test_a_missing_session_is_404_not_400_on_the_quality_route():
     from fastapi import HTTPException
     from routers import preview as preview_router
 
-    try:
-        preview_router.preview_set_quality  # noqa: B018 - surface exists
-    except AttributeError:  # pragma: no cover - route renamed
-        pytest.skip("quality route renamed")
+    assert hasattr(preview_router, "preview_set_quality"), "quality route renamed"
     import asyncio
 
     req = preview_router.PreviewQualityUpdateRequest(prefer_height=720)

@@ -39,7 +39,7 @@ test.describe('MSE-direct window-HLS', () => {
     // This spec targets a dedicated `vite preview` build on :4173 (see file
     // header). The main suite never starts it — skip cleanly instead of
     // failing with ERR_CONNECTION_REFUSED on goto().
-    test.skip(!(await previewServerUp()), 'no preview build server on :4173 — run `npx vite preview --port 4173` with VITE_PREVIEW_MSE_DIRECT=true');
+    test.skip(!(await previewServerUp()), 'no preview build server on :4173 — run `npx vite preview --port 4173` with VITE_PREVIEW_MSE_DIRECT=true');// skip-until: 2026-12-27 no :4173 preview build server; needs a VITE_PREVIEW_MSE_DIRECT=true build
   });
 
   test('attaches a blob: MediaSource URL and plays', async ({ page }) => {
@@ -48,7 +48,7 @@ test.describe('MSE-direct window-HLS', () => {
     const flagOn = await page.evaluate(
       () => (window as unknown as { __VITE_PREVIEW_MSE_DIRECT__?: boolean }).__VITE_PREVIEW_MSE_DIRECT__ === true,
     );
-    test.skip(!flagOn, 'VITE_PREVIEW_MSE_DIRECT not compiled in — build with the flag to run this spec');
+    test.skip(!flagOn, 'VITE_PREVIEW_MSE_DIRECT not compiled in — build with the flag to run this spec');// skip-until: 2026-12-27 window flag not compiled in; needs VITE_PREVIEW_MSE_DIRECT=true build
 
     // Give the MSE player time to attach + buffer.
     await page.waitForFunction(
@@ -78,7 +78,7 @@ test.describe('MSE-direct window-HLS', () => {
     const flagOn = await page.evaluate(
       () => (window as unknown as { __VITE_PREVIEW_MSE_DIRECT__?: boolean }).__VITE_PREVIEW_MSE_DIRECT__ === true,
     );
-    test.skip(!flagOn, 'VITE_PREVIEW_MSE_DIRECT not compiled in');
+    test.skip(!flagOn, 'VITE_PREVIEW_MSE_DIRECT not compiled in');// skip-until: 2026-12-27 window flag not compiled in; needs VITE_PREVIEW_MSE_DIRECT=true build
 
     await page.waitForFunction(
       () => {

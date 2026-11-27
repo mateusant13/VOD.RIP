@@ -51,7 +51,9 @@ def _archive_db() -> Path | None:
         from services import disk_hygiene
 
         path = Path(disk_hygiene.data_dir()) / "archive.db"
-    except Exception:  # noqa: BLE001 - a unit run has no settings/disk context
+    # A unit run has no settings/disk context; "path unknown" is the answer,
+    # not a failure to report.
+    except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT
         return None
     return path if path.exists() and path.stat().st_size > 0 else None
 
@@ -59,6 +61,7 @@ def _archive_db() -> Path | None:
 def test_author_filter_plan_uses_the_lookup_index() -> None:
     db = _archive_db()
     if db is None:
+        # skip-until: 2026-12-27 unit runs pin VODRIP_DATA_DIR to scratch, no live archive here
         pytest.skip("no archive.db on this box")
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     try:
@@ -70,6 +73,7 @@ def test_author_filter_plan_uses_the_lookup_index() -> None:
             )
         }
         if not indexes:
+            # skip-until: 2026-12-27 author functional indexes not built in this scratch archive; run scripts/archive-author-index.py
             pytest.skip("author indexes not built: run scripts/archive-author-index.py")
         plan = " | ".join(
             str(row[3]) for row in con.execute("EXPLAIN QUERY PLAN " + AUTHOR_SQL, ("a", "a"))
@@ -90,8 +94,6 @@ def test_author_index_ddl_matches_the_query_expression() -> None:
     import importlib.util
 
     script = Path(__file__).resolve().parents[2] / "scripts" / "archive-author-index.py"
-    if not script.exists():
-        pytest.skip("maintenance script moved")
     spec = importlib.util.spec_from_file_location("archive_author_index", script)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

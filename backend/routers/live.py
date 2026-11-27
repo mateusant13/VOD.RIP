@@ -111,9 +111,9 @@ async def live_captions_available(
     try:
         from services.plugin_registry import is_enabled as _feat_enabled
         if not _feat_enabled("live-subtitles"):
-            return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "translation_available": False, "low_latency": False}
+            return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "plugin_enabled": False, "translation_available": False, "low_latency": False}
     except Exception:
-        return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "translation_available": False, "low_latency": False}
+        return {"available": False, "pending": False, "reason": "live-subtitles plugin is disabled", "plugin_enabled": False, "translation_available": False, "low_latency": False}
     import os
     from services.live_captions import (
         LOW_LATENCY_ENV,
@@ -137,6 +137,13 @@ async def live_captions_available(
         "available": ok,
         "pending": pending,
         "reason": reason or None,
+        # Reported separately from `available`: the popup's "enable
+        # live-subtitles" prompt was gated on `available`, which is FALSE
+        # precisely when the plugin is off — so the one case that needed the
+        # prompt never showed it (measured 2026-11-27: the owner reported "the
+        # model or whatever is not working" for a healthy ASR chain with the
+        # plugin disabled).
+        "plugin_enabled": True,
         "translation_available": translation_ok,
         "low_latency": low_latency,
     }

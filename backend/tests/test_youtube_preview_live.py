@@ -27,6 +27,7 @@ async def test_youtube_preview_session_and_stream(url: str):
         if create.status_code == 500:
             detail = (create.json().get("detail") or "").lower()
             if "unavailable" in detail or "try again" in detail:
+                # skip-until: 2026-12-27 YouTube bot-gate blocked the extract right now
                 pytest.skip(f"YouTube extract blocked: {create.json().get('detail')}")
         assert create.status_code == 200, create.text
         body = create.json()
