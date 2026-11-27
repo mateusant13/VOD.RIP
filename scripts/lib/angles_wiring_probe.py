@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wiring-census arms for the remaining families of harness/angles.tsv.
+"""Wiring-census arms for the remaining families of harness/angulos.tsv.
 
 Every arm parses a REAL artifact: the pytest/vitest file (or product module) that
 carries the angle, then requires a symbol present in both that artifact and a

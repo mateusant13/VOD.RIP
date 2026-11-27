@@ -1,6 +1,6 @@
 """The angles gate refuses the shape it was written against.
 
-`harness/angles.tsv` measured 2026-11-26 held 4 032 rows, 168 route strings times 24
+`harness/angulos.tsv` measured 2026-11-26 held 4 032 rows, 168 route strings times 24
 angles, and every one read `VERDICT: PASS` with an empty `cmd`/`expect`/`neg`; 600
 of them cited `tmp/...` paths no other checkout can reproduce. A gate is only worth
 having if its refusals bite, so each is proven here on a table that differs from a
@@ -42,7 +42,7 @@ class Fixture:
     tmp: Path
 
     def judged(self, rows=None, fill=False):
-        path = gate._write(str(self.tmp / "angles.tsv"), rows if rows is not None else self.rows,
+        path = gate._write(str(self.tmp / "angulos.tsv"), rows if rows is not None else self.rows,
                            header=True)
         text = "| ID | Surface |\n|---|---|\n| VAL-01 | boots |\n"
         self.validation.write_text(text + ("| VAL-02 | # FILL |\n" if fill else ""),
@@ -68,8 +68,8 @@ def table(tmp_path) -> Fixture:
                              "a real arm"])
             else:
                 rows.append([cap, f"{code}-{name}", "", "", "", "missing: synthetic hole"])
-    gate._write(str(tmp_path / "angles.tsv"), rows, header=True)
-    return Fixture(table=tmp_path / "angles.tsv", axis=axis, validation=validation,
+    gate._write(str(tmp_path / "angulos.tsv"), rows, header=True)
+    return Fixture(table=tmp_path / "angulos.tsv", axis=axis, validation=validation,
                    rows=rows, tmp=tmp_path)
 
 
@@ -134,7 +134,7 @@ def test_absent_input_is_cannot_judge_not_pass(table):
 
 def test_the_real_table_is_honest():
     """The shipped table: PASS rows derived from real arms, holes named, no tmp/ citation."""
-    rc, payload = gate.check(str(ROOT / "harness" / "angles.tsv"),
+    rc, payload = gate.check(str(ROOT / "harness" / "angulos.tsv"),
                              str(ROOT / "harness" / "features.json"),
                              str(ROOT / "revival" / "VALIDATION.md"))
     assert rc == 0, payload["refusals"][:5]
@@ -143,7 +143,7 @@ def test_the_real_table_is_honest():
     assert summary["malformed"] == 0
     assert summary["capabilities"] == 14 and summary["angle_classes"] == 24
     assert summary["pass"] > 0, "a matrix with no measured row is the old fiction"
-    text = (ROOT / "harness" / "angles.tsv").read_text(encoding="utf-8")
+    text = (ROOT / "harness" / "angulos.tsv").read_text(encoding="utf-8")
     assert "tmp/" not in text
     # A stored verdict is the defect this table exists to remove; a note may
     # narrate one ("never reached a VERDICT"), so key on the stored form.

@@ -1,6 +1,6 @@
 {
  "schema": "vodrip.harness/axis/v1",
- "purpose": "The capability axis that harness/angles.tsv is indexed by. One id is one thing the product can do for its owner, not one HTTP route: a route list cannot describe a capability, and 24 angles times 168 routes produced 4032 rows that all read VERDICT: PASS with an empty cmd. scripts/angles_gate.py refuses any angle row whose feature id is absent here.",
+ "purpose": "The capability axis that harness/angulos.tsv is indexed by. One id is one thing the product can do for its owner, not one HTTP route: a route list cannot describe a capability, and 24 angles times 168 routes produced 4032 rows that all read VERDICT: PASS with an empty cmd. scripts/angles_gate.py refuses any angle row whose feature id is absent here.",
  "read_by": [
   "scripts/angles_gate.py"
  ],

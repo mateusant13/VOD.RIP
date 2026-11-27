@@ -1,4 +1,4 @@
-"""Two-directional heatmap angle arms for `harness/angles.tsv`.
+"""Two-directional heatmap angle arms for `harness/angulos.tsv`.
 
 One invocation = one FRESH scratch archive: VODRIP_ARCHIVE_DB is set before any
 backend import, so no arm can write the product DB. `--neg` swaps the fixture
@@ -309,7 +309,7 @@ def a17(neg: bool) -> str:
     ok = (not rows or rows[0]["text"] == "kept") and any(
         "chat_near failed" in line for line in records
     )
-    return verify("A17", ok, f"rows={len(rows)} diagnostics={records[:2]}")
+    return verify("A17", ok, f"rows={len(rows)} diagnostics={records[:2]}")  # impl-gate: allow-SILENT-TRUNCATION — failure detail is capped at two records; the full log line stays readable in the probe output above it
 
 
 def a18(neg: bool) -> str:

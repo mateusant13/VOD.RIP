@@ -59,7 +59,7 @@ Follow this exact decision tree on **every** user message before touching code:
 1. **Classify the Request First (pick ONE primary type):**
    - **Question / Explanation** (*"how does X work?", "why did Y happen?"*) -> Read `features/INDEX.md` first, then jump directly to the named owning `file:line`. Never scan the whole repo blindly.
    - **Proposal / Design / Trade-off** -> Read `features/INDEX.md` + `benchmarks/budgets.json` + `benchmarks/sliders.json`. State current behavior, target shape, blast radius, and metric impact before writing code.
-   - **Bug / Defect / Regression** -> Check `features/INDEX.md` (inputs/outputs & interlinks) + `harness/angles.tsv` + `codeintel trace` / runtime logs. Reproduce with a failing RED test or offline twin in `harness/twins/` **before** editing.
+   - **Bug / Defect / Regression** -> Check `features/INDEX.md` (inputs/outputs & interlinks) + `harness/angulos.tsv` + `codeintel trace` / runtime logs. Reproduce with a failing RED test or offline twin in `harness/twins/` **before** editing.
    - **Feature / Improvement** -> Check `features/INDEX.md` + `revival/COMMANDS.md` + `benchmarks/budgets.json`. Plan the smallest vertical slice (`<=400` LOC), isolate in a git worktree, wire into real entrypoints (zero unwired ghosts).
    - **Performance / Slow Loop / Refactor** -> Run `codeintel health` + `codeintel trace` + `benchmarks/budgets.json` + `revival/FRICTION.json`. Measure BEFORE on the real target, optimize, prove AFTER on the same instrument.
 
@@ -67,7 +67,7 @@ Follow this exact decision tree on **every** user message before touching code:
    1. `features/INDEX.md` — macro architecture, inputs, outputs, and feature interlinks.
    2. `revival/COMMANDS.md` — verified build, fast-test (`<15s`), offline twin, and gate commands.
    3. `benchmarks/budgets.json` — required metrics & ceilings (basic -> E2E) that MUST NOT regress.
-   4. `harness/angles.tsv` & `harness/twins/` — falsifiers and offline replayable twins.
+   4. `harness/angulos.tsv` & `harness/twins/` — falsifiers and offline replayable twins.
    5. `revival/GOAL.json` & `revival/MILESTONES.json` — durable multi-day goal and active wave.
 
 3. **Execution & Landing Contract (Non-Negotiable):**
@@ -144,7 +144,7 @@ def _feature_bucket(rel_path: str) -> str | None:
 def _detect_io_hints(repo: Path, files: list[str]) -> tuple[list[str], list[str]]:
     inputs: set[str] = set()
     outputs: set[str] = set()
-    for rel in files[:25]:
+    for rel in files[:25]:  # impl-gate: allow-SILENT-TRUNCATION — module-root inference samples 25 files by design; it infers a root, it does not census
         fp = repo / rel
         if not fp.is_file() or fp.stat().st_size > 250_000:
             continue
@@ -175,7 +175,7 @@ def _detect_interlinks(bucket_files: dict[str, list[str]], repo: Path) -> dict[s
     links: dict[str, list[str]] = {}
     for b, files in bucket_files.items():
         found: set[str] = set()
-        for rel in files[:20]:
+        for rel in files[:20]:  # impl-gate: allow-SILENT-TRUNCATION — owner inference samples 20 files per bucket; the score is a ranking, not a census
             fp = repo / rel
             if not fp.is_file() or fp.stat().st_size > 250_000:
                 continue
@@ -211,7 +211,7 @@ def build_feature_map(repo: Path, existing: dict | None = None) -> dict:
         files = sorted(buckets[fid])
         commits = sum(file_hits[f] for f in files)
         recent_msgs = []
-        for f in sorted(files, key=lambda x: -file_hits[x])[:5]:
+        for f in sorted(files, key=lambda x: -file_hits[x])[:5]:  # impl-gate: allow-SILENT-TRUNCATION — top-5 subjects is the whole point of the ranking, not an omitted remainder
             for s in file_subjects.get(f, []):
                 if s not in recent_msgs:
                     recent_msgs.append(s)
@@ -306,7 +306,7 @@ def render_index_md(doc: dict) -> str:
             f"- **Interlinks:** {', '.join(f['interlinks']) or 'none detected'}",
             f"- **Verify command:** `{f['verify_cmd'] or 'UNSET — bind in features/features.json'}`",
             f"- **Metric budgets:** {', '.join(f['metric_ids']) or 'UNSET — bind in benchmarks/budgets.json'}",
-            f"- **Key files ({f['file_count']}):** {', '.join('`' + x + '`' for x in f['files'][:12])}" + (" ..." if len(f["files"]) > 12 else ""),
+            f"- **Key files ({f['file_count']}):** {', '.join('`' + x + '`' for x in f['files'][:12])}" + (" ..." if len(f["files"]) > 12 else ""),  # impl-gate: allow-SILENT-TRUNCATION — the line declares its own remainder: it appends ' ...' when len > 12
             "",
         ]
     return "\n".join(lines).rstrip() + "\n"

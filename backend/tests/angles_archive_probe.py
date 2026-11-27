@@ -1,4 +1,4 @@
-"""Two-directional archive search / transcript angle arms for ``harness/angles.tsv``.
+"""Two-directional archive search / transcript angle arms for ``harness/angulos.tsv``.
 
 One invocation = one FRESH scratch archive. Every env tier (``VODRIP_ARCHIVE_DB``,
 ``VODRIP_DATA_DIR``, ``VODRIP_APP_DATA``, ``VODRIP_COOKIE_DB``) is pointed at a
@@ -413,7 +413,7 @@ def search_a17(broken):
             _patch(db.time, "monotonic", fast_clock):
         hits = db.search("shaco", limit=20)
     assert records and "work budget exhausted" in records[0] and len(hits) >= 1, \
-        (records[:1], len(hits))
+        (records[:1], len(hits))  # impl-gate: allow-SILENT-TRUNCATION — bounded only in this assert's failure detail so a break prints one readable line; len(hits) carries the count
     return f"log={records[0].split(':')[0]} hits={len(hits)}"
 
 

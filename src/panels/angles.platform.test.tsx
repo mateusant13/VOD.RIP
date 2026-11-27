@@ -1,5 +1,5 @@
 /**
- * Falsifiable platform-switching angles for harness/angles.tsv.
+ * Falsifiable platform-switching angles for harness/angulos.tsv.
  *
  * The surface is the real SelectedChannelPanel chip click -> focused platform
  * -> photo ref, plus the real channelAvatars helpers. Every assertion has a

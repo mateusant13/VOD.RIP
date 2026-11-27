@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wiring arms for the cookies/* rows of harness/angles.tsv."""
+"""Wiring arms for the cookies/* rows of harness/angulos.tsv."""
 import sys
 from pathlib import Path
 

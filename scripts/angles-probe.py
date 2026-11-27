@@ -1,4 +1,4 @@
-"""Stdlib-only probes for harness/angles.tsv.
+"""Stdlib-only probes for harness/angulos.tsv.
 
 Every subcommand prints one short line and exits 0 on success, 1 on a measured
 failure, or 4 with ``CANNOT-MEASURE ...`` when the input needed to answer is

@@ -1,4 +1,4 @@
-"""Falsifiable download + archive-chat angle probes for ``harness/angles.tsv``.
+"""Falsifiable download + archive-chat angle probes for ``harness/angulos.tsv``.
 
 Every check drives the REAL product service (``services.download_manager``,
 ``services.download_persistence``, ``services.archive_db``, the real chat sinks

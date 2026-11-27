@@ -1,4 +1,4 @@
-"""Static honesty gate for `harness/angles.tsv`.
+"""Static honesty gate for `harness/angulos.tsv`.
 
 Why this exists: the table measured 2026-11-26 held 4 032 rows — 168 discovered
 route strings times 24 angles — and EVERY row read `VERDICT: PASS` while `cmd`,
@@ -40,7 +40,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_TABLE = os.path.join(ROOT, "harness", "angles.tsv")
+DEFAULT_TABLE = os.path.join(ROOT, "harness", "angulos.tsv")
 DEFAULT_AXIS = os.path.join(ROOT, "harness", "features.json")
 DEFAULT_VALIDATION = os.path.join(ROOT, "revival", "VALIDATION.md")
 
@@ -177,7 +177,7 @@ def check_table(rows: list[dict], ids: list[str]) -> list[dict]:
         for name in COLS:
             if has_tmp(row[name]):
                 refusals.append(_refuse("tmp-provenance", where,
-                                         f"{name} cites tmp/: {row[name][:60]}"))
+                                         f"{name} cites tmp/: {row[name][:60]}"))  # impl-gate: allow-SILENT-TRUNCATION — excerpt inside a refusal that already names the cell; the full row stays in the table
                 break
         if row["feature"] not in known:
             refusals.append(_refuse("unknown-feature", where,
@@ -323,7 +323,7 @@ def selfcheck() -> int:
             fh.write("| ID | Surface |\n|---|---|\n| VAL-01 | boots |\n")
 
         def judged(rows: list[list[str]], fill: bool = False) -> tuple[int, dict]:
-            table = _write(os.path.join(tmp, "angles.tsv"), rows)
+            table = _write(os.path.join(tmp, "angulos.tsv"), rows)
             if fill:
                 with open(validation, "a", encoding="utf-8", newline="\n") as fh:
                     fh.write("| VAL-02 | # FILL |\n")

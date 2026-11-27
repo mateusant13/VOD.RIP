@@ -188,7 +188,7 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
             detail = "; ".join(str(p) for p in (payload.get("problems") or []))[:300] or payload.get("verdict", "")
         else:
             open_rows = [f.get("id") for f in (payload.get("frictions") or []) if f.get("status") == "OPEN"]
-            detail = (f"{len(open_rows)} OPEN: " + ", ".join(open_rows))[:300] if open_rows else payload.get("verdict", "")
+            detail = (f"{len(open_rows)} OPEN: " + ", ".join(open_rows))[:300] if open_rows else payload.get("verdict", "")  # impl-gate: allow-SILENT-TRUNCATION — gate detail string for a one-line rail report; the OPEN count is printed untruncated beside it
         rows.append(_row(gate, _measured(rc),
                          rc, f"{script}; {detail}", time.perf_counter() - t0, required))
 
@@ -221,7 +221,7 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         # re-entrant) eat the whole window -- so 334 rows were never reached and came
         # back as holes, and this rail greened a table it never finished. A starved
         # row is now CANNOT-MEASURE, which refuses instead of greening.
-        rc, out = _py(script, "--file", os.path.join("harness", "angles.tsv"),
+        rc, out = _py(script, "--file", os.path.join("harness", "angulos.tsv"),
                       "--budget", "700", "--json", timeout=780.0)
         payload = _json_tail(out)
         ids = _angle_ids(payload)

@@ -603,3 +603,122 @@ def test_promotion_stops_when_the_region_does_not_carry_enough_signals(monkeypat
         assert len(stricter) == len(rank_only), (
             carried, [s.start_sec for s in stricter], [s.start_sec for s in rank_only]
         )
+
+
+# --- long-range payoff: an hour-1 thread paid off at hour 7 -------------------
+
+def _long_span(start_sec, reasons):
+    """A one-minute kept span with an explicit reason set, for grouping tests."""
+    return moments.Span(start_sec, start_sec + 60.0, 1.0, list(reasons))
+
+
+def test_two_caps_beats_an_hour_apart_join_one_event():
+    """Mutation: make `_group_events` split every span — this row goes red."""
+    spans = [_long_span(3600.0, ("caps", "fear")), _long_span(5460.0, ("caps",))]
+    assert moments._group_events(spans, moments.LONG_RANGE_BRIDGE_SEC) == [[0, 1]]
+    rows = moments._event_rows(spans)
+    assert len(rows) == 1, rows
+    assert rows[0]["event_id"] == 1, rows[0]
+    assert (rows[0]["start_sec"], rows[0]["end_sec"]) == (3600.0, 5520.0), rows[0]
+    assert len(rows[0]["spans"]) == 2, rows[0]
+    assert rows[0]["reasons"] == ["caps", "fear"], rows[0]
+
+
+def test_a_gap_past_the_bridge_never_joins_two_spans():
+    """Mutation: ignore `bridge_sec` — the 5400 s silence then becomes an event."""
+    spans = [_long_span(3600.0, ("caps",)), _long_span(9060.0, ("caps",))]
+    assert moments._group_events(spans, moments.LONG_RANGE_BRIDGE_SEC) == [[0], [1]]
+    assert moments._event_rows(spans) == []
+
+
+def test_disjoint_strong_reasons_never_join_two_spans():
+    """Mutation: drop the shared-reason condition — two different signals merge."""
+    spans = [_long_span(3600.0, ("caps",)), _long_span(5460.0, ("profanity",))]
+    assert moments._group_events(spans, moments.LONG_RANGE_BRIDGE_SEC) == [[0], [1]]
+    assert moments._event_rows(spans) == []
+
+
+def test_a_lone_span_is_not_an_event_but_still_has_an_event_id():
+    """Mutation: emit a row per group — the singleton then becomes an event."""
+    spans = [_long_span(3600.0, ("caps",))]
+    assert moments._event_rows(spans) == []
+    annotated = moments._annotate_spans(list(spans))
+    assert annotated[0].event_id == 1 and annotated[0].event_size == 1, annotated[0].as_dict()
+
+
+def test_detect_payload_carries_events_and_event_ids(tmp_path, monkeypatch):
+    """Real archive rows through the real detector, not a stubbed resolver."""
+    import sqlite3
+    from services import archive_db as db
+
+    scratch = tmp_path / "long-range.db"
+    conn = _scratch_archive(scratch)
+    stamp = "2026-01-01T00:00:00"
+    conn.execute(
+        "INSERT INTO videos (platform, video_id, channel, title, created_at, updated_at, duration_sec) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("twitch", "long-range", "cellbit", "stream", stamp, stamp, 7200.0),
+    )
+    for sec in range(7200):
+        conn.execute(
+            "INSERT INTO messages (platform, video_id, offset_sec, username, text) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("twitch", "long-range", float(sec), "u", "oi tudo bem"),
+        )
+    for base, text in ((600, "BOLA GIGANTE"), (2400, "GIRAFA ENCALHADA")):
+        for sec in range(base, base + 40):
+            for _ in range(20):
+                conn.execute(
+                    "INSERT INTO messages (platform, video_id, offset_sec, username, text) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    ("twitch", "long-range", float(sec), "u", text),
+                )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(scratch))
+    db.close_connections()
+    db.invalidate_db_path_cache()
+    try:
+        payload = moments.detect("twitch", "long-range", 7200.0)
+    finally:
+        db.close_connections()
+        db.invalidate_db_path_cache()
+
+    assert payload["moments"], "the fixture must produce spans, or the comparison is empty"
+    assert all(s["event_id"] >= 1 and s["event_size"] >= 1 for s in payload["moments"]), payload
+    assert payload["events"], payload["events"]
+    assert payload["events"][0]["event_id"] >= 1, payload["events"][0]
+
+
+def test_a_chain_longer_than_the_ceiling_breaks_into_arcs():
+    """Mutation: drop the `span_sec <= max_sec` clause — a 40-hour broadcast
+    then collapses into one event (measured 2026-11-27: 65 spans, 10.9 h, one
+    group, so the owner could not point at "hour 1" or "hour 7")."""
+    spans = [
+        _long_span(0.0, ("caps",)),
+        _long_span(1800.0, ("caps",)),
+        _long_span(3600.0, ("caps",)),
+        _long_span(5400.0, ("caps",)),
+    ]
+    groups = moments._group_events(spans, moments.LONG_RANGE_BRIDGE_SEC)
+    # The third span would end at 3660 s from the group's first start (0 s),
+    # past the 3600 s ceiling, so it opens the second arc.
+    assert groups == [[0, 1], [2, 3]], groups
+    assert all(
+        spans[g[-1]].end_sec - spans[g[0]].start_sec <= moments.MAX_EVENT_SEC for g in groups
+    ), groups
+
+
+def test_event_row_names_the_reason_its_pairs_agree_on():
+    """Mutation: label the event with the union of member reasons — on a long
+    arc that is every reason the detector knows, which names nothing."""
+    spans = [
+        _long_span(0.0, ("caps", "novelty")),
+        _long_span(300.0, ("caps", "burst")),
+        _long_span(600.0, ("caps",)),
+    ]
+    rows = moments._event_rows(spans)
+    assert len(rows) == 1, rows
+    assert rows[0]["theme"] == "caps", rows[0]
+    assert rows[0]["reasons"] == ["burst", "caps", "novelty"], rows[0]

@@ -153,3 +153,56 @@ async def test_archive_jobs_clear_idempotent():
 
     assert first.json()["cleared"] == 1
     assert second.json()["cleared"] == 0
+
+
+@pytest.mark.asyncio
+async def test_jobs_envelope_names_the_transcribe_gate_even_when_the_queue_is_empty(monkeypatch):
+    """The empty list is the worst case: with the plugin off nothing is queued,
+    so the row-level `blocked` flag had nothing to attach to and the panel read
+    "no background jobs" while nothing could ever run.
+
+    Mutation: drop `transcribe_gate` from the envelope (or read the setting only
+    from `archive_auto_transcribe`) and this arm fails.
+    """
+    from services import archive_db as _db, plugin_registry, queue_policy
+
+    monkeypatch.setattr(plugin_registry, "is_enabled", lambda pid: pid != "transcribe")
+    monkeypatch.delenv(queue_policy.ENV_AUTO_TRANSCRIBE, raising=False)
+    monkeypatch.setattr(queue_policy, "_setting", lambda name, default=None: True)
+    _db.execute("DELETE FROM archive_jobs")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/archive/jobs", timeout=10.0)
+
+    body = resp.json()
+    assert body["jobs"] == []
+    gate = body["transcribe_gate"]
+    assert gate["enabled"] is False
+    assert gate["plugin_on"] is False
+    assert gate["reason"] == "plugin_off", gate
+    assert queue_policy.auto_transcribe_enabled() is False
+
+
+def test_transcribe_gate_keeps_the_two_switches_apart(monkeypatch):
+    """A plugin-off box and a setting-off box must not read the same: the first
+    has no worker at all, the second only stopped asking for work."""
+    from services import plugin_registry, queue_policy
+
+    monkeypatch.setattr(plugin_registry, "is_enabled", lambda pid: True)
+    monkeypatch.delenv(queue_policy.ENV_AUTO_TRANSCRIBE, raising=False)
+    monkeypatch.setattr(queue_policy, "_setting", lambda name, default=None: False)
+    off_by_setting = queue_policy.transcribe_gate()
+    assert off_by_setting == {
+        "enabled": False, "plugin_on": True, "setting_on": False, "reason": "setting_off",
+    }
+
+    monkeypatch.setattr(plugin_registry, "is_enabled", lambda pid: False)
+    off_by_plugin = queue_policy.transcribe_gate()
+    assert off_by_plugin["reason"] == "plugin_off", off_by_plugin
+    assert off_by_plugin["setting_on"] is False or off_by_plugin["setting_on"] is True
+
+    monkeypatch.setattr(plugin_registry, "is_enabled", lambda pid: True)
+    monkeypatch.setattr(queue_policy, "_setting", lambda name, default=None: True)
+    assert queue_policy.transcribe_gate() == {
+        "enabled": True, "plugin_on": True, "setting_on": True, "reason": None,
+    }

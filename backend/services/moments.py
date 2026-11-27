@@ -58,6 +58,11 @@ BRIDGE_BINS = 120             # a 2 min lull does not end the same event
 MIN_SPAN_SEC = 20.0           # shorter than this is a spike, not a moment
 MAX_SPAN_SEC = 1800.0         # longer than 30 min is a broadcast, not a moment
 MAX_MOMENT_FRACTION = 0.25    # nor may a merged span cover a quarter of it
+LONG_RANGE_BRIDGE_SEC = 3600.0
+
+#: Ceiling on ONE event, so pairwise grouping cannot chain a whole
+#: broadcast into a single event (measured: 65 spans over 10.9 h, one group).
+MAX_EVENT_SEC = 3600.0        # an hour-1 thread can pay off at hour 7
 MIN_SHARED_RARE_TOKENS = 2    # one shared word is coincidence in a 100k-row chat
 MAX_BRIDGE_PARTS = 4          # a thread has a few beats; hundreds is an accident
 RARE_TOKEN_MAX_DF = 3         # a token confined to <= ok 3/32 broadcast segments
@@ -251,6 +256,9 @@ class Span:
     title: str = ""
     continuity: int = 0
     continues: bool = False
+    #: 1-based long-range event number (time order) and its member count.
+    event_id: int = 0
+    event_size: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -264,6 +272,8 @@ class Span:
             "title": self.title,
             "continuity": self.continuity,
             "continues": self.continues,
+            "event_id": self.event_id,
+            "event_size": self.event_size,
         }
 
 
@@ -306,7 +316,7 @@ def _span_title(span: Span) -> str:
 
 
 def _annotate_spans(spans: list[Span]) -> list[Span]:
-    """Title every span and link it to the NEXT one, after final ordering.
+    """Title every span, link it to the NEXT one, and number its long event.
 
     Both fields ship in the span payload, so the route and every other
     consumer read the same answer instead of re-deriving it from evidence.
@@ -318,6 +328,10 @@ def _annotate_spans(spans: list[Span]) -> list[Span]:
         shared = (_rare_tokens(span) & _rare_tokens(nxt)) if nxt is not None else set()
         span.continuity = len(shared)
         span.continues = span.continuity >= 1
+    for event_id, group in enumerate(_group_events(ordered, LONG_RANGE_BRIDGE_SEC), 1):
+        for index in group:
+            ordered[index].event_id = event_id
+            ordered[index].event_size = len(group)
     return ordered
 
 
@@ -893,6 +907,78 @@ def link_by_rare_tokens(
 #: behind it is a misplaced mark, not a moment.
 _STRONG_REASONS = frozenset({"burst", "novelty", "caps", "profanity", "fear", "acoustic"})
 
+def _group_events(
+    spans: Sequence[Span], bridge_sec: float, max_sec: float = MAX_EVENT_SEC,
+) -> list[list[int]]:
+    """Group adjacent, time-ordered spans that replay one strong signal.
+
+    Two spans join when the gap after the earlier one is at most `bridge_sec`
+    and their reasons share a member of `_STRONG_REASONS`. A longer silence or
+    a change of subject starts a new group. Indices point into `spans`, in
+    time order, so enumerating the groups gives 1-based event IDs.
+
+    `max_sec` bounds one group, and it is load-bearing. Chatter recurs every
+    few minutes on a long broadcast, so the pairwise rule chains across the
+    whole capture: measured 2026-11-27 on a 40 432 s Cellbit live, all 65
+    spans collapsed into ONE event from 5:45 to 10:54:39. Single linkage with
+    no ceiling is not grouping, it is one blob. A group stops growing once it
+    would cover more than `max_sec`, which yields bounded arcs an operator can
+    name ("hour 1", "hour 7") instead of a 40-hour smear.
+    """
+    groups: list[list[int]] = []
+    for i, span in enumerate(spans):
+        if not groups:
+            groups.append([i])
+            continue
+        group = groups[-1]
+        previous = spans[group[-1]]
+        gap = max(0.0, span.start_sec - previous.end_sec)
+        shared = _STRONG_REASONS.intersection(previous.reasons, span.reasons)
+        span_sec = span.end_sec - spans[group[0]].start_sec
+        if gap <= bridge_sec and shared and span_sec <= max_sec:
+            group.append(i)
+        else:
+            groups.append([i])
+    return groups
+
+
+def _group_theme(members: Sequence[Span]) -> str | None:
+    """The strong reason most adjacent pairs of a group have in common.
+
+    A group is built pair by pair, so the honest label is the reason those
+    pairs actually agreed on - not the union of everything the members carry,
+    which on a long arc is every reason the detector knows.
+    """
+    counts: dict[str, int] = {}
+    for earlier, later in zip(members, members[1:]):
+        for reason in _STRONG_REASONS.intersection(earlier.reasons, later.reasons):
+            counts[reason] = counts.get(reason, 0) + 1
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+
+
+def _event_rows(spans: Sequence[Span]) -> list[dict[str, Any]]:
+    """One row per multi-span group: a lone span is not a payoff event.
+
+    `spans` carries the member rows in time order, so a consumer never has to
+    match an event back into the flat moment list by hand.
+    """
+    rows: list[dict[str, Any]] = []
+    for event_id, group in enumerate(_group_events(spans, LONG_RANGE_BRIDGE_SEC), 1):
+        if len(group) < 2:
+            continue
+        members = [spans[i] for i in group]
+        rows.append({
+            "event_id": event_id,
+            "start_sec": round(min(s.start_sec for s in members), 1),
+            "end_sec": round(max(s.end_sec for s in members), 1),
+            "spans": [s.as_dict() for s in members],
+            "theme": _group_theme(members),
+            "reasons": sorted({r for s in members for r in s.reasons}),
+        })
+    return rows
+
 #: Evidence beats rank. The seed floor is a PERCENTILE, so on a broadcast where
 #: most bins carry strong signals it sits above real events: measured on the
 #: owner's six cellbit lives (2026-11-27), 55 regions sat between 0.92x and
@@ -1342,7 +1428,7 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
     dur = fetched["duration_sec"]
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "moments": [],
-                "note": "duration unknown: nothing to bucket"}
+                "events": [], "note": "duration unknown: nothing to bucket"}
 
     rows = fetched["rows"]
     spans = detect_from_rows(
@@ -1360,8 +1446,8 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
             "clips": len(rows["clips"]),
         },
         "moments": [s.as_dict() for s in spans],
+        "events": _event_rows(spans),
     }
-
 
 def detect_dropped(
     platform: str, video_id: str, duration_sec: float | None = None

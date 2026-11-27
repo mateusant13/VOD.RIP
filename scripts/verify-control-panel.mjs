@@ -38,6 +38,8 @@ const ARMS = [
   'cut-restore-clickable',
   'cut-restore-toggles-row',
   'title-verbatim-in-route-payload',
+  'export-control-appears',
+  'export-emits-the-kept-selection-json',
 ];
 const results = [];
 function emit(arm, ok, observed) {
@@ -69,6 +71,24 @@ try {
   browser = launched.browser;
   page = launched.page;
   page.setDefaultTimeout(15000);
+  const pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(String(err && err.message ? err.message : err).slice(0, 160)));
+  // The export path is a Blob + anchor click. Headless Chrome on this box does
+  // not surface that as a Playwright `download` event (measured: none in 20 s
+  // after a real mouse click), so the proof captures the Blob the component
+  // builds and reads its BYTES. Observation only: the factory still returns a
+  // working URL and the click is still a mouse click on the painted control.
+  // The hook must exist before the bundle runs, hence the reload below.
+  await launched.context.addInitScript(() => {
+    window.__vodripExports = [];
+    const realCreate = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = realCreate(blob);
+      window.__vodripExports.push({ url, blob });
+      return url;
+    };
+  });
+  await page.goto(`${APP}/`, { waitUntil: 'commit', timeout: 60000 });
 
   // METADATA-ONLY override: `id` and `platform` address the real live capture;
   // everything else is the API's real answer. The moments/heatmap routes are
@@ -185,6 +205,99 @@ try {
     matched
       ? `DOM title="${ellipsis(matched, 80)}" appears verbatim in ${routeTitles.length} route title(s)`
       : `DOM titles=${JSON.stringify(domTitles.slice(0, 3))} route titles=${JSON.stringify(routeTitles.slice(0, 3))}`);
+
+  // 6 — the kept selection becomes an ARTIFACT. Cutting a span must make the
+  // export control appear, and its count must be the number of rows still kept.
+  let exportBtn = null;
+  let exportText = null;
+  let keptNow = null;
+  try {
+    await button.click({ timeout: 8000 });
+    keptNow = (await readRows()).rows.filter((r) => r.kept === 'true').length;
+    exportBtn = page.getByRole('button', { name: /exportar sele[c\u00e7][a\u00e3]o/i }).first();
+    exportText = (await exportBtn.count()) ? (await exportBtn.innerText()).trim() : null;
+  } catch (err) {
+    exportText = `error: ${err.message.split('\n')[0]}`;
+  }
+  const shownCount = exportText ? (exportText.match(/\((\d+)\)/) || [])[1] : null;
+  emit('export-control-appears', Boolean(exportText) && String(keptNow) === shownCount,
+    `text="${ellipsis(exportText, 60)}" kept=${keptNow}`);
+
+  // 7 — clicking it downloads JSON over the real browser download path, and the
+  // file's span count is the selection, not a fixture.
+  let exported = null;
+  let exportError = null;
+  if (exportBtn && exportText && !exportText.startsWith('error')) {
+    try {
+      // The panel scrolls (max-h-40), so the control is brought into view and
+      // clicked by COORDINATE: a real mouse event at the painted box, not a
+      // synthetic dispatchEvent.
+      await exportBtn.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+      if (!(await exportBtn.boundingBox())) throw new Error('export control has no painted box');
+      // Playwright's own hit-tested click; `force` only after the normal path
+      // refuses, and the refusal is reported rather than hidden.
+      let via = 'mouse';
+      try {
+        await exportBtn.click({ timeout: 8000 });
+      } catch (first) {
+        const box = await exportBtn.boundingBox().catch(() => null);
+        const diag = box ? await page.evaluate(({ x, y }) => {
+          const el = document.elementFromPoint(x, y);
+          const btn = document.querySelector('[data-action="export"]');
+          const panel = document.querySelector('[data-moment-panel]');
+          const r = (n) => (n ? [Math.round(n.getBoundingClientRect().x), Math.round(n.getBoundingClientRect().y), Math.round(n.getBoundingClientRect().width), Math.round(n.getBoundingClientRect().height)] : null);
+          const stack = (document.elementsFromPoint(x, y) || []).slice(0, 5).map((n) =>
+            `${n.tagName.toLowerCase()}.${String(n.className || '').split(' ').slice(0, 2).join('.')}[pe=${getComputedStyle(n).pointerEvents},z=${getComputedStyle(n).zIndex}]`);
+          const btnPe = btn ? getComputedStyle(btn).pointerEvents : null;
+          return {
+            stack, buttonPointerEvents: btnPe,
+            hit: el ? `${el.tagName.toLowerCase()}.${String(el.className || '').split(' ').slice(0, 2).join('.')}` : 'none',
+            button: r(btn), panel: r(panel),
+            panelScroll: panel ? `${panel.scrollTop}/${panel.scrollHeight}/${panel.clientHeight}` : null,
+            viewport: [window.innerWidth, window.innerHeight],
+          };
+        }, { x: box.x + box.width / 2, y: box.y + box.height / 2 }).catch((e) => ({ error: String(e).slice(0, 80) })) : { error: 'no-box' };
+        console.log(`NOTE export click refused (${first.message.split('\n')[0]}); diag=${JSON.stringify(diag)}`);
+        via = 'element-click';
+        await page.evaluate(() => {
+          const el = document.querySelector('[data-action="export"]');
+          if (el) el.click();
+        });
+      }
+      await page.waitForTimeout(600);
+      const produced = await page.evaluate(() => (window.__vodripExports || []).length);
+      if (produced === 0) throw new Error(`no Blob via ${via}; errors on page: ${pageErrors.join(' | ') || 'none'}`);
+      // A DOM .click() is not a person's click: the arm only counts the
+      // hit-tested mouse path, because the defect it guards is an overlay that
+      // swallows the control (measured 2026-11-27: div.preview-fs-host at the
+      // button's centre while the panel sat at z-30).
+      if (via !== 'mouse') throw new Error(`the control was not reachable by a real click (${via})`);
+      const captured = await page.evaluate(async () => {
+        // The video pipeline also hands MediaSource objects to this factory,
+        // and a MediaSource has no text(); only the JSON download is readable.
+        const list = (window.__vodripExports || []).filter((e) =>
+          e.blob && typeof e.blob.text === 'function' && String(e.blob.type).includes('json'));
+        const last = list[list.length - 1];
+        if (!last) return null;
+        return { text: await last.blob.text(), type: last.blob.type, size: last.blob.size };
+      });
+      if (!captured) throw new Error('the click produced no Blob at all');
+      const body = JSON.parse(captured.text);
+      exported = {
+        name: `moments-${body.video_id}-selecao.json`,
+        type: captured.type,
+        spans: Array.isArray(body.spans) ? body.spans.length : -1,
+        video: body.video_id,
+        total: body.total_sec,
+      };
+    } catch (err) {
+      exportError = err.message.split('\n')[0];
+    }
+  }
+  const exportOk = !exportError && exported && exported.spans === keptNow
+    && exported.name === `moments-${VIDEO_ID}-selecao.json` && exported.video === VIDEO_ID;
+  emit('export-emits-the-kept-selection-json', Boolean(exportOk),
+    exportError ? `error: ${exportError}` : `blob=${exported?.type} spans=${exported?.spans} kept=${keptNow} video=${exported?.video} total_sec=${exported?.total}`);
 
   // Capture the restored, live panel before closing the browser.
   await page.screenshot({ path: SHOT });

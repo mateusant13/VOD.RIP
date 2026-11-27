@@ -688,6 +688,95 @@ describe('moment spans on the heatmap', () => {
     await waitFor(() => expect(container.querySelectorAll('[data-moment-marker]')).toHaveLength(3));
     expect(container.querySelector('[data-moment-marker]')?.getAttribute('title')).toBe('0:30 baleia');
   });
+  /** A host that consumes the selection must be present: the panel alone
+   *  cannot decide "act later". Payload shape is the real moments envelope. */
+  const stubMoments = (spans: MomentSpan[]) => vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+    if (String(url).includes('/api/preview/moments/')) return { spans };
+    if (String(url).includes('/chat?')) return { messages: [] };
+    return busy();
+  }) as never);
+
+  it('offers an export of the kept count once a span is cut', async () => {
+    stubMoments([
+      { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'] },
+      { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'] },
+      { start_sec: 240, end_sec: 320, duration_sec: 80, score: 2.7, reasons: ['fear'] },
+    ]);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14}
+        onKeptSpansChange={() => {}} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(3));
+    const button = () => container.querySelector('[data-action="export"]') as HTMLButtonElement | null;
+    await waitFor(() => expect(button()?.textContent).toBe('exportar seleção (3)'));
+    const second = container.querySelector('[data-moment-span][data-start-sec="120"]') as HTMLElement;
+    (second.querySelector('button[data-action="cut"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(button()?.textContent).toBe('exportar seleção (2)'));
+    expect(second.getAttribute('data-kept')).toBe('false');
+  });
+
+  it('offers no export when every span is cut', async () => {
+    stubMoments([
+      { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'] },
+      { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'] },
+    ]);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14}
+        onKeptSpansChange={() => {}} />,
+    );
+    await waitFor(() => expect(container.querySelector('[data-action="export"]')).toBeTruthy());
+    const rows = [...container.querySelectorAll('[data-moment-span]')] as HTMLElement[];
+    for (const row of rows) {
+      (row.querySelector('button[data-action="cut"]') as HTMLButtonElement).click();
+    }
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span][data-kept="false"]')).toHaveLength(2));
+    expect(container.querySelector('[data-action="export"]')).toBeNull();
+  });
+
+  it('downloads the current selection as JSON through a one-shot object URL', async () => {
+    stubMoments([
+      { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'] },
+      { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'] },
+    ]);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14}
+        onKeptSpansChange={() => {}} />,
+    );
+    await waitFor(() => expect(container.querySelector('[data-action="export"]')).toBeTruthy());
+    const second = container.querySelector('[data-moment-span][data-start-sec="120"]') as HTMLElement;
+    (second.querySelector('button[data-action="cut"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(container.querySelector('[data-action="export"]')?.textContent)
+      .toBe('exportar seleção (1)'));
+
+    const created = vi.fn((_blob: Blob) => 'blob:moments-selecao');
+    const revoked = vi.fn((_url: string) => {});
+    const NativeURL = URL;
+    const StubURL = Object.assign(class extends NativeURL {}, {
+      createObjectURL: created,
+      revokeObjectURL: revoked,
+    });
+    vi.stubGlobal('URL', StubURL);
+    let downloadName = '';
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) { downloadName = this.download; });
+
+    (container.querySelector('[data-action="export"]') as HTMLButtonElement).click();
+
+    expect(created).toHaveBeenCalledTimes(1);
+    // The revoke is deferred one second ON PURPOSE (a same-tick revoke cancels
+    // the download in real Chrome), so the arm waits instead of racing it.
+    await waitFor(() => expect(revoked).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(revoked).toHaveBeenCalledWith('blob:moments-selecao');
+    expect(anchorClick).toHaveBeenCalledTimes(1);
+    expect(downloadName).toBe('moments-v1-selecao.json');
+    const payload = JSON.parse(await (created.mock.calls[0][0] as Blob).text());
+    expect(payload.video_id).toBe('v1');
+    expect(payload.platform).toBe('twitch');
+    expect(payload.total_sec).toBe(400);
+    expect(payload.generated_at).toBeTruthy();
+    expect(payload.spans).toHaveLength(1);
+    expect(payload.spans[0].start_sec).toBe(30);
+  });
 });
 
 /** The `/dropped` envelope, reproduced from the payload contract. Its numbers

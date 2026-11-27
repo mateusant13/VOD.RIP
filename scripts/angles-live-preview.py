@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real, cheap arms for the `live-preview/*` rows of harness/angles.tsv.
+"""Real, cheap arms for the `live-preview/*` rows of harness/angulos.tsv.
 
 Every arm checks an observable product surface: a pytest/vitest file, the live
 app over loopback, or the built asset the owner's tab actually loads. `--wrong`

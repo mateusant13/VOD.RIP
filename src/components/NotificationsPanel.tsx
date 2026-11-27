@@ -16,11 +16,26 @@ const PLATFORM_ICON_NAME: Record<string, string> = {
 type StatusFilter = 'all' | 'active' | 'done' | 'failed' | 'retrying';
 type KindFilter = 'all' | 'transcribe' | 'chat' | 'events' | 'ingest';
 
-async function fetchJobs(): Promise<ArchiveJobRow[]> {
+/** Why autonomous transcription is on or off. The envelope carries it because
+ *  the worst case is the EMPTY list: with the transcribe plugin off nothing is
+ *  queued, so a row-level flag had nothing to attach to and the panel showed a
+ *  calm "no background jobs" while nothing could ever run. */
+type TranscribeGate = {
+  enabled: boolean;
+  plugin_on: boolean;
+  setting_on: boolean;
+  reason: 'plugin_off' | 'setting_off' | null;
+};
+
+async function fetchJobs(): Promise<{ rows: ArchiveJobRow[]; gate: TranscribeGate | null }> {
   const res = await fetch('/api/archive/jobs?limit=200', { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) return [];
-  const data = (await res.json().catch(() => null)) as { jobs?: ArchiveJobRow[] } | null;
-  return Array.isArray(data?.jobs) ? data.jobs : [];
+  if (!res.ok) return { rows: [], gate: null };
+  const data = (await res.json().catch(() => null)) as
+    { jobs?: ArchiveJobRow[]; transcribe_gate?: TranscribeGate | null } | null;
+  return {
+    rows: Array.isArray(data?.jobs) ? data.jobs : [],
+    gate: data?.transcribe_gate ?? null,
+  };
 }
 
 /** Pause / resume / cancel / prioritise one job.
@@ -76,6 +91,7 @@ function JobButton({ icon, label, onClick, danger = false }: {
 export default function NotificationsPanel() {
   const { t } = useI18n();
   const [jobs, setJobs] = useState<ArchiveJobRow[]>([]);
+  const [gate, setGate] = useState<TranscribeGate | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
 
@@ -87,8 +103,11 @@ export default function NotificationsPanel() {
         // Same reason as the live-status batch: no requests for a tab nobody
         // is looking at; the timer keeps the cadence (audit 2026-11-01, P3).
         if (document.hidden) return;
-        const rows = await fetchJobs();
-        if (!cancelled) setJobs(rows);
+        const { rows, gate: nextGate } = await fetchJobs();
+        if (!cancelled) {
+          setJobs(rows);
+          setGate(nextGate);
+        }
       } catch {
         /* next tick */
       } finally {
@@ -127,7 +146,12 @@ export default function NotificationsPanel() {
   /** Re-read the queue after a control action (the poll would catch up
    *  anyway, but acting on a stale row reads as "the button did nothing"). */
   const refresh = useCallback(() => {
-    void fetchJobs().then(setJobs).catch(() => {});
+    void fetchJobs()
+      .then(({ rows, gate: nextGate }) => {
+        setJobs(rows);
+        setGate(nextGate);
+      })
+      .catch(() => {});
   }, []);
 
   const runAction = useCallback((id: string, action: 'pause' | 'resume' | 'cancel' | 'priority', tier?: JobPriorityTier) => {
@@ -182,7 +206,7 @@ export default function NotificationsPanel() {
             onClick={() => {
               void fetch('/api/archive/jobs/clear', { method: 'POST' })
                 .then(() => fetchJobs())
-                .then(setJobs)
+                .then(({ rows }) => setJobs(rows))
                 .catch(() => {});
             }}
             className="ml-2 px-2 py-0.5 border-2 border-zinc-700 text-zinc-400 hover:text-white hover:border-white uppercase tracking-widest font-bold disabled:opacity-40 disabled:hover:text-zinc-400 disabled:hover:border-zinc-700 disabled:cursor-default"
@@ -193,6 +217,17 @@ export default function NotificationsPanel() {
         </div>
       </div>
 
+      {gate && !gate.enabled && (
+        <div
+          data-transcribe-gate={gate.reason}
+          data-testid={`transcribe-gate-${gate.reason}`}
+          className="border-2 border-amber-700 bg-amber-950/40 px-2 py-1.5 text-[10px] font-mono text-amber-300"
+        >
+          {gate.reason === 'plugin_off'
+            ? t('Transcription is off: the transcribe plugin is disabled, so nothing is queued or consumed.')
+            : t('Autonomous transcription is off in settings: finished lives and VODs stay untranscribed.')}
+        </div>
+      )}
       <div className="flex flex-wrap gap-1.5">
         {chip('s-all', t('All'), statusFilter === 'all', () => setStatusFilter('all'))}
         {chip('s-active', t('In progress'), statusFilter === 'active', () => setStatusFilter('active'))}

@@ -1938,7 +1938,7 @@ Follow this exact decision tree on **every** user message before touching code:
 1. **Classify the Request First (pick ONE primary type):**
    - **Question / Explanation** (*"how does X work?", "why did Y happen?"*) -> Read `features/INDEX.md` first, then jump directly to the named owning `file:line`. Never scan the whole repo blindly.
    - **Proposal / Design / Trade-off** -> Read `features/INDEX.md` + `benchmarks/budgets.json` + `benchmarks/sliders.json`. State current behavior, target shape, blast radius, and metric impact before writing code.
-   - **Bug / Defect / Regression** -> Check `features/INDEX.md` (inputs/outputs & interlinks) + `harness/angles.tsv` + `codeintel trace` / runtime logs. Reproduce with a failing RED test or offline twin in `harness/twins/` **before** editing.
+   - **Bug / Defect / Regression** -> Check `features/INDEX.md` (inputs/outputs & interlinks) + `harness/angulos.tsv` + `codeintel trace` / runtime logs. Reproduce with a failing RED test or offline twin in `harness/twins/` **before** editing.
    - **Feature / Improvement** -> Check `features/INDEX.md` + `revival/COMMANDS.md` + `benchmarks/budgets.json`. Plan the smallest vertical slice (`<=400` LOC), isolate in a git worktree, wire into real entrypoints (zero unwired ghosts).
    - **Performance / Slow Loop / Refactor** -> Run `codeintel health` + `codeintel trace` + `benchmarks/budgets.json` + `revival/FRICTION.json`. Measure BEFORE on the real target, optimize, prove AFTER on the same instrument.
 
@@ -1946,7 +1946,7 @@ Follow this exact decision tree on **every** user message before touching code:
    1. `features/INDEX.md` — macro architecture, inputs, outputs, and feature interlinks.
    2. `revival/COMMANDS.md` — verified build, fast-test (`<15s`), offline twin, and gate commands.
    3. `benchmarks/budgets.json` — required metrics & ceilings (basic -> E2E) that MUST NOT regress.
-   4. `harness/angles.tsv` & `harness/twins/` — falsifiers and offline replayable twins.
+   4. `harness/angulos.tsv` & `harness/twins/` — falsifiers and offline replayable twins.
    5. `revival/GOAL.json` & `revival/MILESTONES.json` — durable multi-day goal and active wave.
 
 3. **Execution & Landing Contract (Non-Negotiable):**
@@ -1961,16 +1961,16 @@ Follow this exact decision tree on **every** user message before touching code:
 
 | Feature | Files | Inputs -> Outputs | Interlinks |
 |---|---:|---|---|
-| `backend` | 759 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
+| `backend` | 793 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
 | `e2e` | 14 | Environment variables / config -> Structured stdout / logs | backend, runs, src |
 | `root-entrypoints` | 3 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, scripts |
 | `runs` | 38 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
-| `scripts` | 136 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
+| `scripts` | 154 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
 | `src` | 134 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
 | `src/components` | 91 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
 | `src/hooks` | 18 | Caller arguments / internal API -> Structured stdout / logs | backend, runs, scripts |
 | `src/lib` | 13 | Caller arguments / internal API -> Return values / side effects | backend, runs, src |
-| `src/panels` | 5 | Caller arguments / internal API -> Return values / side effects | backend, runs, scripts |
+| `src/panels` | 6 | Caller arguments / internal API -> Return values / side effects | backend, runs, scripts |
 | `src/styles` | 1 | Caller arguments / internal API -> Return values / side effects | src |
 | `src/utils` | 2 | Caller arguments / internal API -> Return values / side effects | runs, state |
 | `state` | 3 | CLI args / stdin -> Persisted files / DB state, Structured stdout / logs | runs, scripts |

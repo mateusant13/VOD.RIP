@@ -1,4 +1,4 @@
-"""Falsifiable channel-discovery angle probes driven by ``harness/angles.tsv``.
+"""Falsifiable channel-discovery angle probes driven by ``harness/angulos.tsv``.
 
 Every check calls the REAL functions in ``services.channel_discovery``. Only
 leaves (HTTP, settings, liveness, clock, thread factory) are substituted, and

@@ -49,7 +49,7 @@
       "priority": "P0",
       "step": 8,
       "skill": "project-harness + ds-blast-radius + gate-landing",
-      "task": "Seed harness/angles.tsv (24 angles including A3 steady-state decay), wire metric budgets + blast-radius checks + feature_map_sync --gate into every project gate."
+      "task": "Seed harness/angulos.tsv (24 angles including A3 steady-state decay), wire metric budgets + blast-radius checks + feature_map_sync --gate into every project gate."
     },
     {
       "priority": "P0",

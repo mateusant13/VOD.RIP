@@ -1,4 +1,4 @@
-"""Real, scratch-scoped probes for the `vod-preview` rows of harness/angles.tsv.
+"""Real, scratch-scoped probes for the `vod-preview` rows of harness/angulos.tsv.
 
 Every subcommand measures one property of the VOD preview path with the product's
 own code. `--wrong` drives the SAME surface from the failing side. All disk writes

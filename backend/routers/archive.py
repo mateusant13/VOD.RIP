@@ -501,7 +501,7 @@ def _maybe_auto_backfill(
         rows = list(archive_db.query(sql, params))
         rows.sort(key=lambda r: r["started_at"] or "", reverse=True)
         rows.sort(key=lambda r: -_title_relevance(q, r["title"] or ""))  # stable: keeps newest-first
-        rows = rows[:_AUTO_KICK_LIMIT]
+        rows = rows[:_AUTO_KICK_LIMIT]  # impl-gate: allow-SILENT-TRUNCATION — _AUTO_KICK_LIMIT is this pass's declared per-broadcast maintenance budget, not an accidental slice
     kicked: list[dict] = []
     for r in rows:
         vid = r["video_id"]
@@ -1621,20 +1621,27 @@ def archive_jobs(limit: int = Query(50, ge=1, le=500)):
     # heartbeat 30 minutes old. The QueueTab polls this every 3 s and rendered
     # them as work in progress; nothing would ever pick them up. `blocked`
     # names the reason on the rows themselves, where the reader already looks.
-    if jobs and any(j.get("status") == "queued" for j in jobs):
-        try:
-            from services.plugin_registry import is_enabled as _fe_on
+    # The gate rides on the envelope as well as the rows, because the worst
+    # case is the EMPTY list: with the plugin off nothing is queued, so the row
+    # -level flag had nothing to attach to and the panel showed a calm "no
+    # background jobs" while nothing could ever run.
+    gate = None
+    try:
+        from services import queue_policy
 
-            if not _fe_on("transcribe") and not _fe_on("live-chat"):
-                for j in jobs:
-                    if j.get("status") == "queued":
-                        j["blocked"] = "plugin transcribe is off, so no worker consumes this queue"
-        except Exception:  # noqa: BLE001 - reporting must never fail the list
-            # ...but a swallowed failure here would make the `blocked` flag
-            # above silently absent, which is the exact defect it exists to
-            # report. Name it and keep the list.
-            logger.debug("plugin-registry lookup failed for the jobs list", exc_info=True)
-    return {"jobs": jobs}
+        gate = queue_policy.transcribe_gate()
+    except Exception:  # noqa: BLE001 - reporting must never fail the list
+        logger.debug("transcribe gate lookup failed for the jobs list", exc_info=True)
+    if gate and not gate["enabled"]:
+        message = (
+            "plugin transcribe is off, so no worker consumes this queue"
+            if gate["reason"] == "plugin_off"
+            else "autonomous transcription is off in settings, so nothing is queued"
+        )
+        for j in jobs:
+            if j.get("status") == "queued":
+                j["blocked"] = message
+    return {"jobs": jobs, "transcribe_gate": gate}
 
 
 @router.post("/api/archive/jobs")

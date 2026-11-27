@@ -97,7 +97,7 @@ export async function acquireHeavyLock(label = '') {
     /* A REAL TOKEN IN MY ENVIRONMENT MEANS AN ANCESTOR TOOK THE LOCK, even when the holder file
      * names someone else. MEASURED 2026-11-27: four harness families ran `angles-harness.py
      * --only <family>/` at once, each holding the fleet lock in turn while its rows wrapped the same
-     * lock in `harness/angles.tsv`; a row whose inherited token no longer matched the CURRENT holder
+     * lock in `harness/angulos.tsv`; a row whose inherited token no longer matched the CURRENT holder
      * queued behind a foreign harness, hit `--timeout 300`, and reported FAIL for a row that is green
      * in isolation (live-preview/A5-freeze-then-thaw, 3/3 PASS when repeated directly). The token can
      * only come from an ancestor that acquired the lock, so its presence is proof of nesting, and a

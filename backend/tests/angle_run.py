@@ -1,4 +1,4 @@
-"""CLI entry point used by harness/angles.tsv rows.
+"""CLI entry point used by harness/angulos.tsv rows.
 
     py -3 backend/tests/angle_run.py A3          # real surface -> ANGLE-A3-OK
     py -3 backend/tests/angle_run.py A3 break    # broken leaf -> ANGLE-A3-BROKEN

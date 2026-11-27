@@ -2,7 +2,7 @@
 
 Every row names the real consumer surface, the expected observation, the arm that must FAIL, and the command
 that produced the reading. A row without a proof command is a hole, never a pass. Rows are sourced from
-`harness/angles.tsv` (49 measured PASS rows / 287 named holes, `py -3 scripts/angles_gate.py` on commit e4a882da); the commands
+`harness/angulos.tsv` (49 measured PASS rows / 287 named holes, `py -3 scripts/angles_gate.py` on commit e4a882da); the commands
 below are the same instruments, one per row, and `py -3 scripts/angles_gate.py --holes` lists what is still open.
 
 | ID | User Surface | Happy Path Expected | Adverse / Failure Arm | Proof Command |
@@ -15,7 +15,7 @@ below are the same instruments, one per row, and `py -3 scripts/angles_gate.py -
 | VAL-06 | Owner clicks a channel's **platform badge / photo** | a simulcast sums its siblings and can be filtered (`test_cross_platform_mirror.py` 9 passed); avatars mirror the platform (`test_channel_avatars.py` 8 passed) | an unknown slug must fall back to the placeholder, never a stale photo — the avatar test asserts the mirror, not the constant | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_cross_platform_mirror.py -q` |
 | VAL-07 | Owner drags the **live** player | `test_preview_twitch_fastfail.py` 7 passed: a stalled resolve fails fast instead of spinning | the rate ceiling is **RED today**: `test_preview_rate_ceiling.py` 1 failed, 2 passed (bucket serialized the fetchers: 8.891 s > 2.8125 s) under box contention | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_rate_ceiling.py -q` |
 | VAL-08 | Owner opens the **chat panel** while a stream plays | chat is stored once per message (`test_archive_chat_group.py` 9 passed, `test_chat_dedupe.py` 12 passed) and `/api/archive/videos/twitch/<id>/chat` answers 200 in 22 ms | a stale queued guard must still flush (`test_chat_guard_stale_queued.py` 6 passed) — a dropped message is the defect | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_chat_guard_stale_queued.py -q` |
-| VAL-09 | **No response from server** on any card | `test_preview_live_single_flight.py::test_a_timeout_degrades_instead_of_raising` (3 passed) keeps a silent resolve from raising | a hole, not a pass: no arm rides an `outcome: 'silent'` card end to end (see `harness/angles.tsv` `live-preview/A17`) | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_live_single_flight.py -q` |
+| VAL-09 | **No response from server** on any card | `test_preview_live_single_flight.py::test_a_timeout_degrades_instead_of_raising` (3 passed) keeps a silent resolve from raising | a hole, not a pass: no arm rides an `outcome: 'silent'` card end to end (see `harness/angulos.tsv` `live-preview/A17`) | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_preview_live_single_flight.py -q` |
 | VAL-10 | The app is reached as **`localhost`** (IPv6 first on Windows) | `py -3 scripts/budget-probe.py --json` → `app_reachable 1`, `app_reachable_ipv6 1`, `health_ipv6_p95_ms 13.1`, `health_localhost_p95_ms 14.3` (20 samples) | `--selfcheck` asserts a closed port yields `None`, so an unreachable host can never read green | `py -3 scripts/budget-probe.py --json` |
 | VAL-11 | A **stale live serve** (playlist older than its TTL) | the ledger read here is `playlist_serve_p95_ms null`, `segment_serve_p95_ms null`, `stale_rows 0` — **no live session in this worktree** | a ledger with no live session must read `null`/CANNOT-MEASURE, never 0 ms: the probe prints null and the gate treats a missing sample as `CANNOT-MEASURE` | `py -3 scripts/budget-probe.py --json` |
 | VAL-12 | Owner searches the **archive** | `/api/archive/search?q=shaco&limit=3` answers 200 in 1 306 ms with a `kind: transcript` hit; ranking is stable (`test_archive_search_relevance.py` 9 passed) | `scripts/metric-journeys.tsv` pins `browse.search` at a 1 000 ms ceiling and it was measured **OVER** (6 612 ms) — the row exists so the breach is a number, not an opinion | `py -3 scripts/metric-gate.py --base-url http://localhost:7897` |
@@ -30,7 +30,7 @@ below are the same instruments, one per row, and `py -3 scripts/angles_gate.py -
 | Rail | Command | Current verdict |
 |---|---|---|
 | the table's own honesty | `py -3 scripts/angles_gate.py` | PASS — 336 rows, 48 measured, 288 named holes, 0 `tmp/` citations, 0 malformed |
-| the table's arms | `py -3 scripts/angles-harness.py --file harness/angles.tsv` | runs the 48 rows; every hole prints its missing artifact instead of a green |
+| the table's arms | `py -3 scripts/angles-harness.py --file harness/angulos.tsv` | runs the 48 rows; every hole prints its missing artifact instead of a green |
 | the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — 5 refusal codes and 8 arm verdicts proven on synthetic tables |
 | metric budgets | `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` | PASS (2 rows) |
 | feature map | `py -3 harness/rails/feature_map_sync.py --repo . --gate` | PASS (15 features) |

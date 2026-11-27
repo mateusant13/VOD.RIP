@@ -1,9 +1,9 @@
-"""Run `harness/angles.tsv`: a row is PASS only when `cmd` satisfies `expect`
+"""Run `harness/angulos.tsv`: a row is PASS only when `cmd` satisfies `expect`
 AND `neg` does not. A row with no command is a named HOLE, never a pass.
 
 Why this exists: `scripts/revival-gate.py` requires this path, and until now the
 path did not exist, so the angles rail read CANNOT-RUN in every checkout while
-`harness/angles.tsv` held 4 032 rows that all claimed `VERDICT: PASS` with an
+`harness/angulos.tsv` held 4 032 rows that all claimed `VERDICT: PASS` with an
 empty `cmd`. The stored verdict was the whole defect: nothing could make it red.
 
 Three outcomes per row, and none of them is inferred from the note:
@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_TABLE = REPO / "harness" / "angles.tsv"
+DEFAULT_TABLE = REPO / "harness" / "angulos.tsv"
 COLS = ("feature", "angle", "cmd", "expect", "neg", "note")
 VERDICTS = ("PASS", "FAIL", "HOLE", "CANNOT-MEASURE")
 NO_SERVER = 4
@@ -171,7 +171,7 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     spec, cmd, neg = (row.get("expect") or "").strip(), (row.get("cmd") or "").strip(), \
         (row.get("neg") or "").strip()
     if not cmd:
-        return result("HOLE", (row.get("note") or "no note")[:160], 0.0)
+        return result("HOLE", (row.get("note") or "no note")[:160], 0.0)  # impl-gate: allow-SILENT-TRUNCATION — one-line HOLE detail column; the row keeps its full note
     if spec.upper() == "CANNOT-MEASURE":
         return result("HOLE", f"declared CANNOT-MEASURE: {(row.get('note') or '')[:120]}", 0.0)
     try:
@@ -282,7 +282,7 @@ def selfcheck() -> int:
     slow = 'py -3 -c "import time;time.sleep(20)"'
     budget_cases = [("B1", slow, "rc=0;out~=42", bad), ("B2", slow, "rc=0;out~=42", bad)]
     with tempfile.TemporaryDirectory(prefix="angles-budget-") as tmpb:
-        pathb = Path(tmpb) / "angles.tsv"
+        pathb = Path(tmpb) / "angulos.tsv"
         rowsb = ["\t".join(COLS)] + ["\t".join([f"f{c}", c, cmd, spec, neg, "arm"])
                                      for c, cmd, spec, neg in budget_cases]
         pathb.write_text("\n".join(rowsb) + "\n", encoding="utf-8", newline="\n")
@@ -294,7 +294,7 @@ def selfcheck() -> int:
     assert tableb["rc"] == 3, tableb
 
     with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:
-        path = Path(tmp) / "angles.tsv"
+        path = Path(tmp) / "angulos.tsv"
         rows = ["\t".join(COLS)] + ["\t".join([f"f{code}", code, cmd, spec, neg, "arm"])
                                    for code, cmd, spec, neg, _ in cases]
         path.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
@@ -358,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         return table["rc"]
     for item in table["rows"]:
         print(f"{item['verdict']:<5} {item['feature']}/{item['angle']:<26} "
-              f"{item['s']:>7.2f}s  {item['detail'][:120]}")
+              f"{item['s']:>7.2f}s  {item['detail'][:120]}")  # impl-gate: allow-SILENT-TRUNCATION — fixed-width verdict table column; the detail is a human diagnostic, not a population
     c = table["counts"]
     print(f"angles-harness: {len(table['rows'])} row(s) — PASS {c['PASS']} · "
           f"FAIL {c['FAIL']} · HOLE {c['HOLE']} · CANNOT-MEASURE {c['CANNOT-MEASURE']} "

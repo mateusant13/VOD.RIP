@@ -81,7 +81,7 @@ def _settings():
         from deps import settings_mgr  # lazy by design
 
         return settings_mgr.get()
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a missing settings manager degrades to defaults, as the docstring above states
         return None
 
 
@@ -143,13 +143,37 @@ def auto_transcribe_enabled() -> bool:
     that refuses, because it looks like progress. The two gates now read the
     SAME flag, so "enqueue" and "consume" cannot disagree again.
     """
+    return transcribe_gate()["enabled"]
+
+
+def transcribe_gate() -> dict:
+    """Why autonomous transcription is on or off, as three separate facts.
+
+    ``auto_transcribe_enabled`` answers yes/no; the operator needs the reason,
+    and the two switches are different things: the plugin is the CAPABILITY (no
+    worker boots without it) and ``archive_auto_transcribe`` is the PREFERENCE.
+    One boolean that hides which of the two is closed reads as "broken", which
+    is the same defect the captions route fixed by reporting ``plugin_enabled``
+    apart from ``available``. Measured 2026-11-27 on this box: the plugin is
+    off, so nothing is enqueued and nothing consumes - and no surface said so.
+    """
     from services.plugin_registry import is_enabled as _feature_on
 
-    if not _feature_on("transcribe"):
-        return False
-    return _env_bool(
+    plugin_on = bool(_feature_on("transcribe"))
+    setting_on = _env_bool(
         ENV_AUTO_TRANSCRIBE, bool(_setting("archive_auto_transcribe", True))
     )
+    reason = None
+    if not plugin_on:
+        reason = "plugin_off"
+    elif not setting_on:
+        reason = "setting_off"
+    return {
+        "enabled": plugin_on and setting_on,
+        "plugin_on": plugin_on,
+        "setting_on": setting_on,
+        "reason": reason,
+    }
 
 
 # --- 2. which videos are candidates? -------------------------------------
@@ -327,7 +351,7 @@ def _focus_job_status(platform: str, video_id: str) -> Optional[str]:
             "AND platform=? AND video_id=? ORDER BY created_at DESC LIMIT 1",
             (platform, video_id),
         )
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — the probe's whole contract is None when the job status cannot be read
         return None
     return str(rows[0]["status"]) if rows else None
 
@@ -367,7 +391,7 @@ def active_focus(max_age_s: float = FOCUS_TTL_S) -> Optional[tuple[str, str]]:
             "SELECT platform, video_id, focused_at FROM user_focus "
             "ORDER BY focused_at DESC LIMIT 5"
         )
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — the probe's whole contract is None when the focus cannot be read
         return None
     cutoff = (_now() - timedelta(seconds=max_age_s)).isoformat(timespec="seconds")
     for row in rows:

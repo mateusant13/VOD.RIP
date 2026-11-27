@@ -1,6 +1,6 @@
 {
   "schema": "revival.friction/v1",
-  "updated_at": "2026-11-27T09:01:09Z",
+  "updated_at": "2026-11-27T22:31:45Z",
   "default_inner_loop_target_s": 15.0,
   "frictions": [
     {
@@ -20,8 +20,8 @@
       "solution_plan": "Depends on live YouTube page/network; record an offline replayable HTML/JSON/media twin under harness/twins/.",
       "twin_or_script": "harness/twins/youtube",
       "verify_cmd": "py -3 harness/twins/replay.py verify youtube",
-      "after_s": 17.285,
-      "status": "OVER_BUDGET_STARVED",
+      "after_s": 11.367,
+      "status": "VERIFIED",
       "load": {
         "total": 67.1,
         "busiest": 100.0,
@@ -46,7 +46,7 @@
       "solution_plan": "Browser/page event wait risk; capture DOM/event/HAR snapshot into harness/twins/ for <5s offline replay.",
       "twin_or_script": "harness/twins/cdp",
       "verify_cmd": "py -3 harness/twins/replay.py verify cdp",
-      "after_s": 1.888,
+      "after_s": 1.087,
       "status": "VERIFIED",
       "load": {
         "total": 67.1,
@@ -72,7 +72,7 @@
       "solution_plan": "Depends on live streaming platform; capture recorded manifest/chat/HTML twin under harness/twins/.",
       "twin_or_script": "harness/twins/twitch",
       "verify_cmd": "py -3 harness/twins/replay.py verify twitch",
-      "after_s": 4.388,
+      "after_s": 4.517,
       "status": "VERIFIED",
       "load": {
         "total": 67.1,
@@ -94,7 +94,7 @@
       "solution_plan": "Depends on live external LLM/API; add deterministic offline fixture + dry-run transport under harness/twins/. NO RECORDED PROVIDER 200 EXISTS on this box (OpenRouter 429 free-models-per-day, AgentRouter 401, api.b.ai insufficient_user_quota on all five keys), so the twin is the product's own request payload re-checked field-by-field against a deterministic response fixture; the transport is dry-run. The limitation is in the twin manifest note.",
       "twin_or_script": "harness/twins/ai",
       "verify_cmd": "py -3 harness/twins/replay.py verify ai",
-      "after_s": 8.675,
+      "after_s": 5.207,
       "status": "VERIFIED",
       "load": {
         "total": 67.1,
@@ -114,8 +114,8 @@
       "solution_plan": "Provide a single cached/filtered fast-loop command in revival/COMMANDS.md and pin its wall time here.",
       "twin_or_script": "scripts/fast-loop.py",
       "verify_cmd": "py -3 scripts/fast-loop.py --self-check",
-      "after_s": 29.698,
-      "status": "OVER_BUDGET_STARVED",
+      "after_s": 24.683,
+      "status": "OVER_BUDGET",
       "load": {
         "total": 67.1,
         "busiest": 100.0,

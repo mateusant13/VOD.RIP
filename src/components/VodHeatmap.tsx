@@ -367,7 +367,35 @@ export default function VodHeatmap({
   );
   const onKeptRef = useRef(onKeptSpansChange);
   onKeptRef.current = onKeptSpansChange;
-  useEffect(() => { onKeptRef.current?.(kept); }, [kept]);
+  // Report the selection upward when a host asked for it. The EXPORT control
+  // does not depend on this callback: measured in a real browser 2026-11-27,
+  // the owner's page wires no `onKeptSpansChange`, so gating the button on
+  // "a host consumed a selection" hid the payoff on the only surface he uses.
+  useEffect(() => {
+    onKeptRef.current?.(kept);
+  }, [kept]);
+
+  const exportSelection = () => {
+    const payload = {
+      video_id: videoId,
+      platform,
+      spans: kept,
+      total_sec: (durationSec && durationSec > 0 ? durationSec : data?.duration_sec) || 0,
+      generated_at: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `moments-${videoId}-selecao.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // Revoking on the same tick can cancel a download the browser has not
+    // even started: measured 2026-11-27, the real Chrome emitted no download
+    // event at all until this moved off the click's own task.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const topGaps = useMemo(
     () => dropped
@@ -638,9 +666,21 @@ export default function VodHeatmap({
       {detected.length > 0 && (
         <div
           data-moment-panel
-          className="pointer-events-auto absolute bottom-full right-0 mb-1 z-30 max-h-40 w-[280px] overflow-y-auto border border-zinc-700 bg-zinc-950/95 p-1 text-[10px] font-mono shadow-lg"
+          className="pointer-events-auto absolute bottom-full right-0 z-50 h-[140px] w-[280px] overflow-y-auto border border-zinc-700 bg-zinc-950/95 p-1 text-[10px] font-mono shadow-lg"
         >
-          <div className="pb-0.5 text-zinc-400">{t('moments')} · {kept.length}/{detected.length}</div>
+          <div className="pb-0.5 text-zinc-400">
+            {t('moments')} · {kept.length}/{detected.length}
+            {kept.length > 0 && (
+              <button
+                type="button"
+                data-action="export"
+                onClick={exportSelection}
+                className="ml-2 border border-zinc-600 px-1 text-zinc-200 hover:border-zinc-300"
+              >
+                exportar seleção ({kept.length})
+              </button>
+            )}
+          </div>
           {detected.map((s) => {
             const isKept = !cutKeys.has(spanKey(s));
             return (
