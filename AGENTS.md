@@ -1953,3 +1953,17 @@ was a queue position inside a stalled tick, not a rate charged to the process.
   `--io very-low` is IO *priority* (`NtSetInformationProcess(ProcessIoPriority)`), not a rate.
   Same 10.0 s window, index graph phase: 0.44 cores (2.2 % of machine), read 0.03 MB/s,
   write 0.24 MB/s, working set **1571 MB** — the cost worth declaring there is memory.
+
+### A GPU reading is a client list, never a rate (measured 2026-11-27)
+
+- `nvidia-smi --query-compute-apps=pid,used_memory` prints `[N/A]` for **all 16** clients on this
+  box, and `nvmlDeviceGetComputeRunningProcesses` returns `used=None` for every one of the 8
+  graphics clients: per-process VRAM is **unmeasurable on this driver**, by two independent
+  readers. Client-list membership proves a CUDA context exists, not that it is burning the card.
+- Record GPU work as **CANNOT-MEASURE per process**, with the card total beside it
+  (`utilization.gpu`, `memory.used`), the way the governor already refuses:
+  `_complain_vram_holders` journals `vram_pressure_unattributed … all bytes-unreported` and DMs
+  nobody.
+- **A utilisation sample is a window, not a state.** Measured: 89-90 % during my own embedding
+  batches, 5 % / 12 % / 20 % in reads minutes later on the same box. Quote the window with the
+  number, or the next reader inherits a false load.
