@@ -3327,7 +3327,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         freezeTimerRef.current = null;
       }
     };
-    const armFreezeWatchdog = () => {
+    const armFreezeWatchdog = (delayMs = LIVE_FREEZE_RESTART_MS) => {
       if (freezeTimerRef.current != null || modeRef.current !== 'live' || !hasPlayedOnceRef.current) return;
       if (userPausedRef.current && video.paused) return;
       freezeTimerRef.current = window.setTimeout(() => {
@@ -3347,7 +3347,15 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
             + ` rs=${starved.readyState} stalled=${starved.frozenMs}ms`);
           reloadPlaylistRef.current?.('starved', v.currentTime);
         }
-        if (Date.now() - lastFreezeRestartRef.current < LIVE_FREEZE_RESTART_GAP_MS) return;
+        // The callback cleared its timer at entry. `waiting` fires once per
+        // freeze, so returning here leaves a starved session with NO scheduled
+        // request while the element still reports loading. Arm the next check
+        // for the rest of the gap - never more often than the restart budget.
+        const waitMs = LIVE_FREEZE_RESTART_GAP_MS - (Date.now() - lastFreezeRestartRef.current);
+        if (waitMs > 0) {
+          armFreezeWatchdog(waitMs);
+          return;
+        }
         lastFreezeRestartRef.current = Date.now();
         const at = v.currentTime;
         // `startLoad(at)` at a dry playhead is a no-op: hls.js is already
@@ -3370,7 +3378,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         }
         noteDiag('note', `live_freeze_recovery restart@${at.toFixed(2)} rs=${v.readyState}`);
         hls.startLoad(v.currentTime);
-      }, LIVE_FREEZE_RESTART_MS);
+      }, delayMs);
     };
     const onFreezeWait = () => {
       // A strike begins when the picture stops; the recovery gate reads this to
