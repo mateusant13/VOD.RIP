@@ -893,6 +893,15 @@ def link_by_rare_tokens(
 #: behind it is a misplaced mark, not a moment.
 _STRONG_REASONS = frozenset({"burst", "novelty", "caps", "profanity", "fear", "acoustic"})
 
+#: Evidence beats rank. The seed floor is a PERCENTILE, so on a broadcast where
+#: most bins carry strong signals it sits above real events: measured on the
+#: owner's six cellbit lives (2026-11-27), 55 regions sat between 0.92x and
+#: 0.999x of the floor while carrying caps + profanity + fear + novelty, one of
+#: them 27 minutes long. A region that close, carrying this many DIFFERENT
+#: kinds of audience signal, is an event the ranking missed, not filler.
+EVIDENCE_FLOOR_RATIO = 0.95
+EVIDENCE_MIN_REASONS = 3
+
 
 def _select_spans(
     bins: Sequence[Bin],
@@ -943,7 +952,59 @@ def _select_spans(
                 evidence=evidence,
             )
         )
-    return spans, refused, seeds
+    return _promote_evidence_regions(bins, scores, surprise, cfg, spans, seeds), refused, seeds
+
+
+def _promote_evidence_regions(
+    bins: Sequence[Bin],
+    scores: Sequence[float],
+    surprise: Sequence[float],
+    cfg: Mapping[str, float],
+    spans: list[Span],
+    seeds: Sequence[tuple[int, int]],
+) -> list[Span]:
+    """Keep a region that nearly reached the floor AND carries several signals.
+
+    The rule is generic: it reads the broadcast's own floor and its own reason
+    vocabulary, so it moves with the channel instead of hard-coding a rate. It
+    never overlaps a kept span and never resurrects a region that a rule already
+    refused for carrying nothing.
+    """
+    hi_mark, _lo_mark = span_thresholds(scores, surprise, tuning=cfg)
+    if hi_mark <= 0:
+        return spans
+    covered = bytearray(len(bins))
+    for span in spans:
+        lo_bin = max(0, int(round(span.start_sec / BIN_SEC)))
+        hi_bin = min(len(bins), int(round(span.end_sec / BIN_SEC)))
+        for i in range(lo_bin, hi_bin):
+            covered[i] = 1
+    total = sum(b.n_msgs for b in bins)
+    promoted: list[Span] = []
+    for lo, hi in seed_spans(
+        scores, high=hi_mark * EVIDENCE_FLOOR_RATIO, growth=surprise, tuning=cfg
+    ):
+        if (hi - lo + 1) * BIN_SEC < cfg["min_span_sec"]:
+            continue
+        if any(covered[i] for i in range(lo, hi + 1)):
+            continue
+        reasons, evidence = _span_reasons(bins, lo, hi, total)
+        if len(_STRONG_REASONS & set(reasons)) < EVIDENCE_MIN_REASONS:
+            continue
+        for i in range(lo, hi + 1):
+            covered[i] = 1
+        promoted.append(
+            Span(
+                start_sec=lo * BIN_SEC,
+                end_sec=(hi + 1) * BIN_SEC,
+                score=sum(scores[lo: hi + 1]),
+                reasons=reasons,
+                evidence=evidence,
+            )
+        )
+    if not promoted:
+        return spans
+    return sorted(spans + promoted, key=lambda s: s.start_sec)
 
 
 def _coalesce_refusals(

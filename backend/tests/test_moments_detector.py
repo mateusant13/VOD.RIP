@@ -220,7 +220,9 @@ def test_settings_high_pct_changes_detector_span_count(monkeypatch):
     settings = AppSettings(moments_tuning={"z_high_pct": 0.99})
     monkeypatch.setattr(moments, "_settings_tuning", lambda: settings.moments_tuning)
     tuned = moments.detect_from_rows(msgs, [], [], [], 3600.0)
-    assert len(tuned) == 3, [(s.start_sec, s.end_sec) for s in tuned]
+    # 4, not 3: the evidence rule keeps the one storm that sits just under the
+    # stricter floor while carrying caps + profanity + fear + novelty.
+    assert len(tuned) == 4, [(s.start_sec, s.end_sec) for s in tuned]
     assert len(tuned) < len(baseline)
 
 
@@ -259,7 +261,9 @@ def test_settings_json_roundtrip_drives_the_detector(monkeypatch, tmp_path):
     monkeypatch.setattr(deps, "settings_mgr", mgr)
     monkeypatch.setattr(moments, "_settings_tuning", _REAL_SETTINGS_LOOKUP)
     spans = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
-    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+    # 4, not 3: the evidence rule keeps the one storm that sits just under the
+    # stricter floor while carrying caps + profanity + fear + novelty.
+    assert len(spans) == 4, [(s.start_sec, s.end_sec) for s in spans]
 
 
 def test_every_span_has_a_short_title_starting_at_its_clock():
@@ -358,7 +362,9 @@ def test_global_map_overrides_defaults_in_the_real_detector(monkeypatch):
     spans = moments.detect_from_rows(
         _uneven_storms(), [], [], [], 3600.0, platform="twitch", channel="cellbit"
     )
-    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+    # 4, not 3: the evidence rule keeps the one storm that sits just under the
+    # stricter floor while carrying caps + profanity + fear + novelty.
+    assert len(spans) == 4, [(s.start_sec, s.end_sec) for s in spans]
 
 
 def test_channel_map_overrides_global_map_in_the_real_detector(monkeypatch):
@@ -384,7 +390,9 @@ def test_invalid_channel_value_falls_back_to_the_global_value(monkeypatch):
     spans = moments.detect_from_rows(
         _uneven_storms(), [], [], [], 3600.0, platform="twitch", channel="cellbit"
     )
-    assert len(spans) == 3, [(s.start_sec, s.end_sec) for s in spans]
+    # 4, not 3: the evidence rule keeps the one storm that sits just under the
+    # stricter floor while carrying caps + profanity + fear + novelty.
+    assert len(spans) == 4, [(s.start_sec, s.end_sec) for s in spans]
 
 
 def test_calibrate_channel_reads_its_own_two_stream_rates(tmp_path):
@@ -544,3 +552,54 @@ def test_the_summary_accounts_for_every_second_once():
     assert summary["seen_by_a_rule_sec"] <= 3600.0
     assert summary["covered_sec"] <= summary["seen_by_a_rule_sec"]
     assert 0.0 < summary["covered_pct"] < 100.0
+
+
+# --- evidence beats rank -----------------------------------------------------
+
+def test_an_event_just_below_the_floor_with_several_signals_is_kept(monkeypatch):
+    """Mutation: set EVIDENCE_FLOOR_RATIO to 1.0 — the strict floor then keeps
+    only the ranked spans and the near-miss storm disappears.
+
+    The seed floor is a percentile, so on a loud broadcast it rises above real
+    events: measured on the owner's six cellbit lives, 55 regions sat between
+    0.92x and 0.999x of the floor carrying caps + profanity + fear + novelty.
+    """
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": 0.99})
+    promoted = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    monkeypatch.setattr(moments, "EVIDENCE_FLOOR_RATIO", 1.0)
+    rank_only = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    assert len(promoted) > len(rank_only), (
+        [s.start_sec for s in promoted], [s.start_sec for s in rank_only]
+    )
+    ranked = {(r.start_sec, r.end_sec) for r in rank_only}
+    extra = [s for s in promoted if (s.start_sec, s.end_sec) not in ranked]
+    for span in extra:
+        assert len(moments._STRONG_REASONS & set(span.reasons)) >= moments.EVIDENCE_MIN_REASONS, (
+            span.start_sec, span.reasons
+        )
+
+
+def test_promotion_stops_when_the_region_does_not_carry_enough_signals(monkeypatch):
+    """Mutation: ignore EVIDENCE_MIN_REASONS in the promotion check — raising
+    it above the promoted span's own count then changes nothing and this arm
+    fails on the span that survived.
+
+    Promotion must not become a second detector: a region needs SEVERAL
+    different kinds of signal, so the same fixture with the bar raised one step
+    above what that region carries must drop it back to the ranked spans.
+    """
+    monkeypatch.setattr(moments, "_settings_tuning", lambda: {"z_high_pct": 0.99})
+    promoted = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    monkeypatch.setattr(moments, "EVIDENCE_FLOOR_RATIO", 1.0)
+    rank_only = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+    ranked = {(r.start_sec, r.end_sec) for r in rank_only}
+    extra = [s for s in promoted if (s.start_sec, s.end_sec) not in ranked]
+    assert extra, "the fixture must promote at least one span, or this arm proves nothing"
+    monkeypatch.setattr(moments, "EVIDENCE_FLOOR_RATIO", 0.95)
+    for span in extra:
+        carried = len(moments._STRONG_REASONS & set(span.reasons))
+        monkeypatch.setattr(moments, "EVIDENCE_MIN_REASONS", carried + 1)
+        stricter = moments.detect_from_rows(_uneven_storms(), [], [], [], 3600.0)
+        assert len(stricter) == len(rank_only), (
+            carried, [s.start_sec for s in stricter], [s.start_sec for s in rank_only]
+        )
