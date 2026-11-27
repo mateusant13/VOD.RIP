@@ -10,7 +10,18 @@
       "target": 85,
       "counterpart": "Gate rigor & hygiene",
       "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/landing_ratio_check.py\" --repo . --balance-score",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Count product changes in the last 20 non-merge commits by inspecting their shipped behavior. Keep product tests and mandatory protections in the measured window.",
+        "anchors": {
+          "60": "50% product commits",
+          "70": "60% product commits",
+          "80": "70% product commits",
+          "90": "80% product commits (4:1)",
+          "100": "90% product commits and remaining infrastructure changes tied to measured product blockers"
+        },
+        "falsifier": "Git history and diff classification for the same 20-commit window."
+      }
     },
     {
       "id": "observability",
@@ -20,7 +31,18 @@
       "target": 90,
       "counterpart": "Runtime overhead (<2%)",
       "proof_cmd": "grep -c DEBUG backend/logs/background.log.1 ; grep -c '\"kind\"' backend/logs/errors.jsonl",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Inject one representative fault into each named product stage (VOD discovery, stale live-job recovery, download and renderer output). Count stages with a typed outcome, phase timing, and an explicit missing-source state. Compare against the same successful path at <=2% runtime overhead.",
+        "anchors": {
+          "60": "40% of stages emit a typed outcome",
+          "70": "60% emit an outcome and phase timing",
+          "80": "80% expose failure and timing",
+          "90": "100% expose outcomes in one external report.json",
+          "100": "All also preserve fault attribution on failure, retry and an unavailable collector"
+        },
+        "falsifier": "Compare each fault receipt with the successful path and check the external report independently."
+      }
     },
     {
       "id": "inner_loop_speed",
@@ -30,7 +52,18 @@
       "target": 90,
       "counterpart": "Live calibration freshness",
       "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Measure p95 edit-to-verdict over at least 10 warm runs on each revision using the paired offline replay of the stale-rung and completed download flow. Hold input, cache policy and host-pressure band fixed.",
+        "anchors": {
+          "60": "<=60 s",
+          "70": "<=30 s",
+          "80": "<=20 s",
+          "90": "<=10 s with no live dependency in smoke",
+          "100": "<=5 s with verified stale-fixture refusal and live calibration outside smoke"
+        },
+        "falsifier": "Timed main/HEAD smoke output and an adverse replay with a stale fixture."
+      }
     },
     {
       "id": "architecture_coherence",
@@ -40,7 +73,18 @@
       "target": 85,
       "counterpart": "Migration blast radius",
       "proof_cmd": "codeintel health . --panorama",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Trace actual production callers through the named stages (VOD discovery, stale live-job recovery, download and renderer output). Count stage ownership, state authority and exercised fallback paths.",
+        "anchors": {
+          "60": "60% traced to the consumer",
+          "70": "70% traced with explicit owner",
+          "80": "80% traced with one authority per shared state",
+          "90": "100% of named stages traced with ownership and fallback identified",
+          "100": "All traced normal and fallback paths are exercised and incompatible state writers are excluded"
+        },
+        "falsifier": "Trace the entrypoints against features/INDEX.md and drive each real fallback once."
+      }
     },
     {
       "id": "metric_gate_coverage",
@@ -50,7 +94,18 @@
       "target": 90,
       "counterpart": "Gate wall time (<60s)",
       "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/benchmark_history.py\" run --repo . --label gate --tier basic --gate",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Count required benchmarks/budgets.json metrics for VOD discovery, stale live-job recovery, download and renderer output with an executable check and failing arm, including E2E. Keep the fast gate within 60 s.",
+        "anchors": {
+          "60": "60% of metric rows have checks",
+          "70": "70% of metric rows have checks",
+          "80": "80% of metric rows have checks",
+          "90": "All required rows have executable checks and failing arms",
+          "100": "All also reject malformed, missing and stale evidence inside the gate-time budget"
+        },
+        "falsifier": "Match current budget rows to check output, an injected regression and a gate timing."
+      }
     },
     {
       "id": "harness_falsifiers",
@@ -60,7 +115,18 @@
       "target": 85,
       "counterpart": "Maintenance burden",
       "proof_cmd": "",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Count every applicable harness/angles.tsv feature-angle combination for VOD discovery, stale live-job recovery, download and renderer output. A combination counts only with an observed passing and failing arm.",
+        "anchors": {
+          "60": "60% of applicable combinations",
+          "70": "70% of applicable combinations",
+          "80": "80% of applicable combinations",
+          "90": "90% with recovery, timeouts and steady-state cases exercised",
+          "100": "100% including failure injection into the evaluator"
+        },
+        "falsifier": "Match harness receipts to the declared combinations and inspect exclusions."
+      }
     },
     {
       "id": "reversibility_safety",
@@ -70,7 +136,18 @@
       "target": 95,
       "counterpart": "Staging step friction",
       "proof_cmd": "py -3 \"C:/Users/Administrador/.agents/skills/project-revival/scripts/git_checkpoint.py\" snapshot --repo . --name pre-wave-1",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Count risky changes in the active wave affecting job-state resume and output publication. Proof requires a positive rehearsal and an interrupted or disabled arm with durable state intact.",
+        "anchors": {
+          "60": "60% of risky changes have rehearsed recovery",
+          "70": "70% covered",
+          "80": "80% covered",
+          "90": "All risky changes have rehearsed rollback and off-arm proof",
+          "100": "All also recover after interruption without lost durable state or duplicate work"
+        },
+        "falsifier": "Rehearse rollback or off-arm on disposable data and compare resulting state with its checkpoint."
+      }
     },
     {
       "id": "autonomy_end_to_end",
@@ -80,7 +157,18 @@
       "target": 95,
       "counterpart": "Safety boundary discipline",
       "proof_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
-      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle"
+      "evidence": "2026-11-26 AFTER pass on c529c085: 11-row budget file (basic 4/4 PASS), budget-probe/e2e-budget refuse above 25% CPU instead of lying, no-claim rows fold to rc 3 in harness/rails/benchmark_history.py; 336-row angle matrix (49 measured PASS + 287 named holes, 6 refusal codes proven in --selfcheck, LOCK_BUSY -> CANNOT-MEASURE); the live suppression arm now fails with its guard excised; friction 5/5 VERIFIED 0.49-9.34 s vs a 15 s target; e2e first_playable 2424 ms on a 94% busy box; 4 commits landed (e4a882da poll costs, e5f2781c angles, c529c085 live-fatal) with 19 backend + 109 popup tests and a rebuilt bundle",
+      "rubric": {
+        "measurement": "Count the named product stages (VOD discovery, stale live-job recovery, download and renderer output) that the supported entrypoint runs in a bounded, owned environment with no owner input.",
+        "anchors": {
+          "60": "60% of stages run unaided",
+          "70": "70% run unaided",
+          "80": "80% run unaided",
+          "90": "100% of core stages run unaided on real or calibrated replay inputs",
+          "100": "Core and recovery stages run unaided and fail explicitly for stale or missing evidence"
+        },
+        "falsifier": "Run the supported entrypoint in a disposable environment with success, failure and recovery inputs."
+      }
     }
   ],
   "natural_unit_pairs": [

@@ -44,3 +44,19 @@ def test_the_same_generation_ends_the_moment_nothing_is_in_flight():
     assert _generation_should_end(
         _GENERATION_MAX_S * 5.0, _GENERATION_MAX_JOBS * 2, pending=False
     ) is True
+
+
+def test_the_in_process_host_is_never_bounded():
+    """Only the respawned child ends its generation.
+
+    ``start_worker`` (the app lifespan thread) has NO respawner: ending its loop
+    would stop transcription for the life of the app. Measured 2026-11-27: the
+    relaunched surface ran the worker in-process (log: "Detached worker exited -
+    in-process archive worker started"), so the default must stay unbounded.
+    """
+    import inspect
+
+    from services import archive_transcribe as at
+
+    assert inspect.signature(at.run_worker).parameters["bounded_generation"].default is False
+    assert inspect.signature(at._run_worker).parameters["bounded_generation"].default is False

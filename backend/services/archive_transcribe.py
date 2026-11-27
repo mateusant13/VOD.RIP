@@ -11177,7 +11177,17 @@ def run_worker(
     once: bool = False,
     poll_interval: float = 2.0,
     max_workers: Optional[int] = None,
+    bounded_generation: bool = False,
 ) -> None:
+    """Entry point for both hosts of this loop.
+
+    ``bounded_generation`` is set by the ``--poll-interval`` CHILD only: that
+    child is respawned by ``worker_server`` the moment it exits, so ending its
+    generation costs one spawn and frees the arenas. The in-process thread
+    (``start_worker``, app lifespan) has no respawner - ending it would stop
+    transcription for the life of the app - so it stays unbounded and its
+    memory is released by an app restart.
+    """
     # R1c (owner, 2026-10-22): the empty-queue probe runs BEFORE the worker
     # mutex, not only inside the loop. `_transcription_worker_owner()` waits
     # INFINITE on a machine-wide mutex, so a one-pass child used to block
@@ -11222,6 +11232,7 @@ def run_worker(
             once=once,
             poll_interval=poll_interval,
             max_workers=max_workers,
+            bounded_generation=bounded_generation,
         )
 
 
@@ -11297,6 +11308,7 @@ def _run_worker(
     once: bool = False,
     poll_interval: float = 2.0,
     max_workers: Optional[int] = None,
+    bounded_generation: bool = False,
 ) -> None:
     """Blocking worker loop over the transcribe queue.
 
@@ -11746,7 +11758,7 @@ def _run_worker(
                     and result.get("requeued")
                 ):
                     return
-                if not once:
+                if not once and bounded_generation:
                     generation_jobs += 1
                     spent_s = time.monotonic() - generation_started
                     if _generation_should_end(spent_s, generation_jobs, bool(pending)):
@@ -12056,7 +12068,11 @@ if __name__ == "__main__":
         signal.signal(signal.SIGBREAK, _on_stop_signal)
     except (AttributeError, ValueError, OSError):
         logger.debug("archive_transcribe: swallowed in a best-effort path", exc_info=True)
-    run_worker(once=args.once, poll_interval=max(0.1, args.poll_interval))
+    run_worker(
+        once=args.once,
+        poll_interval=max(0.1, args.poll_interval),
+        bounded_generation=True,
+    )
     if args.once:
         # R1, the belt. run_worker above already did what it can (bounded pool
         # shutdown, bounded close_model), but CPython joins non-daemon threads
