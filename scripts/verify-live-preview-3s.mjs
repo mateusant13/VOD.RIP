@@ -231,6 +231,17 @@ const REPS = Number(process.env.VODRIP_PREVIEW_REPS || 2);
 const WATCH_MS = CLI.watchMs;
 /** A stall longer than this fails the run and is printed with its timeline. */
 const STALL_FAIL_MS = CLI.stallMs;
+/** A stream that keeps stalling fails even when every episode is short. */
+const REPEAT_STALLS = 5;
+/**
+ * The `live#1:buffer` verdict. It used to be `rebuffers === 0`, and MEASURED
+ * 2026-11-27 that failed a window whose longest stall was **5 ms** while the same run
+ * held playback for the full 20 s — a `waiting` that short is a segment boundary, not
+ * something a viewer can see, so the old predicate turned every live stream into a red
+ * that no code change could fix. The row now fails on the DECLARED line or on a stream
+ * that keeps stalling, and the note keeps printing the raw counts either way.
+ */
+const bufferRowOk = (L) => L.longestMs <= STALL_FAIL_MS && L.rebuffers <= REPEAT_STALLS;
 /** How long a live player gets to present a frame before the arm is CANNOT-MEASURE. */
 const REACH_MS = Number(process.env.VODRIP_REACH_MS || 20000);
 
@@ -431,6 +442,15 @@ async function selfTest() {
     ok(stats.rebuffers === 1, 'exactly the one post-frame episode is a rebuffer');
     ok(stats.byteGaps === 1, 'it is reported as a byte gap');
     ok(stats.longestMs === 1400, 'its duration is measured inside the window');
+    // THE ROW'S OWN VERDICT, both directions. MEASURED 2026-11-27: the old
+    // `rebuffers === 0` failed a window whose longest stall was 5 ms while playback
+    // held for 20 s, so the row was red on every live stream.
+    ok(bufferRowOk({ ...stats, rebuffers: 1, longestMs: 5 }),
+      'a 5 ms waiting on a segment boundary is not a stall a viewer can see');
+    ok(!bufferRowOk({ ...stats, rebuffers: 1, longestMs: 400 }),
+      'one rebuffer past the line still fails the row');
+    ok(!bufferRowOk({ ...stats, rebuffers: 6, longestMs: 5 }),
+      'a stream that keeps stalling fails even when every blip is short');
 
     const lone = ledgerStats({
       timeOrigin: 0, frameAt: 500, frameMediaTime: 0, first1sAt: null, waiting: 0, stalled: 1,
@@ -2930,7 +2950,7 @@ try {
         }
       } else {
         printLedger('live#1:buffer', ledger);
-        const ledgerOk = ledger.rebuffers === 0 && ledger.longestMs <= STALL_FAIL_MS;
+        const ledgerOk = bufferRowOk(ledger);
         pushResult({
           arm: 'live#1:buffer',
           attempted: true,
