@@ -304,37 +304,66 @@ try {
   // ARC ARMS. The long-range groups were a payload field with no surface until
   // 2026-11-27: the route returned 11 arcs for this broadcast and the panel
   // drew none of them. These read the rendered bands and then USE the control.
-  let arcs = { bands: 0, chips: 0, err: '' };
+  // The heatmap curve and the moments payload arrive on two routes and the
+  // panel paints as soon as the second one does, so the bands are polled: an
+  // arm that reads once measures whichever route lost the race, not the UI.
+  let arcs = { bands: 0, chips: 0, waitedMs: 0, err: '' };
   try {
-    arcs = await page.evaluate(() => ({
-      bands: document.querySelectorAll('[data-event-band]').length,
-      chips: document.querySelectorAll('[data-event-chip]').length,
-      err: '',
-    }));
+    const t0 = Date.now();
+    while (Date.now() - t0 < 25000) {
+      arcs = await page.evaluate(() => ({
+        bands: document.querySelectorAll('[data-event-band]').length,
+        chips: document.querySelectorAll('[data-event-chip]').length,
+        waitedMs: 0,
+        err: '',
+      }));
+      if (arcs.bands > 0) break;
+      await page.waitForTimeout(250);
+    }
+    arcs.waitedMs = Date.now() - t0;
   } catch (err) {
     arcs.err = err.message.split('\n')[0];
   }
   emit('arc-bands-render', arcs.bands > 0 && arcs.chips > 0,
-    arcs.err ? `error: ${arcs.err}` : `bands=${arcs.bands} chips=${arcs.chips}`);
+    arcs.err ? `error: ${arcs.err}`
+      : `bands=${arcs.bands} chips=${arcs.chips} waited=${arcs.waitedMs}ms`);
 
-  let chipProof = { before: -1, after: -1, keptAttr: null, err: '' };
+  // A chip is a control, so it is clicked twice. Its label says "kept", which
+  // is only true when EVERY span of the arc is kept, so the invariant is not a
+  // count direction: after the first click the arc is uniformly one way, after
+  // the second it is uniformly the other, and the all-kept reading must equal
+  // the number of rendered spans. That holds whatever the export arm left cut.
+  let chipProof = { total: -1, kept1: -1, kept2: -1, attr1: null, attr2: null, err: '' };
   try {
-    const keptCount = () => document.querySelectorAll('[data-moment-span][data-kept="true"]').length;
-    chipProof.before = await page.evaluate(keptCount);
-    const box = await page.locator('[data-event-chip]').first().boundingBox();
-    if (!box) throw new Error('no chip has a box');
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(400);
-    chipProof.after = await page.evaluate(keptCount);
-    chipProof.keptAttr = await page.evaluate(
-      () => document.querySelector('[data-event-chip]')?.getAttribute('data-event-kept'));
+    const read = () => ({
+      total: document.querySelectorAll('[data-moment-span]').length,
+      kept: document.querySelectorAll('[data-moment-span][data-kept="true"]').length,
+      attr: document.querySelector('[data-event-chip]')?.getAttribute('data-event-kept'),
+    });
+    const clickChip = async () => {
+      const box = await page.locator('[data-event-chip]').first().boundingBox();
+      if (!box) throw new Error('no chip has a box');
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(400);
+    };
+    await clickChip();
+    const a = await page.evaluate(read);
+    chipProof.total = a.total; chipProof.kept1 = a.kept; chipProof.attr1 = a.attr;
+    await clickChip();
+    const b = await page.evaluate(read);
+    chipProof.kept2 = b.kept; chipProof.attr2 = b.attr;
   } catch (err) {
     chipProof.err = err.message.split('\n')[0];
   }
-  emit('arc-chip-cuts-its-spans',
-    !chipProof.err && chipProof.after >= 0 && chipProof.after < chipProof.before,
+  const uniform = (kept, attr, total) => (attr === 'true' ? kept === total : kept < total);
+  const chipOk = !chipProof.err && chipProof.attr1 !== chipProof.attr2
+    && uniform(chipProof.kept1, chipProof.attr1, chipProof.total)
+    && uniform(chipProof.kept2, chipProof.attr2, chipProof.total)
+    && (chipProof.attr1 === 'true' ? chipProof.kept2 < chipProof.kept1 : chipProof.kept2 > chipProof.kept1);
+  emit('arc-chip-cuts-its-spans', chipOk,
     chipProof.err ? `error: ${chipProof.err}`
-      : `kept ${chipProof.before} -> ${chipProof.after}, chip data-event-kept=${chipProof.keptAttr}`);
+      : `click1 kept=${chipProof.kept1}/${chipProof.total} chip=${chipProof.attr1};`
+        + ` click2 kept=${chipProof.kept2}/${chipProof.total} chip=${chipProof.attr2}`);
 
   // Capture the restored, live panel before closing the browser.
   await page.screenshot({ path: SHOT });
