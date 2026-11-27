@@ -24434,3 +24434,21 @@ first frame landed in 919 ms in this one.
 
 Owner-facing outcome of the same build: the overlay defect is GONE (no error paint on a playing stream;
 the watchdog now needs proof of the media), and `vod:hold` holds for the full 20 s with zero buffering.
+
+## 2026-11-27 — panel proof, skip adjudication, live-miss visibility
+
+| sha | one line |
+|---|---|
+| 8eda043d | every span names itself and the span it continues |
+| 61a3a6b9 | a channel is judged by its own chat distribution before the global map |
+| 58025bd4 | the detector reports what it threw away, and why (`/dropped`) |
+| d226b4d5 | a region carrying >=3 strong reasons at >=0.95x the seed floor is kept |
+| 509bc9e0 | the dropped evidence proposes the tuning (4 rules, bounded deltas, never writes) |
+| f02e15eb | dropped regions are visible and ranked in the panel |
+| b76a029b | a finished live with no audio refuses with the missing path instead of reporting done |
+| 2e2ba381 | the metric-load driver lives in this repo |
+| d6963d1b | 5 skip guards revived, 4 dead fixtures re-dated |
+| 18058e7a | the control panel is proven in a real browser (5/5 assertions) |
+| 9b56bd17 | a finished live with no audio now gets a job row instead of vanishing |
+
+Gates at 9b56bd17: quality 70/100 PASS (skips=0); 35 passed across the four archive-transcribe files; 37 passed + 1 skipped in the detector file; 17 passed in VodHeatmap; tsc 4 pre-existing errors, 0 new; wire on :7897 = 65 spans, kept == spans, gaps 68, covered 36.86%. Unproven: live audio producer does not exist (22 lives surface as visible refusals); metric-gate refuses above 25% box CPU.
