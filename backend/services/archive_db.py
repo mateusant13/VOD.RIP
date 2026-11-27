@@ -8924,25 +8924,34 @@ def collect_moment_pool(
     extra = (" AND " + " AND ".join(where)) if where else ""
     out: list[dict] = []
     for table, fts in tables:
-        if table == "transcripts":
-            select = (
-                "SELECT x.platform, x.video_id, x.start_sec AS offset_sec, x.text, "
-                "v.channel, COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
-                "v.started_at AS date, v.kind AS video_kind "
-                "FROM {fts} f JOIN transcripts x ON x.id = f.rowid "
-                "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id "
-                "WHERE {fts} MATCH ?"
+        # Rank and LIMIT the FTS rowids BEFORE the wide base/videos join.
+        # Measured 2026-11-27 on the private 19.5 GB copy: the same 4000 rows
+        # in the same order, but 892 -> 103 ms (transcripts) and 3188 -> 732 ms
+        # (messages). The old form joined every row the prefix MATCH admitted
+        # (42k on a 5-word bag) before the LIMIT could discard it.
+        offset_col = "x.start_sec AS offset_sec" if table == "transcripts" else "x.offset_sec"
+        columns = (
+            "SELECT x.platform, x.video_id, " + offset_col + ", x.text, "
+            "v.channel, COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
+            "v.started_at AS date, v.kind AS video_kind "
+        )
+        if extra:
+            # Filters must bind BEFORE the LIMIT: a channel/page filter may
+            # not be crowded out by other channels' higher-ranked rows.
+            sql = (
+                columns
+                + "FROM " + fts + " f JOIN " + table + " x ON x.id = f.rowid "
+                + "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id "
+                + "WHERE " + fts + " MATCH ?" + extra + " ORDER BY f.rank LIMIT ?"
             )
         else:
-            select = (
-                "SELECT x.platform, x.video_id, x.offset_sec, x.text, "
-                "v.channel, COALESCE(NULLIF(v.original_title, ''), v.title) AS title, "
-                "v.started_at AS date, v.kind AS video_kind "
-                "FROM {fts} f JOIN messages x ON x.id = f.rowid "
-                "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id "
-                "WHERE {fts} MATCH ?"
+            sql = (
+                columns
+                + "FROM (SELECT rowid FROM " + fts + " WHERE " + fts
+                + " MATCH ? ORDER BY rank LIMIT ?) f "
+                + "JOIN " + table + " x ON x.id = f.rowid "
+                + "LEFT JOIN videos v ON v.platform = x.platform AND v.video_id = x.video_id"
             )
-        sql = select.format(fts=fts) + extra + " ORDER BY f.rank LIMIT ?"
         try:
             rows = query(sql, [match, *params, int(limit)])
         except sqlite3.Error:
