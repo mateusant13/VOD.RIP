@@ -66,6 +66,7 @@ async function pinnedChannelIsLive(base, pin) {
 // Every console program in this file (git-less: powershell, py, taskkill) goes
 // through the one hidden launcher — see scripts/lib/hidden-exec.mjs.
 import { hiddenExecFileSync as execFileSync } from './lib/hidden-exec.mjs';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,6 +160,7 @@ function usage(why, code = 2) {
   --break-buffer             RED ARM: force one real rebuffer (seek outside the retained
                              back-buffer; guest mode also cuts the network and forces a
                              live-edge flush) and require the ledger to count it
+  --identity                 print WHICH UI a run would describe (built/STALE + why) and exit 0
   --self-test                exercise the probe and the ledger against a fake <video>
                              in this process (no browser, no network) and exit 0/1
   --watch-ms <ms>            rebuffer ledger window after the first frame (default 30000)
@@ -190,6 +192,7 @@ function parseArgv(argv) {
     if (a === '--no-browser' || a === '--dry-run') out.dryRun = true;
     else if (a === '--break-buffer') out.breakBuffer = true;
     else if (a === '--self-test') out.selfTest = true;
+    else if (a === '--identity') out.identity = true;
     else if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--watch-ms') out.watchMs = take();
     else if (a === '--first-frame-limit') out.firstFrameLimit = take();
@@ -330,6 +333,13 @@ function printPlan() {
 }
 
 if (CLI.help) usage('', 0);
+// Print WHICH UI a run would describe and exit, BEFORE the plan and before any browser: the flag
+// exists to test this verdict cheaply, and a version that still ran the arms burned three full
+// browser runs (205 s of video decode) for four lines of text on 2026-11-27.
+if (CLI.identity) {
+  console.log(uiIdentity());
+  process.exit(0);
+}
 if (CLI.dryRun) {
   printPlan();
   process.exit(0);
@@ -2564,6 +2574,17 @@ function ensureBrowserTemp() {
 // read five runs as "green" because it never parsed the arm table. The arm
 // table is the only thing a caller may trust, so a launch failure now prints the
 // same NO-VERDICT line an unreachable app prints, and exits 3.
+// A HEAVY INSTRUMENT TAKES THE FLEET LOCK ITSELF. This arm launches a browser tree and decodes video
+// against the app; measured 2026-11-27, it ran OUTSIDE `heavy-lock` while a family run queued behind
+// it, and the app it was driving became the watcher's top pressure on an interactive stutter. The
+// lock is re-entrant through the token in the environment, so launching from inside `heavy-lock` costs
+// nothing. `--no-browser`, `--identity` and `--self-test` never reach this line.
+if (!process.env.VODRIP_HEAVY_LOCK_HELD && !process.env.VODRIP_HEAVY_LOCK_TOKEN) {
+  const { acquireHeavyLock } = await import('./heavy-lock.mjs');
+  const releaseHeavy = await acquireHeavyLock('verify-live-preview-3s');
+  process.on('exit', () => releaseHeavy());
+  console.log('heavy-lock: acquired by the arm itself (it launches a browser; one heavy job at a time)');
+}
 if (!ATTACH) ensureBrowserTemp();
 let browser;
 try {
@@ -4052,7 +4073,39 @@ function hostSnapshot() {
  *
  * Not gating: a stale UI is a warning about what the numbers MEAN, not a product
  * verdict, and this script must stay able to fail on a slow arm.
+ *
+ * The verdict compares CONTENT, not mtimes: a checkout rewrites every source mtime, and the
+ * mtime walk that used to live here therefore declared the freshest build stale by 808 s on
+ * 2026-11-27 while `index-Cnd7zzjd.js` was byte-identical to what the same sources produce.
+ * A caution that fires on a clean tree is a caution readers learn to skip. So: dirty `src/`
+ * (uncommitted work the bundle cannot contain) -> STALE; else the newest COMMIT touching
+ * `src/` newer than the bundle -> STALE; else current. The mtime walk stays as the fallback
+ * for a tree without git.
  */
+/**
+ * Which sources differ from the per-file digests a build recorded? Changed, added and deleted all
+ * count: each one means the bundle cannot describe this tree. Hashing 264 small files takes
+ * milliseconds and makes the verdict exact, which two rounds of clock-based guesses were not.
+ */
+function auditSrcAgainstStamp(repo, recorded) {
+  const drift = [];
+  const seen = new Set();
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(full); continue; }
+      if (!/\.(tsx?|css)$/.test(e.name)) continue;
+      const rel = path.relative(repo, full).replace(/\\/g, '/');
+      seen.add(rel);
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex').slice(0, 16);
+      if (recorded[rel] !== digest) drift.push(rel);
+    }
+  };
+  walk(path.join(repo, 'src'));
+  for (const rel of Object.keys(recorded)) if (!seen.has(rel)) drift.push(`${rel} (gone)`);
+  return drift.sort();
+}
+
 function uiIdentity() {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const built = path.join(repo, 'backend', 'static', 'index.html');
@@ -4060,25 +4113,47 @@ function uiIdentity() {
   try {
     const builtAt = fs.statSync(built).mtimeMs;
     parts.push(`ui=built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')}`);
-    let newest = 0;
-    let newestFile = '';
-    const walk = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walk(full);
-        else if (/\.(tsx?|css)$/.test(e.name)) {
-          const m = fs.statSync(full).mtimeMs;
-          if (m > newest) { newest = m; newestFile = path.relative(repo, full); }
-        }
+    // CONTENT, NOT CLOCKS: the build writes `backend/static/build-stamp.json` (scripts/build-stamp.mjs)
+    // with a per-file digest of `src/`. Comparing digests names the files that differ from the build and
+    // is immune to both clock traps (a checkout rewriting mtimes; a cherry-pick stamping new commit times).
+    const stampPath = path.join(repo, 'backend', 'static', 'build-stamp.json');
+    if (fs.existsSync(stampPath)) {
+      const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+      const drift = auditSrcAgainstStamp(repo, stamp.files || {});
+      const when = String(stamp.built_at || '').slice(0, 16).replace('T', ' ');
+      if (drift.length) {
+        const named = `${drift.slice(0, 3).join(', ')}${drift.length > 3 ? ` +${drift.length - 3}` : ''}`;
+        parts.push(`STALE (src differs from build-stamp ${stamp.src_digest} built ${when}: ${named}) `
+          + '- run `npm run build-copy` or the numbers describe the previous build');
+      } else {
+        parts.push(`current (src matches build-stamp ${stamp.src_digest}, built ${when})`);
       }
-    };
-    walk(path.join(repo, 'src'));
-    if (newest > builtAt) {
-      parts.push(
-        `STALE by ${Math.round((newest - builtAt) / 1000)}s (newest source: ${newestFile}) — run \`npm run build-copy\` or the numbers describe the previous build`,
-      );
+      return parts.join(' ');
+    }
+    const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    let dirty = '';
+    try {
+      dirty = git(['status', '--porcelain', '--', 'src']);
+    } catch {
+      dirty = '';
+    }
+    if (dirty) {
+      const first = dirty.split('\n')[0].trim();
+      parts.push(`STALE (uncommitted source: ${first}) — run \`npm run build-copy\` or the numbers describe the previous build`);
     } else {
-      parts.push('current');
+      let newestCommit = 0;
+      try {
+        newestCommit = Number(git(['log', '-1', '--format=%ct', '--', 'src'])) * 1000;
+      } catch {
+        newestCommit = 0;
+      }
+      if (newestCommit > builtAt) {
+        parts.push(
+          `STALE by ${Math.round((newestCommit - builtAt) / 1000)}s (newest src/ commit: ${new Date(newestCommit).toISOString().slice(0, 16).replace('T', ' ')}) — run \`npm run build-copy\` or the numbers describe the previous build`,
+        );
+      } else {
+        parts.push('current (src/ clean and no src/ commit after the build)');
+      }
     }
   } catch {
     parts.push('ui=unknown (no backend/static/index.html — Vite dev server?)');

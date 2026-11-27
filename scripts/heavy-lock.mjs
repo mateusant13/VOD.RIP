@@ -23,6 +23,15 @@
  *     younger than that with a live pid is respected. Nothing here kills anything.
  *   - The child inherits the caller's stdio and its exit code is this process's exit code.
  *
+ * LIBRARY FORM (a heavy instrument, not a wrapper)
+ *   import { acquireHeavyLock } from './heavy-lock.mjs';
+ *   const release = await acquireHeavyLock('verify-live-preview-3s');
+ *   `scripts/verify-live-preview-3s.mjs` uses this: it launches a browser tree and decodes video
+ *   against the app, and on 2026-11-27 it ran OUTSIDE this lock while a family run queued behind it,
+ *   which is what put the app at the top of the watcher's pressure list. An instrument that must be
+ *   serialised takes the lock itself instead of trusting every caller to wrap it. The token in the
+ *   environment keeps it re-entrant, so being launched from inside `heavy-lock` costs nothing.
+ *
  * EXIT CODES
  *   the child's own exit code; 2 usage / lock dir unusable; 3 wait timed out (nothing ran);
  *   4 could not spawn the child.
@@ -31,6 +40,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const argv = process.argv.slice(2);
 let timeoutSec = 900;
@@ -59,7 +69,7 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-async function acquire() {
+export async function acquireHeavyLock(label = '') {
   const started = Date.now();
   let announced = false;
   let lastLog = 0;
@@ -67,9 +77,11 @@ async function acquire() {
     try {
       mkdirSync(LOCK);
       const token = `${process.pid}:${Date.now()}`;
-      writeFileSync(OWNER, JSON.stringify({ pid: process.pid, since: Date.now(), cmd: cmd.join(' '), token }));
+      writeFileSync(OWNER, JSON.stringify({
+        pid: process.pid, since: Date.now(), cmd: cmd.length ? cmd.join(' ') : label, token,
+      }));
       process.env.VODRIP_HEAVY_LOCK_TOKEN = token;
-      return;
+      return releaseHeavyLock;
     } catch (err) {
       if (err.code !== 'EEXIST') { console.error(`heavy-lock: cannot create ${LOCK}: ${err.message}`); process.exit(2); }
     }
@@ -83,7 +95,8 @@ async function acquire() {
      */
     if (h?.token && process.env.VODRIP_HEAVY_LOCK_TOKEN === h.token) {
       console.log(`heavy-lock: re-entrant (pid ${h.pid} already holds it) -- proceeding`);
-      return;
+      // The OUTER holder owns the lock dir, so this frame's release must be a no-op.
+      return () => {};
     }
     const ageMs = existsSync(LOCK) ? (Date.now() - statSync(LOCK).mtimeMs) : 0;
     if (!alive(h?.pid) && ageMs > 30_000) {
@@ -109,16 +122,20 @@ async function acquire() {
   }
 }
 
-function release() {
+export function releaseHeavyLock() {
   const h = holder();
   if (h && h.pid === process.pid) { try { rmSync(LOCK, { recursive: true, force: true }); } catch {} }
 }
 
+const IS_MAIN = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (!IS_MAIN) {
+  process.env.VODRIP_HEAVY_LOCK_NAME = process.env.VODRIP_HEAVY_LOCK_NAME || 'vodrip-heavy-check.lock';
+} else {
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => { release(); process.exit(130); });
+  process.on(sig, () => { releaseHeavyLock(); process.exit(130); });
 }
 
-await acquire();
+const release = await acquireHeavyLock();
 const started = Date.now();
 /* Spawn DIRECTLY: `shell: true` concatenates argv on Windows and destroys quoting, so a
  * `node -e "…"` child arrived truncated (measured). A direct spawn keeps argv byte-exact;
@@ -155,3 +172,4 @@ const code = await new Promise((resolve) => {
 release();
 console.log(`heavy-lock: released after ${((Date.now() - started) / 1000).toFixed(1)}s (exit ${code})`);
 process.exit(code);
+}
