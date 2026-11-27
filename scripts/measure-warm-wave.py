@@ -86,6 +86,7 @@ for plat in ('twitch', 'kick'):
     urls = plan.get(plat, [])
     if not urls:
         continue
+    # fail-fast-ok: this module's get/post helper already defaults timeout= (25-60 s)
     st, body = post('/api/preview/warm/batch', {'urls': urls, 'prefer_height': 720})
     print(f'POST {plat} batch of {len(urls)} -> {st} {json.dumps(body)}')
 

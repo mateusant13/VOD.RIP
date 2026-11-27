@@ -78,6 +78,7 @@ def test_router_maps_a_dead_twitch_vod_to_404(monkeypatch):
 
     monkeypatch.setattr(preview_router, "create_session_pending", _dead)
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = c.post("/api/preview/session", json={"url": _URL})
     assert resp.status_code == 404, resp.text[:300]
     assert "unavailable" in resp.json()["detail"].lower(), resp.text[:300]

@@ -88,6 +88,7 @@ def test_pending_create_answers_immediately_while_the_resolve_is_slow(monkeypatc
     monkeypatch.setattr(preview_session._manager, "create_session", _slow)
     with TestClient(app) as c:
         t0 = time.monotonic()
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = c.post("/api/preview/session", json={"url": TWITCH_URL})
         elapsed = time.monotonic() - t0
         assert resp.status_code == 200, (resp.status_code, resp.text[:256])

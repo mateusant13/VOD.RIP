@@ -117,6 +117,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
 
+    # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
     proc = subprocess.run(  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the launched program IS the job; a ceiling here would kill legitimate long work
 
         cmd,

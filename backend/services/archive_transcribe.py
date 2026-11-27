@@ -11281,6 +11281,56 @@ def _generation_should_end(seconds: float, jobs: int, pending: bool) -> bool:
     """
     return not pending and _generation_spent(seconds, jobs)
 
+def _generation_action(bounded: bool, spent_s: float, jobs: int, pending) -> str:
+    """What a spent generation does: ``exit`` (child) / ``release`` (in-process) / ``keep``.
+
+    The two hosts cannot do the same thing. The detached child has a respawner, so it
+    exits and the next child boots fresh arenas. The app-hosted loop has none: exiting
+    would stop transcription for the life of the app, so it releases the recognizers in
+    place and reloads on the next claim. A pending claim is never interrupted.
+    """
+    if not _generation_should_end(spent_s, jobs, bool(pending)):
+        return "keep"
+    return "exit" if bounded else "release"
+
+
+def _release_generation_arenas(spent_s: float, jobs: int) -> bool:
+    """Return a spent IN-PROCESS generation's arenas without ending the loop.
+
+    The app-hosted worker (``start_worker``) has no respawner, so the process exit
+    `_generation_should_end` triggers for the detached child is unavailable to it:
+    ending that loop would stop transcription for the life of the app. Closing the
+    recognizers at a job boundary returns the same pages a process exit would
+    (measured 2026-11-27: the detached child reached 5 310.2 MB of private commit
+    in 8 653 s, while a fresh generation boots at 925-1 026 MB with torch loaded);
+    the next claim pays the reload, which is the trade the idle path already makes
+    past its hold. A pinned recognizer is never released.
+
+    Returns True when recognizers were actually released.
+    """
+    if _parakeet_resident:
+        logger.info(
+            "archive transcribe: generation spent (%.0f s, %d job(s)) but the "
+            "recognizer is pinned resident - keeping the arenas",
+            spent_s,
+            jobs,
+        )
+        return False
+    had = _parakeet_global is not None or bool(_shared_models)
+    # close_model() already clears the per-thread VAD slots, the shared
+    # recognizers and the process-global recognizer, then gc.collect()s.
+    close_model()
+    logger.info(
+        "archive transcribe: in-process generation spent (%.0f s, %d job(s)) - "
+        "recognizers released%s; the next claim reloads them",
+        spent_s,
+        jobs,
+        "" if had else " (none were loaded)",
+    )
+    return had
+
+
+
 
 
 
@@ -11758,10 +11808,13 @@ def _run_worker(
                     and result.get("requeued")
                 ):
                     return
-                if not once and bounded_generation:
+                if not once:
                     generation_jobs += 1
                     spent_s = time.monotonic() - generation_started
-                    if _generation_should_end(spent_s, generation_jobs, bool(pending)):
+                    action = _generation_action(
+                        bounded_generation, spent_s, generation_jobs, pending
+                    )
+                    if action == "exit":
                         logger.info(
                             "archive transcribe: generation spent (%.0f s, %d job(s)) "
                             "- exiting so the next child boots its arenas fresh "
@@ -11770,6 +11823,10 @@ def _run_worker(
                             generation_jobs,
                         )
                         break
+                    if action == "release":
+                        _release_generation_arenas(spent_s, generation_jobs)
+                        generation_started = time.monotonic()
+                        generation_jobs = 0
     finally:
         _transcribe_cap[0] = _prev_transcribe_cap
         if max_workers is None:

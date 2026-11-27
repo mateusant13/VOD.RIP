@@ -238,6 +238,7 @@ def test_the_strip_warm_wave_primes_the_click(monkeypatch):
     assert payload["live"], payload
     assert calls == ["primechan"]
 
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     hit = _client().get("/api/live/twitch", params={"login": "primechan"})
     assert hit.headers["X-Vodrip-Live-Cache"] == "hit", "the warm wave did not prime the click"
     assert hit.json()["url"] == "https://cdn.example.com/twitch/master.m3u8"

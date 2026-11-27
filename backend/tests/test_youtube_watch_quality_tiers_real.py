@@ -18,6 +18,7 @@ def test_youtube_watch_variant_heights_include_1080():
     _EXTRACT_INFO_CACHE.clear()
     _RESOLVED_STREAM_CACHE.clear()
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         r = c.post(
             "/api/preview/session",
             json={"url": WATCH, "crop_start": 0, "crop_end": 120, "prefer_height": 720},

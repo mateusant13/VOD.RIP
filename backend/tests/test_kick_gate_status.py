@@ -47,6 +47,7 @@ def _client() -> TestClient:
 
 
 def test_info_route_answers_503_with_retry_after(armed_gate):
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = _client().get("/api/info/video", params={"id": KICK_VOD})
     assert r.status_code == 503, f"{r.status_code}: {r.text[:200]}"
     assert "Retry-After" in r.headers, "a transient refusal must say when to come back"
@@ -57,6 +58,7 @@ def test_info_route_answers_503_with_retry_after(armed_gate):
 
 
 def test_preview_session_answers_503_with_retry_after(armed_gate):
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = _client().post("/api/preview/session", json={"url": KICK_VOD, "platform": "Kick"})
     assert r.status_code == 503, f"{r.status_code}: {r.text[:200]}"
     assert "Retry-After" in r.headers
@@ -72,6 +74,7 @@ def test_clip_route_answers_503_too(armed_gate):
     Without this, `/api/info/clip` still answered 404 "Kick requests frozen" for
     the exact reason this change exists.
     """
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = _client().get("/api/info/clip", params={"id": "https://kick.com/jb_sniper/clips/clip_ABC123"})
     assert r.status_code == 503, f"{r.status_code}: {r.text[:200]}"
     assert "Retry-After" in r.headers
@@ -85,6 +88,7 @@ def test_gate_lifted_does_not_leak_the_503():
     the ordinary path — otherwise every Kick failure would be called transient.
     """
     kick_gate.clear_kick_gate()
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = _client().post("/api/preview/session", json={"url": "https://kick.com/nope", "platform": "Kick"})
     assert r.status_code != 503, f"a plain Kick error leaked the gate wording: {r.text[:200]}"
     assert "frozen" not in r.text.lower() and "cooldown" not in r.text.lower(), r.text[:200]

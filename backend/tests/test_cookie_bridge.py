@@ -624,6 +624,7 @@ async def test_pull_blocked_when_disabled(client):
 async def test_ingest_rejects_remote_client(client):
     transport = ASGITransport(app=app, client=("8.8.8.8", 12345))
     async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as remote:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = await remote.post("/api/session/cookies", json={"token": "tok-1", "cookies": []})
     assert resp.status_code == 403
     assert resp.json()["detail"] == "loopback clients only"
@@ -633,6 +634,7 @@ async def test_token_rejects_remote_client(client):
     await _pair_with_token(client, "tok-1")
     transport = ASGITransport(app=app, client=("8.8.8.8", 12345))
     async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as remote:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = await remote.get(
             "/api/session/cookies/token",
             headers={"X-Cookie-Bridge-Token": "tok-1"},

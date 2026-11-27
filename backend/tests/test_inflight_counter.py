@@ -25,11 +25,13 @@ def test_two_concurrent_requests_count_twice_and_unwind_cleanly():
     try:
         state = inflight.snapshot()
         assert state["total"] >= 2, state
+        # fail-fast-ok: dict lookup on a path-shaped key, not an HTTP call
         assert state["by_family"].get("/api/preview") == 2, state
     finally:
         inflight.exit(first)
         inflight.exit(second)
     state = inflight.snapshot()
+    # fail-fast-ok: dict lookup on a path-shaped key, not an HTTP call
     assert state["by_family"].get("/api/preview") is None, state
 
 

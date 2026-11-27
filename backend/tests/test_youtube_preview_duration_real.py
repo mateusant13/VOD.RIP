@@ -15,6 +15,7 @@ def test_preview_session_clamps_placeholder_crop_end():
 
     _EXTRACT_INFO_CACHE.clear()
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         created = c.post(
             "/api/preview/session",
             json={"url": SHORT, "crop_start": 0, "crop_end": 7200, "prefer_height": 720},

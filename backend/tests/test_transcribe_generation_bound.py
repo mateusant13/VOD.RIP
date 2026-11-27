@@ -60,3 +60,49 @@ def test_the_in_process_host_is_never_bounded():
 
     assert inspect.signature(at.run_worker).parameters["bounded_generation"].default is False
     assert inspect.signature(at._run_worker).parameters["bounded_generation"].default is False
+
+
+def test_a_spent_in_process_generation_releases_its_arenas(monkeypatch):
+    """The app-hosted worker has no respawner: it must RELEASE, not exit.
+
+    Measured on the relaunch: the live generation is `run.py` hosting the worker
+    in-process (bounded_generation=False), so the process exit the detached child
+    uses is unavailable - the arenas have to be closed and reloaded instead.
+    """
+    from services import archive_transcribe as at
+
+    calls = []
+    monkeypatch.setattr(at, "close_model", lambda: calls.append("close"))
+    monkeypatch.setattr(at, "_drop_thread_models", lambda: calls.append("drop"))
+    monkeypatch.setattr(at, "_parakeet_global", object(), raising=False)
+    monkeypatch.setattr(at, "_parakeet_resident", False, raising=False)
+
+    assert at._release_generation_arenas(3600.0, 20) is True
+    assert calls == ["close"]
+
+
+def test_a_pinned_recognizer_survives_a_spent_generation(monkeypatch):
+    from services import archive_transcribe as at
+
+    calls = []
+    monkeypatch.setattr(at, "close_model", lambda: calls.append("close"))
+    monkeypatch.setattr(at, "_drop_thread_models", lambda: calls.append("drop"))
+    monkeypatch.setattr(at, "_parakeet_global", object(), raising=False)
+    monkeypatch.setattr(at, "_parakeet_resident", True, raising=False)
+
+    assert at._release_generation_arenas(3600.0, 20) is False
+    assert calls == []
+
+def test_the_in_process_host_releases_where_the_child_exits():
+    """The WIRING, not the helper: an unbounded host must resolve to `release`.
+
+    Measured 2026-11-27: the first cut put the release branch inside
+    `if not once and bounded_generation:`, so it could never run for the app-hosted
+    worker while helper-only arms stayed green. This arm fails on that shape.
+    """
+    from services import archive_transcribe as at
+
+    assert at._generation_action(True, 3600.0, 20, []) == "exit"
+    assert at._generation_action(False, 3600.0, 20, []) == "release"
+    assert at._generation_action(False, 3600.0, 20, [object()]) == "keep"
+    assert at._generation_action(False, 60.0, 2, []) == "keep"

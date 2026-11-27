@@ -168,6 +168,7 @@ def cmd_spy(args) -> int:
     if getattr(args, "nonblocking", False):
         cmd.insert(-2, "--nonblocking")
     try:
+        # fail-fast-ok: the literal dict carries timeout= seconds+90
         subprocess.run(cmd, **no_window_kwargs({"check": False, "timeout": args.seconds + 90}))
     except subprocess.TimeoutExpired:
         # py-spy can wedge when the target is saturated: the sample window

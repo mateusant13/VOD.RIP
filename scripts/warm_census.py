@@ -59,6 +59,7 @@ def url_of(v, platform_field):
 
 
 def main():
+    # fail-fast-ok: this module's get/post helper already defaults timeout= (25-60 s)
     settings = get("/api/settings")
     channels = settings.get("saved_channels") or []
     cache = {}

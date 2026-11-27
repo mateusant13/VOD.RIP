@@ -47,13 +47,16 @@ def main():
     playable = []
     for r in cold:
         try:
+            # fail-fast-ok: this module's get/post helper already defaults timeout= (25-60 s)
             sd = post("/api/preview/session", {"url": r["url"], "platform": r["plat"]})
             if sd.get("session_id"):
                 playable.append(r)
         except urllib.error.HTTPError:
             pass
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            # A row that cannot be probed is skipped, never warmed blind; the
+            # printed count below reports how many were kept.
+            print(f"skip {r.get('url')}: {type(_swallowed).__name__}", flush=True)
     if LIMIT:
         playable = playable[:LIMIT]
     print(f"playable-but-cold rows to warm: {len(playable)}", flush=True)

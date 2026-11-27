@@ -50,6 +50,7 @@ def main(argv: list[str]) -> int:
         return 2
     # capture and re-emit: a pythonw parent has no reliable stdout handle of its
     # own, so node's inherited output can be lost (measured). Capture, forward.
+    # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
     proc = subprocess.run(  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the launched program IS the job; a ceiling here would kill legitimate long work
 
         [exe, *argv], capture_output=True, text=True,

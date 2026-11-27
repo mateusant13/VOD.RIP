@@ -61,6 +61,7 @@ def no_window_kwargs(base: dict | None = None) -> dict:
 
 
 def run(cmd, **kwargs):
+    # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
     return subprocess.run(cmd, **no_window_kwargs(kwargs))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim
 
 
@@ -85,4 +86,5 @@ def popen(cmd, **kwargs):
 
 
 def check_output(cmd, **kwargs):
+    # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
     return subprocess.check_output(cmd, **no_window_kwargs(kwargs))  # impl-gate: allow-SUBPROCESS-NO-TIMEOUT - the CALLER owns the ceiling; this forwards timeout= verbatim

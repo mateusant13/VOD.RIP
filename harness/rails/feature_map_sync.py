@@ -93,7 +93,8 @@ def _git(repo: Path, args: list[str], timeout: float = 45.0) -> subprocess.Compl
     }
     if os.name == "nt":
         kw["creationflags"] = CREATE_NO_WINDOW
-    return subprocess.run(["git", *args], **kw)
+    # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
+    return subprocess.run(["git", *args], **kw)  # impl-gate: allow-SUBPROCESS-NO-CONSOLE, allow-SUBPROCESS-NO-TIMEOUT - `kw` above carries timeout= and CREATE_NO_WINDOW on nt
 
 
 def _tracked_files(repo: Path) -> list[str]:

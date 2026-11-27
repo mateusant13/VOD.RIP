@@ -79,6 +79,7 @@ def test_youtube_window_hls_segments_zero_one_two():
 
     with TestClient(app) as c:
         for url in CANDIDATES:
+            # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
             created = c.post(
                 "/api/preview/session",
                 json={"url": url, "crop_start": 0, "crop_end": 35, "prefer_height": 720},

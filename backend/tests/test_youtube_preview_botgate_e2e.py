@@ -25,6 +25,7 @@ def test_youtube_preview_botgate_message():
     """Post a real YouTube URL; if it 503s (bot-gate), verify the message is
     the new user-facing string, not a generic 503 or a 500 crash."""
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = c.post("/api/preview/session", json={"url": YT_URL})
         # 200 = no bot-gate (test still passes), 503 = bot-gate that should
         # have the right message; anything else is a regression.

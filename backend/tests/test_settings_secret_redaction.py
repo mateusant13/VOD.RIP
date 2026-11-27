@@ -46,6 +46,7 @@ def client(monkeypatch):
 
 def test_get_settings_echoes_no_secret(client):
     c, _stored = client
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = c.get("/api/settings")
     assert r.status_code == 200, r.text[:400]
     body = r.text
@@ -61,6 +62,7 @@ def test_get_settings_echoes_no_secret(client):
 def test_the_presence_flag_survives_redaction(client):
     """The UI draws a mask from this flag; redaction must not erase it."""
     c, _stored = client
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     payload = c.get("/api/settings").json()
     assert payload["ai_api_key_set"] is True
 
@@ -70,6 +72,7 @@ def test_redaction_does_not_mutate_the_stored_object(client):
     so the app can still use it (a redaction that zeroed the store would be a
     data-loss bug wearing a security fix)."""
     c, stored = client
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     c.get("/api/settings")
     assert stored.youtube_po_token == PO_TOKEN
     assert stored.ai_api_key == AI_KEY

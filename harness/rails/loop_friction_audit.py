@@ -62,7 +62,8 @@ def _run(cmd: str, cwd: Path, timeout: float = 180.0) -> tuple[int | None, str, 
         kw["creationflags"] = CREATE_NO_WINDOW
     t0 = time.perf_counter()
     try:
-        p = subprocess.run(cmd, **kw)
+        # fail-fast-ok: transport wrapper forwards the caller's timeout=; it cannot invent one
+        p = subprocess.run(cmd, **kw)  # impl-gate: allow-SUBPROCESS-NO-CONSOLE, allow-SUBPROCESS-NO-TIMEOUT - `kw` above carries timeout= and CREATE_NO_WINDOW on nt
         return p.returncode, p.stdout, round(time.perf_counter() - t0, 3)
     except subprocess.TimeoutExpired:
         return None, "TIMEOUT", round(time.perf_counter() - t0, 3)

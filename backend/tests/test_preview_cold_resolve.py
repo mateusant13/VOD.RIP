@@ -140,6 +140,7 @@ def test_503_carry_retry_after_header(monkeypatch):
 
     monkeypatch.setattr(preview_router, "create_session_pending", _gated)
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = c.post("/api/preview/session", json={"url": YT_URL})
     assert resp.status_code == 503, resp.text[:200]
     assert resp.headers.get("retry-after") == "30"
@@ -190,6 +191,7 @@ def test_resolve_ms_surfaces_on_create(monkeypatch):
         preview_router, "_priority_transcribe_for_preview", lambda *_a, **_k: None
     )
     with TestClient(app) as c:
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         resp = c.post("/api/preview/session", json={"url": YT_URL})
     assert resp.status_code == 200, resp.text[:300]
     resolve_ms = resp.json()["resolve_ms"]

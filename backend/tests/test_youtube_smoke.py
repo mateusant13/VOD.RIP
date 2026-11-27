@@ -22,6 +22,7 @@ def test_youtube_preview_no_500():
     failures: list[str] = []
     with TestClient(app) as c:
         for url in URLS:
+            # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
             r = c.post(
                 "/api/preview/session",
                 json={"url": url, "crop_start": 0, "crop_end": 30, "prefer_height": 720},

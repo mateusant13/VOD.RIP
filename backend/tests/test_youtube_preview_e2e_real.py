@@ -52,6 +52,7 @@ def test_youtube_preview_real_network():
         for url in URLS:
             warm_youtube_preview_resolve(url)
             t0 = time.monotonic()
+            # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
             r = c.post(
                 "/api/preview/session",
                 json={"url": url, "crop_start": 0, "crop_end": 30, "prefer_height": 720},

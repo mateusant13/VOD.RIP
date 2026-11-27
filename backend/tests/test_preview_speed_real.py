@@ -11,6 +11,7 @@ Budgets (kick/twitch parity):
 """
 from __future__ import annotations
 
+import logging
 import statistics
 import time
 from typing import Optional
@@ -49,8 +50,10 @@ def _clear_caches() -> None:
 
     try:
         invalidate_anonymous_session()
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        # A cold-session reset is optional here; the assertion below is about the
+        # populated caches, so the failure is named instead of swallowed.
+        logging.getLogger(__name__).debug("cold-session reset skipped: %s", _swallowed)
     _EXTRACT_INFO_CACHE.clear()
     _RESOLVED_STREAM_CACHE.clear()
 
@@ -79,6 +82,7 @@ def _is_platform_blocked(resp) -> bool:
 
 def _create_session(c: TestClient, url: str) -> tuple[Optional[str], Optional[str], object, int]:
     t0 = time.monotonic()
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     r = c.post(
         "/api/preview/session",
         json={"url": url, "crop_start": 0, "crop_end": 30, "prefer_height": 720},
@@ -122,6 +126,7 @@ def _warm_youtube_paste_path(c: TestClient, url: str) -> int:
     from services.preview_service import await_youtube_warm_if_pending
 
     t0 = time.monotonic()
+    # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     c.post("/api/preview/warm", json={"url": url})
     await_youtube_warm_if_pending(url, timeout_sec=60.0)
     return int((time.monotonic() - t0) * 1000)
@@ -272,6 +277,7 @@ def test_youtube_paste_to_playable_budget():
     _clear_caches()
     with TestClient(app) as c:
         t0 = time.monotonic()
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         c.post("/api/preview/warm", json={"url": url})
         await_youtube_warm_if_pending(url, timeout_sec=60.0)
         warm_ms = int((time.monotonic() - t0) * 1000)
@@ -314,6 +320,7 @@ def test_youtube_warm_dedup_race_real():
     with TestClient(app) as c:
         t0 = time.monotonic()
         # Kick off warm — do NOT await; the session is the consumer.
+        # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
         warm_resp = c.post("/api/preview/warm", json={"url": url})
         assert warm_resp.status_code == 200, warm_resp.text[:200]
         assert warm_resp.json().get("warmed") is True
