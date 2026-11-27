@@ -52,18 +52,26 @@ def reachable(base_url: str) -> bool:
         return False
 
 
-def box_load() -> float:
-    """CPU percent over a 1 s window; 0.0 when psutil is unavailable.
+def box_load() -> float | None:
+    """CPU percent over a 1 s window; **None** when the reading is unavailable.
 
-    A missing reading must not block the gate (psutil ships with the backend, but
-    this gate is also run from a bare shell), so the failure mode is "measure and
-    report", not "refuse for the wrong reason".
+    MEASURED 2026-11-27: this returned 0.0 on a missing psutil, and 0.0 is a
+    CLAIM -- "the box is idle" -- not a missing one. The gate then printed
+    "box load 0% CPU (limit 25%)" and greened a latency claim it never
+    qualified. A reading that cannot be taken is reported as unknown and the
+    caller decides; it is never substituted with the most convenient number.
     """
     try:
         import psutil
     except ImportError:
-        return 0.0
-    return float(psutil.cpu_percent(interval=1.0))
+        return None
+    try:
+        return float(psutil.cpu_percent(interval=1.0))
+    except (OSError, RuntimeError, AttributeError, ValueError):
+        # Narrow on purpose: these are the ways a psutil counter fails on this
+        # platform. Anything else is a bug in the probe and must crash loudly
+        # rather than be reported as "no reading".
+        return None
 
 
 def _tsv_parts(journeys: Path) -> tuple[list[str], list[str]]:
@@ -205,10 +213,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"metric-gate: CANNOT-MEASURE — no server at {args.base_url}; a refused connection is not a pass", flush=True)
             return 3
         load = box_load()
-        print(f"metric-gate: box load {load:.0f}% CPU (limit {args.max_load:.0f}%"
-              + ("; --allow-load: the load is part of this claim" if args.allow_load else "")
-              + ")", flush=True)
-        if load > args.max_load and not args.allow_load:
+        if load is None:
+            print("metric-gate: box load UNKNOWN (psutil unavailable) -- the "
+                  "latency rows cannot be qualified against a load. Install psutil, "
+                  "or pass --allow-load and carry \"load unmeasured\" in the claim.",
+                  flush=True)
+            if not args.allow_load:
+                return 3
+        else:
+            print(f"metric-gate: box load {load:.0f}% CPU (limit {args.max_load:.0f}%"
+                  + ("; --allow-load: the load is part of this claim" if args.allow_load else "")
+                  + ")", flush=True)
+        if load is not None and load > args.max_load and not args.allow_load:
             print(f"metric-gate: CANNOT-MEASURE — the box is at {load:.0f}% CPU (limit "
                   f"{args.max_load:.0f}%); a latency row read now describes the queue, not the "
                   f"product. Wait for a quiet window, or pass --allow-load to measure anyway "

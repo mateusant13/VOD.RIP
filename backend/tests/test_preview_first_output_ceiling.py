@@ -19,10 +19,10 @@ import threading
 import time
 from pathlib import Path
 
-os.environ["VODRIP_ARCHIVE_DB"] = str(Path(tempfile.mkdtemp(prefix="ceil-")) / "archive.db")
-os.environ["VODRIP_APP_DATA"] = str(Path(tempfile.mkdtemp(prefix="ceil-app-")))
-os.environ["VODRIP_DATA_DIR"] = str(Path(tempfile.mkdtemp(prefix="ceil-data-")))
-os.environ["VODRIP_CACHE_DIR"] = str(Path(tempfile.mkdtemp(prefix="ceil-cache-")))
+os.environ["VODRIP_ARCHIVE_DB"] = str(Path(tempfile.mkdtemp(prefix="vodrip-ceil-")) / "archive.db")
+os.environ["VODRIP_APP_DATA"] = str(Path(tempfile.mkdtemp(prefix="vodrip-ceil-app-")))
+os.environ["VODRIP_DATA_DIR"] = str(Path(tempfile.mkdtemp(prefix="vodrip-ceil-data-")))
+os.environ["VODRIP_CACHE_DIR"] = str(Path(tempfile.mkdtemp(prefix="vodrip-ceil-cache-")))
 
 from services.preview import session as pv  # noqa: E402
 

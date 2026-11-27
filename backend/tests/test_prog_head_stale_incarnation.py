@@ -24,10 +24,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 os.environ["VODRIP_ARCHIVE_DB"] = str(
-    Path(tempfile.mkdtemp(prefix="pgh-")) / "archive.db")
-os.environ["VODRIP_APP_DATA"] = str(tempfile.mkdtemp(prefix="pgh-app-"))
-os.environ["VODRIP_DATA_DIR"] = str(tempfile.mkdtemp(prefix="pgh-data-"))
-os.environ["VODRIP_CACHE_DIR"] = str(tempfile.mkdtemp(prefix="pgh-cache-"))
+    Path(tempfile.mkdtemp(prefix="vodrip-pgh-")) / "archive.db")
+os.environ["VODRIP_APP_DATA"] = str(tempfile.mkdtemp(prefix="vodrip-pgh-app-"))
+os.environ["VODRIP_DATA_DIR"] = str(tempfile.mkdtemp(prefix="vodrip-pgh-data-"))
+os.environ["VODRIP_CACHE_DIR"] = str(tempfile.mkdtemp(prefix="vodrip-pgh-cache-"))
 
 import pytest  # noqa: E402
 

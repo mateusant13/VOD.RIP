@@ -91,7 +91,7 @@ def scratch(monkeypatch):
     'cesar' content, common 'que'/'dai' chat noise, stopword-only titles."""
     monkeypatch.setenv(
         "VODRIP_ARCHIVE_DB",
-        str(Path(tempfile.mkdtemp(prefix="rel-")) / "archive.db"),
+        str(Path(tempfile.mkdtemp(prefix="vodrip-rel-")) / "archive.db"),
     )
     for vid, _ in CESAR_SEGS:
         db.upsert_video({

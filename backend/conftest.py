@@ -63,6 +63,23 @@ def _owner_is_at_the_machine(max_idle_ms: int = 60_000) -> bool:
         return False
 
 
+# Failures from best-effort teardown / optimisation paths.
+#
+# Each of these is genuinely optional -- the suite must never go red because a
+# cache clear was refused or a power-throttling call was rejected by an older
+# Windows build. "Optional" is not "invisible", though: a handler that only
+# passes reports nothing, so a path that ran and a path that never ran look
+# identical to every later reader (and to impl-gate's SUPPRESS-BROAD-EXCEPT,
+# which is right to refuse it). They are collected here and surfaced once at
+# session end instead.
+_OPTIONAL_FAILURES: list[str] = []
+
+
+def _note_optional_failure(what: str, exc: BaseException) -> None:
+    """Record a best-effort failure without failing the run that caused it."""
+    _OPTIONAL_FAILURES.append(f"{what}: {type(exc).__name__}: {exc}")
+
+
 def _apply_ecoqos() -> None:
     """Ask Windows to park this process's threads on E-cores / low clocks.
 
@@ -90,8 +107,8 @@ def _apply_ecoqos() -> None:
             ctypes.byref(state),
             ctypes.sizeof(state),
         )
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - never load-bearing, but never silent
+        _note_optional_failure('apply_ecoqos', exc)
 
 
 def _cheapen_test_process() -> str:
@@ -473,6 +490,37 @@ _SCRATCH_PREFIXES = (
     "twitch-clip-chat-", "watchdog-test-", "window_hls_test_",
     "ws1-arch-", "ws1-queue-", "yt-captions-test-", "yt-display-names-", "yt-transcribe-", "twitch-transcribe-", "kick-transcribe-", "bw-a4-", "bw-auth-", "bw-crash-",
     "yt-gate-", "yt-policy-test-", "yt_anon_", "ytdlp_aud_", "ytdlp_seg_",
+    # Discovered from every mkdtemp(prefix=...) in backend/tests, not
+    # hand-listed: 99 of 162 creations were uncovered when measured
+    # 2026-11-27 (one leaked dir per pytest process, forever).
+    # test_scratch_prefixes_cover_every_creation.py keeps this and the
+    # tests in sync, so it cannot rot back.
+    "angles-archive-query-", "angles-channel-discovery-", "angles-download-chat-",
+    "archive-enqueue-revive-", "archive-frontier-", "archive-int8-", "archive-jobs-control-",
+    "archive-jobs-orphan-", "archive-moment-pool-", "archive-relevance-", "archive-sample-text-",
+    "archive-search-audit-fixes-", "archive-snapshot-", "archive-title-exact-",
+    "archive-transcribe-failclass-", "archive-transcribe-guard-", "archive-worker-supervision-",
+    "asr-stall-sup-", "bf-status-terminal-", "cap-work-window-", "chat-backfill-ceiling-",
+    "chat-guard-stale-", "claim-reason-", "fetch-once-", "fetch-once-app-", "fts-merge-",
+    "fts-merge-app-", "gpu-batching-", "job-liveness-", "lock-lint-mutant-", "lph-park-",
+    "pfx-usher-", "pfx-usher-app-", "pfx-usher-cache-", "pfx-usher-data-", "pfx-usher-sess-",
+    "pipeline-final-", "preview-ceiling-", "preview-ceiling-app-", "preview-ceiling-cache-",
+    "preview-ceiling-data-", "preview-kind-", "preview-kind-app-", "preview-kind-data-",
+    "preview-multi-", "preview-multi-app-", "preview-multi-data-", "preview-protect-",
+    "preview-protect-app-", "preview-protect-data-", "queue-claim-", "queue-policy-",
+    "rate-budget-", "rate-budget-rr-", "rate-events-migration-", "rate-limit-history-",
+    "rl-counter-", "sched-placeholder-", "stale-reclaim-", "stall-io-", "vocab-lock-lint-mutant-",
+    "vodrip-archive-search-cache-", "vodrip-archive-search-kind-", "vodrip-archive-span-",
+    "vodrip-archive-title-cache-", "vodrip-cache-floor-", "vodrip-cache-floor-app-",
+    "vodrip-cache-floor-cache-", "vodrip-cache-floor-data-", "vodrip-caption-translate-",
+    "vodrip-ceil-", "vodrip-ceil-app-", "vodrip-ceil-cache-", "vodrip-ceil-data-",
+    "vodrip-chatcolor-", "vodrip-entities-", "vodrip-entity-e2e-", "vodrip-events-",
+    "vodrip-fetch-dead-set-", "vodrip-fetch-progress-", "vodrip-fetch-stall-",
+    "vodrip-fetch-trickle-", "vodrip-fetch-two-parts-", "vodrip-lifecycle-test-",
+    "vodrip-livecap-e2e-", "vodrip-livecap-probe-", "vodrip-parakeet-e2e-", "vodrip-pgh-",
+    "vodrip-pgh-app-", "vodrip-pgh-cache-", "vodrip-pgh-data-", "vodrip-pol-",
+    "vodrip-rel-", "vodrip-remediation-", "vodrip-sellaw-app-", "vodrip-sellaw-cache-",
+    "vodrip-sellaw-data-", "vodrip-ws2-panel-", "vodrip-ws3-lang-",
 )
 # Bare scratch dir names (not mkdtemp-prefixed) in the temp dir.
 # Deliberately NOT "VOD.RIP": in the SYSTEM temp dir that is the running
@@ -534,8 +582,8 @@ def _close_scratch_db_handles() -> int:
             continue
         try:
             closed += int(closer() or 0)
-        except Exception:  # noqa: BLE001 — teardown must not mask the wipe
-            pass
+        except Exception as exc:  # noqa: BLE001 - teardown must not mask the wipe
+            _note_optional_failure(f'close_connections:{name}', exc)
     return closed
 
 
@@ -608,8 +656,8 @@ def _clear_module_level_resolve_caches():
 
         with twitch_gql_service._VOD_PLAYBACK_CACHE_LOCK:
             twitch_gql_service._VOD_PLAYBACK_CACHE.clear()
-    except Exception:  # pragma: no cover - module not importable in some shards
-        pass
+    except Exception as exc:  # noqa: BLE001 - module not importable in some shards
+        _note_optional_failure('clear_vod_playback_cache', exc)
     # `live_capture` memoises a confirmed-live YouTube answer for 45 s (one
     # extract per handle per window instead of one per consumer). Same reason as
     # above: a test that resolved "@somechannel" made the NEXT test see a memo
@@ -619,8 +667,8 @@ def _clear_module_level_resolve_caches():
         from services import live_capture
 
         live_capture.clear_youtube_live_memo()
-    except Exception:  # pragma: no cover
-        pass
+    except Exception as exc:  # noqa: BLE001 - module not importable in some shards
+        _note_optional_failure('clear_youtube_live_memo', exc)
 
 
 # --- one pytest session per temp root ----------------------------------------
@@ -783,8 +831,10 @@ def _disarm_every_listener_watchdog() -> int:
             continue
         try:
             stopped += int(stop_all() or 0)
-        except Exception:  # noqa: BLE001 — the guard must never mask the test
-            pass
+        except Exception as exc:  # noqa: BLE001 - the guard must never mask the test
+            _note_optional_failure(
+                f"stop_listener_watchdogs:{getattr(module, '__name__', '?')}", exc
+            )
     return stopped
 
 
@@ -835,8 +885,8 @@ def _no_global_gate_outlives_its_test():
             continue
         try:
             fn()
-        except Exception:  # noqa: BLE001 - teardown must not mask the result
-            pass
+        except Exception as exc:  # noqa: BLE001 - teardown must not mask the result
+            _note_optional_failure(f'{module_name}.{clearer}', exc)
 
 
 # ---------------------------------------------------------------- wall clock

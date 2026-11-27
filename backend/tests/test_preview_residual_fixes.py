@@ -119,7 +119,31 @@ def test_preview_session_registry_restores_and_resolves(tmp_path, monkeypatch):
     assert session.crop_start == 3.0 and session.crop_end == 9.0
 
 
-assert True, "preview residual regression checks loaded"
+def test_the_playlist_cache_refuses_a_body_over_its_byte_budget():
+    """A non-playlist body is REFUSED, not pinned for the session's life.
+
+    `_MAX_PLAYLIST_CACHE_BYTES` (session.py) bounds the rewritten cache because
+    an MP4 answered at a master URL used to be stored like any other body, and
+    every distinct URL kept its bytes for the life of the session - an
+    unbounded resident set per session, the shape of a multi-GB RSS. The
+    refusal is the guard, so this arm freezes both halves: the verdict AND the
+    cache a refusal leaves untouched, plus the one-byte-under case that proves
+    the bound is a budget rather than a blanket refusal.
+    """
+    from services.preview import session as S
+
+    s = SimpleNamespace(session_id="c" * 16, platform="Twitch")
+    url = "https://edge/vod/mp4-answered-at-a-master-url.m3u8"
+    ceiling = S._MAX_PLAYLIST_CACHE_BYTES
+    oversized = b"#EXTM3U\n" + b"#" * ceiling
+
+    assert S._cache_playlist(s, url, oversized, 1_000.0) is False
+    assert url not in S._playlist_cache(s), "a refused body must not be pinned"
+
+    # Exactly at the budget still stores; only OVER it is refused.
+    fits = oversized[:ceiling]
+    assert S._cache_playlist(s, url, fits, 1_000.0) is True
+    assert S._playlist_cache(s)[url][0] == fits
 
 
 def test_a_refreshed_youtube_session_aliases_every_id_the_player_already_holds():

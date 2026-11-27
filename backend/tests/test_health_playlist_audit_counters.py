@@ -19,9 +19,21 @@ def test_the_counters_are_read_from_the_audit_module(monkeypatch):
 
 
 def test_nonsense_counters_do_not_break_health(monkeypatch):
-    """Health is polled by the supervisor: a weird counter must not 500 it."""
+    """Health is polled by the supervisor: a weird counter must not 500 it.
+
+    It must also not report "no audit data": an unreadable counter used to
+    collapse to `{}`, which reads exactly like a process that served
+    nothing. The denominator is the whole point of the pair, so a reader
+    that cannot produce it says so.
+    """
     monkeypatch.setattr(hls, "_PLAYLIST_AUDITS", "not-a-number")
-    assert system._playlist_audit_counters() == {}
+    counters = system._playlist_audit_counters()
+    assert "playlist_audits" not in counters, (
+        f"an unmeasurable counter must not report a number: {counters}"
+    )
+    assert "ValueError" in counters.get("playlist_audit_error", ""), (
+        f"the failure must name itself, not vanish: {counters}"
+    )
 
 
 def test_missing_counters_read_as_zero(monkeypatch):

@@ -971,7 +971,15 @@ def _vod_playback_cache_counters() -> dict:
 
 
 def _playlist_audit_counters() -> dict:
-    """Read the preview body-sid audit counters without importing heavy modules."""
+    """Read the preview body-sid audit counters without importing heavy modules.
+
+    A counter that cannot be read reports WHY, the way both sibling readers
+    above do. Returning `{}` said "there is no audit data", which is a
+    different claim from "the audit counters could not be measured" -- and
+    the empty dict also silently dropped the denominator, which is the one
+    thing these counters exist to carry (see the module docstring of
+    tests/test_health_playlist_audit_counters.py).
+    """
     try:
         from services.preview import hls as _hls
 
@@ -979,8 +987,8 @@ def _playlist_audit_counters() -> dict:
             "playlist_audits": int(getattr(_hls, "_PLAYLIST_AUDITS", 0) or 0),
             "playlist_foreign_audits": int(getattr(_hls, "_PLAYLIST_FOREIGN_AUDITS", 0) or 0),
         }
-    except Exception:  # noqa: BLE001 - health must never fail on a diagnostic
-        return {}
+    except Exception as exc:  # noqa: BLE001 - health must never fail on a diagnostic
+        return {"playlist_audit_error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 @router.get("/api/app/version")

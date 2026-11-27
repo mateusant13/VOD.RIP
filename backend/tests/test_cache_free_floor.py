@@ -23,10 +23,10 @@ import time
 from pathlib import Path
 
 os.environ["VODRIP_ARCHIVE_DB"] = str(
-    Path(tempfile.mkdtemp(prefix="floor-")) / "archive.db")
-os.environ["VODRIP_APP_DATA"] = str(Path(tempfile.mkdtemp(prefix="floor-app-")))
-os.environ["VODRIP_DATA_DIR"] = str(Path(tempfile.mkdtemp(prefix="floor-data-")))
-os.environ["VODRIP_CACHE_DIR"] = str(Path(tempfile.mkdtemp(prefix="floor-cache-")))
+    Path(tempfile.mkdtemp(prefix="vodrip-cache-floor-")) / "archive.db")
+os.environ["VODRIP_APP_DATA"] = str(Path(tempfile.mkdtemp(prefix="vodrip-cache-floor-app-")))
+os.environ["VODRIP_DATA_DIR"] = str(Path(tempfile.mkdtemp(prefix="vodrip-cache-floor-data-")))
+os.environ["VODRIP_CACHE_DIR"] = str(Path(tempfile.mkdtemp(prefix="vodrip-cache-floor-cache-")))
 
 import pytest  # noqa: E402
 

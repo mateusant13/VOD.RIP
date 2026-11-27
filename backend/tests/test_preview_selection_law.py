@@ -51,9 +51,9 @@ import os
 import tempfile
 from pathlib import Path
 
-os.environ.setdefault("VODRIP_APP_DATA", str(Path(tempfile.mkdtemp(prefix="law-app-"))))
-os.environ.setdefault("VODRIP_DATA_DIR", str(Path(tempfile.mkdtemp(prefix="law-data-"))))
-os.environ.setdefault("VODRIP_CACHE_DIR", str(Path(tempfile.mkdtemp(prefix="law-cache-"))))
+os.environ.setdefault("VODRIP_APP_DATA", str(Path(tempfile.mkdtemp(prefix="vodrip-sellaw-app-"))))
+os.environ.setdefault("VODRIP_DATA_DIR", str(Path(tempfile.mkdtemp(prefix="vodrip-sellaw-data-"))))
+os.environ.setdefault("VODRIP_CACHE_DIR", str(Path(tempfile.mkdtemp(prefix="vodrip-sellaw-cache-"))))
 
 import pytest  # noqa: E402
 from services.preview import snapshot_store  # noqa: E402
