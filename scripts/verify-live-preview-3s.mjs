@@ -3034,8 +3034,13 @@ try {
     if (PIN_LIVE) {
       const want = PIN_LIVE.toLowerCase();
       // Bounded wait, then reorder. A tile that is simply not live cannot be waited
-      // into existence, so this is 3 s, not the arm's 45 s.
-      const deadline = Date.now() + 3000;
+      // into existence, so this is bounded, not the arm's whole 45 s.
+      // MEASURED 2026-11-27 on :7897: the strip DID list `ironmouse` (tile 5 of
+      // 24) but only after 5 708 ms, so the old 3 s window reported `PIN is LIVE
+      // ... but absent from the strip - FAIL` on a strip that had it. The teardown
+      // of the previous rep is what delays the next paint, so the window has to
+      // outlast one strip paint, not an arbitrary 3 s.
+      const deadline = Date.now() + 12000;
       while (Date.now() < deadline) {
         const found = await page.evaluate((w) => {
           const strip = document.querySelector('[data-testid="live-now-strip"]');
