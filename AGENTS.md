@@ -44,6 +44,20 @@ Rules that follow, and that outrank any "fast enough" judgement:
    async. Relocating a store is forbidden even when it looks like the fix.
 7. **Rerunning unchanged work is prohibited**: a retry replays the first attempt's completed steps, and a tool
    that recomputes from zero after an unrelated edit is defective, not slow.
+8. **A measurement is a heavy step too, on the measuring side.** Measured 2026-11-27: an 8-rail
+   `revival_verify.py` ran in one window with a surface measurement, so the latency rows refused at "box at
+   71% CPU (ceiling 25%)" and two DMs arrived about a tree that was mostly waiting behind my own job. A
+   surface or latency reading is taken with NO rail, gate or build running, and the receipt names the jobs
+   that were live at the read instant.
+9. **Restart-to-apply is declared, counted and bounded: one boot per landed fix.** 2026-11-27 the same tree
+   was relaunched at 08:38Z and 08:57Z (a bound, then its release), and the census counted every `run.py`
+   boot from this cwd as a "run in 60 min". State the reason (`POST /api/exit` to apply <sha>) and the boot
+   count in the receipt; never relaunch to see whether something changed.
+10. **A per-item platform fetch in a loop is a batch, not a loop.** `services/archive_watchdog.py:295/360`
+   issues one live-status fetch per saved channel (`MAX_LOOKUPS_IN_FLIGHT=2`, `POLL_INTERVAL_SEC=60`), and
+   with 66 channels the measured passes were 38.9-112.9 s (one 388.6) — the loop was continuous, ~66
+   fetches/min. Twitch `streams?user_login=` takes 100 logins per request: the ceiling is one request per
+   platform per pass, and a new per-item fetch needs that batch checked before it lands.
 
 ## Private commit above 6.0 GiB is a card, and the lever is cooperative release (owner order 2026-11-24)
 
