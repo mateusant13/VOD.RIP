@@ -297,7 +297,7 @@ def main(argv: list[str]) -> int:
             timeout=RUN_CEILING_S,
             **no_window_kwargs({"cwd": str(REPO), "env": env}),
         )
-        _summarise(report, rc)
+        rc = _summarise(report, rc)
         moved = _tree_moved(before)
         if moved:
             print(
@@ -345,24 +345,42 @@ def _tree_moved(before: dict) -> list:
     return sorted(_short(p) for p in changed)
 
 
-def _summarise(report: Path, rc: int) -> None:
-    """Print the counts and the failing ids from the JUnit XML, not from stdout."""
+def _summarise(report: Path, rc: int) -> int:
+    """Print the counts and the failing ids from the JUnit XML, not from stdout.
+
+    Returns the exit code this run must carry. MEASURED 2026-11-27: this
+    returned None, so `main` returned pytest's rc alone -- a run where every
+    arm SKIPPED printed "skipped=9 passed=0" and exited 0, the exact shape of
+    a false green (the repo had 62 untagged skips and no run ever went red for
+    it). A session that collected nothing, or where nothing ran, is not a pass.
+    """
     try:
         import xml.etree.ElementTree as ET
         root = ET.parse(str(report)).getroot()
     except Exception:  # noqa: BLE001 - a missing report must not mask the exit code
+        # No report means no counts: if the child still said 0, nothing is proven.
         print("suite-gate: exit %d (no JUnit report at %s)" % (rc, report))
-        return
+        return 7 if rc == 0 else rc
     suite = root if root.tag == "testsuite" else root.find("testsuite")
     if suite is None:
         print("suite-gate: exit %d (empty report)" % rc)
-        return
+        return 7 if rc == 0 else rc
     counts = "passed=%s failed=%s errors=%s skipped=%s in %ss" % (
         int(suite.get("tests", 0)) - int(suite.get("failures", 0))
         - int(suite.get("errors", 0)) - int(suite.get("skipped", 0)),
         suite.get("failures", 0), suite.get("errors", 0),
         suite.get("skipped", 0), suite.get("time", "?"))
     print("suite-gate: exit %d — %s" % (rc, counts))
+    ran = int(suite.get("tests", 0)) - int(suite.get("skipped", 0))
+    if rc == 0 and ran <= 0:
+        print(
+            "suite-gate: exit 0 but NOTHING RAN (%d collected, %d skipped) -- "
+            "a session where every arm skipped is not a pass. Name the arms and "
+            "fix or delete them." % (int(suite.get("tests", 0)),
+                                      int(suite.get("skipped", 0))),
+            file=sys.stderr,
+        )
+        rc = 7
     for case in root.iter("testcase"):
         bad = case.find("failure")
         if bad is None:
@@ -371,6 +389,7 @@ def _summarise(report: Path, rc: int) -> None:
             first = (bad.get("message") or "").strip().splitlines()
             print("  RED %s::%s — %s"
                   % (case.get("classname"), case.get("name"), first[0][:140] if first else ""))
+    return rc
 
 
 if __name__ == "__main__":
