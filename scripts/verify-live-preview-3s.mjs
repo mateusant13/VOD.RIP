@@ -4150,7 +4150,7 @@ function uiIdentity() {
       }
       return parts.join(' ');
     }
-    const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 10000 }).trim();
     let dirty = '';
     try {
       dirty = git(['status', '--porcelain', '--', 'src']);
