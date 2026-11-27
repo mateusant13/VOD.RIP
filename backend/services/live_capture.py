@@ -471,19 +471,23 @@ def _twitch_thumbnail(login: str) -> str:
     return f"https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg"
 
 
-def twitch_live_info(login: str) -> Optional[dict]:
+def twitch_live_info(login: str, *, status: Optional[dict] = None) -> Optional[dict]:
     """Return live-stream metadata dict or None if offline.
 
     Fast path: GQL live-status + quick usher probe (~0.5-1.5s). yt-dlp only
     when that fails. Full vaft ad-rotation probe runs in a background thread.
+    ``status`` is the already-fetched GQL status: the batched watchdog pass
+    pays for all channel statuses in ONE request and hands each one here, so
+    no second GQL call is made for that channel.
     """
     login = (login or "").strip().lower()
     if not login:
         return None
 
-    from services.twitch_gql_service import get_channel_stream_status_sync
+    if status is None:
+        from services.twitch_gql_service import get_channel_stream_status_sync
 
-    status = get_channel_stream_status_sync(login)
+        status = get_channel_stream_status_sync(login)
     if status is not None and not status.get("live"):
         return None
 

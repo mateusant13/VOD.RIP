@@ -795,6 +795,7 @@ def _fetch_channel_live_payload(
     platform_pool: Optional[ThreadPoolExecutor] = None,
     *,
     fast: bool = False,
+    twitch_statuses: Optional[dict] = None,
 ) -> dict:
     """Build the response payload for a single channel's live status.
 
@@ -807,6 +808,8 @@ def _fetch_channel_live_payload(
     router response: ``{"live": [...], "channel_id": ...}``.
     ``fast=True`` swaps the three full fetchers for their native status reads;
     the response shape is identical so the rest of this builder is shared.
+    ``twitch_statuses`` (login -> GQL status) lets ONE batched status request
+    feed every channel of a pass; the entry builder below is unchanged.
     """
     pool = platform_pool or _PLATFORM_FETCH_POOL
 
@@ -823,7 +826,13 @@ def _fetch_channel_live_payload(
     if ks:
         jobs.append(("kick", ks, submit("kick", ks, kick_live_info)))
     if ts:
-        jobs.append(("twitch", ts, submit("twitch", ts, twitch_live_info)))
+        if twitch_statuses is None:
+            jobs.append(("twitch", ts, submit("twitch", ts, twitch_live_info)))
+        else:
+            jobs.append(("twitch", ts, pool.submit(
+                twitch_live_info, ts,
+                status=twitch_statuses.get(ts.strip().lower()),
+            )))
     if ys:
         jobs.append(("youtube", ys, submit("youtube", ys, youtube_live_info)))
 
@@ -1422,11 +1431,93 @@ def _group_saved_channels(channels) -> list:
     return [(groups[key][0], groups[key][1]) for key in order]
 
 
+def batch_refresh_channel_live_status(channels, *, platform_pool=None) -> dict:
+    """Refresh a whole watchdog pass with ONE live-status request per platform.
+
+    Twitch: every distinct login's GQL status arrives in ONE batch POST
+    (``services.twitch_gql_service.get_channels_stream_status_sync``), then
+    each channel's payload is built by the SAME ``_fetch_channel_live_payload``
+    builder the single-channel path uses — the ``live`` entries the watchdog
+    reconciles are therefore the same dicts as before.
+
+    Kick / YouTube: no multi-channel status endpoint exists
+    (``services/kick_api_service.py`` documents only
+    ``GET /api/v2/channels/{slug}``; YouTube resolves one handle at a time),
+    so those stay on the per-channel fetchers, bounded by the pass's
+    ``platform_pool`` == ``MAX_LOOKUPS_IN_FLIGHT`` in the watchdog.
+
+    Returns ``ready``: the ids whose cache is fresh after this call. The
+    watchdog uses it to skip its lookup jitter (a cache read is not wire work).
+    """
+    rows = _group_saved_channels(channels)
+    if not rows:
+        return {"channels": 0, "refreshed": 0, "ready": set(), "twitch_batches": 0}
+
+    from services import twitch_gql_service
+
+    now = time.monotonic()
+    stale: list = []
+    ready: set = set()
+    for ch, cids in rows:
+        cid = cids[0]
+        cached = _LIVE_STATUS_CACHE.get(cid)
+        added = _LIVE_RECENTLY_ADDED.get(cid)
+        recently_added = added is not None and (now - added) < _LIVE_RECENTLY_ADDED_WINDOW_SEC
+        if cached and (now - cached[0]) < _LIVE_STATUS_TTL_SEC and not recently_added:
+            # A fresh entry is what `_poll_live` would have read anyway.
+            ready.update(cids)
+        else:
+            stale.append((ch, cids))
+
+    logins = sorted({
+        (ch.get("twitchSlug") or "").strip().lower()
+        for ch, _ in stale if (ch.get("twitchSlug") or "").strip()
+    })
+    statuses = twitch_gql_service.get_channels_stream_status_sync(logins) if logins else {}
+
+    # One wave-wide stand-down, as the old per-channel refreshes did (they
+    # shared `_live_yield_until`); a user click still outranks this pass.
+    _stand_down_for_user()
+    refreshed = 0
+    for ch, cids in stale:
+        try:
+            if platform_pool is not None:
+                payload = _fetch_channel_live_payload(
+                    ch, platform_pool, twitch_statuses=statuses)
+            else:
+                payload = _fetch_channel_live_payload(ch, twitch_statuses=statuses)
+        except Exception as exc:
+            logger.debug("live status batch refresh failed for %s: %s", cids[0], exc)
+            continue
+        with _LIVE_STATUS_LOCK:
+            stamp = time.monotonic()
+            for cid in cids:
+                # The warm path checks payload["channel_id"] against the saved
+                # id, so each aliased duplicate needs its OWN id — the live
+                # entries themselves stay the same list objects.
+                aliased = dict(payload, channel_id=cid) if cid != cids[0] else payload
+                _LIVE_STATUS_CACHE[cid] = (stamp, aliased)
+                _LIVE_RECENTLY_ADDED.pop(cid, None)
+            _LIVE_REFRESH_BACKOFF.pop(cids[0], None)
+        ready.update(cids)
+        refreshed += 1
+    if refreshed:
+        _save_live_status_cache()
+    limit = twitch_gql_service.TWITCH_STATUS_BATCH_LIMIT
+    return {
+        "channels": len(rows),
+        "refreshed": refreshed,
+        "ready": ready,
+        "twitch_batches": (len(logins) + limit - 1) // limit,
+    }
+
+
 def _alias_live_payload(channel_ids: tuple, fut) -> None:
     """Give every duplicate saved row the payload ONE refresh paid for."""
     try:
         payload = fut.result()
-    except Exception:  # noqa: BLE001 - a failed refresh leaves the siblings cold
+    except Exception as exc:  # noqa: BLE001 - a failed refresh leaves the siblings cold
+        logger.debug("live payload alias failed for %s: %s", channel_ids, exc)
         return
     if not isinstance(payload, dict):
         return

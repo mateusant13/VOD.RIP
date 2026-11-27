@@ -1665,6 +1665,115 @@ query ChannelStream($login: String!) {
 }
 """
 
+# SOURCE for the 100 bound: Twitch Helix `GET /helix/streams` accepts up to
+# 100 `user_login` values in one call (dev.twitch.tv/docs/api/reference/#get-streams).
+# We avoid Helix here because it needs an app access token this project does
+# not hold (see services/chat_emotes.py:39); the same 100 is used as the
+# operation bound of a GQL batch POST, which the GQL endpoint accepts as a
+# JSON ARRAY of operations in one request
+# (https://gist.github.com/Chronophylos/512675897009f26472dd3cfc6b6744cb —
+# "You can append multiple operations").
+TWITCH_STATUS_BATCH_LIMIT = 100
+
+
+def _gql_batch_request(
+    operations: List[Tuple[str, Dict[str, Any]]],
+    *,
+    source: str = "auto",
+    timeout: float = 20.0,
+) -> List[Dict[str, Any]]:
+    """One POST carrying every operation; returns each operation's data.
+
+    A per-operation error is isolated to that slot: one dead/renamed channel
+    must not drop the other 65 answers, which is exactly what a single
+    all-or-nothing error branch would do.
+    """
+    payload = json.dumps([
+        {"query": query, "variables": variables}
+        for query, variables in operations
+    ]).encode("utf-8")
+    req = urllib.request.Request(
+        TWITCH_GQL_URL, data=payload, headers=_gql_headers(), method="POST",
+    )
+    _governor_admit(source, "gql")
+    try:
+        with rl_counter.request_scope("twitch"):
+            with _GQL_OPENER.open(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")[:200]
+        if e.code == 429:
+            note_limit("twitch", kind="gql", status=429, source=source)
+        raise RuntimeError(f"Twitch GQL HTTP {e.code}: {detail}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Twitch GQL request failed: {e}") from e
+    if not isinstance(body, list):
+        raise RuntimeError("Twitch GQL batch response is not an array")
+    out: List[Dict[str, Any]] = []
+    for part in body:
+        if not isinstance(part, dict):
+            out.append({})
+        elif part.get("errors"):
+            if _gql_errors_indicate_rate_limit(part):
+                _note_gql_rate_limit(part, "other", source)
+            out.append({})
+        else:
+            out.append(part.get("data") or {})
+    return out
+
+
+def _stream_status_from_data(login: str, data: Optional[dict]) -> Optional[dict]:
+    """Normalize one GQL `user(login:)` node to the status dict callers use."""
+    try:
+        user = (data or {}).get("user") or {}
+        stream = user.get("stream")
+        from services import archive_db
+        archive_db.upsert_channel_avatar("twitch", login, user.get("profileImageURL"))
+    except Exception as _swallowed:
+        logger.debug("avatar upsert failed for %s: %s", login, _swallowed)
+        return None
+    if not stream:
+        return {"live": False, "started_at": None}
+    return {
+        "live": True,
+        "started_at": stream.get("createdAt") or None,
+        "title": stream.get("title") or None,
+        "viewers": int(stream.get("viewersCount") or 0),
+    }
+
+
+def get_channels_stream_status_sync(
+    logins: Sequence[str], *, source: str = "auto"
+) -> Dict[str, Optional[dict]]:
+    """Live statuses for many logins, ONE GQL POST per 100 logins.
+
+    None for a login whose slot errored — callers must keep their pre-status
+    behavior there, same as the single-channel helper.
+    """
+    names: List[str] = []
+    seen: Set[str] = set()
+    for raw in logins or ():
+        login = (raw or "").strip().lower()
+        if login and login not in seen:
+            seen.add(login)
+            names.append(login)
+    out: Dict[str, Optional[dict]] = {}
+    for start in range(0, len(names), TWITCH_STATUS_BATCH_LIMIT):
+        chunk = names[start:start + TWITCH_STATUS_BATCH_LIMIT]
+        ops = [(TWITCH_STREAM_STATUS_QUERY, {"login": login}) for login in chunk]
+        try:
+            datas = _gql_batch_request(ops, source=source)
+        except Exception as exc:
+            logger.debug("twitch status batch failed: %s", exc)
+            datas = [{} for _ in chunk]
+    if len(datas) < len(chunk):
+        # A short array must not leave a login without a status (that
+        # would send it down the slow yt-dlp fallback for no reason).
+        datas = list(datas) + [{}] * (len(chunk) - len(datas))
+    for login, data in zip(chunk, datas):
+        out[login] = _stream_status_from_data(login, data)
+    return out
+
 # Slack for clock skew when deciding whether a VOD predates the ongoing
 # stream: a live broadcast's own VOD is only published after it ends, so a
 # live stream + a VOD created more than this far before the stream start
@@ -1684,21 +1793,10 @@ def get_channel_stream_status_sync(login: str) -> Optional[dict]:
         return None
     try:
         data = _gql_request(TWITCH_STREAM_STATUS_QUERY, {"login": login})
-        user = (data or {}).get("user") or {}
-        stream = user.get("stream")
-        from services import archive_db
-        archive_db.upsert_channel_avatar("twitch", login, user.get("profileImageURL"))
     except Exception as _swallowed:
-        logger.debug("avatar upsert failed for %s: %s, login", _swallowed)
+        logger.debug("twitch status request failed for %s: %s", login, _swallowed)
         return None
-    if not stream:
-        return {"live": False, "started_at": None}
-    return {
-        "live": True,
-        "started_at": stream.get("createdAt") or None,
-        "title": stream.get("title") or None,
-        "viewers": int(stream.get("viewersCount") or 0),
-    }
+    return _stream_status_from_data(login, data)
 
 
 def twitch_video_created_at(vod_id_or_url: str) -> Optional[str]:

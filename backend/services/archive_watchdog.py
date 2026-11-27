@@ -360,10 +360,11 @@ def distinct_channels(channels) -> tuple:
 def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
     """Visit every DISTINCT saved channel once, then log the pass.
 
-    Returns ``{"channels", "lookups", "deduped", "ms"}``. The pass is
-    sequential; the lookups it issues are capped by ``_lookup_pools()`` (two
-    wide), so the bound holds on the wire even when the pass itself moves on
-    after ``_LIVE_REFRESH_WAIT_SEC`` and leaves a refresh behind.
+    Returns ``{"channels", "lookups", "deduped", "ms", "batched"}``. The pass
+    asks ``routers.live`` for ONE live-status request per platform up front;
+    the per-channel calls below then read the shared cache, so the two-wide
+    platform pool still bounds whatever the batch could not cover (Kick,
+    YouTube) and any channel whose batch slot failed.
     """
     started = time.monotonic()
     rows = len(channels or [])
@@ -373,13 +374,18 @@ def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
     lookup = poll
     if poll is _poll_live:
         warm_pool, platform_pool = _lookup_pools()
+        from routers.live import batch_refresh_channel_live_status
 
-        def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool):
-            # Jittered gap before each lookup: the boot live-warm burst and the
-            # frontend strip are submitting in the same second, and the pool
-            # below still admits two at a time - the jitter only keeps the two
-            # from landing on the platform in lockstep.
-            time.sleep(random.uniform(0.0, LOOKUP_STAGGER_SEC))
+        batch = batch_refresh_channel_live_status(
+            distinct, platform_pool=platform_pool)
+        ready = batch["ready"]
+
+        def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool, _ready=ready):
+            # Cache reads do no wire work, so they need no jitter. Only the
+            # fallback refresh for a channel the batch did not answer keeps
+            # the gap that stops the two pools landing in lockstep.
+            if str(ch.get("id") or "") not in _ready:
+                time.sleep(random.uniform(0.0, LOOKUP_STAGGER_SEC))
             return _poll_live(ch, warm_pool=_warm, platform_pool=_plat)
 
         lookup = _pass_lookup
@@ -404,12 +410,13 @@ def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
                 "archive watchdog: start budget spent (%d/pass) - remaining "
                 "channels start on the next pass", max_starts_per_pass())
     ms = int((time.monotonic() - started) * 1000)
-    stats = {"channels": rows, "lookups": lookups, "deduped": deduped, "ms": ms}
+    stats = {"channels": rows, "lookups": lookups, "deduped": deduped,
+             "ms": ms, "batched": batch["twitch_batches"] if poll is _poll_live else 0}
     level = logging.INFO if rows else logging.DEBUG
     logger.log(
         level,
-        "archive watchdog pass: channels=%d lookups=%d deduped=%d ms=%d",
-        rows, lookups, deduped, ms,
+        "archive watchdog pass: channels=%d lookups=%d deduped=%d ms=%d batched=%d",
+        rows, lookups, deduped, ms, stats["batched"],
     )
     return stats
 

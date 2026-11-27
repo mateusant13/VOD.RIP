@@ -6,7 +6,7 @@
 [[family]]
 name = "backend-static"
 roots = ["backend/static"]
-producer = "npm run build-copy"
+producer = "npm run build-copy; scripts/build-stamp.mjs also writes build-stamp.json (per-file sha256 of src/, 14.7 KB measured 2026-11-27, replaced wholesale on every build)"
 kind = "reclaimable"
 cap_gib = 0.078125  # 80 MB — only the current build survives; build-copy prunes *.js / *.css before copying
 # retention: whole-generation replacement — npm run build-copy prunes old *.js/*.css

@@ -164,7 +164,18 @@ def test_youtube_real_video_id_used_when_provided():
         assert _wait_until(lambda: len(wd.active_captures()) == 1), "capture never started"
         cap = wd.active_captures()[0]
         assert cap.video_id == "AbCdEfGhIjK"
-        vids = archive_db.query("SELECT * FROM videos WHERE platform='youtube'")
+
+        def _rows():
+            return archive_db.query("SELECT * FROM videos WHERE platform='youtube'")
+
+        t0 = time.monotonic()
+        assert _wait_until(lambda: len(_rows()) == 1, timeout=5.0), (
+            "video row never landed: elapsed_ms=%d captures=%r rows=%r" % (
+                int((time.monotonic() - t0) * 1000),
+                [c.video_id for c in wd.active_captures()], _rows(),
+            )
+        )
+        vids = _rows()
         assert len(vids) == 1
         assert vids[0]["video_id"] == "AbCdEfGhIjK"
     finally:
