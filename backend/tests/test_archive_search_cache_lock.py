@@ -13,10 +13,11 @@ bounded subprocess (`search_publish_child.py`) instead of asserting on internals
 test fails by TIMEOUT if the nesting comes back, and a refactor that keeps the lock
 semantics but changes the helper names still has to keep the call returning.
 
-This test deliberately does NOT disable the self-check for the suite: `conftest.py` keeps
-`VODRIP_ARCHIVE_SELFCHECK=1` so the DB-backed self-check keeps its coverage. Only the
-child process sets it to 0, because the child isolates the publish path and must not pay
-an unrelated DB cost to prove a lock does not nest.
+`conftest.py` now defaults `VODRIP_ARCHIVE_SELFCHECK=0`; the DB-backed
+self-check's coverage is owned by `test_archive_selfcheck_optin.py`, which
+opts in on a scratch DB. The child here still sets it to 0, because it
+isolates the publish path and must not pay an unrelated DB cost to prove a
+lock does not nest.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+from services.hidden_spawn import no_window_kwargs
 
 BACKEND = Path(__file__).resolve().parents[1]
 CHILD = Path(__file__).with_name("search_publish_child.py")
@@ -43,6 +46,7 @@ def test_search_cache_publish_path_returns_instead_of_deadlocking():
         proc = subprocess.run(
             [sys.executable, str(CHILD)],
             capture_output=True, text=True, timeout=BOUND_S, env=env, cwd=str(BACKEND),
+            **no_window_kwargs(),
         )
     except subprocess.TimeoutExpired:
         raise AssertionError(

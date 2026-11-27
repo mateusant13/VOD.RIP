@@ -400,7 +400,11 @@ class PreviewBatchWarmRequest(BaseModel):
     # of a quiet loss of priority.
     model_config = ConfigDict(extra="forbid")
 
-    urls: list[str]
+    # One request used to create one asyncio task per URL string: the route's
+    # semaphore capped CONCURRENCY, not WIP, and any client could post 10 000
+    # URLs. The route additionally slices to `_TWITCH_WARM_MAX_TASKS`; this
+    # upper bound refuses an oversized body before it is parsed into tasks.
+    urls: list[str] = Field(default_factory=list, max_length=64)
     prefer_height: int = 360
     # CHANNEL OPEN vs the background sweep. Both post the same URL shape; only
     # this flag says a person is looking at these rows, and Kick's lane prices

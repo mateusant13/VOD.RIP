@@ -171,10 +171,12 @@ if _TEST_CAGE == "failed":
         flush=True,
     )
 
-# archive_db's module-level self-check (25-40s DB-backed invariants on the
-# REAL archive) is gated behind VODRIP_ARCHIVE_SELFCHECK=1 — pytest keeps it
-# on; the app boots with it off.
-os.environ.setdefault("VODRIP_ARCHIVE_SELFCHECK", "1")
+# archive_db's module-level self-check (25-40s DB-backed invariants) is gated
+# behind VODRIP_ARCHIVE_SELFCHECK=1. It used to be set to "1" here, so EVERY
+# pytest process paid it on first import. The suite now defaults it OFF; the
+# single owning arm is backend/tests/test_archive_selfcheck_optin.py, which
+# opts in and asserts on the check's own output.
+os.environ.setdefault("VODRIP_ARCHIVE_SELFCHECK", "0")
 # cookie_store's module self-check (~1.2s) is gated the same way.
 os.environ.setdefault("VODRIP_COOKIE_SELFCHECK", "1")
 # Never spawn detached daemons (background_server/worker_server) from test
@@ -260,6 +262,12 @@ class ScratchReap(NamedTuple):
     kept_young: tuple
     kept_future: tuple
     stuck: tuple
+
+
+def _name_list(names: list[str], limit: int = 10) -> str:
+    """Names for a warning, carrying the count of what the message omits."""
+    shown = ", ".join(names[:limit])
+    return shown if len(names) <= limit else "%s (+%d more)" % (shown, len(names) - limit)
 
 
 def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchReap:
@@ -409,7 +417,7 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
     if stuck:
         warnings.warn(
             "conftest scratch reaper could not remove %d node(s) after a "
-            "retry: %s" % (len(stuck), ", ".join(stuck[:10])),
+            "retry: %s" % (len(stuck), _name_list(stuck)),
             UserWarning,
             stacklevel=2,
         )
@@ -419,7 +427,7 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
             "%.1fs in the FUTURE: %s — a node stamped this way never ages past "
             "the floor, so no later run can reap it; the timestamp is wrong"
             % (len(kept_future), _MTIME_FUTURE_TOLERANCE_S,
-               ", ".join(kept_future[:10])),
+               _name_list(kept_future)),
             UserWarning,
             stacklevel=2,
         )
@@ -438,14 +446,14 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
             bits.append(
                 "%d node(s) younger than the %.1fs floor (expected while "
                 "another process is live): %s"
-                % (len(kept_ordinary), min_age_s, ", ".join(kept_ordinary[:10]))
+                % (len(kept_ordinary), min_age_s, _name_list(kept_ordinary))
             )
         if kept_live:
             bits.append(
                 "%d live temp-namespace dir(s) held to the %.1fs staleness "
                 "floor (a live session keeps its mtime fresh; a dead one ages "
                 "out and is reaped): %s"
-                % (len(kept_live), _STALE_MIN_AGE_S, ", ".join(kept_live[:10]))
+                % (len(kept_live), _STALE_MIN_AGE_S, _name_list(kept_live))
             )
         warnings.warn(
             "conftest scratch reaper kept " + "; ".join(bits),

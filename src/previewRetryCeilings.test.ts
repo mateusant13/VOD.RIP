@@ -10,25 +10,18 @@ import {
   type PreviewRetryStage,
 } from './previewRetry';
 
-const STAGES = ['session', 'playback'] as const;
-
-// COMPILE-TIME guards on that list, so it cannot drift away from the union:
-// tsc fails the first line if PreviewRetryStage gains a stage this file does
-// not enumerate, and the second if the list names a stage the union lacks.
-// A grid that quietly stops covering a supported stage is the same defect as
-// a sampled grid pretending to be exhaustive.
-type ListedStage = (typeof STAGES)[number];
-const everyStageListed: Exclude<PreviewRetryStage, ListedStage> extends never ? true : never = true;
-const stagesAreReal: ListedStage extends PreviewRetryStage ? true : never = true;
+const STAGES = ['session', 'playback'] as const satisfies readonly PreviewRetryStage[];
 
 describe('the enumerated stage list', () => {
-  it('is the whole union, and nothing but the union', () => {
-    // Reading them here is what keeps the compile-time guard honest: both are
-    // the literal true only while tsc accepts the types above, and tsc refuses
-    // the build if the union and this list ever disagree.
-    expect(everyStageListed).toBe(true);
-    expect(stagesAreReal).toBe(true);
-    expect([...STAGES].sort()).toEqual(['playback', 'session']);
+  it('covers exactly the stages the ceiling tables carry', () => {
+    // `satisfies` above keeps the list inside the union at compile time, and
+    // the tables are `Record<PreviewRetryStage, number>` so tsc forces them to
+    // carry every union member. Comparing to their keys at RUNTIME is the arm
+    // that can fail: adding a stage to the union without listing it here now
+    // goes RED instead of being dressed up as a passing literal-`true`.
+    const listed = [...STAGES].sort();
+    expect(listed).toEqual(Object.keys(PREVIEW_FIRST_OUTPUT_CEILING_MS).sort());
+    expect(listed).toEqual(Object.keys(PREVIEW_STAGE_TOTAL_CEILING_MS).sort());
   });
 });
 

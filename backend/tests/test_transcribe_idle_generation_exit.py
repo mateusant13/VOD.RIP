@@ -156,8 +156,9 @@ def test_an_idle_spent_child_exits_rc0_without_a_job(tmp_path):
     )
 
 
-def test_the_in_process_host_is_never_bounded_by_idle():
-    assert inspect.signature(at.run_worker).parameters["bounded_generation"].default is False
+def test_the_idle_generation_action_releases_the_host():
+    # The run_worker/_run_worker signature default is owned by
+    # test_transcribe_generation_bound.py::test_the_in_process_host_is_never_bounded.
     assert at._generation_action(False, at._GENERATION_MAX_S * 10, 0, []) == "release"
 
 

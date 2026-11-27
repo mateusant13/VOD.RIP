@@ -8,9 +8,9 @@ import {
 
 describe('chatUsernameColor', () => {
   it('is deterministic per username', () => {
-    expect(chatUsernameColor('Pong.agario', 'twitch')).toBe(
-      chatUsernameColor('Pong.agario', 'twitch'),
-    );
+    expect(chatUsernameColor('Pong.agario', 'twitch')).toBe('#B22222');
+    // Same nickname, different case -> same pinned color (case-insensitive hash).
+    expect(chatUsernameColor('Titi', 'youtube')).toBe('#0057E7');
     expect(chatUsernameColor('Titi', 'youtube')).toBe(chatUsernameColor('titi', 'youtube'));
   });
 

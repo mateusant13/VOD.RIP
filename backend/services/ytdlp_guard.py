@@ -290,9 +290,13 @@ def _forbidden_plugin_present() -> bool:
         from yt_dlp.plugins import directories as plugin_dirs
 
         roots = plugin_dirs()
-    except Exception:
-        _YTDLP_FORBIDDEN_PLUGIN_CACHED = False
+    except Exception as exc:  # noqa: BLE001 - a probe that cannot run is not a verdict
+        # A failed probe used to be cached as a CLEAN verdict for the life of the
+        # process, so `assert_ytdlp_safe()` could never refuse on this path again.
+        # Not caching is the honest state: the next call re-probes.
+        logger.warning("yt-dlp plugin probe failed (%s); not caching a clean verdict", exc)
         return False
+    probe_complete = True
     for root in roots:
         try:
             base = Path(root)
@@ -303,9 +307,15 @@ def _forbidden_plugin_present() -> bool:
                 if any(marker in name for marker in _FORBIDDEN_PLUGIN_MARKERS):
                     _YTDLP_FORBIDDEN_PLUGIN_CACHED = True
                     return True
-        except OSError:
+        except OSError as exc:
+            # One unreadable root is not proof the others are clean either: defer
+            # the verdict so a later call can finish the walk.
+            probe_complete = False
+            logger.warning(
+                "yt-dlp plugin root %r unreadable (%s); not caching a clean verdict", root, exc)
             continue
-    _YTDLP_FORBIDDEN_PLUGIN_CACHED = False
+    if probe_complete:
+        _YTDLP_FORBIDDEN_PLUGIN_CACHED = False
     return False
 
 

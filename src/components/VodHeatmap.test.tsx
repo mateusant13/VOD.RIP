@@ -227,7 +227,10 @@ describe('VodHeatmap on the slider', () => {
     // The container is the WIDTH PROBE and stays mounted; the map inside it
     // must stay empty, so a slider is never decorated with an empty frame.
     const strip = container.querySelector('[data-vod-heatmap="inline"]');
-    expect(strip?.children.length ?? 0).toBe(0);
+    // The map must EXIST and be empty. The old `?? 0` fallback turned a
+    // component that never rendered the strip at all into a false green.
+    expect(strip).not.toBeNull();
+    expect(strip!.children.length).toBe(0);
   });
 
   it('draws bars scaled to the peak and puts the hovered messages in a logo row', async () => {

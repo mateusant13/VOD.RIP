@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -206,3 +207,80 @@ def test_caption_reserved_vram_unchanged(monkeypatch):
     )
     monkeypatch.setattr(at, "caption_session_active", lambda: False)
     assert at.caption_reserved_vram_bytes() == 0
+
+
+def test_hybrid_commits_real_rows_in_chunk_order(monkeypatch, tmp_path):
+    """Vertical slice: real fan-out, real commit, real archive_db write.
+
+    The ONLY fakes are the recogniser (`_decode_batch`) and the GPU gate —
+    there is no model/GPU on this box. Everything from the chunk worker to the
+    `transcripts` table is production code: `_commit_chunk_rows`, the in-order
+    drain, the batch flush and `archive_db.insert_transcript` against a scratch
+    SQLite file. Chunk 0 is made SLOW so it arrives in last place; seg_idx
+    must still follow the media order, not the arrival order.
+    """
+    from services import archive_db
+
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(tmp_path / "archive.db"))
+    archive_db._conn = None
+    archive_db._schema_ready = False
+    try:
+        _hybrid_plan(monkeypatch)
+        slots = at._hybrid_chunk_slots()
+        assert len(slots) >= 2, "the slice needs at least two real lane threads"
+
+        chunks = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 40.0)]
+        monkeypatch.setattr(at, "_parakeet_model", lambda: object())
+        monkeypatch.setattr(at, "_parakeet_batch_size", lambda: 1)
+        monkeypatch.setattr(at, "_gpu_thermal_guard", lambda: None)
+        monkeypatch.setattr(at, "_gpu_gate_try_acquire", lambda *_: True)
+        monkeypatch.setattr(at, "_gpu_gate_release", lambda *_: None)
+        monkeypatch.setattr(at, "_twin_transcribed_while_running", lambda *_: False)
+
+
+        def fake_decode(rec, audio, chunk_list, language, **kwargs):
+            ci = int(chunk_list[0][0] // 10)
+            if ci == 0:
+                time.sleep(0.05)  # first chunk arrives LAST on purpose
+            return [([{
+                "start_sec": float(ci * 10),
+                "end_sec": float(ci * 10 + 5),
+                "text": f"chunk{ci}",
+                "words": [],
+            }], "en")]
+
+        monkeypatch.setattr(at, "_decode_batch", fake_decode)
+        manifest = tmp_path / "m.jsonl"
+        manifest.write_text('{"chunks": []}\n', encoding="utf-8")
+
+        state = at._transcribe_chunks_hybrid(
+            platform="twitch",
+            video_id="hybrid-real-db",
+            chunks=chunks,
+            missing=[0, 1, 2, 3],
+            audio=object(),
+            sharded_audio=None,
+            language="en",
+            engine="parakeet",
+            model=object(),
+            manifest=manifest,
+            existing=set(),
+            seg_idx=0,
+            progress_cb=None,
+            speech_sec=40.0,
+            n_chunks=4,
+            fix_on=False,
+            fix_stats={},
+            slots=slots,
+        )
+        assert state.segments == 4
+        rows = archive_db.query(
+            "SELECT seg_idx, start_sec, text FROM transcripts "
+            "WHERE platform='twitch' AND video_id='hybrid-real-db' ORDER BY seg_idx",
+        )
+        assert [r["start_sec"] for r in rows] == [0.0, 10.0, 20.0, 30.0], rows
+        assert [r["seg_idx"] for r in rows] == [0, 1, 2, 3], rows
+        assert [r["text"] for r in rows] == ["chunk0", "chunk1", "chunk2", "chunk3"]
+    finally:
+        archive_db._conn = None
+        archive_db._schema_ready = False

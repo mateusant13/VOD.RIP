@@ -33,12 +33,15 @@ cap_gib = 0.048828125  # 50 MB — rotate the telemetry log at 2 MB, keep one ro
 
 [[family]]
 name = "tmp"
-roots = ["tmp"]
+roots = ["tmp/*"]  # CONCRETE CHILDREN: a directory root is one atomic child, so age cannot reap inside it
 producer = "test/probe scratch"
 kind = "reclaimable"
-cap_gib = 0.5859375  # 600 MB — retention is manual; never git-register a scratch path
-# retention: orphan-sweep by EXACT path only — a tmp child referenced by a tracked
-# file is a live fixture; age alone is never a deletion reason here.
+cap_gib = 0.5859375  # 600 MB — an age reaper, not a human remembering to clean
+# retention: `--reclaim` drops scratch children older than 7 days (1 h floor),
+# EXCEPT exact paths listed in `exclude` — a child referenced by a tracked file
+# is a live fixture, and `tmp/wt_head` is a registered git worktree.
+keep_days = 7
+min_age_min = 60
 exclude = ["tmp/wt_head"]  # registered git worktree — never delete
 
 [[family]]

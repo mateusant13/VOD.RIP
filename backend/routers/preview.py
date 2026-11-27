@@ -1474,9 +1474,21 @@ async def preview_warm_batch(req: PreviewBatchWarmRequest):
                 logger.debug("preview: swallowed in a best-effort path", exc_info=True)
 
     refused_limited: list[str] = []
-    tasks = [asyncio.create_task(_warm_one(u)) for u in urls]
+    # A semaphore bounds CONCURRENCY, not the number of live tasks. One request
+    # used to create one task per URL, holding every string (and a coroutine
+    # frame) until the slowest warm finished. Slice to the declared task bound
+    # and name the overflow in `skipped`, so no URL is silently dropped.
+    bounded_urls = urls[:_TWITCH_WARM_MAX_TASKS]
+    if len(bounded_urls) < len(urls):
+        skipped.extend(urls[len(bounded_urls) :])
+        logger.info(
+            "Batch warm capped %d URL(s) at the %d-task bound",
+            len(urls) - len(bounded_urls),
+            _TWITCH_WARM_MAX_TASKS,
+        )
+    tasks = [asyncio.create_task(_warm_one(u)) for u in bounded_urls]
     await asyncio.gather(*tasks, return_exceptions=True)
-    log_total = len(urls) - len(refused_limited)
+    log_total = len(bounded_urls) - len(refused_limited)
     if refused_limited:
         skipped.extend(refused_limited)
         logger.info(
