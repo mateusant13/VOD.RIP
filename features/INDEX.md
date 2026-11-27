@@ -1,33 +1,33 @@
 # Macro Feature Architecture — VOD.RIP
 
-> Auto-synced from Git (`c274173f`) at `2026-11-27T01:02:44Z` by `feature_map_sync.py`.
+> Auto-synced from Git (`a23681cb`) at `2026-11-27T08:58:48Z` by `feature_map_sync.py`.
 > Refine `how_it_works`, `inputs`, `outputs`, `interlinks`, `verify_cmd`, and `metric_ids` in `features/features.json` (set `"curated": true`) — re-syncs preserve curated contracts while keeping file lists & commits live.
 
 ## 1. Macro Feature Matrix
 
 | Feature | Files | Commits | Inputs | Outputs | Interlinks | How It Works |
 |---|---:|---:|---|---|---|---|
-| `backend` | 759 | 498 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `backend` | 760 | 603 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
 | `e2e` | 14 | 6 | Environment variables / config | Structured stdout / logs | backend, runs, src, src/panels | Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404,  |
 | `root-entrypoints` | 3 | 2 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state | backend, runs, scripts, src | Macro subsystem owning 3 tracked code file(s) under `root-entrypoints`; recent evolution: live, chat, heatmap and pipeline work in one check |
 | `runs` | 38 | 9 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, scripts, src, src/components | Macro subsystem owning 36 tracked code file(s) under `runs`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each wat |
-| `scripts` | 136 | 56 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
-| `src` | 134 | 137 | IPC / WebSocket events | IPC / UI state updates | backend, runs, src/components, src/hooks | Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a  |
-| `src/components` | 91 | 128 | HTTP / API requests | HTTP / JSON responses | backend, runs, src, src/hooks | Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens und |
-| `src/hooks` | 18 | 15 | Caller arguments / internal API | Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek,  |
+| `scripts` | 136 | 98 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `src` | 134 | 128 | IPC / WebSocket events | IPC / UI state updates | backend, runs, src/components, src/hooks | Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a  |
+| `src/components` | 91 | 125 | HTTP / API requests | HTTP / JSON responses | backend, runs, src, src/hooks | Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens und |
+| `src/hooks` | 18 | 14 | Caller arguments / internal API | Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek,  |
 | `src/lib` | 13 | 13 | Caller arguments / internal API | Return values / side effects | backend, runs, src, src/hooks | Macro subsystem owning 13 tracked code file(s) under `src/lib`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 4 |
 | `src/panels` | 5 | 15 | Caller arguments / internal API | Return values / side effects | backend, runs, scripts, src | Macro subsystem owning 5 tracked code file(s) under `src/panels`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment |
 | `src/styles` | 1 | 0 | Caller arguments / internal API | Return values / side effects | src | Macro subsystem owning 1 tracked code file(s) under `src/styles`. |
 | `src/utils` | 2 | 0 | Caller arguments / internal API | Return values / side effects | runs, state | Macro subsystem owning 2 tracked code file(s) under `src/utils`. |
 | `state` | 3 | 0 | CLI args / stdin | Persisted files / DB state; Structured stdout / logs | runs, scripts | Macro subsystem owning 3 tracked code file(s) under `state`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each wat |
-| `tools` | 7 | 2 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 6 tracked code file(s) under `tools`; recent evolution: feat(bend): law family 21 -- the admission is the media adjac |
+| `tools` | 7 | 6 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 6 tracked code file(s) under `tools`; recent evolution: feat(bend): law family 21 -- the admission is the media adjac |
 | `vendor` | 59 | 9 | IPC / WebSocket events | IPC / UI state updates | backend, runs, scripts, src | Macro subsystem owning 59 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint bef |
 
 ## 2. Subsystem Interconnection Graph
 
 ```mermaid
 flowchart LR
-  backend["backend (759 files)"]
+  backend["backend (760 files)"]
   e2e["e2e (14 files)"]
   root_entrypoints["root-entrypoints (3 files)"]
   runs["runs (38 files)"]
@@ -127,7 +127,7 @@ flowchart LR
 - **Interlinks:** runs, scripts, src, src/hooks, src/lib, src/utils, state, vendor
 - **Verify command:** `UNSET — bind in features/features.json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
-- **Key files (759):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
+- **Key files (760):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
 
 ### `e2e` — E2E
 - **How it works:** Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects
@@ -254,3 +254,17 @@ flowchart LR
 - **Verify command:** `UNSET — bind in features/features.json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
 - **Key files (59):** `vendor/cookie-extension/src/@types/index.d.ts`, `vendor/cookie-extension/src/background.html`, `vendor/cookie-extension/src/background.js`, `vendor/cookie-extension/src/clip_assist.mjs`, `vendor/cookie-extension/src/iconfont/material-icons.css`, `vendor/cookie-extension/src/modules/cookie_bridge.mjs`, `vendor/cookie-extension/src/modules/cookie_format.mjs`, `vendor/cookie-extension/src/modules/get_all_cookies.mjs`, `vendor/cookie-extension/src/modules/save_to_file.mjs`, `vendor/cookie-extension/src/popup-options.css`, `vendor/cookie-extension/src/popup.css`, `vendor/cookie-extension/src/popup.dark.css` ...
+
+
+## 4. Self-Improvement Memory (Auto-Projected from `revival/sim.jsonl`)
+
+> **Single source of truth:** Never hand-edit this section — record via `sim_memory.py predict` / `observe` into `revival/sim.jsonl` and re-sync. That recorder is NOT a file in this repo: it lives in the shared skills tree (`C:/Users/Administrador/.agents/skills/project-revival/scripts/sim_memory.py`), untracked here, and the pre-commit hook names that absolute path.
+
+| Root Cause ID | Hypothesis | Attempts (Pass/Fail) | Latest Rationale & Observed Outcome | Provenance |
+|---|---|---:|---|---|
+| `fail-fast-hang-risks` | Scripts and tests can block forever: 406 httpx calls, 12 subprocess runs, 9 Thread/Process.wait(), 12 unbounde | 1P / 0F | **The fail-fast rule asks every call that can block to declare its ceiling; a bound converts** -> Touched backend set 711 passed, 1 skipped, 0 failed (282.7 s) and the observability tree 39 passed; the four p | `deepseek-v4.1-flash` / `fail_fast_audit.py scan --gate + pytest on touched files` |
+| `runtime-undefined-names` | A best-effort hook swallowed NameError: backend/services/preview/hls.py referenced _WARM_ON_SERVE_SEEN, _WARM_ | 1P / 0F | **A name that is never bound turns a feature into a no-op behind a bare except; ruff F821 is** -> ruff --select F821 backend: 66 to 0; the warm-on-serve hook is driven by test_the_warm_on_serve_hook_is_wired_ | `deepseek-v4.1-flash` / `ruff --select F821 + pytest warm_on_serve arms + touched suite` |
+| `unsupportable-instrument-verdict` | A rail that reports PASS/FAIL/NOT_MEASURED for a population it never read is the defect: it turns a broken ins | 1P / 0F | **Owner law 2026-11-27: a green that cannot fail is a defect, and a refusal is repaired by p** -> Gate self-tests 10 passed twice; scripts console-flag scan 0 offenders; harness-console-hide --check VERDICT P | `hy4-flash-free` / `pytest scripts/observability/tests/test_verify_gate.py -k 'TestOnePytestAtATime or TestGateEndToEnd' + scripts/harness-console-hide.py --check + pytest backend/tests/test_channel_index.py test_channel_instant_paint.py test_cache_dir_router.py` |
+| `generation-bound-scope` | A memory bound applied to a loop with no respawner stops the work instead of freeing memory; the bound must be | 1P / 0F | **The relaunch measured the in-process host winning the worker mutex ("Detached worker exite** -> 6 passed in 4.48 s (was 3 arms in 6b8ab41e). Relaunch evidence that motivated the scope: the surface log reads | `deepseek-v4.1-flash` / `pytest backend/tests/test_transcribe_generation_bound.py` |
+| `load-bound-latency-rows` | A latency row read on a box above its declared ceiling describes the queue, not the product, so the honest ins | 1P / 0F | **v4.2.2 forbids parking a rail's refusal: the bounded audit reads the refusal's own numbers** -> Refusal is the measurement: 71.3 % load against the declared 25 % ceiling, so the latency rows report CANNOT-M | `deepseek-v4.1-flash` / `scripts/budget-probe.py (budgets:subsystem row family)` |
+| `generation-release-wiring` | The app-hosted transcription worker has no respawner, so the process-exit generation bound can never apply to  | 1P / 0F | **Measured 2026-11-27: the live generation is `run.py` hosting the worker in-process (bounde** -> Real recognizers, psutil private: 2 572.8 MB loaded -> 1 550.6 MB after release (-1 022.2 MB in 0.23 s), reloa | `deepseek-v4.1-flash` / `pytest backend/tests/test_transcribe_generation_bound.py` |

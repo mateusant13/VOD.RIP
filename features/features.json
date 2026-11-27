@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "c274173f",
-  "generated_at": "2026-11-27T01:02:44Z",
-  "total_tracked_files": 1734,
+  "git_head": "a23681cb",
+  "generated_at": "2026-11-27T08:58:48Z",
+  "total_tracked_files": 1740,
   "feature_count": 15,
   "features": [
     {
@@ -616,6 +616,7 @@
         "backend/tests/test_transcribe_fetch_once.py",
         "backend/tests/test_transcribe_fetch_readrate.py",
         "backend/tests/test_transcribe_fetch_resume.py",
+        "backend/tests/test_transcribe_generation_bound.py",
         "backend/tests/test_transcribe_hybrid_pool.py",
         "backend/tests/test_transcribe_idle_close_keeps_model.py",
         "backend/tests/test_transcribe_interrupted_claim.py",
@@ -771,14 +772,14 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 759,
-      "recent_commit_touches": 498,
+      "file_count": 760,
+      "recent_commit_touches": 603,
       "recent_commit_subjects": [
+        "fix(gates): every rail that refused for the wrong reason now measures its real population",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
-        "persist title fold map in a bounded npy sidecar",
-        "fix(live): a server sentence is not a dead picture, and a 5xx now says why",
+        "fix(transcribe): the app-hosted generation releases its arenas instead of stopping",
         "Cut four live-poll costs and stop a loaded box from reading as a red"
       ],
       "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1110,16 +1111,13 @@
         "scripts/wt-restore.sh"
       ],
       "file_count": 136,
-      "recent_commit_touches": 56,
+      "recent_commit_touches": 98,
       "recent_commit_subjects": [
+        "fix(gates): every rail that refused for the wrong reason now measures its real population",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
         "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
-        "live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
-        "fix(angles-harness): a budget cut reports CANNOT-MEASURE, and rows spawn console-hidden",
-        "feat(gates): tier the metric journeys and pin ceilings to measured p95",
-        "Replace the angles fiction with a 336-row matrix that can go red",
-        "fix(serve-built): a live-but-not-serving child is restarted, and a boot-time death is logged"
+        "fix(rails): the angles rail now runs the table it judges, and a refusal carries its reason"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1284,13 +1282,14 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 137,
+      "recent_commit_touches": 128,
       "recent_commit_subjects": [
         "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "split(saved_channels): serve channels from their own endpoint",
         "Remove dead feature-flag layer; wire user-event trail at openPreview",
-        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly"
+        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
+        "fix(live): platform icons, no transport in chat-only, compact watch chrome"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1411,7 +1410,7 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 91,
-      "recent_commit_touches": 128,
+      "recent_commit_touches": 125,
       "recent_commit_subjects": [
         "fix(live): a server sentence is not a dead picture, and a 5xx now says why",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
@@ -1467,12 +1466,11 @@
         "src/hooks/useSettingsSync.ts"
       ],
       "file_count": 18,
-      "recent_commit_touches": 15,
+      "recent_commit_touches": 14,
       "recent_commit_subjects": [
         "feat(live): context join cut, caption replay, DVR seek, neutral chrome",
         "fix(ui,background): lives inside the URL card, visible waves, a pause every process honours",
         "fix(clips): one request per era ladder, not one per era",
-        "fix(channels): the clip refresh storm, keyed on the channel's REAL visible set",
         "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
         "Live: honest TARGETDURATION, 1.6 s first frame, 5-8 s delay, index-first YouTube VODs"
       ],
@@ -1675,8 +1673,10 @@
         "tools/smoke_paired.py"
       ],
       "file_count": 7,
-      "recent_commit_touches": 2,
+      "recent_commit_touches": 6,
       "recent_commit_subjects": [
+        "fix(transcribe): the app-hosted generation releases its arenas instead of stopping",
+        "fix(gates): every rail that refused for the wrong reason now measures its real population",
         "feat(bend): law family 21 -- the admission is the media adjacency, not a counter",
         "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box"
       ],
