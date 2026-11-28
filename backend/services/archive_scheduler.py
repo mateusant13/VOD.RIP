@@ -209,6 +209,24 @@ def _ordered_channels(channels: list) -> list:
     return _order_channels(channels, archive_db.priority_channel_keys())
 
 
+# A signature/name error inside an ingest call is a broken collaborator, never a
+# channel state: `_ingest_twitch(channel)` was once called with the ingest
+# function's stale keyword and the resulting TypeError was logged at `info`
+# beside GQL 429s, so a live capture path stayed dead while the log read as
+# "channel offline". Classify before logging; never swallow differently.
+_DEFECT_ERRORS = (TypeError, AttributeError, NameError, UnboundLocalError)
+
+
+def _log_ingest_failure(platform: str, who: str, exc: BaseException, suffix: str = "") -> None:
+    if isinstance(exc, _DEFECT_ERRORS):
+        logger.error(
+            "scheduler %s ingest %s failed%s: %r - this is a code defect, not a channel state",
+            platform, who, suffix, exc, exc_info=True,
+        )
+    else:
+        logger.info("scheduler %s ingest %s failed%s: %s", platform, who, suffix, exc)
+
+
 def _ingest_twitch(channel: dict, dedupe_groups: Optional[list] = None) -> None:
     if not _platform_enabled(channel, "twitch"):
         return
@@ -233,7 +251,7 @@ def _ingest_twitch(channel: dict, dedupe_groups: Optional[list] = None) -> None:
             archive_db.touch_channel_snapshot("twitch", slug)
         logger.info("scheduler twitch ingest %s: %d VOD(s) upserted", slug, len(rows))
     except Exception as exc:  # noqa: BLE001 — GQL 429 / dead channel
-        logger.info("scheduler twitch ingest %s failed: %s", slug, exc)
+        _log_ingest_failure("twitch", slug, exc)
 
 
 def _ingest_kick(channel: dict, dedupe_groups: Optional[list] = None) -> None:
@@ -256,7 +274,7 @@ def _ingest_kick(channel: dict, dedupe_groups: Optional[list] = None) -> None:
                                   groups=dedupe_groups)
         logger.info("scheduler kick ingest %s: %d VOD(s) upserted", slug, len(rows))
     except Exception as exc:  # noqa: BLE001 — Kick API 429 / dead channel
-        logger.info("scheduler kick ingest %s failed: %s", slug, exc)
+        _log_ingest_failure("kick", slug, exc)
 
 
 def _youtube_covered(video_id: str) -> bool:
@@ -317,7 +335,7 @@ def _ingest_one_youtube(video_id: str) -> None:
             "queued" if queued else "already covered",
         )
     except Exception as exc:  # noqa: BLE001 — bot wall / dead video
-        logger.info("scheduler yt ingest %s failed (retry in 1h): %s", video_id, exc)
+        _log_ingest_failure("yt", video_id, exc, " (retry in 1h)")
     finally:
         with _yt_lock:
             _yt_inflight.discard(video_id)
