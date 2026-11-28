@@ -32,7 +32,7 @@
  * hundred containers stay inspectable and need no redraw loop.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { apiGet } from '../hooks/useApiClient';
+import { apiGet, apiPost } from '../hooks/useApiClient';
 import PlatformVodIcon from './PlatformVodIcon';
 import { formatHmsFull } from '../utils';
 import { useI18n } from '../i18n';
@@ -58,6 +58,24 @@ export interface MomentSpan {
   title?: string;
   continuity?: number;
   continues?: boolean;
+}
+
+/** One per-span verdict as it travels in GET .../moments (`verdicts`): the
+ *  owner's own labelled signal, a span the detector kept that he calls
+ *  worthless (`reject`) or explicitly worth keeping (`keep`). `unset` never
+ *  travels — a missing row IS unset. */
+interface WireVerdict {
+  start_sec: number;
+  end_sec: number;
+  verdict: 'keep' | 'reject';
+}
+
+/** A verdict plus whether the server confirmed it. `saved: false` is the
+ *  local-only fallback: the control already flipped, the route did not take
+ *  it, and the row must say `não salvo` instead of looking stored. */
+interface StoredVerdict {
+  verdict: 'keep' | 'reject';
+  saved: boolean;
 }
 
 /** One bounded arc of the broadcast, from the same moments payload. Long-range
@@ -308,18 +326,34 @@ export default function VodHeatmap({
   const [detected, setDetected] = useState<MomentSpan[]>([]);
   const [events, setEvents] = useState<MomentEvent[]>([]);
   const [cutKeys, setCutKeys] = useState<Set<string>>(() => new Set());
+  // Per-span verdicts: the owner's own label on a span the detector kept.
+  // `saved` is the only thing separating "the server has this" from the
+  // local-only fallback the UI paints as `não salvo` — a failed POST must
+  // never read as a stored label (the tuning loop would learn from a write
+  // that never happened).
+  const [verdicts, setVerdicts] = useState<Map<string, StoredVerdict>>(() => new Map());
   useEffect(() => {
     setDetected([]);
     setEvents([]);
     setCutKeys(new Set());
+    setVerdicts(new Map());
     if (!platform || !videoId) return;
     const ac = new AbortController();
-    apiGet<{ spans?: MomentSpan[]; events?: MomentEvent[] }>(
+    apiGet<{ spans?: MomentSpan[]; events?: MomentEvent[]; verdicts?: WireVerdict[] }>(
       `/api/preview/moments/${platform}/${encodeURIComponent(videoId)}`,
       { signal: ac.signal },
     )
       .then((p) => {
         if (ac.signal.aborted) return;
+        const stored = new Map<string, StoredVerdict>();
+        for (const v of Array.isArray(p?.verdicts) ? p.verdicts : []) {
+          if (v?.verdict !== 'keep' && v?.verdict !== 'reject') continue;
+          stored.set(`${Number(v.start_sec) || 0}:${Number(v.end_sec) || 0}`, {
+            verdict: v.verdict,
+            saved: true,
+          });
+        }
+        setVerdicts(stored);
         const rows = Array.isArray(p?.spans) ? p.spans : [];
         setDetected(rows.map((s) => ({
           start_sec: Number(s?.start_sec) || 0,
@@ -418,6 +452,58 @@ export default function VodHeatmap({
       return next;
     });
   };
+
+  // Per-span verdicts. The control flips at once and only a route answer
+  // makes it `saved`: the tuning loop must never read a label the server does
+  // not hold, so a failed POST leaves `não salvo` on the row.
+  const verdictSeq = useRef<Map<string, number>>(new Map());
+  const setSpanVerdict = (span: MomentSpan, next: 'keep' | 'reject' | 'unset') => {
+    if (!platform || !videoId) return;
+    const key = spanKey(span);
+    const seq = (verdictSeq.current.get(key) ?? 0) + 1;
+    verdictSeq.current.set(key, seq);
+    const before = verdicts.get(key) ?? null;
+    const shown = next === 'unset' ? null : { verdict: next, saved: false };
+    const put = (value: StoredVerdict | null) => {
+      setVerdicts((cur) => {
+        const map = new Map(cur);
+        if (value) map.set(key, value);
+        else map.delete(key);
+        return map;
+      });
+    };
+    put(shown);
+    apiPost(
+      `/api/preview/moments/${platform}/${encodeURIComponent(videoId)}/verdict`,
+      { start_sec: span.start_sec, end_sec: span.end_sec, verdict: next },
+    )
+      .then(() => {
+        // A newer click owns this row's state; its answer is the truth.
+        if (verdictSeq.current.get(key) !== seq) return;
+        put(next === 'unset' ? null : { verdict: next, saved: true });
+      })
+      .catch(() => {
+        if (verdictSeq.current.get(key) !== seq) return;
+        // The click stays on screen (the owner must see what he asked for),
+        // marked unsaved. A failed REMOVAL restores the stored label, because
+        // "unset" that never reached the server is still in the table.
+        put(next === 'unset' ? before : shown);
+      });
+  };
+
+  const verdictCounts = useMemo(() => {
+    let rejected = 0;
+    let unsaved = 0;
+    // Only spans the panel is showing: a verdict left in the table for a span
+    // the detector no longer emits is not a `descartado` the owner can see.
+    for (const s of detected) {
+      const v = verdicts.get(spanKey(s));
+      if (!v) continue;
+      if (v.verdict === 'reject') rejected += 1;
+      if (!v.saved) unsaved += 1;
+    }
+    return { rejected, unsaved };
+  }, [detected, verdicts]);
 
   const exportSelection = () => {
     const payload = {
@@ -733,17 +819,29 @@ export default function VodHeatmap({
           data-moment-panel
           className="pointer-events-auto absolute bottom-full right-0 z-50 h-[140px] w-[280px] overflow-y-auto border border-zinc-700 bg-zinc-950/95 p-1 text-[10px] font-mono shadow-lg"
         >
-          <div className="pb-0.5 text-zinc-400">
-            {t('moments')} · {kept.length}/{detected.length}
+          <div className="flex flex-wrap items-center gap-x-2 pb-0.5 text-zinc-400">
+            <span>{t('moments')} · {kept.length}/{detected.length}</span>
             {kept.length > 0 && (
               <button
                 type="button"
                 data-action="export"
                 onClick={exportSelection}
-                className="ml-2 border border-zinc-600 px-1 text-zinc-200 hover:border-zinc-300"
+                className="border border-zinc-600 px-1 text-zinc-200 hover:border-zinc-300"
               >
                 exportar seleção ({kept.length})
               </button>
+            )}
+            {/* The label the tuning loop reads: how many kept moments the
+                owner marked worthless. A value that never reached the server
+                says so, because a rejected span the tuning ignored is worse
+                than no label at all. */}
+            <span data-verdict-count className="text-zinc-400">
+              descartados {verdictCounts.rejected}
+            </span>
+            {verdictCounts.unsaved > 0 && (
+              <span data-verdict-unsaved-count className="text-amber-400">
+                {verdictCounts.unsaved} {verdictCounts.unsaved === 1 ? 'não salvo' : 'não salvos'}
+              </span>
             )}
           </div>
           {events.length > 0 && (
@@ -771,18 +869,21 @@ export default function VodHeatmap({
           )}
           {detected.map((s) => {
             const isKept = !cutKeys.has(spanKey(s));
+            const verdict = verdicts.get(spanKey(s));
             return (
               <div
                 key={spanKey(s)}
                 data-moment-span
                 data-kept={isKept}
                 data-start-sec={s.start_sec}
-                className="flex items-center gap-1 border-t border-zinc-800 py-0.5"
+                data-verdict={verdict?.verdict}
+                data-verdict-saved={verdict ? String(verdict.saved) : undefined}
+                className="flex flex-wrap items-center gap-1 border-t border-zinc-800 py-0.5"
               >
                 <span className="shrink-0 text-zinc-200">
                   {formatHmsFull(s.start_sec)}–{formatHmsFull(s.end_sec)}
                 </span>
-                <span data-moment-title className="min-w-0 truncate text-zinc-100">
+                <span data-moment-title className="min-w-0 flex-1 basis-0 truncate text-zinc-100">
                   {s.title || formatHmsFull(s.start_sec)}
                 </span>
                 {s.continues ? (
@@ -797,9 +898,19 @@ export default function VodHeatmap({
                   </span>
                 ) : null}
                 <span className="shrink-0 text-zinc-500">{s.score.toFixed(2)}</span>
-                <span className="truncate text-zinc-500">
+                {/* `min-w-0` is what lets a long reason set SHRINK. Without
+                    it the span holds its full text width in the 280 px panel
+                    and pushes cut/keep/reject off the row — measured
+                    2026-11-27 on the unsaved arm: the label fit, the buttons
+                    did not (`cut` was the last thing visible). */}
+                <span className="min-w-0 flex-1 basis-0 truncate text-zinc-500">
                   {s.reasons.length ? s.reasons.join(', ') : t('no reasons')}
                 </span>
+                {/* Cut stays the FIRST `button[data-action]` in the row:
+                    scripts/verify-control-panel.mjs reads
+                    `row.querySelector('button[data-action]')` as the cut
+                    control, so a verdict button ahead of it would make that
+                    gate toggle a label instead of the selection. */}
                 <button
                   type="button"
                   data-action={isKept ? 'cut' : 'restore'}
@@ -817,6 +928,45 @@ export default function VodHeatmap({
                 >
                   {isKept ? t('cut') : t('restore')}
                 </button>
+                <button
+                  type="button"
+                  data-action="keep"
+                  aria-label={`${t('keep moment')} ${formatHmsFull(s.start_sec)}`}
+                  aria-pressed={verdict?.verdict === 'keep'}
+                  onClick={() => setSpanVerdict(s, verdict?.verdict === 'keep' ? 'unset' : 'keep')}
+                  className={`shrink-0 border px-1 hover:border-emerald-400 ${
+                    verdict?.verdict === 'keep'
+                      ? 'border-emerald-500 text-emerald-300'
+                      : 'border-zinc-600 text-zinc-200'
+                  }`}
+                >
+                  ✓
+                </button>
+                <button
+                  type="button"
+                  data-action="reject"
+                  aria-label={`${t('reject moment')} ${formatHmsFull(s.start_sec)}`}
+                  aria-pressed={verdict?.verdict === 'reject'}
+                  onClick={() => setSpanVerdict(s, verdict?.verdict === 'reject' ? 'unset' : 'reject')}
+                  className={`shrink-0 border px-1 hover:border-amber-400 ${
+                    verdict?.verdict === 'reject'
+                      ? 'border-amber-500 text-amber-300'
+                      : 'border-zinc-600 text-zinc-200'
+                  }`}
+                >
+                  ✕
+                </button>
+                {/* `basis-full` puts the label on its OWN line AFTER the
+                    controls: measured 2026-11-27 in the 280 px panel, sharing
+                    the line with keep/reject pushed them out of the row (and
+                    a plain wrap moved only the ✕), so the one state the
+                    tuning loop must never mistake for stored would have been
+                    the state whose controls vanished. */}
+                {verdict && !verdict.saved && (
+                  <span data-verdict-unsaved className="basis-full text-amber-400">
+                    {verdict.verdict === 'reject' ? 'descartado (não salvo)' : 'não salvo'}
+                  </span>
+                )}
               </div>
             );
           })}

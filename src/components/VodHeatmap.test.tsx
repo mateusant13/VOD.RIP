@@ -973,3 +973,123 @@ describe('long-range arcs', () => {
   });
 });
 
+/**
+ * Per-span verdicts — the owner's own label on a kept moment, the signal the
+ * tuning loop learns from. Contract (built in parallel): POST
+ * /api/preview/moments/{platform}/{video_id}/verdict with
+ * {start_sec, end_sec, verdict: 'keep'|'reject'|'unset'}, and GET gains
+ * `verdicts: [{start_sec, end_sec, verdict, note}]`.
+ *
+ * The arm that matters is the FAILURE one: a verdict the server did not store
+ * must read `não salvo`, because a label the tuning loop never received is
+ * worse than none — it teaches the loop from a write that did not happen.
+ */
+describe('per-span verdicts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const verdictSpans: MomentSpan[] = [
+    { start_sec: 30, end_sec: 90, duration_sec: 60, score: 4.2, reasons: ['burst'], evidence: {}, bridged: [] },
+    { start_sec: 120, end_sec: 180, duration_sec: 60, score: 3.1, reasons: ['caps'], evidence: {}, bridged: [] },
+  ];
+
+  const stubVerdictGet = (verdicts: { start_sec: number; end_sec: number; verdict: string }[] = []) =>
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+      const path = String(url);
+      if (path.includes('/api/preview/moments/')) return { spans: verdictSpans, verdicts };
+      if (path.includes('/chat?')) return { messages: [] };
+      return busy();
+    }) as never);
+
+  const row = (container: HTMLElement, start: number) =>
+    container.querySelector(`[data-moment-span][data-start-sec="${start}"]`) as HTMLElement;
+
+  it('POSTs {start_sec, end_sec, verdict:reject} for the clicked span and marks it', async () => {
+    stubVerdictGet();
+    const post = vi.spyOn(apiClient, 'apiPost').mockImplementation((async () => ({})) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    // Named explicitly: the red proof for this arm is a missing POST, and the
+    // failure has to say WHICH request never left.
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      '/api/preview/moments/twitch/v1/verdict',
+      { start_sec: 30, end_sec: 90, verdict: 'reject' },
+    ));
+    expect(post.mock.calls).toHaveLength(1);
+    expect(post.mock.calls[0][0]).toBe('/api/preview/moments/twitch/v1/verdict');
+    expect(post.mock.calls[0][1]).toEqual({ start_sec: 30, end_sec: 90, verdict: 'reject' });
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBe('reject'));
+    expect(row(container, 30).getAttribute('data-verdict-saved')).toBe('true');
+    // The untouched sibling carries no verdict attribute at all.
+    expect(row(container, 120).getAttribute('data-verdict')).toBeNull();
+  });
+
+  it('POSTs unset on the second click and drops the attribute', async () => {
+    stubVerdictGet();
+    const post = vi.spyOn(apiClient, 'apiPost').mockImplementation((async () => ({})) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBe('reject'));
+    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(post.mock.calls).toHaveLength(2));
+    expect(post.mock.calls[1][1]).toEqual({ start_sec: 30, end_sec: 90, verdict: 'unset' });
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBeNull());
+    expect(row(container, 30).getAttribute('data-verdict-saved')).toBeNull();
+  });
+
+  it('labels a failed POST não salvo instead of showing the verdict as stored', async () => {
+    stubVerdictGet();
+    const post = vi.spyOn(apiClient, 'apiPost')
+      .mockImplementation((async () => { throw new Error('route unavailable'); }) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(post.mock.calls).toHaveLength(1));
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict-saved')).toBe('false'));
+    expect(row(container, 30).getAttribute('data-verdict')).toBe('reject');
+    expect(row(container, 30).querySelector('[data-verdict-unsaved]')?.textContent)
+      .toBe('descartado (não salvo)');
+    expect(container.querySelector('[data-verdict-unsaved-count]')?.textContent).toBe('1 não salvo');
+  });
+
+  it('renders the reject count next to the export control', async () => {
+    stubVerdictGet();
+    vi.spyOn(apiClient, 'apiPost').mockImplementation((async () => ({})) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 0');
+    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(container.querySelector('[data-verdict-count]')?.textContent)
+      .toBe('descartados 1'));
+    (row(container, 120).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(container.querySelector('[data-verdict-count]')?.textContent)
+      .toBe('descartados 2'));
+    // `keep` is not a rejection and must not inflate the count.
+    (row(container, 120).querySelector('button[data-action="keep"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(row(container, 120).getAttribute('data-verdict')).toBe('keep'));
+    expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 1');
+  });
+
+  it('hydrates stored verdicts from the GET payload', async () => {
+    stubVerdictGet([{ start_sec: 120, end_sec: 180, verdict: 'reject' }]);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(row(container, 120)?.getAttribute('data-verdict')).toBe('reject'));
+    expect(row(container, 120).getAttribute('data-verdict-saved')).toBe('true');
+    expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 1');
+  });
+});
+
