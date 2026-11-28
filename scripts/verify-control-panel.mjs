@@ -37,6 +37,7 @@ const ARMS = [
   'span-title-m:ss',
   'cut-restore-clickable',
   'cut-restore-toggles-row',
+  'verdict-reject-round-trip',
   'title-verbatim-in-route-payload',
   'export-control-appears',
   'export-emits-the-kept-selection-json',
@@ -197,6 +198,53 @@ try {
     toggleError
       ? `click error: ${toggleError}`
       : `data-kept ${before} -> ${afterCut?.kept} -> ${afterRestore?.kept}; button ${pageState.rows[0]?.action} -> ${afterCut?.action} -> ${afterRestore?.action}`);
+
+  // 4b — a verdict written from the panel must reach the route and come back.
+  // This arm WRITES to the archive and then removes what it wrote; it refuses
+  // to pass unless the row reads clean again, so the gate leaves no residue.
+  const spanStart = Number(pageState.rows[0]?.startSec);
+  const verdictBtn = first.locator('button[data-verdict-action="reject"]');
+  let verdictObserved = null;
+  let verdictError = null;
+  if (clickable && Number.isFinite(spanStart)) {
+    try {
+      const readVerdicts = async () => {
+        const r = await fetch(MOMENTS_URL, { cache: 'no-store' });
+        if (!r.ok) throw new Error(`GET moments -> ${r.status}`);
+        return (await r.json()).verdicts || [];
+      };
+      const beforeV = await readVerdicts();
+      await verdictBtn.click({ timeout: 8000 });
+      await page.waitForFunction(
+        (s) => {
+          const row = document.querySelector(`[data-moment-panel] [data-moment-span][data-start-sec="${s}"]`);
+          return row?.getAttribute('data-verdict') === 'reject'
+            && row?.getAttribute('data-verdict-saved') === 'true';
+        },
+        spanStart, { timeout: 15000 },
+      );
+      const storedV = (await readVerdicts()).filter((v) => Number(v.start_sec) === spanStart);
+      const refused = storedV.length === 1 && storedV[0].verdict === 'reject';
+      await verdictBtn.click({ timeout: 8000 });
+      await page.waitForFunction(
+        (s) => {
+          const row = document.querySelector(`[data-moment-panel] [data-moment-span][data-start-sec="${s}"]`);
+          return !row?.getAttribute('data-verdict');
+        },
+        spanStart, { timeout: 15000 },
+      );
+      const afterV = (await readVerdicts()).filter((v) => Number(v.start_sec) === spanStart);
+      verdictObserved = { before: beforeV.length, stored: storedV.length, after: afterV.length, refused };
+      if (!refused) throw new Error(`the route does not carry the reject (stored=${JSON.stringify(storedV)})`);
+      if (afterV.length !== 0) throw new Error(`unset left ${afterV.length} verdict row(s) behind`);
+    } catch (err) {
+      verdictError = err.message.split('\n')[0];
+    }
+  }
+  emit('verdict-reject-round-trip', !verdictError && verdictObserved?.refused === true,
+    verdictError
+      ? `error: ${verdictError}`
+      : `span ${spanStart}: route verdicts ${verdictObserved?.before} -> ${verdictObserved?.stored} reject -> ${verdictObserved?.after} after unset`);
 
   // 5 — a title painted in the DOM is a STRING FROM THE LIVE ROUTE, not a
   // fixture: compare against the payload fetched independently above.
