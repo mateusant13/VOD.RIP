@@ -68,10 +68,6 @@
       "why": "applies an update archive on macOS; the walk IS the install step",
       "bound": "entries of the downloaded update zip"
     },
-    "UNBOUNDED-WALK|backend/services/ytdlp_cache.py|_dir_size": {
-      "why": "yt-dlp cache-size accounting on the project's own cache root",
-      "bound": "files in the yt-dlp cache root"
-    },
     "UNPACED-MEDIA|backend/services/ytdlp_download.py|_ytdlp_stock_ffmpeg_cmd": {
       "why": "yt-dlp's own stock ffmpeg argv for postprocessing a LOCAL file; the network pull is bounded by download_bestaudio's ratelimit and the download manager's throttle_kib",
       "bound": "background pulls: capacity_budget.background_download_kib() (4096 KiB/s measured default); interactive pulls: caller's throttle_kib"

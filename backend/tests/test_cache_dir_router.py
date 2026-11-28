@@ -9,6 +9,8 @@ manager is redirected to a tmp file and VODRIP_CACHE_DIR / VODRIP_DATA_DIR
 
 from __future__ import annotations
 
+import os
+
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -268,3 +270,61 @@ async def test_probe_file_lands_under_whisper_model_cache(client, tmp_path, monk
     probe.write_bytes(b"probe")
     assert probe.is_file(), "a cache write must land under the configured whisper_model_cache"
     assert (tmp_path / "caches" / "VOD.RIP-models" / "probe.bin").is_file()
+
+
+# --- yt-dlp cache size walk (UNBOUNDED-WALK finding) --------------------------
+
+def _counted_stats(monkeypatch):
+    """Count real Path.stat calls; os.walk yields a whole scandir at once."""
+    real_stat = Path.stat
+    seen = []
+
+    def counted_stat(self, *args, **kwargs):
+        seen.append(self)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", counted_stat)
+    return seen
+
+
+def test_dir_size_exact_below_derived_cap(tmp_path, monkeypatch):
+    root = tmp_path / "few"
+    root.mkdir()
+    for i in range(3):
+        (root / f"f{i}.part").write_bytes(b"1234567")
+    seen = _counted_stats(monkeypatch)
+
+    # 4 MiB ceiling / 1 MiB minimum accountable fragment = 4-entry walk cap.
+    assert ytdlp_cache._dir_size(root, 4 * 1024 * 1024) == 21
+    assert len(seen) == 3, "an under-cap tree must be sized exactly"
+
+
+def test_dir_size_stops_at_entry_cap_and_marks_truncation(tmp_path, monkeypatch):
+    root = tmp_path / "many"
+    root.mkdir()
+    for i in range(10):
+        (root / f"f{i}.part").write_bytes(b"x")
+    seen = _counted_stats(monkeypatch)
+
+    size = ytdlp_cache._dir_size(root, 4 * 1024 * 1024)
+    assert len(seen) == 4, "the walk must stop stat-ing at the ceiling-derived cap"
+    assert size == 4 * 1024 * 1024 + 1, "truncation must report 'over ceiling'"
+
+
+def test_prune_enforces_ceiling_when_a_subtree_walk_truncates(tmp_path):
+    cache = tmp_path / "yt-dlp-cache"
+    cache.mkdir()
+    victim = cache / "victim"
+    victim.mkdir()
+    for i in range(10):
+        (victim / f"f{i}.part").write_bytes(b"x")
+    os.utime(victim, (1, 1))  # oldest top-level entry
+    small = cache / "small"
+    small.mkdir()
+    (small / "keep.part").write_bytes(b"12345")
+    os.utime(small, (2_000_000_000, 2_000_000_000))
+
+    ytdlp_cache._prune_cache_dir(cache, 4 * 1024 * 1024)
+
+    assert not victim.exists(), "a truncated subtree must still be pruned"
+    assert (small / "keep.part").read_bytes() == b"12345", "prune must stop at the ceiling"

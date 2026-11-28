@@ -39,6 +39,11 @@ def _get_cache_dir() -> Path:
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
 
+# The size walk runs on the metadata prelude's critical path, so it must not
+# stat an unbounded tree. yt-dlp stores MiB-scale fragments: a cache that fits
+# in `max_bytes` cannot plausibly hold more than one accountable file per MiB.
+_MIN_WALK_ENTRY_BYTES = 1024 * 1024
+
 def _prune_cache_dir(cache_dir: Path, max_bytes: int) -> None:
     """Remove oldest entries from *cache_dir* until its size is <= *max_bytes*."""
     if not cache_dir.is_dir():
@@ -53,7 +58,7 @@ def _prune_cache_dir(cache_dir: Path, max_bytes: int) -> None:
         if entry.is_file():
             size = entry.stat().st_size
         elif entry.is_dir():
-            size = _dir_size(entry)
+            size = _dir_size(entry, max_bytes)
         else:
             continue
         entries.append((atime, entry, size))
@@ -72,12 +77,28 @@ def _prune_cache_dir(cache_dir: Path, max_bytes: int) -> None:
         except OSError:
             logger.debug("ytdlp_cache: swallowed in a best-effort path", exc_info=True)
 
-def _dir_size(path: Path) -> int:
+def _dir_size(path: Path, max_bytes: int) -> int:
+    """Sum file sizes under *path*, stat-ing at most `max_bytes / 1 MiB` files.
+
+    Truncation is explicit: hitting the cap returns ``max_bytes + 1``
+    ("unknown, but over the ceiling"), so pruning still evicts the directory
+    instead of silently crediting it with zero bytes. An implausible tree of
+    more than `walk_cap` sub-MiB files is over-pruned, never left over budget.
+    """
+    walk_cap = max(1, max_bytes // _MIN_WALK_ENTRY_BYTES)
     total = 0
+    walked = 0
     try:
         for root, _dirs, files in os.walk(path):
             for fname in files:
+                if walked >= walk_cap:
+                    logger.warning(
+                        "ytdlp_cache: size walk truncated after %d entries in %s",
+                        walk_cap, path,
+                    )
+                    return max_bytes + 1
                 fpath = Path(root) / fname
+                walked += 1
                 try:
                     total += fpath.stat().st_size
                 except OSError:
