@@ -141,7 +141,14 @@ def test_the_real_table_is_honest():
     summary = payload["summary"]
     assert summary["rows"] == summary["pass"] + summary["hole"] + summary["malformed"]
     assert summary["malformed"] == 0
-    assert summary["capabilities"] == 14 and summary["angle_classes"] == 24
+    # Derived, never hardcoded: the registry is the axis `angulos.tsv` is
+    # indexed by, so it grew 14 -> 24 capabilities and a literal pinned the
+    # population instead of the invariant (measured 2026-11-28: `assert 24 == 14`).
+    spec = json.loads((ROOT / "harness" / "features.json").read_text(encoding="utf-8"))
+    assert summary["capabilities"] == len(spec["capabilities"]), (
+        "every capability in harness/features.json must have an angle row"
+    )
+    assert summary["angle_classes"] == 24
     assert summary["pass"] > 0, "a matrix with no measured row is the old fiction"
     text = (ROOT / "harness" / "angulos.tsv").read_text(encoding="utf-8")
     assert "tmp/" not in text

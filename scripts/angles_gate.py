@@ -57,7 +57,8 @@ ANGLE_NAMES = {
     "A24": "owner-surface-parity",
 }
 REFUSALS = ("tmp-provenance", "pass-without-falsifier", "unknown-feature",
-            "validation-fill", "malformed-row", "verdict-as-expect")
+            "validation-fill", "malformed-row", "verdict-as-expect",
+            "falsifier-cites-no-file")
 PLACEHOLDERS = ("# FILL", "# UNMEASURED")
 # A real instrument predicate. "VERDICT: PASS" is the string this gate exists to
 # refuse, and a bare substring would pass on a crash log — so a literal must be at
@@ -143,6 +144,29 @@ def has_tmp(text: str) -> bool:
     return bool(re.search(r"(?:^|[\s(;=])tmp/", text))
 
 
+# A `neg` that names a file nobody has is not a falsifier: it exits non-zero for
+# the wrong reason ("No test files found"), and the gate used to accept it because
+# it only ever looked at the shape of `expect`. MEASURED 2026-11-28: two rows of
+# harness/angulos.tsv (fragment-in-flight, A17 and A3) cited
+# `src/components/LivePlayerPopupGuardMissing.test.tsx`, which exists in no ref.
+# Only tokens that carry a path separator are judged: a bare `x.py` in a fixture is
+# not a path claim, and `node_modules/**` is gitignored (absent in a fresh worktree).
+FILE_TOKEN_RE = re.compile(
+    r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.(?:py|tsx|ts|mjs|cjs|js|json|md|toml|sql))")
+
+
+def missing_files(text: str) -> list[str]:
+    """Path-shaped tokens in a command that resolve to no file in this checkout."""
+    out = []
+    for token in FILE_TOKEN_RE.findall(text):
+        if token.startswith("node_modules/"):
+            continue
+        if os.path.exists(os.path.join(ROOT, token)):
+            continue
+        out.append(token)
+    return out
+
+
 def classify(row: dict) -> tuple[str, str]:
     """(PASS | HOLE | malformed, why) — derived, never stored."""
     cmd, expect, neg, note = row["cmd"], row["expect"], row["neg"], row["note"]
@@ -179,6 +203,11 @@ def check_table(rows: list[dict], ids: list[str]) -> list[dict]:
                 refusals.append(_refuse("tmp-provenance", where,
                                          f"{name} cites tmp/: {row[name][:60]}"))  # impl-gate: allow-SILENT-TRUNCATION — excerpt inside a refusal that already names the cell; the full row stays in the table
                 break
+        for name in ("cmd", "neg"):
+            for missing in missing_files(row[name]):
+                refusals.append(_refuse(
+                    "falsifier-cites-no-file", where,
+                    f"{name} cites {missing}, which exists in no ref"))
         if row["feature"] not in known:
             refusals.append(_refuse("unknown-feature", where,
                                      f"{row['feature']!r} is not in the capability axis"))
@@ -371,6 +400,18 @@ def selfcheck() -> int:
         rc, payload = judged(clean, fill=True)
         codes = {i["code"] for i in payload["refusals"]}
         assert rc == 2 and "validation-fill" in codes, (rc, codes)
+
+        # 5b. a falsifier that cites a file nobody has: the row would exit non-zero
+        # for "No test files found", not for the defect it claims to prove.
+        rows = [list(r) for r in clean]
+        rows[0][4] = ("node npx run src/components/GhostGuardMissing.test.tsx")
+        rc, payload = judged(rows)
+        codes = {i["code"] for i in payload["refusals"]}
+        assert rc == 2 and "falsifier-cites-no-file" in codes, (rc, codes)
+        # ... and the same row with a file this checkout HAS stays clean.
+        rows[0][4] = "py -3 scripts/angles_gate.py --selfcheck"
+        rc, payload = judged(rows)
+        assert rc == 0, payload
 
         # 5. verdict used as a predicate: the old table's stored string, which is
         # >= LITERAL_MIN chars and would otherwise match its own output.

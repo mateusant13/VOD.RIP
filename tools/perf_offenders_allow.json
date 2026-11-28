@@ -116,10 +116,6 @@
       "why": "the tasks are the batch's Twitch VOD playable-resolves, not one task per URL unbounded: the intake is already cut at _TWITCH_WARM_MAX_TASKS, each task only awaits the shared executor (it does no work of its own), and every task removes itself from _TWITCH_WARM_TASKS on completion. The caller is the background warm batch, never a person, and the click it feeds reads the playback cache instead of waiting here.",
       "bound": "<= 32 admitted URLs per request (_TWITCH_WARM_MAX_TASKS), of which at most 2 resolves run at once (_TWITCH_WARM_POOL max_workers=2, ~1.5 s each), and the task set holds only live tasks: each is discarded in its done callback"
     },
-    "BUSY-LOOP|backend/services/archive_transcribe.py|_drain_in_order_locked": {
-      "why": "every pass either pops one index out of state.pending or moves next_ci to a strictly later key (_next_chunk_after returns ci+1 or the next lower_bound of chunk_order; the final=True branch takes min(later) with later > next_ci); it breaks when next_ci is None. No blocking call is needed because the loop is data-bounded, not time-bounded.",
-      "bound": "iterations <= len(state.pending) + len(state.chunk_order) + 1, both of which only shrink/stay fixed while locked"
-    },
     "BUSY-LOOP|backend/services/preview/warm_refresher.py|youtube_rendered_rows": {
       "why": "rank-major interleave: each pass appends at most one row per channel group and stops as soon as a full pass adds nothing (`added=False` -> break). BOUNDED by max(len(group) for group in per_channel_rows), which _youtube_per_channel_slots caps at per_limit (default PLAN_PER_PLATFORM).",
       "bound": "iterations <= per_limit (5 per channel, PLAN_PER_PLATFORM) — at most one full pass per rank slot"
@@ -131,10 +127,6 @@
     "SPAWN-NO-TIMEOUT|scripts/hidden-node.py|main": {
       "why": "deliberate: hidden-node is the one-shot console-hiding wrapper for a node command from a GUI parent. It relays the child's exit code; a timeout would misreport a legitimate long build as a failure. One child per invocation, never a loop.",
       "bound": "1 child per invocation; lifetime is the caller's own command"
-    },
-    "SPAWN-NO-TIMEOUT|scripts/lib/cage.py|ensure_caged": {
-      "why": "deliberate: ensure_caged RE-EXECUTES the current recorded command under the CPU cage and exits with the child's code. It is the cage boundary itself, so it inherits no deadline from a parent that has none.",
-      "bound": "1 child per invocation; the cage's --cpu limit is the resource ceiling"
     },
     "SPAWN-PER-TICK|backend/services/archive_transcribe.py|_flac_seconds_probe": {
       "why": "per FLAC file, not per tick: called once per downloaded audio, memoised through the caller's probe cache, and each child is a single ffmpeg with a 900 s deadline and -threads 1. _FLAC_PROBE_ATTEMPTS=3 with 0.2s*attempt backoff bounds a failing file to 3 spawns.",
@@ -167,6 +159,30 @@
     "UNBOUNDED-WALK|backend/services/channel_discovery.py|search_channels": {
       "why": "owns the single walk above; it is called once per discovery request and stops when that response is consumed.",
       "bound": "1 response per call, <= 5000 nodes"
+    },
+    "SPAWN-PER-TICK|scripts/fast-loop.py|_git_changed": {
+      "why": "dev-loop change detector: one `git diff --name-only HEAD` per edit event, not per timer tick, and each spawn carries timeout=20",
+      "bound": "2 spawns per watched write event, timeout=20 s each"
+    },
+    "UNBOUNDED-WALK|scripts/fast-loop.py|_build": {
+      "why": "walks the backend for a symbols cache; the tree IS the bound and the cache makes a warm tick read only the changed files",
+      "bound": "815 .py files under backend/ (git ls-files, 2026-11-28), 1 pass per change event"
+    },
+    "UNBOUNDED-WALK|scripts/heatmap-angles.py|a19": {
+      "why": "one-shot developer angle harness: reads the 124 .tsx files under src/ once per A19 row, no timer, not on any product path",
+      "bound": "124 .tsx files (fd -e tsx src, 2026-11-28), 1 walk per invocation"
+    },
+    "QUEUE-UNBOUNDED|scripts/measure-resident-model-load.py|_run_arm": {
+      "why": "reader thread drains the measuring child's stdout into the queue while the consumer runs; producer ends when the child exits, so depth is the pipe buffer the consumer keeps draining",
+      "bound": "one measuring child per arm, queue depth = unread stdout lines (bounded by the OS pipe buffer, drained concurrently)"
+    },
+    "SPAWN-PER-TICK|scripts/revival-gate.py|_codeintel_read": {
+      "why": "producer fallback inside ONE call: it tries the detectable producers only, and every spawn carries CODEINTEL_TIMEOUT_S",
+      "bound": "1 producer candidate measured 2026-11-28 (len(_codeintel_candidates(False))), timeout=300 s each"
+    },
+    "UNBOUNDED-WALK|scripts/scan.py|collect": {
+      "why": "the walk carries its own counters: it stops at --max-files and skips files over --max-bytes, returning a truncation flag",
+      "bound": "DEFAULT_MAX_FILES files / DEFAULT_MAX_BYTES per file, both CLI-overridable"
     }
   }
 }

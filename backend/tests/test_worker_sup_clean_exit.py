@@ -114,15 +114,30 @@ def test_the_child_env_pins_the_blas_arenas_even_when_the_db_path_is_known(monke
     assert not missing, f"unpinned BLAS vars on the early-return branch: {missing}"
 
 
-def test_the_child_env_never_overrides_an_explicit_ceiling(monkeypatch):
-    """A caller that already chose a ceiling keeps it; setdefault, not assign."""
-    from worker_server import _BLAS_THREAD_VARS, _child_env
+def test_an_inherited_ceiling_never_wins_over_the_child_pin(monkeypatch):
+    """ASSIGNED, not `setdefault` - an inherited value must not survive.
+
+    This arm used to assert the opposite ("a caller that already chose a ceiling
+    keeps it; setdefault, not assign") and it was red on every frozen tree from
+    2026-11-26 on, because `_child_env` deliberately overrides all five vars with
+    `_BLAS_THREADS`: the arena is sized from the thread count at import, and the
+    SAME 20-core box measured the child at 5.51 GB of pagefile-backed private
+    commit against 0.03 GB resident when the inherited sizing won (dm-ce527bc2).
+    Reading the old arm's own values shows why it rotted silently: it set the
+    first var to "2", equal to `_BLAS_THREADS`, so only the second could ever bite.
+    """
+    from worker_server import _BLAS_THREADS, _BLAS_THREAD_VARS, _child_env
 
     monkeypatch.setenv("VODRIP_ARCHIVE_DB", r"H:\VOD.RIP-data\archive.db")
-    monkeypatch.setenv(_BLAS_THREAD_VARS[0], "2")
-    monkeypatch.setenv(_BLAS_THREAD_VARS[1], "1")
+    monkeypatch.setenv(_BLAS_THREAD_VARS[0], _BLAS_THREADS)   # inherited value that agrees
+    monkeypatch.setenv(_BLAS_THREAD_VARS[1], "1")             # inherited value that must lose
 
     env = _child_env()
 
-    assert env[_BLAS_THREAD_VARS[0]] == "2"
-    assert env[_BLAS_THREAD_VARS[1]] == "1", "an explicit OMP ceiling must survive"
+    inherited = env[_BLAS_THREAD_VARS[1]]
+    assert inherited == _BLAS_THREADS, (
+        "an inherited OMP ceiling survived the child pin: "
+        f"{_BLAS_THREAD_VARS[1]}={inherited!r}, expected {_BLAS_THREADS!r}"
+    )
+    wrong = [v for v in _BLAS_THREAD_VARS if env.get(v) != _BLAS_THREADS]
+    assert not wrong, f"child BLAS vars not pinned to {_BLAS_THREADS}: {wrong}"

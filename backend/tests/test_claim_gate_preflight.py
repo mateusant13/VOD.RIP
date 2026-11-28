@@ -23,10 +23,6 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 
-class _Exited(Exception):
-    pass
-
-
 @pytest.fixture()
 def worker(monkeypatch):
     from services import archive_transcribe as at
@@ -36,10 +32,12 @@ def worker(monkeypatch):
     def fake_run_worker(**_kw):
         ran["value"] = True
 
+    # The real call is `_transcription_worker_owner(owner_name)` (MEASURED
+    # 2026-11-28: a zero-arg fake raised TypeError inside run_worker and the two
+    # arms below then "passed" on the exception path instead of the gate path).
     monkeypatch.setattr(at, "_has_any_job_row", lambda: True)
-    monkeypatch.setattr(at, "_transcription_worker_owner", lambda: _NullCtx())
+    monkeypatch.setattr(at, "_transcription_worker_owner", lambda *_a, **_kw: _NullCtx())
     monkeypatch.setattr(at, "_run_worker", fake_run_worker)
-    monkeypatch.setattr(at.os, "_exit", lambda code: (_ for _ in ()).throw(_Exited(code)))
     return at, ran
 
 
@@ -62,10 +60,23 @@ def test_closed_gate_exits_before_the_model_load(worker, monkeypatch):
         at, "claim_gate_reason",
         lambda: "user focus on kick titiltei — other transcribe rows wait")
 
-    with pytest.raises(_Exited):
-        at.run_worker(once=True)
+    at.run_worker(once=True)  # returns: under pytest the once-pass never os._exit's
 
     assert ran["value"] is False, "the pass loaded the model for a gate that could not claim"
+
+
+def test_the_once_pass_never_exits_the_host_under_pytest(worker):
+    """RED ARM: `_finish_once_pass` calling os._exit under pytest kills the suite.
+
+    MEASURED 2026-11-27: the e2e suite vanished with rc 0, no summary and no
+    junit file because a preflight os._exit took pytest down with it.
+    """
+    at, ran = worker
+    assert "pytest" in sys.modules
+    assert at._finish_once_pass() is True, (
+        "a no-work --once pass must RETURN under pytest, never os._exit(0)"
+    )
+    assert ran["value"] is False
 
 
 def test_a_claim_defect_still_runs_the_pass(worker, monkeypatch):

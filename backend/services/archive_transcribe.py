@@ -5815,7 +5815,11 @@ def _drain_in_order_locked(
     if state.next_ci is None:
         state.next_ci = min(state.pending)
     emitted = 0
-    while True:
+    # `while state.pending` rather than `while True`: every iteration either
+    # pops one key from `pending` or breaks, so the population IS the bound (the
+    # offender scan refuses a bare `while True` because it cannot tell this from
+    # a spin loop).
+    while state.pending:
         ci_done = state.next_ci
         segs = state.pending.pop(state.next_ci, None)
         if segs is None:
