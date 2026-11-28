@@ -12,7 +12,9 @@ Three outcomes per row, and none of them is inferred from the note:
                  the command timed out.
   HOLE           no cmd (a `missing: ...` note names the absent instrument).
 CANNOT-MEASURE is reserved for a row whose expect is literally the string
-`CANNOT-MEASURE`, and for a command that exits 4 saying so (no server).
+`CANNOT-MEASURE`, a command that exits 4 saying so (no server), and an
+instrument that never ran: a heavy lock/ticket queue (`nothing was started`)
+or a full disk (ENOSPC). A command that DID run and failed stays FAIL.
 
 Exit codes: 0 no row is red (holes are counted and printed, never greened);
 2 a row is red; 3 the table is empty/unreadable or every row is a hole.
@@ -25,6 +27,7 @@ Exit codes: 0 no row is red (holes are counted and printed, never greened);
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -48,6 +51,19 @@ UNREACHABLE = ("ConnectionRefusedError", "ConnectionResetError", "URLError",
 # `scripts/heavy-lock.mjs` prints these two lines and then runs nothing: a queued
 # row has no reading, so it is never a pass and never a red.
 LOCK_BUSY = re.compile(r"heavy-lock: (?:REFUSED|still waiting)\b")
+# MEASURED 2026-11-28 (I:/tmp/angles-full-3000.json): 16 of the 29 FAIL rows
+# came from a watcher heavy-ticket launcher exiting 75 with
+# "...python.lock — nothing was started" (the other two starvation rows were
+# ENOSPC, below). That refusal is a queue, not a product result; the exit code
+# and both halves of the phrase are required so a test that merely TALKS about
+# a lock stays red.
+LOCK_TICKET_BUSY = re.compile(r"holds\s+\S*python\.lock\s+—\s+nothing was started\b")
+LOCK_REFUSED_RC = 75
+# vitest prints this terminal line when the volume is full. Anchor it to a whole
+# line and demand that no test summary was printed: a test that prints the same
+# words after running cases is a real red, not a starved instrument.
+DISK_FULL = re.compile(r"^Error: ENOSPC: no space left on device\b", re.M)
+TEST_SUMMARY = re.compile(r"\b\d+\s+(?:passed|failed|skipped|deselected)\b")
 
 
 class BadExpect(ValueError):
@@ -213,6 +229,15 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     if LOCK_BUSY.search(out):
         return result("CANNOT-MEASURE", f"heavy-lock refused/queued, no measurement: "
                                         f"{out.strip().splitlines()[-1][:110]}", elapsed)
+    if rc == LOCK_REFUSED_RC and LOCK_TICKET_BUSY.search(out):
+        return result("CANNOT-MEASURE",
+                      "heavy ticket refused: python.lock held by another job; nothing was started",
+                      elapsed)
+    disk_full = DISK_FULL.search(out) if rc != 0 and not TEST_SUMMARY.search(out) else None
+    if disk_full:
+        return result("CANNOT-MEASURE",
+                      f"disk full (no space left on device), row could not write a result: "
+                      f"{disk_full.group(0)[:110]}", elapsed)
     if rc == 124:
         # A row cut by the TOTAL budget ran and did not finish: the instrument was
         # starved, which is not the same claim as "this capability has no row".
@@ -286,9 +311,19 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
 
 
 def selfcheck() -> int:
-    """The four combinations that decide whether a verdict can be trusted."""
+    """The verdict combinations that decide whether a reading can be trusted."""
     good = 'py -3 -c "print(42)"'
     bad = 'py -3 -c "import sys;sys.exit(7)"'
+
+    def emit(text: str, rc: int) -> str:
+        """Real child process: no stub of judge() or of the leaf runner."""
+        payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        return (f'py -3 -c "import sys,base64;'
+                f'sys.stdout.write(base64.b64decode(\'{payload}\').decode());sys.exit({rc})"')
+
+    lock_ticket = (" holds G:\\watcher-state\\status\\jobs\\python.lock — nothing was started. "
+                   "The work is already in flight; let it finish instead of doubling it.")
+    disk_full = "Error: ENOSPC: no space left on device, write"
     cases = [
         ("A1", good, "rc=0;out~=42", bad, "PASS"),
         ("A2", bad, "rc=0", bad, "FAIL"),
@@ -300,6 +335,19 @@ def selfcheck() -> int:
         ("A8", good, "CANNOT-MEASURE", bad, "HOLE"),
         ("A9", 'py -3 -c "import urllib.request as u;u.urlopen(\'http://127.0.0.1:9/\',timeout=3)"',
          "out~=200", bad, "CANNOT-MEASURE"),   # a dead port is not a product failure
+        # MEASURED 2026-11-28: the exact refusal lines from angles-full-3000.json.
+        ("C1", emit(lock_ticket, 75), "rc=0;out~=14 passed", bad, "CANNOT-MEASURE"),
+        ("C2", emit(disk_full, 1), "rc=0;out~=1 passed", bad, "CANNOT-MEASURE"),
+        # Control arms: same words, but a command that RAN and failed stays red.
+        ("C3", emit(lock_ticket + "\n1 failed, 4 passed", 1),
+         "rc=0;out~=5 passed", bad, "FAIL"),
+        ("C4", emit(disk_full + "\n1 failed, 11 passed", 1),
+         "rc=0;out~=12 passed", bad, "FAIL"),
+        # Negative arms: alter the marker and the starvation verdict disappears.
+        ("C5", emit(lock_ticket.replace("nothing was started", "work was started"), 75),
+         "rc=0;out~=14 passed", bad, "FAIL"),
+        ("C6", emit("Error: ENOSPC: disk almost full, write", 1),
+         "rc=0;out~=1 passed", bad, "FAIL"),
     ]
     # THE BUDGET ARMS. A row that EXISTS and is cut mid-run is a starved
     # instrument, not a missing capability: it must read CANNOT-MEASURE. A row the
@@ -328,10 +376,10 @@ def selfcheck() -> int:
     got = {i["angle"]: i["verdict"] for i in table["rows"]}
     for code, _, _, _, want in cases:
         assert got[code] == want, (code, got[code], want, table["rows"])
-    assert table["counts"] == {"PASS": 1, "FAIL": 3, "HOLE": 4, "CANNOT-MEASURE": 1}, \
+    assert table["counts"] == {"PASS": 1, "FAIL": 7, "HOLE": 4, "CANNOT-MEASURE": 3}, \
         table["counts"]
     assert table["rc"] == 2 and table["failures"] and table["holes"], table
-    assert table["unreachable"] == ["fA9/A9"], table["unreachable"]
+    assert table["unreachable"] == ["fA9/A9", "fC1/C1", "fC2/C2"], table["unreachable"]
     no_instrument = {"feature": "f", "angle": "A10",
                      "cmd": "py -3 -c \"print('MODULE_NOT_FOUND node_modules/vitest')\"",
                      "expect": "rc=0;out~=OK", "neg": bad}
@@ -349,8 +397,8 @@ def selfcheck() -> int:
             globals()["REPO"] = saved_repo
     assert direct and indirect, "a failed --link must be reported for direct and indirect node rows"
     assert unrelated == "", "a row with no node instrument must not trigger a link"
-    print(f"angles-harness selfcheck: ok ({len(cases) + 3} arms "
-          f"(2 budget, 1 missing-instrument, 2 link-detection), "
+    print(f"angles-harness selfcheck: ok ({len(cases) + 6} arms "
+          f"({len(cases)} table, 2 budget, 1 missing-instrument, 3 link-detection), "
           f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
           f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
           f"CANNOT-MEASURE)")
