@@ -120,14 +120,6 @@
       "why": "the accumulator is a FIXED 4 MiB buffer (bytearray(_PREFAULT_CHUNK), _PREFAULT_CHUNK = 4 << 20) reused across every read; `total` is an integer counter, not a buffer. Nothing grows with file size. Sequential, no parallelism, and each file set is read once per process (_prefaulted_paths).",
       "bound": "4 MiB buffer, constant; reads <= 4 model files (tokens + 3), once per process"
     },
-    "UNBOUNDED-WALK|backend/services/archive_transcribe.py|_reap_stale_transcribe_dirs": {
-      "why": "the walk is over ONE temp dir's direct entries matching the vodrip-transcribe-* prefix, not a whole tree walk. The rglob that follows is per matched dir, over the pull's own files. Deletion is gated on a dead pid + age.",
-      "bound": "entries in tempfile.gettempdir() matching vodrip-transcribe-*; each rglob over one pull dir"
-    },
-    "UNBOUNDED-WALK|backend/services/ytdlp_ffmpeg.py|_probe_ffmpeg_dir": {
-      "why": "a fixed candidate list (n=6 well-known FFmpeg install roots) then, only if those miss, a bounded rglob under the WinGet packages dir for ffmpeg.exe, returning on the FIRST hit.",
-      "bound": "6 fixed candidates + returns at the first ffmpeg.exe found under %LOCALAPPDATA%\\...\\WinGet\\Packages"
-    },
     "QUEUE-UNBOUNDED|backend/routers/archive.py|archive_search_stream": {
       "why": "the sink is fed by ONE search call that itself is capped: at most 2 sources x limit rows plus a meta line, and the route clamps limit to 1000. A slow or gone client cannot make the producer emit more than the search it already bounded.",
       "bound": "<= 2 * 1000 rows + 2 meta lines = 2002 queued strings per request; the producer is the request's own search, which ends with it"

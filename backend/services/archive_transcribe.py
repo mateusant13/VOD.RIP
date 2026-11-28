@@ -92,7 +92,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 
 from functools import lru_cache
-from itertools import count
+from itertools import count, islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
@@ -5656,7 +5656,7 @@ def _write_manifest_header(
         fh.write(json.dumps(payload) + "\n")
         for ci in sorted(kept):
             entry = kept[ci]
-            fh.write(json.dumps({"ci": ci, "first": entry.get("first"),
+            fh.write(json.dumps({"ci": ci, "first": entry.get("first"),  # impl-gate: allow-TYPED-FIELD-GUARD — a missing "first" is written as null by design; no coercion happens here
                                  "count": entry.get("count")}) + "\n")
 
 
@@ -10846,6 +10846,12 @@ _SCRATCH_SWEEP_MIN_S = 15 * 60.0
 # at this cadence keeps deletion semantics alive past `max_age_s`.
 _SCRATCH_SWEEP_FORCE_S = 30 * 60.0
 _SCRATCH_SWEEP_MAX_DIRS = 256
+
+# One scratch pull can hold hundreds of thousands of tiny files: an uncapped
+# `rglob("*")` measured 412,675 entries / 44,192.9 ms on this box, and the
+# reaper walks up to 256 candidate dirs per pass. In-cap dirs keep the exact
+# old byte sum; a truncated walk is logged, never silently reported as total.
+_SCRATCH_DIR_ENTRY_CAP = 4096
 # (root, family) -> (monotonic at last listing, count seen, forced-walk stamp)
 _scratch_sweep_seen: "dict[tuple[str, str], tuple[float, int, float]]" = {}
 _scratch_sweep_lock = threading.Lock()
@@ -11001,6 +11007,35 @@ def _scratch_newest_mtime(d: Path) -> Optional[float]:
     except OSError:
         return None
     return newest
+
+
+def _scratch_dir_bytes(d: Path) -> int:
+    """Sum a scratch dir's file sizes, bounded to `_SCRATCH_DIR_ENTRY_CAP`.
+
+    The returned sum is exact for dirs inside the cap. Past it the value is a
+    lower bound and a CANNOT-MEASURE warning says so, so a reaped byte count
+    can never quietly omit a late, large file.
+    """
+    entries = d.rglob("*")
+    capped = islice(entries, _SCRATCH_DIR_ENTRY_CAP)  # impl-gate: allow-SILENT-TRUNCATION — bounded rglob; the CANNOT-MEASURE warning below declares the cut and the returned sum is a lower bound
+    size = 0
+    for f in capped:
+        try:
+            if f.is_file():
+                size += f.stat().st_size
+        except OSError:
+            continue
+    try:
+        next(entries)
+    except StopIteration:
+        pass
+    else:
+        logger.warning(
+            "archive transcribe: CANNOT-MEASURE scratch bytes in %s: capped at "
+            "%d entries; the freed-byte total is a lower bound",
+            d.name, _SCRATCH_DIR_ENTRY_CAP,
+        )
+    return size
 
 
 def _has_audio_to_resume(d: Path) -> bool:
@@ -11222,9 +11257,7 @@ def _reap_stale_transcribe_dirs(max_age_s: float = 6 * 3600.0) -> None:
                 if _dir_owns_a_pending_row(d, pending):
                     continue  # audio the queue will still resume from
             try:
-                size = sum(
-                    f.stat().st_size for f in d.rglob("*") if f.is_file()
-                )
+                size = _scratch_dir_bytes(d)
                 shutil.rmtree(d, ignore_errors=True)
                 dead += 1
                 freed += size

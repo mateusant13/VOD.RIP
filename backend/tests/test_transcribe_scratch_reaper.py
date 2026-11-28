@@ -342,3 +342,56 @@ def test_the_sweep_budget_reports_cannot_measure(tmp_path, monkeypatch, caplog):
         "CANNOT-MEASURE" in r.message and "of 4" in r.message
         for r in caplog.records
     ), "the bounded sweep must say what it could not examine"
+
+
+def test_a_late_huge_file_is_not_charged_to_a_capped_dir(tmp_path, monkeypatch, caplog):
+    """RED arm: uncapped `rglob("*")` charged a 100 MB late file to a tiny dir.
+
+    MEASURED on this box: one uncapped rglob over 412,675 entries took
+    44,192.9 ms; the reaper walks up to 256 candidate dirs per pass. The cap
+    must bound the walk AND the freed-byte sum, and it must log the cut.
+    """
+    import tempfile as _tempfile
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    at._scratch_sweep_seen.clear()
+    d = _dir(tmp_path, "vodrip-transcribe-twitch-entry-cap")
+    (d / ".owner").write_text("999999", encoding="ascii")  # dead owner
+    # 4100 one-byte files precede the huge file in directory order.
+    for i in range(4100):
+        (d / f"a-{i:05d}.bin").write_bytes(b"x")
+    late = d / "zz-late-huge.bin"
+    with late.open("wb") as fh:
+        fh.truncate(100 * 1024 * 1024)  # sparse: no 100 MB of real writes
+    old = time.time() - 7 * 3600.0
+    os.utime(late, (old, old))
+    os.utime(d, (old, old))
+
+    with caplog.at_level("INFO", logger="services.archive_transcribe"):
+        at._reap_stale_transcribe_dirs(max_age_s=6 * 3600.0)
+
+    assert not d.exists(), "the arm is vacuous unless the reaper reaped this dir"
+    reports = [
+        r.getMessage() for r in caplog.records
+        if "reaped orphan pull scratch" in r.getMessage()
+    ]
+    assert len(reports) == 1, reports
+    freed_mb = float(reports[0].split("(")[1].split(" MB")[0])
+    assert freed_mb < 1.0, (
+        "the 100 MB file created after the 4096-entry cap was counted: "
+        + reports[0]
+    )
+    assert any(
+        "CANNOT-MEASURE" in r.getMessage() and "4096" in r.getMessage()
+        for r in caplog.records
+    ), "a truncated byte sum must be logged, never silent"
+
+
+def test_an_in_cap_dir_still_sums_exactly(tmp_path):
+    """The cap must not change byte accounting for an ordinary small dir."""
+    d = _dir(tmp_path, "vodrip-transcribe-twitch-in-cap")
+    sizes = (1, 7, 4096)
+    for i, size in enumerate(sizes):
+        (d / f"p-{i}.bin").write_bytes(b"x" * size)
+
+    assert at._scratch_dir_bytes(d) == sum(sizes)

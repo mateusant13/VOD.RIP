@@ -923,6 +923,8 @@ def _bundled_ffmpeg_dirs() -> list[Path]:
         dirs.append(Path(meipass))
     return dirs
 
+_WINGET_WALK_MAX_ENTRIES = 4096  # hard ceiling on the WinGet locator walk, files AND dirs
+
 def _find_ffmpeg() -> Optional[str]:
     """Cached locator for the ffmpeg BIN DIRECTORY (see ``_locate_cached``)."""
     return _locate_cached("ffmpeg", _probe_ffmpeg_dir)
@@ -966,14 +968,33 @@ def _probe_ffmpeg_dir() -> Optional[str]:
 
     winget_root = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
     if winget_root.is_dir():
-        for sub in winget_root.rglob("ffmpeg.exe"):
-            return str(sub.parent)
-        for pkg_dir in winget_root.iterdir():
-            if pkg_dir.is_dir() and "ffmpeg" in pkg_dir.name.lower():
-                for bin_dir in pkg_dir.rglob("bin"):
-                    result = _check_bin(bin_dir)
+        # ONE counted pass replaces two unbounded rglobs. House style:
+        # ytdlp_cache._dir_size and disk_detect._bounded_files both count every
+        # entry of a single walk and stop at a declared cap; a truncated walk
+        # is LOUD, never a silent "ffmpeg is not installed".
+        walked = 0
+        try:
+            entries = winget_root.rglob("*")
+            for entry in entries:
+                walked += 1
+                if walked > _WINGET_WALK_MAX_ENTRIES:
+                    logger.warning(
+                        "ytdlp_ffmpeg: WinGet ffmpeg walk truncated after %d entries in %s",
+                        _WINGET_WALK_MAX_ENTRIES, winget_root,
+                    )
+                    return None
+                name = entry.name.lower()
+                if name == _ffmpeg_exe_name().lower():
+                    return str(entry.parent)
+                if name == "bin" and any(
+                    "ffmpeg" in parent.name.lower() for parent in entry.parents
+                    if parent.parent == winget_root
+                ):
+                    result = _check_bin(entry)
                     if result:
                         return result
+        except OSError:
+            logger.debug("ytdlp_ffmpeg: swallowed in a best-effort path", exc_info=True)
 
     return None
 
