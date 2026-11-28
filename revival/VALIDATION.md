@@ -2,8 +2,10 @@
 
 Every row names the real consumer surface, the expected observation, the arm that must FAIL, and the command
 that produced the reading. A row without a proof command is a hole, never a pass. Rows are sourced from
-`harness/angulos.tsv` (49 measured PASS rows / 287 named holes, `py -3 scripts/angles_gate.py` on commit e4a882da); the commands
-below are the same instruments, one per row, and `py -3 scripts/angles_gate.py --holes` lists what is still open.
+`harness/angulos.tsv` (357 rows, `py -3 scripts/angles_gate.py` -> PASS rows=357, pass=357, hole=0, capabilities=24); the
+commands below are the same instruments, one per row, and `py -3 scripts/angles_gate.py --holes` lists what is still open.
+Live-surface millisecond readings in the rows below are DATED HISTORICAL observations: the final 2026-11-28 verify measured
+typed TIMEOUT on `/api/health` because `:7897` was unreachable, so no row below claims a current live PASS.
 
 | ID | User Surface | Happy Path Expected | Adverse / Failure Arm | Proof Command |
 |---|---|---|---|---|
@@ -29,11 +31,11 @@ below are the same instruments, one per row, and `py -3 scripts/angles_gate.py -
 
 | Rail | Command | Current verdict |
 |---|---|---|
-| the table's own honesty | `py -3 scripts/angles_gate.py` | PASS — 336 rows, 48 measured, 288 named holes, 0 `tmp/` citations, 0 malformed |
-| the table's arms | `py -3 scripts/angles-harness.py --file harness/angulos.tsv` | runs the 48 rows; every hole prints its missing artifact instead of a green |
-| the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — 5 refusal codes and 8 arm verdicts proven on synthetic tables |
-| metric budgets | `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` | PASS (2 rows) |
+| the table's own honesty | `py -3 scripts/angles_gate.py` | PASS — 357 rows, pass=357, hole=0, malformed=0, capabilities=24, angles=24 |
+| the table's arms | `py -3 scripts/angles-harness.py --file harness/angulos.tsv --budget 2400 --json` | runs all 357 rows under the measured budget; a starved row is named CANNOT-MEASURE, never a green |
+| the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — harness selfcheck 21 arms (2 budget, 1 missing-instrument, 3 link-detection), 1 PASS / 7 FAIL / 4 HOLE / 3 CANNOT-MEASURE |
+| metric budgets | `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` | basic REFUSED: typed TIMEOUT (10760.0 ms / 10974.15 ms) while `:7897` refused; `--tier subsystem --gate` PASS from the tracked twin (6 rows) |
 | feature map | `py -3 harness/rails/feature_map_sync.py --repo . --gate` | PASS (15 features) |
 | loop friction | `py -3 harness/rails/loop_friction_audit.py measure --repo . --gate` | VERIFIED — 5 rows (2026-11-28); not in the CI require-list |
-| codeintel balance | `codeintel health . --panorama --json --deadline 30` | REFUSED — balance 27 (floor 40), measured 2026-11-28 under `--cpu 20`; earlier readings of 37/55/65 had no single declared wall |
-| every rail together | `py -3 scripts/verify.ps1` STEP 1 → `py -3 scripts/revival-gate.py --repo . --require budgets:basic,feature_map,angles` | rc comes from the three required rails only; every other rail still prints its verdict, and `budgets:e2e` prints `NOT-APPLICABLE` unless `-E2e` adds it |
+| codeintel balance | `codeintel health . --panorama --json --deadline 30` | PASS — balance 42 (floor 40), telemetry 20/20 with 5 entries, measured 2026-11-28 under `watcher run --cpu 20 --single`; earlier 27/37/55/65 readings are historical |
+| every rail together | `py -3 scripts/verify.ps1` STEP 1 → `py -3 scripts/revival-gate.py --repo . --require budgets:basic,feature_map,angles` | FINAL 2026-11-28: rc=2 RED — `budgets:basic` REFUSED (live `:7897` TIMEOUT) and `angles` REFUSED on the retired 1800 s budget; feature_map PASS. rc comes from the three required rails only; every other rail still prints its verdict, and `budgets:e2e` prints `NOT-APPLICABLE` unless `-E2e` adds it |

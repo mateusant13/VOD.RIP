@@ -60,7 +60,7 @@ MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
 # (worker-transcribe/A3-steady-state-decay, worker-transcribe/A16-resource-ceiling,
 # platform-switching/A9-stale-cache) instead of a starved table, so the estimate
 # above was 2x the truth and a 3335 s budget would sit idle for half an hour.
-# MEASURED 2026-11-28: a full 344-row table under `watcher run --cpu 20 --single
+# MEASURED 2026-11-28: a full 357-row table under `watcher run --cpu 20 --single
 # AnglesFullBudgetMeasure --io very-low --timeout 3300 -- py -3 scripts/angles-harness.py
 # --budget 3000 --json` finished in 1505.8 s child wall with zero budget-starved
 # rows (315 PASS / 29 FAIL / 13 CANNOT-MEASURE, all named). That is the new wall,
@@ -80,11 +80,13 @@ ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 2700 (12.5% margin)
 # `health_supervise_refusal` with error=CANNOT-MEASURE and no `balance_score`:
 # codeintel/health/never_fails.py::supervise refuses when neither --deadline,
 # --budget, --budget-ms nor the WALL env is present. With `--deadline 30` the
-# same producer reports a REAL balance_score=37 on this tree (floor 40), so the
-# rail can refuse on a measured number instead of inventing one from None.
-# MEASURED 2026-11-28 under `python -m watcher run --cpu 20 --single` (20 % CPU,
-# io NORMAL): the same command returned balance_score=27 on this dirty tree; 37
-# was the 2026-11-27 reading and the 55/65 prose claims had no declared wall.
+# same producer reported a REAL balance_score=37 in the 2026-11-27 reading
+# (floor 40), so the rail can refuse on a measured number instead of inventing
+# one from None.
+# MEASURED 2026-11-28 after the telemetry reader fix: the same command under
+# `watcher run --cpu 20 --single` returned balance_score=42 (telemetry 20/20,
+# entries=5), so the floor 40 is cleared; 27/37/55/65 are historical readings
+# from before the fix or with no single declared wall.
 # The floor stays 40: an undeclared wall may never invent a pass.
 CODEINTEL_DEADLINE_S = 30.0
 CODEINTEL_TIMEOUT_S = 300.0
