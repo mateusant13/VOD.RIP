@@ -78,7 +78,7 @@ def test_saved_channels_route_answers_a_json_array():
 
     app = FastAPI()
     app.include_router(settings_router.router)
-    r = TestClient(app).get("/api/settings/saved-channels")
+    r = TestClient(app).get("/api/settings/saved-channels")  # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/json")
     body = r.json()
@@ -91,7 +91,7 @@ def test_dedupe_route_shape():
 
     app = FastAPI()
     app.include_router(archive_router.router)
-    r = TestClient(app).get("/api/archive/dedupe")
+    r = TestClient(app).get("/api/archive/dedupe")  # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"groups", "content_groups"}

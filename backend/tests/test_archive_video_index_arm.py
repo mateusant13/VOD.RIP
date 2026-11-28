@@ -82,7 +82,7 @@ def _reference(platform: str | None = None) -> dict:
 
 
 def test_body_matches_reference_exactly(client):
-    r = client.get("/api/archive/video-index")
+    r = client.get("/api/archive/video-index")  # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/json")
     body = r.json()
@@ -101,7 +101,7 @@ def test_body_matches_reference_exactly(client):
 
 
 def test_platform_filter(client):
-    r = client.get("/api/archive/video-index", params={"platform": "kick"})
+    r = client.get("/api/archive/video-index", params={"platform": "kick"})  # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     assert r.status_code == 200
     body = r.json()
     assert body == _reference("kick")
@@ -111,7 +111,7 @@ def test_platform_filter(client):
 def test_unknown_platform_is_refused_not_silently_empty(client):
     """`_require_platform` answers 400 for a platform the archive cannot hold —
     the census uses this arm to prove the filter is still validated."""
-    r = client.get("/api/archive/video-index", params={"platform": "trovo"})
+    r = client.get("/api/archive/video-index", params={"platform": "trovo"})  # fail-fast-ok: in-process TestClient; the suite's pytest --timeout is the ceiling
     assert r.status_code == 400, r.status_code
     assert "youtube" in r.text and "kick" in r.text
 

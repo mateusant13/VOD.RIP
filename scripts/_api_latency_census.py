@@ -58,7 +58,7 @@ EXCLUDED_PREFIXES = ("/api/preview/moments", "/api/preview/dropped",
 def fetch(path, timeout=120.0):
     """Return (ms, body_bytes, status). Raw socket, no client buffering."""
     t = time.perf_counter()
-    s = socket.create_connection((HOST, PORT), 10)
+    s = socket.create_connection((HOST, PORT), timeout=10)
     s.settimeout(timeout)
     try:
         s.sendall((f"GET {path} HTTP/1.1\r\nHost: {HOST}:{PORT}\r\n"
