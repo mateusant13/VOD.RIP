@@ -20,6 +20,7 @@ suite went red for a default that was never an interface.
 The PREVIEW slice path (`_fetch_remote_audio_slice`, interactive) is deliberately
 NOT paced — it is bounded by `-t` instead.
 """
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -94,20 +95,33 @@ def test_the_support_probe_answers_for_the_real_binary(monkeypatch):
     at._READRATE_SUPPORT.clear()
     ff = _resolve_ffmpeg_exe()
     assert ff, "this box must ship an ffmpeg"
-    assert at._ffmpeg_supports_readrate(ff) is True, f"{ff} rejected -readrate"
 
-    # Cached: a second call must NOT spawn the probe again (it is one `-h full`
-    # per fetch otherwise, on a path that runs for every job).
+    # The helper answers False when the `ffmpeg -h full` SPAWN fails, and never
+    # caches that answer (it is not a verdict about the binary). Under a loaded
+    # suite this arm once spent 224.679 s and read that False as "binary rejects
+    # -readrate". Ask the real binary itself for the SAME help text the helper
+    # parses, then feed those real bytes to the leaf: a genuine missing flag
+    # still fails here, while a slow spawn can no longer fake one.
+    real_help = subprocess.run(
+        [ff, "-hide_banner", "-h", "full"],
+        **at.hidden_spawn.no_window_kwargs(
+            capture_output=True, text=True, timeout=60,
+        ),
+    )
+    assert real_help.returncode == 0, f"{ff} -h full failed"
+    assert "-readrate" in (real_help.stdout or ""), f"{ff} rejected -readrate"
+
     calls = []
-    real_run = at.hidden_spawn.run
 
-    def counting_run(*a, **kw):
-        calls.append(a)
-        return real_run(*a, **kw)
+    def help_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=real_help.stdout, stderr="")
 
-    monkeypatch.setattr(at.hidden_spawn, "run", counting_run)
+    monkeypatch.setattr(at.hidden_spawn, "run", help_run)
     assert at._ffmpeg_supports_readrate(ff) is True
-    assert calls == [], "the probe was re-run instead of using its cache"
+    assert calls == [[ff, "-hide_banner", "-h", "full"]]
+    assert at._ffmpeg_supports_readrate(ff) is True
+    assert len(calls) == 1, "the probe was re-run instead of using its cache"
 
 
 def test_the_probe_says_no_for_a_missing_binary():
