@@ -27,6 +27,8 @@ const { FakeHls } = vi.hoisted(() => {
       MANIFEST_PARSED: 'manifestParsed',
       LEVEL_SWITCHED: 'levelSwitched',
       FRAG_BUFFERED: 'fragBuffered',
+      FRAG_LOADING: 'hlsFragLoading',
+      FRAG_LOADED: 'hlsFragLoaded',
       ERROR: 'error',
     };
     static ErrorDetails = { BUFFER_STALLED_ERROR: 'bufferStalledError' };
@@ -4049,6 +4051,23 @@ describe('LivePlayerPopup starved with buffered data', () => {
     expect(s.hls.startLoad).toHaveBeenCalled();
   });
 
+  it('does not abort an in-flight segment when the starved watchdog fires', async () => {
+    // MEASURED 2026-11-27 live#1:buffer: the quality-pin rung switch starts a
+    // 3.2 MB segment; hls.loadSource() calls stopLoad() -> fragmentLoader.abort()
+    // (dist/hls.mjs:40363,10452), so the browser's fetch dies while the server
+    // answered 200 with the whole body. A request in flight is not starvation.
+    const s = await stageStarved();
+    act(() => { s.hls.trigger(FakeHls.Events.FRAG_LOADING, { frag: { start: 34 } }); });
+    act(() => { fireEvent.waiting(s.video); });
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(s.hls.loadSource).not.toHaveBeenCalled();
+    expect(dumpDiag()).toMatch(/starved reload skipped: fragment in flight/);
+    // Once the segment lands, the SAME starved gate is free to reload again.
+    act(() => { s.hls.trigger(FakeHls.Events.FRAG_LOADED, { frag: { start: 34 } }); });
+    act(() => { fireEvent.waiting(s.video); });
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(s.hls.loadSource).toHaveBeenCalledWith('https://edge/live/master.m3u8');
+  });
   it('does not cry starved while the clock is still moving with buffered data', async () => {
     const s = await stageStarved();
     act(() => { fireEvent.waiting(s.video); });

@@ -2294,12 +2294,26 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     (window as unknown as { __livePopupHls?: Hls }).__livePopupHls = hls;
     hls.loadSource(src);
     hls.attachMedia(video);
+    // hls.js aborts an in-flight fragment inside loadSource(): stopLoad() ->
+    // fragmentLoader.abort() (dist/hls.mjs:40363, 10452). The starved watchdog
+    // can fire while the quality-pin rung's 3 MB segment is still downloading, which is
+    // NOT the zero-request shape that gate exists to repair. Track it so the
+    // reload never cuts off the media that is already on its way.
+    let fragmentInFlight = false;
+    hls.on(Hls.Events.FRAG_LOADING, () => { fragmentInFlight = true; });
+    hls.on(Hls.Events.FRAG_LOADED, () => { fragmentInFlight = false; });
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { fragmentInFlight = false; });
+    hls.on(Hls.Events.ERROR, () => { fragmentInFlight = false; });
     // Reload hooks live in this closure: only it owns `src` and the live hls
     // instance. The freeze watchdog calls the first when the clock freezes
     // WITH buffered data; the fatal/overlay path calls the second when no
     // media element is bound.
     reloadPlaylistRef.current = (reason, at) => {
       if (hlsRef.current !== hls) return;
+      if (reason === 'starved' && fragmentInFlight) {
+        noteDiag('live', `starved reload skipped: fragment in flight at=${at.toFixed(2)}`);
+        return;
+      }
       noteDiag('live', `playlist_reload reason=${reason} at=${at.toFixed(2)}`);
       hls.loadSource(src);
       if (at > 0) hls.startLoad(at);

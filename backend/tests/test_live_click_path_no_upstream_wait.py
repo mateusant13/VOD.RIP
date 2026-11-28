@@ -1045,3 +1045,40 @@ def test_the_warm_on_serve_dedupe_drops_the_oldest_key_at_the_cap(monkeypatch):
     assert len(H._WARM_ON_SERVE_SEEN) == 2, (
         f"cap 2 kept {len(H._WARM_ON_SERVE_SEEN)} keys: the oldest-eviction path did not run"
     )
+
+
+def test_the_warm_on_serve_prefetches_the_pin_rung_playlist(monkeypatch):
+    """The live popup pins the SOURCE rung after the first frame; its playlist
+    was a cold 765 ms upstream fetch at the handover while the lowest rung was
+    already warm. Both rungs must be prefetched from the same master body.
+    """
+    import threading
+    from types import SimpleNamespace
+
+    master = (
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360\nlow/index.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nsource/index.m3u8\n"
+    ).encode()
+    monkeypatch.setattr(H, "_read_raw_playlist", lambda *a, **k: master)
+    done = threading.Event()
+    calls = []
+
+    def spy(sid, url, *args):
+        calls.append(url)
+        if len(calls) >= 2:
+            done.set()
+        return (b"#EXTM3U\n", "application/vnd.apple.mpegurl", {}, 200)
+
+    monkeypatch.setattr(H, "proxy_playlist", spy)
+    H._WARM_ON_SERVE_SEEN.clear()
+    sess = SimpleNamespace(
+        session_id="pin-probe", is_live=False, master_url="", playlist_ttl_sec=2.0,
+    )
+    H._warm_served_live_tail(sess, "https://cdn.example/live/master.m3u8", master)
+
+    assert done.wait(3.0), f"pin rung was never prefetched: calls={calls}"
+    assert calls == [
+        "https://cdn.example/live/low/index.m3u8",
+        "https://cdn.example/live/source/index.m3u8",
+    ], f"wrong rungs warmed: {calls}"

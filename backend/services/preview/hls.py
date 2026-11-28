@@ -2273,6 +2273,11 @@ def _audit_playlist_body_sids(served_for: str, body: bytes, upstream_url: str) -
 _WARM_ON_SERVE_SEEN: dict[tuple[str, str, str], float] = {}
 _WARM_ON_SERVE_SEEN_MAX = 512
 
+# The live popup pins the highest rung once 8 s is buffered
+# (LivePlayerPopup.tsx applyQualityPolicy). Any real ladder height fits here:
+# `_pick_preview_variant` returns the highest variant at or below this bound.
+_LIVE_PIN_RUNG_PREFER_HEIGHT = 10_000
+
 
 def _warm_served_live_tail(session, upstream_url: str, served_body: bytes) -> None:
     """Warm what the player is about to ask for, from the body we just served.
@@ -2311,7 +2316,7 @@ def _warm_served_live_tail(session, upstream_url: str, served_body: bytes) -> No
         if key in _WARM_ON_SERVE_SEEN:
             return
         _WARM_ON_SERVE_SEEN[key] = time.time()
-        if len(_WARM_ON_SERVE_SEEN) >= _WARM_ON_SERVE_SEEN_MAX:
+        if len(_WARM_ON_SERVE_SEEN) > _WARM_ON_SERVE_SEEN_MAX:
             # Drop the OLDEST entry, not the whole map: a busy session's changing
             # live bodies used to clear every other session's dedupe with it.
             oldest = min(_WARM_ON_SERVE_SEEN, key=_WARM_ON_SERVE_SEEN.__getitem__)
@@ -2336,12 +2341,23 @@ def _warm_served_live_tail(session, upstream_url: str, served_body: bytes) -> No
                     # highest-bitrate line at the top of the master is not the one
                     # the first frame waits for. prefer_height=0 returns the
                     # smallest variant, which is what the player will fetch.
+                    raw_text = raw.decode("utf-8", errors="replace")
                     target = _pick_preview_variant(
-                        raw.decode("utf-8", errors="replace"), upstream_url,
-                        prefer_height=0,
+                        raw_text, upstream_url, prefer_height=0,
                     )
                     if target:
                         proxy_playlist(session.session_id, target)
+                    # THE HANDOVER SEAM (measured 2026-11-27, live#1:buffer):
+                    # the popup pins the SOURCE rung a beat after the first
+                    # frame, and that rung's playlist was a COLD upstream fetch
+                    # (765 ms) even though the lowest rung was warm. Warm it
+                    # from the SAME master body before the switch.
+                    pin = _pick_preview_variant(
+                        raw_text, upstream_url,
+                        prefer_height=_LIVE_PIN_RUNG_PREFER_HEIGHT,
+                    )
+                    if pin and pin != target:
+                        proxy_playlist(session.session_id, pin)
                     return
                 text = raw.decode("utf-8", errors="replace")
                 inits, segments = _live_prewarm_targets(text, upstream_url)
