@@ -270,6 +270,22 @@ _CUDA_DLL_HANDLES: list = []
 LANG_ENV = "VODRIP_WHISPER_LANGUAGE"
 WORKERS_ENV = "VODRIP_TRANSCRIBE_WORKERS"  # CPU lanes; 0/unset = GPU-only on CUDA hosts
 IDLE_ENV = "VODRIP_WHISPER_IDLE_CLOSE"
+# Opt-in: when set to 1, an idle over-ceiling worker asks its loop to end the
+# generation (process exit -> supervisor respawn) so `import torch`'s arena is
+# returned. MEASURED 2026-11-28: close_model() returns 0.7 % of a loaded
+# process's private commit (28.2 of 4 034.3 MB); the ~970 MB torch arena only
+# goes away with the process. Default unset = historical behaviour, unchanged.
+ASR_IDLE_UNLOAD_ENV = "VODRIP_ASR_IDLE_UNLOAD"
+
+
+def _asr_idle_unload_enabled() -> bool:
+    """True when an idle worker may end its own generation to free the arena."""
+    return os.environ.get(ASR_IDLE_UNLOAD_ENV, "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+_idle_exit_requested = False
 GPU_COPIES_ENV = "VODRIP_TRANSCRIBE_GPU_COPIES"  # DEPRECATED, IGNORED
 # (kept only so existing callers/tests that set it keep working — the knob is
 #  never read. Multi-copy was deliberately removed: the GPU lane is ONE shared
@@ -2489,19 +2505,55 @@ def _maybe_close_idle_model() -> None:
         return
     idle_sec = _idle_close_seconds()
     has_models = _parakeet_global is not None or bool(_shared_models)
-    if not has_models:
+    # The flag is read once: it decides both whether an arena-only process is
+    # worth closing and whether the early return below may skip the work.
+    unload_arena = _asr_idle_unload_enabled()
+    if not has_models and not unload_arena:
+        # Historical behaviour: nothing loaded means nothing to do, and the
+        # queue probe must not run on every poll of an idle model-less worker.
         return
     idle_for = time.monotonic() - _parakeet_last_used
     if idle_for <= idle_sec:
         return
+    # A short gap while work is queued is worth holding through: the reload is
+    # a ~1.2 GiB read burst plus a 0.8-9.6 s stall.
     if idle_for <= _idle_hold_seconds() and _has_any_job_row():
-        return  # work is coming: the reload would cost more than a short hold
+        return
+    if has_models:
+        logger.info(
+            "Parakeet recognizer idle for %.0fs — unloading (hold ceiling %.0fs)",
+            idle_for,
+            _idle_hold_seconds(),
+        )
+        close_model()
+    # close_model() drops REFERENCES; it does not return the native arenas.
+    # MEASURED 2026-11-28 on a real 300 s Twitch job (this box, CPU lane):
+    # a loaded process read 4 034.3 MB private and close_model() returned
+    # 28.2 MB of it — 0.7 %. The floor is `import torch`'s own arena
+    # (~970 MB of the 1 344 MB an idle pooled worker held, module graph only
+    # 31 MB), which no in-process call can give back. Only a process exit
+    # returns it.
+    #
+    # VODRIP_ASR_IDLE_UNLOAD=1 opts an idle worker into asking its loop to END
+    # THE GENERATION at the next job boundary, so the supervisor respawns a
+    # child with fresh arenas. It is asked even when `has_models` was already
+    # False: a worker that dropped its recognizers hours ago is exactly the one
+    # still parking the arena with nothing to unload. Default unset keeps the
+    # historical behaviour byte for byte.
+    if not unload_arena:
+        return
+    over_mb = _private_commit_over_ceiling()
+    if not over_mb:
+        return  # a fresh/small process has nothing to hand back
+    global _idle_exit_requested
+    _idle_exit_requested = True
     logger.info(
-        "Parakeet recognizer idle for %.0fs — unloading (hold ceiling %.0fs)",
+        "ASR idle %.0fs, no job in flight — requesting a generation end so the "
+        "torch arena is returned with the process (%d MB private vs %d MB ceiling)",
         idle_for,
-        _idle_hold_seconds(),
+        over_mb,
+        IDLE_PRIVATE_COMMIT_CEILING_MB,
     )
-    close_model()
 
 
 def keep_parakeet_resident(active: bool) -> None:
@@ -11977,6 +12029,15 @@ def _run_worker(
                     why = "private commit over ceiling" if over_mb else ""
                     if not why and _generation_should_end(spent_s, generation_jobs, pending):
                         why = "generation spent"
+                    # An idle worker that already released its recognizers is
+                    # still holding `import torch`'s arena, which only a
+                    # process exit returns. The idle closer asks for exactly
+                    # that (VODRIP_ASR_IDLE_UNLOAD=1); nothing is in flight
+                    # here, so the row ledger stays clean.
+                    global _idle_exit_requested
+                    if not why and _idle_exit_requested:
+                        why = "idle unload requested (torch arena is release-on-exit)"
+                        _idle_exit_requested = False
                     if why:
                         logger.info(
                             "archive transcribe: idle generation ending (%s; "
