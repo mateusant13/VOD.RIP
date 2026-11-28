@@ -17,7 +17,9 @@ assertion it names:
     demands EXPECTED-RED, then restores the exact bytes and demands PASS;
   * the guard mutation arm deletes ONE branch of the checker in a temp copy and
     proves the corresponding negative arm goes wrongly green - i.e. the arm
-    depends on that branch - while the real file stays byte-identical.
+    depends on that branch - while the real file stays byte-identical;
+  * the scope arms prove an untouched historical receipt cannot block STEP 0,
+    while the SAME missing reading in a changed/checked receipt still reddens.
 
 Run:
     py -3 scripts/test_task_resolver_gate.py            # prints every arm, rc 0/1
@@ -134,7 +136,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT)
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 0, "PASS")
 
     # ------------------------------------------------- negative: gate missing
@@ -144,7 +146,7 @@ def run_all() -> list[Arm]:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT.replace(
             "`py -3 scripts/ok.py`", "nothing executable named here"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-NOT-EXECUTABLE")
 
     # ------------------------------------------- negative: gate file not real
@@ -153,7 +155,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT.replace("scripts/ok.py", "scripts/absent.py"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-NOT-EXECUTABLE")
 
     # ------------------------------------------------ negative: no EXPECTED-RED
@@ -164,7 +166,7 @@ def run_all() -> list[Arm]:
         _fixture(tmp, VALID_RECEIPT.replace(
             "drop the gate file -> EXPECTED-RED GATE-NOT-EXECUTABLE",
             "drop the gate file -> the row fails"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "CONTROL-MISSING")
 
     # ------------------------------------- negative: no fleet-gate reading, new
@@ -178,7 +180,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, no_reading)
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-READING-MISSING")
 
     # ------------------------------- legacy: same receipt, pre-adoption date
@@ -188,7 +190,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, no_reading.replace("date: 2026-10-25", "date: 2026-10-24"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 0, "LEGACY-READING")
 
     # -------------------------------------------- negative: reading w/o metric
@@ -202,7 +204,7 @@ def run_all() -> list[Arm]:
             "performance-gate: GREEN\n  reasons:\n    - commit-pct=63.3 < amber 80.0\n"
             "    - available-memory-pct=43.6 > amber 15.0\n  leases: heavy=0/1 light=0/3",
             "performance-gate: GREEN"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-READING-NO-METRICS")
 
     # ------------------------------------------------ negative: open row, strict
@@ -215,7 +217,7 @@ def run_all() -> list[Arm]:
             "| a counterexample in the same section refutes it | PASS |",
             "| A-2 | JUDGMENT | a prose judgement with evidence | runs/TC-fixture.md section 3 "
             "| a counterexample in the same section refutes it | UNKNOWN |"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "ROW-OPEN")
 
     # -------------------------------------- restoration: --allow-open reopens it
@@ -224,7 +226,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT.replace("| PASS |", "| UNKNOWN |"))
-        rc, out = _run(GATE, ["--repo", str(tmp), "--allow-open"])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all", "--allow-open"])
         _expect(arm, rc, out, 0, "PASS")
 
     # ------------------------------------------------ negative: gate-doubt absent
@@ -233,7 +235,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT.replace("7. gate-doubt:", "7. notes:"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-DOUBT-MISSING")
 
     # ------------------------------------------------------ negative: shallow
@@ -245,7 +247,7 @@ def run_all() -> list[Arm]:
         _fixture(tmp, VALID_RECEIPT.replace("   - verde-de-verdade: the fixture satisfies every "
                                             "required predicate\n", "")
                  .replace("   - falta-no-gate: a receipt dated before the adoption date\n", ""))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-DOUBT-SHALLOW")
 
     # ------------------------------------------------------- usage: no snapshot
@@ -293,9 +295,9 @@ def run_all() -> list[Arm]:
             arm.verdict(False, "mutation did not apply")
         else:
             receipt.write_bytes(mutated)
-            rc_red, out_red = _run(GATE, ["--repo", str(tmp)])
+            rc_red, out_red = _run(GATE, ["--repo", str(tmp), "--all"])
             receipt.write_bytes(before)
-            rc_green, _out_green = _run(GATE, ["--repo", str(tmp)])
+            rc_green, _out_green = _run(GATE, ["--repo", str(tmp), "--all"])
             arm.verdict(rc_red == 1 and "GATE-NOT-EXECUTABLE" in out_red and rc_green == 0,
                         "rc=%d/%d restored_sha=%s" % (rc_red, rc_green, _sha(receipt)[:12]))
 
@@ -317,8 +319,8 @@ def run_all() -> list[Arm]:
             _fixture(fixture_dir, VALID_RECEIPT.replace(
                 "drop the gate file -> EXPECTED-RED GATE-NOT-EXECUTABLE",
                 "drop the gate file -> the row fails"))
-            rc_mutant, out_mutant = _run(mutant, ["--repo", str(fixture_dir)])
-            rc_real, _ = _run(GATE, ["--repo", str(fixture_dir)])
+            rc_mutant, out_mutant = _run(mutant, ["--repo", str(fixture_dir), "--all"])
+            rc_real, _ = _run(GATE, ["--repo", str(fixture_dir), "--all"])
             arm.verdict(rc_mutant == 0 and rc_real == 1,
                         "mutant rc=%d (wanted 0), real rc=%d (wanted 1)" % (rc_mutant, rc_real))
 
@@ -332,7 +334,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, VALID_RECEIPT, name="receipt-r2.md")
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 0, "PASS")
         arm.verdict(arm.ok and "receipt-r2.md" in out,
                     arm.observed + " | names_receipt_r2=%s" % ("receipt-r2.md" in out))
@@ -345,7 +347,7 @@ def run_all() -> list[Arm]:
         _fixture(tmp, VALID_RECEIPT.replace(
             "drop the gate file -> EXPECTED-RED GATE-NOT-EXECUTABLE",
             "drop the gate file -> the row fails"), name="receipt-r2.md")
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "CONTROL-MISSING")
 
     # ------------------- a receipt SHAPE the path glob cannot see is still a receipt
@@ -368,7 +370,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _shape_fixture(tmp, VALID_RECEIPT, "state/audit/lane-probe/handoff.md")
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 0, "PASS")
         arm.verdict(arm.ok and "handoff.md" in out,
                     arm.observed + " | names_handoff=%s" % ("handoff.md" in out))
@@ -384,7 +386,7 @@ def run_all() -> list[Arm]:
             and "available-memory-pct" not in line and "leases:" not in line
             and "  reasons:" not in line)
         _shape_fixture(tmp, no_reading_shape, "state/audit/lane-probe/handoff.md")
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "GATE-READING-MISSING")
 
     arm = Arm("M3 guard mutation: deleting the shape arm lets the invented-shape receipt through",
@@ -411,8 +413,8 @@ def run_all() -> list[Arm]:
             # rc=2, so the arm would be judging nothing).
             _shape_fixture(fixture_dir, VALID_RECEIPT, "state/work/FIXTURE-1/lane/receipt.md")
             _shape_fixture(fixture_dir, no_reading_shape, "state/audit/lane-probe/handoff.md")
-            rc_mutant, out_mutant = _run(mutant, ["--repo", str(fixture_dir)])
-            rc_real, _out_real = _run(GATE, ["--repo", str(fixture_dir)])
+            rc_mutant, out_mutant = _run(mutant, ["--repo", str(fixture_dir), "--all"])
+            rc_real, _out_real = _run(GATE, ["--repo", str(fixture_dir), "--all"])
             arm.verdict(rc_mutant == 0 and rc_real == 1,
                         "mutant rc=%d (wanted 0), real rc=%d (wanted 1)" % (rc_mutant, rc_real))
 
@@ -437,7 +439,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, citing + cache_price)
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 0, "PASS")
 
     arm = Arm("N12 negative: a cache-hash citation with no CACHE/PRICE is refused",
@@ -446,7 +448,7 @@ def run_all() -> list[Arm]:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         _fixture(tmp, citing)
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "CACHE-SOURCE-MISSING")
 
     arm = Arm("N13 negative: CACHE/PRICE with a stubbed source is refused",
@@ -457,8 +459,184 @@ def run_all() -> list[Arm]:
         _fixture(tmp, citing + cache_price.replace(
             "- source: cache hash 6a89670e bound to checker sha256 4a2d7c4b, measured in the fixture",
             "- source: n/a"))
-        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc, out = _run(GATE, ["--repo", str(tmp), "--all"])
         _expect(arm, rc, out, 1, "CACHE-SOURCE-STUB")
+
+    # ------------------------------- change-set scope (the 83-receipt deadlock)
+    def _git(tmp: Path, *args: str) -> None:
+        proc = hidden_run(["git", "-C", str(tmp), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=30)
+        assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+
+    def _commit(tmp: Path) -> None:
+        _git(tmp, "add", "-A")
+        _git(tmp, "-c", "user.email=fixture", "-c", "user.name=fixture",
+             "commit", "-qm", "baseline")
+
+    def _history(tmp: Path) -> Path:
+        """A committed, unmodified, post-adoption receipt with no reading."""
+        _git(tmp, "init", "-q")
+        (tmp / "runs").mkdir()
+        target = tmp / "runs" / "TC-20261101-history.md"
+        target.write_text("date: 2026-11-01\n\nNo fleet-gate reading in this old record.\n",
+                          encoding="utf-8", newline="\n")
+        (tmp / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
+        _commit(tmp)
+        return target
+
+    scoped_valid = ("# Receipt - scoped fixture\n\ndate: 2026-10-25\n\n"
+                    "performance-gate: GREEN\n  commit-pct=1.0\n")
+    scoped_bad = "# Receipt - scoped fixture\n\ndate: 2026-10-25\n\nno reading here\n"
+
+    arm = Arm("S1 scoped: an untouched historical receipt does not block STEP 0",
+              "rc=0, checked=[], scope=change set, JSON contract intact")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        history = _history(tmp)
+        rc, out = _run(GATE, ["--repo", str(tmp), "--json"])
+        ok = (rc == 0 and '"verdict": "PASS"' in out and '"checked": []' in out
+              and '"scope": "change set (git diff HEAD + untracked)"' in out
+              and "TC-20261101-history.md" not in out)
+        arm.verdict(ok, "rc=%d %s" % (rc, out.replace("\n", " ")[:240]))
+        assert history.is_file()  # the fixture really carried the old receipt
+
+    arm = Arm("S2 negative: a CHANGED receipt with no reading is still refused",
+              "rc=1 GATE-READING-MISSING, then rc=0 after exact restore")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        _git(tmp, "init", "-q")
+        receipt = _fixture(tmp, scoped_valid)
+        _commit(tmp)
+        raw = receipt.read_bytes()
+        receipt.write_bytes(raw.replace(b"performance-gate: GREEN\n  commit-pct=1.0\n", b""))
+        rc_red, out_red = _run(GATE, ["--repo", str(tmp)])
+        receipt.write_bytes(raw)
+        rc_green, out_green = _run(GATE, ["--repo", str(tmp)])
+        arm.verdict(rc_red == 1 and "GATE-READING-MISSING" in out_red and rc_green == 0
+                    and "PASS - 0 receipt" in out_green and "NO-RECEIPTS-IN-SCOPE" in out_green,
+                    "rc=%d/%d restored_sha=%s" % (rc_red, rc_green, _sha(receipt)[:12]))
+
+    arm = Arm("S3 negative: a receipt created by this work is still refused",
+              "rc=1 GATE-READING-MISSING")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        _git(tmp, "init", "-q")
+        (tmp / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
+        _commit(tmp)
+        _fixture(tmp, scoped_bad, name="receipt-r3.md")  # untracked, non-ignored
+        rc, out = _run(GATE, ["--repo", str(tmp)])
+        _expect(arm, rc, out, 1, "GATE-READING-MISSING")
+
+    arm = Arm("S4 cannot-measure: an unreadable change set is never green",
+              "rc=3 CHANGE-SET-UNREADABLE; --all on the same fixture still judges")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        _fixture(tmp, scoped_valid)  # no .git: the diff cannot be read
+        rc, out = _run(GATE, ["--repo", str(tmp)])
+        rc_all, _ = _run(GATE, ["--repo", str(tmp), "--all"])
+        arm.verdict(rc == 3 and "CHANGE-SET-UNREADABLE" in out and rc_all == 0,
+                    "rc=%d rc_all=%d" % (rc, rc_all))
+
+    arm = Arm("S5 explicit --receipt is in scope even when gitignored",
+              "rc=1 GATE-READING-MISSING")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        _git(tmp, "init", "-q")
+        (tmp / ".gitignore").write_text("runs/*.md\n", encoding="utf-8", newline="\n")
+        (tmp / "runs").mkdir()
+        (tmp / "runs" / "TC-20261102-explicit.md").write_text(
+            "date: 2026-11-02\n\nno reading here\n", encoding="utf-8", newline="\n")
+        _commit(tmp)
+        rc, out = _run(GATE, ["--repo", str(tmp), "--receipt", "runs/TC-20261102-explicit.md"])
+        _expect(arm, rc, out, 1, "GATE-READING-MISSING")
+
+    arm = Arm("S6 guard mutation: removing the scope filter checks old receipts again",
+              "mutant rc=1 GATE-READING-MISSING where the real gate rc=0")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        source = GATE.read_text(encoding="utf-8")
+        needle = ("paths = [p for p in paths\n"
+                  "                     if _scope_key(p, repo).lower() in changed\n"
+                  "                     or str(p.resolve()).lower() in explicit]")
+        if needle not in source:
+            arm.verdict(False, "needle for the scope filter is gone from the gate")
+        else:
+            mutant = tmp / "task-resolver-gate.mutant.py"
+            mutant.write_text(source.replace(needle, "paths = list(paths)  # mutant: no scope filter"),
+                              encoding="utf-8", newline="\n")
+            fixture_dir = tmp / "repo"
+            fixture_dir.mkdir(parents=True, exist_ok=True)
+            _history(fixture_dir)
+            rc_mutant, out_mutant = _run(mutant, ["--repo", str(fixture_dir)])
+            rc_real, _ = _run(GATE, ["--repo", str(fixture_dir)])
+            arm.verdict(rc_mutant == 1 and "GATE-READING-MISSING" in out_mutant and rc_real == 0,
+                        "mutant rc=%d (wanted 1), real rc=%d (wanted 0)" % (rc_mutant, rc_real))
+
+    arm = Arm("S7 negative: a case-renamed changed receipt with no reading is refused",
+              "rc=1 GATE-READING-MISSING; dropping case-folding goes wrongly green")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        source = GATE.read_text(encoding="utf-8")
+        needle = "_scope_key(p, repo).lower() in changed"
+        changed_needle = "changed = {name.lower() for name in changed}"
+        if needle not in source or changed_needle not in source:
+            arm.verdict(False, "needle for case-folding is gone from the gate")
+        else:
+            _git(tmp, "init", "-q")
+            _git(tmp, "config", "core.ignorecase", "true")
+            (tmp / "runs").mkdir()
+            old = tmp / "runs" / "TC-20261106-Case.md"
+            old.write_text(scoped_valid, encoding="utf-8", newline="\n")
+            (tmp / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
+            _commit(tmp)
+            old.rename(tmp / "runs" / "tc-20261106-case.md")
+            (tmp / "runs" / "tc-20261106-case.md").write_text(
+                scoped_bad, encoding="utf-8", newline="\n")
+            rc, out = _run(GATE, ["--repo", str(tmp)])
+            mutant = tmp / "case-mutant.py"
+            mutant.write_text(source.replace(changed_needle, "changed = set(changed)")
+                              .replace(needle, "_scope_key(p, repo) in changed"),
+                              encoding="utf-8", newline="\n")
+            rc_mutant, _ = _run(mutant, ["--repo", str(tmp)])
+            mutant.unlink(missing_ok=True)
+            arm.verdict(rc == 1 and "GATE-READING-MISSING" in out and rc_mutant == 0,
+                        "rc=%d (wanted 1), mutant rc=%d (wanted 0)" % (rc, rc_mutant))
+
+    arm = Arm("S8 negative: a quoted non-ASCII receipt path with no reading is refused",
+              "rc=1 GATE-READING-MISSING; dropping core.quotePath=false goes wrongly green")
+    arms.append(arm)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        source = GATE.read_text(encoding="utf-8")
+        needle = '["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"]'
+        if needle not in source:
+            arm.verdict(False, "needle for core.quotePath=false is gone from the gate")
+        else:
+            _git(tmp, "init", "-q")
+            _git(tmp, "config", "core.quotePath", "true")
+            (tmp / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
+            _commit(tmp)
+            (tmp / "runs").mkdir()
+            (tmp / "runs" / "TC-20261103-\u00edcone.md").write_text(
+                scoped_bad, encoding="utf-8", newline="\n")
+            rc, out = _run(GATE, ["--repo", str(tmp)])
+            mutant = tmp / "quote-mutant.py"
+            mutant.write_text(source.replace(needle, '["diff", "--name-only", "HEAD"]')
+                              .replace('["-c", "core.quotePath=false", "ls-files", '
+                                       '"--others", "--exclude-standard"]',
+                                       '["ls-files", "--others", "--exclude-standard"]'),
+                              encoding="utf-8", newline="\n")
+            rc_mutant, _ = _run(mutant, ["--repo", str(tmp)])
+            mutant.unlink(missing_ok=True)
+            arm.verdict(rc == 1 and "GATE-READING-MISSING" in out and rc_mutant == 0,
+                        "rc=%d (wanted 1), mutant rc=%d (wanted 0)" % (rc, rc_mutant))
 
     # -------------------------------------- the real gate file was not mutated
     arm = Arm("Z1 the gate under test is byte-identical to its pre-control bytes",
@@ -474,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT - a capture stream without reconfigure must not change the control verdict
             pass
     arms = run_all()
     failed = [a for a in arms if not a.ok]

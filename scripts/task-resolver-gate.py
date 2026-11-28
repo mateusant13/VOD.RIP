@@ -27,10 +27,11 @@ So this gate reads the receipt and refuses three things:
 
 SCOPE, NAMED NOT SILENT
 -----------------------
-The corpus is built from TWO arms, because a path glob alone cannot see a shape
-nobody has invented yet.
+The candidate corpus is built from TWO arms, because a path glob alone cannot
+see a shape nobody has invented yet. Only receipts touched by the work being
+verified are then checked; `--all` checks the whole candidate corpus.
 
-**Path arm** - the documented homes, unconditional: `state/work/<task>/<lane>/
+**Path arm** - the documented homes: `state/work/<task>/<lane>/
 receipt*.md` (lane dispatch receipts, the subagent-worklist contract) plus
 `runs/TC-*.md` and `runs/PM-*.md` (task records / postmortems). A file here is
 opened even if it is empty, so a receipt that forgot its markers is still
@@ -55,7 +56,19 @@ Excluded, by name, both arms:
   * non-markdown state (`state/audit/queue.json`, `state/elevation/*`) - data,
     not records.
 
-The fleet-gate reading is required for every receipt in that corpus dated
+**Change-set scope (default)** - the two arms above define what *can* be a
+receipt; the gate checks only receipts touched by the work being verified. The
+change set is `git diff --name-only HEAD` + `git ls-files --others
+--exclude-standard`, the same convention `scripts/fast-loop.py` uses for "what
+I just changed". Every explicit `--receipt PATH` is in scope. Measured
+2026-11-28: 83 ignored historical `runs/*.md` records with no fleet-gate
+reading reddened every STEP 0 run of `scripts/verify.ps1`, including records no
+lane was touching. A gitignored receipt is archive material; name it with
+`--receipt` to put it in scope (control S5). An unreadable change set is
+CANNOT-MEASURE (rc=3, `code=CHANGE-SET-UNREADABLE`): "I could not see the diff"
+never reads green.
+
+The fleet-gate reading is required for every checked receipt dated
 ADOPTION_DATE or later. Earlier receipts are reported as `legacy` with their
 date and are not failed: the rule was adopted 2026-10-25, and a gate that
 retro-fails records it never governed is a gate nobody can turn on.
@@ -66,23 +79,27 @@ task-resolver contract. A `runs/` capsule keeps its own template.
 
 CONTRACT (`--help` is the contract)
 -----------------------------------
-    py -3 scripts/task-resolver-gate.py --repo . [--receipt PATH]... [--allow-open] [--json]
+    py -3 scripts/task-resolver-gate.py --repo . [--receipt PATH]... [--allow-open] [--all] [--json]
     py -3 scripts/task-resolver-gate.py --todo PATH --snapshot PATH
 
 Exit codes carry the verdict, never a cause:
-    0  PASS       every checked receipt satisfied every required predicate
+    0  PASS       every checked receipt satisfied every required predicate;
+                an empty change set checks nothing and says so
     1  RED        a verdict about the records; the printed line names `code=`
-    2  NO-VERDICT an input or the corpus could not be read / was empty
-    3  USAGE      the arguments themselves are wrong
+    2  NO-VERDICT an input could not be read, or `--all` found no receipts
+    3  USAGE / CANNOT-MEASURE  bad arguments, or the change set could not be
+                read; the printed line names `code=`
 
-`code=` values: NO-RECEIPTS, UNREADABLE, GATE-READING-MISSING,
+`code=` values: NO-RECEIPTS, CHANGE-SET-UNREADABLE, NO-RECEIPTS-IN-SCOPE,
+UNREADABLE, GATE-READING-MISSING,
 GATE-READING-NO-METRICS, GATE-READING-NO-DATE, NO-ACCEPTANCE-TABLE,
 ROW-SHAPE, CLASS-INVALID, VERDICT-INVALID, GATE-NOT-EXECUTABLE,
 CONTROL-MISSING, FALSIFIER-MISSING, ROW-OPEN, SELF-AUDIT-MISSING,
 GATE-DOUBT-MISSING, GATE-DOUBT-SHALLOW, TODO-SNAPSHOT-MISMATCH,
 TODO-SNAPSHOT-UNREADABLE.
 
-Read-only: it opens receipts and resolves paths. It runs nothing it finds.
+Read-only: it opens receipts, resolves paths, and asks git what changed. It
+runs none of the gates it finds.
 """
 
 from __future__ import annotations
@@ -90,7 +107,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -140,7 +159,7 @@ def force_utf8_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT - a capture stream without reconfigure must not change the verdict
             pass
 
 
@@ -165,6 +184,47 @@ def _read(path: Path) -> str | None:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _git_kwargs() -> dict:
+    # ponytail: one Windows flag; upgrade path = scripts/lib/hidden_exec.py's
+    # no_window_kwargs if this file stops being copied wholesale into fixtures.
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
+
+def _changed_paths(repo: Path) -> tuple[set[str], str | None]:
+    """The files this work touched: tracked diff against HEAD + new untracked files.
+
+    Ignored files are deliberately excluded: the archive's historical receipts
+    are gitignored (`runs/*.md`), so they are not part of a change set and must
+    not block a run that never touched them. A failed query returns no verdict,
+    never an empty (green) change set.
+    """
+    out: set[str] = set()
+    try:
+        # core.quotePath=false: a C-quoted `TC-...-\303\255cone.md` from git
+        # never matches the on-disk path, so a changed receipt escapes the gate.
+        for args in (["-c", "core.quotePath=false", "diff", "--name-only", "HEAD"],
+                     ["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]):
+            proc = subprocess.run(  # impl-gate: allow-SUBPROCESS-NO-CONSOLE - **_git_kwargs() carries CREATE_NO_WINDOW
+                ["git", "-C", str(repo), *args], capture_output=True,
+                text=True, timeout=20, **_git_kwargs())
+            if proc.returncode != 0:
+                return set(), "git %s rc=%d: %s" % (" ".join(args), proc.returncode,
+                                                    proc.stderr.strip()[:200])
+            out |= {line.strip().replace("\\", "/")
+                    for line in proc.stdout.splitlines() if line.strip()}
+    except (OSError, subprocess.SubprocessError) as exc:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT - failure is returned as rc=3 CANNOT-MEASURE, never swallowed
+        return set(), "git unavailable (%s)" % type(exc).__name__
+    return out, None
+
+
+def _scope_key(path: Path, repo: Path) -> str:
+    """Repo-relative, forward-slash path; '' when the path is outside the repo."""
+    try:
+        return str(path.resolve().relative_to(repo)).replace("\\", "/")
+    except ValueError:
+        return ""
 
 
 def _cells(line: str) -> list[str] | None:
@@ -523,11 +583,14 @@ def build_parser() -> argparse.ArgumentParser:
         description="Check task receipts for the acceptance-to-gate map, the fleet-gate "
                     "reading, the SELF-AUDIT block, and (with --todo/--snapshot) the frozen "
                     "dispatch snapshot.",
-        epilog="Exit codes: 0 PASS / 1 RED / 2 NO-VERDICT / 3 USAGE.",
+        epilog="Exit codes: 0 PASS / 1 RED / 2 NO-VERDICT / 3 USAGE or CANNOT-MEASURE.",
     )
     parser.add_argument("--repo", default=".", help="repository root (default: .)")
+    parser.add_argument("--all", action="store_true",
+                        help="check every receipt in the corpus, not just receipts touched "
+                             "by the current change set (archive audits)")
     parser.add_argument("--receipt", action="append", default=[],
-                        help="extra receipt path to check (repeatable; added to the corpus)")
+                        help="extra receipt path to check (repeatable; always in scope)")
     parser.add_argument("--allow-open", action="store_true",
                         help="permit UNKNOWN / NOT RUN verdicts (mid-flight check; never closure)")
     parser.add_argument("--todo", help="TODO path for the dispatch-snapshot arm")
@@ -550,16 +613,44 @@ def main(argv: list[str] | None = None) -> int:
     findings: list[Finding] = []
     checked: list[str] = []
     detail = ""
+    scope = "dispatch snapshot"
 
     if args.todo:
         findings, detail = check_todo_snapshot(Path(args.todo), Path(args.snapshot))
         checked.append("dispatch-snapshot")
     else:
         paths = corpus(repo, args.receipt)
-        if not paths:
-            print("task-resolver-gate: NO-VERDICT code=NO-RECEIPTS - the corpus under %s is empty"
-                  % repo)
-            return 2
+        if args.all:
+            scope = "full corpus"
+            if not paths:
+                print("task-resolver-gate: NO-VERDICT code=NO-RECEIPTS - the corpus under %s is empty"
+                      % repo)
+                return 2
+        else:
+            scope = "change set (git diff HEAD + untracked)"
+            changed, err = _changed_paths(repo)
+            if err:
+                detail = "CHANGE-SET-UNREADABLE - %s" % err
+                if args.json:
+                    print(json.dumps({"verdict": "CANNOT-MEASURE", "checked": [], "scope": scope,
+                                      "detail": detail, "findings": []}, indent=2))
+                else:
+                    print("task-resolver-gate: CANNOT-MEASURE code=%s" % detail)
+                return 3
+            # Windows is case-insensitive but git reports its own spelling: a
+            # case-only rename of a receipt must not drop it from the change set.
+            changed = {name.lower() for name in changed}
+            explicit = set()
+            for item in args.receipt:
+                candidate = Path(item)
+                explicit.add(str((candidate if candidate.is_absolute() else repo / candidate)
+                                 .resolve()).lower())
+            paths = [p for p in paths
+                     if _scope_key(p, repo).lower() in changed
+                     or str(p.resolve()).lower() in explicit]
+            if not paths:
+                findings.append(Finding(repo / "<change-set>", "NO-RECEIPTS-IN-SCOPE",
+                                        "no receipts touched by the current change set", fatal=False))
         for path in paths:
             checked.append(str(path.relative_to(repo)) if path.is_relative_to(repo) else str(path))
             findings.extend(check_receipt(path, repo, args.allow_open))
@@ -572,12 +663,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "verdict": verdict,
             "checked": checked,
+            "scope": scope,
             "detail": detail,
             "findings": [{"code": f.code, "path": f.path.name, "detail": f.detail,
                           "fatal": f.fatal} for f in findings],
         }, indent=2))
     else:
         print("task-resolver-gate: %s - %d receipt(s)/record(s) checked" % (verdict, len(checked)))
+        print("  scope  %s" % scope)
         for name in checked:
             print("  checked %s" % name)
         for finding in notes + fatal:
