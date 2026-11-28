@@ -12,8 +12,9 @@ live one module over, named by that lane as out of its slice:
     extraction inline in ``import-browser``.
 
 Two arms per module:
-  * AST -- no async function calls one of those leaves directly; it must be a
-    ``run_in_threadpool`` / ``asyncio.to_thread`` argument or a helper's body.
+  * AST -- no async function calls one of those leaves, or a sync helper that
+    reaches one, directly; both must be ``run_in_threadpool`` /
+    ``asyncio.to_thread`` arguments.
   * behavioural -- the route answers while that leaf sleeps, and health stays
     fast. The RED control sleeps inside the leaf on the loop.
 
@@ -47,14 +48,53 @@ _HEALTH_WAIT_S = 1.5
 _SLEEP_S = 2.0
 
 
+def _blocking_helpers(tree: ast.Module) -> set[str]:
+    """Module-level sync helpers whose bodies reach a blocking leaf.
+
+    Calling one inline from a coroutine is the same I/O one frame down.
+    """
+    helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+    def leaves(node: ast.AST) -> set[str]:
+        found: set[str] = set()
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                base = call.func.value.id if isinstance(call.func.value, ast.Name) else ""
+                leaf = f"{base}.{call.func.attr}"
+                if leaf in BLOCKING_LEAVES:
+                    found.add(leaf)
+        return found
+
+    reached = {name: leaves(node) for name, node in helpers.items()}
+    called = {
+        name: {
+            call.func.id for call in ast.walk(node)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        }
+        for name, node in helpers.items()
+    }
+    for _ in range(len(helpers) + 1):
+        changed = False
+        for name in helpers:
+            for callee in called[name]:
+                if reached.get(callee) and not reached[callee] <= reached[name]:
+                    reached[name] |= reached[callee]
+                    changed = True
+        if not changed:
+            break
+    return {name for name, found in reached.items() if found}
+
+
 def _blocking_calls_in_async_routes(path: Path) -> list[tuple[int, str, str]]:
     """(lineno, route, leaf) for every blocking leaf called on the loop.
 
     A leaf passed to ``run_in_threadpool`` / ``asyncio.to_thread`` is an
     *argument*, never a direct call, so it cannot be flagged; only a real call
-    from a coroutine body (not from a nested ``def`` helper) counts.
+    from a coroutine body (not from a nested ``def`` helper) counts. A
+    module-level sync helper that reaches a leaf counts as well.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    helpers = _blocking_helpers(tree)
     bad: list[tuple[int, str, str]] = []
     stack: list[str] = []
     sync_depth = 0
@@ -87,11 +127,14 @@ def _blocking_calls_in_async_routes(path: Path) -> list[tuple[int, str, str]]:
                 self.generic_visit(node)
 
         def visit_Call(self, node):
-            if stack and sync_depth == 0 and isinstance(node.func, ast.Attribute):
-                base = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
-                leaf = f"{base}.{node.func.attr}"
-                if leaf in BLOCKING_LEAVES:
-                    bad.append((node.lineno, stack[-1], leaf))
+            if stack and sync_depth == 0:
+                if isinstance(node.func, ast.Attribute):
+                    base = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
+                    leaf = f"{base}.{node.func.attr}"
+                    if leaf in BLOCKING_LEAVES:
+                        bad.append((node.lineno, stack[-1], leaf))
+                elif isinstance(node.func, ast.Name) and node.func.id in helpers:
+                    bad.append((node.lineno, stack[-1], f"helper:{node.func.id}"))
             self.generic_visit(node)
 
     Visit().visit(tree)

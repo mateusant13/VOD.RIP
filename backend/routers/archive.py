@@ -3901,7 +3901,8 @@ async def archive_context_join(req: ContextJoinRequest):
         hits, _ = await asyncio.wait_for(
             asyncio.to_thread(_search, "broad"), timeout=_SEARCH_TIMEOUT_S
         )
-    plan = build_context_join_segments(
+    plan = await asyncio.to_thread(
+        build_context_join_segments,
         hits,
         window_sec=window,
         max_sec=max_sec,
