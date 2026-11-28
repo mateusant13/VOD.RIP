@@ -68,8 +68,15 @@ def big_archive():
             MANIFEST.write_bytes(keep)
 
 
+@pytest.mark.timeout(360)
 def test_hashes_an_archive_larger_than_two_gib(big_archive):
-    """RED: put readFileSync back in sha256() and this fails ERR_FS_FILE_TOO_LARGE."""
+    """RED: put readFileSync back in sha256() and this fails ERR_FS_FILE_TOO_LARGE.
+
+    The child already declares a 300 s ceiling; pytest.ini's global 180 s
+    killed this arm first under the 20 % suite ceiling (measured 2026-11-28:
+    a thread-dump Timeout at `subprocess.run`, no JUnit written at all).
+    The outer deadline must be LONGER than the inner one, never shorter.
+    """
     proc = subprocess.run(
         ["node", str(SCRIPT), VERSION],
         cwd=str(REPO),
