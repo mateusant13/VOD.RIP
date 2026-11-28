@@ -24,7 +24,8 @@ import threading
 import time
 from typing import Optional
 
-_TIMING_LEDGER = pathlib.Path(__file__).resolve().parent.parent.parent / "state" / "preview-timing.jsonl"
+_DEFAULT_TIMING_LEDGER = pathlib.Path(__file__).resolve().parent.parent.parent / "state" / "preview-timing.jsonl"
+_TIMING_LEDGER = _DEFAULT_TIMING_LEDGER
 
 # A TEST MUST NOT WRITE THE PRODUCT'S LEDGER (measured 2026-11-26). The pytest
 # arms `sid=live0001` / `sid=live-hed` appended their synthetic serves to
@@ -41,6 +42,15 @@ def _ledger_path() -> pathlib.Path:
     explicit = os.environ.get("VODRIP_PREVIEW_TIMING_LEDGER", "").strip()
     if explicit:
         return pathlib.Path(explicit)
+    # A caller that already redirected the module global wins: the pytest branch
+    # exists to keep the SUITE off the product's `state/` file, not to override a
+    # test (or a probe) that pointed the ledger somewhere of its own. Measured
+    # 2026-11-27: six liveness arms monkeypatch `_TIMING_LEDGER` to a `tmp_path`
+    # and then asserted on a file the drainer never wrote, because this function
+    # answered with the pid-keyed temp path instead - the arms could not fail for
+    # the reason they were written for.
+    if _TIMING_LEDGER != _DEFAULT_TIMING_LEDGER:
+        return _TIMING_LEDGER
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return pathlib.Path(tempfile.gettempdir()) / f"vodrip-preview-timing-test-{os.getpid()}.jsonl"
     return _TIMING_LEDGER
