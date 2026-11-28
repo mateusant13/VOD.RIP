@@ -24,8 +24,8 @@ BEFORE the kill. `--protect` names images that must survive; a protected image
 in the target set aborts the WHOLE run rather than silently skipping.
 
 Usage:
-  py -3 scripts/prockill.py --exe Something.exe --under "I:/Vendor"          # dry
-  py -3 scripts/prockill.py --exe Something.exe --under "I:/Vendor" --yes    # kill
+  py -3 scripts/prockill.py --exe Something.exe --under "<dir-with-your-exes>"          # dry
+  py -3 scripts/prockill.py --exe Something.exe --under "<dir-with-your-exes>" --yes    # kill
   py -3 scripts/prockill.py --pid 1234 --yes
   py -3 scripts/prockill.py --exe Foo.exe --protect Code.exe,explorer.exe --yes
 
@@ -56,11 +56,12 @@ def _real(p: str | None) -> str:
 def _under_prefix(under: str) -> str:
     """`under` as a CONTAINMENT prefix, with its separator.
 
-    Review finding 8, measured: `realpath("I:/Vendor")` is `i:/vendor` and
-    `i:/vendor2/app.exe`.startswith("i:/vendor")` is True -- so `--under I:/Vendor`
-    selected `I:/Vendor2\app.exe` and `I:/Vendor-old\app.exe` and would have
-    terminated them. Requiring the trailing separator makes the sibling
-    directory its own, which is the whole point of naming a directory.
+    Review finding 8, measured on one vendor tree: `realpath` lowercased it to
+    `.../vendor` and `.../vendor2/app.exe`.startswith(".../vendor")` was True --
+    so naming one directory selected the sibling `vendor2\app.exe` and
+    `vendor-old\app.exe` and would have terminated them. Requiring the trailing
+    separator makes the sibling directory its own, which is the whole point of
+    naming a directory.
     """
     p = _real(under)
     if not p:
@@ -112,7 +113,7 @@ def main() -> int:
         if args.pid and r["pid"] != args.pid:
             continue
         # N3 (review): `--pid` used to DISCARD --exe/--under entirely, so
-        # `--pid N --under I:/Vendor --yes` killed pid N wherever it lived. A
+        # `--pid N --under <dir> --yes` killed pid N wherever it lived. A
         # filter the operator typed is a guard, never a decoration: every
         # filter given must agree, in every form.
         if want_exe and r["name"].lower() != want_exe:

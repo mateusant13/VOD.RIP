@@ -69,6 +69,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wt
 import json
+import os
 import re
 import signal
 import sqlite3
@@ -103,6 +104,68 @@ ORPHAN_ARCHIVES = (r"%APPDATA%\VOD.RIP\archive.db", r"G:\VOD.RIP-data\archive.db
 DEFAULT_API = "http://127.0.0.1:7897"
 DEFAULT_JSONL = REPO_ROOT / "tmp" / "liveness.jsonl"
 DEFAULT_VERDICT = REPO_ROOT / "tmp" / "verify-verdict.json"
+
+#: Spoken when `%APPDATA%` cannot be resolved. The guard must never compare an
+#: orphan entry against a literal that cannot exist on this host and then report
+#: the archive clean: that miss IS the defect this helper replaced.
+ORPHAN_PLACEHOLDER_UNRESOLVED = (
+    "the orphan-archive guard could not resolve %APPDATA% "
+    "(APPDATA is unset and the home directory is unknown)"
+)
+
+#: Diagnostics already printed. Typed and printed ONCE per process: a per-call
+#: print would be one line per sample for the life of the daemon.
+_printed_diagnostics: set[str] = set()
+
+
+def _say_once(detail: str) -> None:
+    if detail in _printed_diagnostics:
+        return
+    _printed_diagnostics.add(detail)
+    print(f"probe: {detail}", file=sys.stderr)
+
+
+def _orphan_norm(orphan: str) -> str | None:
+    """*orphan* normalised for comparison, or None when `%APPDATA%` is unresolved.
+
+    Resolved from THIS process's environment on every call. The previous code
+    substituted a hardcoded user path, so on any host with a differently named
+    profile the comparison was against a literal that cannot match, and the
+    guard silently reported every archive clean.
+    """
+    low = orphan.lower().replace("/", "\\")
+    if "%appdata%" not in low:
+        return low
+    appdata = os.environ.get("APPDATA", "").strip()
+    if not appdata:
+        try:
+            appdata = str(Path.home() / "AppData" / "Roaming")
+        except (RuntimeError, OSError):
+            return None
+    return low.replace("%appdata%", appdata.lower().replace("/", "\\").rstrip("\\"))
+
+
+def orphan_refusal(archive: str) -> str | None:
+    """Why *archive* must not be read as an ORPHANED predecessor, or None.
+
+    The ONE comparison both pickers use. Two hand-written copies of it drifted
+    (`administrador` vs `administrator`), and the copy that drifted was the one
+    that never matched, so the orphan guard was prose on this machine. An entry
+    whose placeholder cannot be resolved is a diagnostic refusal, never a skip.
+    """
+    low = (archive or "").lower().replace("/", "\\")
+    unresolved: list[str] = []
+    for orphan in ORPHAN_ARCHIVES:
+        norm = _orphan_norm(orphan)
+        if norm is None:
+            unresolved.append(orphan)
+        elif norm and norm in low:
+            return f"refusing to read an ORPHANED archive: {archive}"
+    if unresolved:
+        _say_once(ORPHAN_PLACEHOLDER_UNRESOLVED)
+        return (f"{ORPHAN_PLACEHOLDER_UNRESOLVED} - cannot classify {archive} "
+                f"against {', '.join(unresolved)}")
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -168,7 +231,7 @@ def process_start_iso(pid: int | None) -> str | None:
             return epoch.replace(tzinfo=timezone.utc).isoformat(timespec="seconds")
         finally:
             k32.CloseHandle(handle)
-    except Exception:
+    except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — kernel32/handle acquisition can fail in driver- or permission-specific ways; the identity is then reported UNKNOWN, never guessed, and a raise here would kill the probe loop
         return None
 
 
@@ -271,12 +334,9 @@ def pick_real_youtube_video(archive: str) -> dict:
     be read is ``not_measured`` with the reason, never an empty id that would
     quietly turn the preview check into a no-op pass.
     """
-    low = (archive or "").lower().replace("/", "\\")
-    for orphan in ORPHAN_ARCHIVES:
-        o = orphan.lower().replace("/", "\\").replace("%appdata%", r"c:\users\administrador\appdata\roaming")
-        if o in low:
-            return {"ok": False, "video_id": None,
-                    "reason": f"refusing to read an ORPHANED archive: {archive}"}
+    refusal = orphan_refusal(archive)
+    if refusal:
+        return {"ok": False, "video_id": None, "reason": refusal}
     try:
         uri = "file:" + archive.replace("\\", "/") + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=10)
@@ -294,7 +354,7 @@ def pick_real_youtube_video(archive: str) -> dict:
                 if not _shape_ok("youtube", row[0]):
                     continue
                 return {"ok": True, "video_id": row[0], "channel": row[1],
-                        "title": (row[2] or "")[:80], "duration_sec": row[3],
+                        "title": (row[2] or "")[:80], "duration_sec": row[3],  # impl-gate: allow-SILENT-TRUNCATION — a title is a display excerpt for the sample, not a population; the row count that WAS scanned ships as candidates_considered
                         "archive": archive, "reason": None,
                         "candidates_considered": seen}
             return {"ok": False, "video_id": None,
@@ -558,12 +618,9 @@ def pick_real_platform_videos(archive: str,
     def _all_fail(why: str) -> dict:
         return {p: {"ok": False, "video_id": None, "reason": why} for p in names}
 
-    low = (archive or "").lower().replace("/", "\\")
-    for orphan in ORPHAN_ARCHIVES:
-        o = orphan.lower().replace("/", "\\").replace(
-            "%appdata%", r"c:\users\administrator\appdata\roaming")
-        if o in low:
-            return _all_fail(f"refusing to read an ORPHANED archive: {archive}")
+    refusal = orphan_refusal(archive)
+    if refusal:
+        return _all_fail(refusal)
     try:
         uri = "file:" + archive.replace("\\", "/") + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=10)
@@ -586,7 +643,7 @@ def pick_real_platform_videos(archive: str,
                     if not _shape_ok(p, row[0]):
                         continue
                     out[p] = {"ok": True, "video_id": row[0], "channel": row[1],
-                              "title": (row[2] or "")[:80], "duration_sec": row[3],
+                              "title": (row[2] or "")[:80], "duration_sec": row[3],  # impl-gate: allow-SILENT-TRUNCATION — a title is a display excerpt for the sample, not a population; the row count that WAS scanned ships as candidates_considered
                               "archive": archive, "reason": None,
                               "candidates_considered": seen}
                     break
