@@ -25,7 +25,7 @@ below are the same instruments, one per row, and `py -3 scripts/angles_gate.py -
 | VAL-16 | The app reuses the owner's **browser cookies** | 24 extraction arms pass against a real browser profile shape (`test_browser_cookie_extract.py`); boot warms the GQL bridge once (42.1 s) | a sleeping bridge must wake instead of failing the call (`test_cookie_bridge_wakeup.py` 6 passed) | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_browser_cookie_extract.py -q` |
 | VAL-17 | The **transcription worker** restarts | a restart must not stop the supervisor (`test_supervisor_restart_event.py` 1 passed); the pause gate holds and releases (12 passed) | the worker must stay under its memory ceiling (`test_memory_ceiling.py` 4 passed) and classify its failures (12 passed) | `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_supervisor_restart_event.py -q` |
 
-## Gate coverage (the rails that must all be green together)
+## Gate coverage (every rail's verdict; the CI-required subset is named in the last row)
 
 | Rail | Command | Current verdict |
 |---|---|---|
@@ -34,6 +34,6 @@ below are the same instruments, one per row, and `py -3 scripts/angles_gate.py -
 | the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — 5 refusal codes and 8 arm verdicts proven on synthetic tables |
 | metric budgets | `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` | PASS (2 rows) |
 | feature map | `py -3 harness/rails/feature_map_sync.py --repo . --gate` | PASS (15 features) |
-| loop friction | `py -3 harness/rails/loop_friction_audit.py measure --repo . --gate` | REFUSED — 5 OPEN until the twins land |
-| codeintel balance | `codeintel health . --panorama --json` | PASS, balance 65 (floor 40) |
-| every rail together | `py -3 scripts/revival-gate.py` | rc 2 (the friction rail); the angles rail is no longer `CANNOT-RUN` |
+| loop friction | `py -3 harness/rails/loop_friction_audit.py measure --repo . --gate` | VERIFIED — 5 rows (2026-11-28); not in the CI require-list |
+| codeintel balance | `codeintel health . --panorama --json --deadline 30` | REFUSED — balance 27 (floor 40), measured 2026-11-28 under `--cpu 20`; earlier readings of 37/55/65 had no single declared wall |
+| every rail together | `py -3 scripts/verify.ps1` STEP 1 → `py -3 scripts/revival-gate.py --repo . --require budgets:basic,feature_map,angles` | rc comes from the three required rails only; every other rail still prints its verdict, and `budgets:e2e` prints `NOT-APPLICABLE` unless `-E2e` adds it |

@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -73,7 +75,8 @@ def _real_bytes() -> tuple[str, str]:
     return step1, tail
 
 
-def _harness(tmp_path: Path, rc: int, *, skip: bool, strict: bool) -> tuple[Path, Path]:
+def _harness(tmp_path: Path, rc: int, *, skip: bool, strict: bool,
+             e2e: bool = False) -> tuple[Path, Path]:
     step1, tail = _real_bytes()
     calls = tmp_path / "calls.jsonl"
     verdict = tmp_path / "verdict.json"
@@ -101,7 +104,7 @@ $python = {_ps(python)}
 $repoRoot = {_ps(str(tmp_path / "repo"))}
 $verdictFile = {_ps(str(verdict))}
 $SkipRevival = ${'true' if skip else 'false'}
-$E2e = $false
+$E2e = ${'true' if e2e else 'false'}
 $Strict = ${'true' if strict else 'false'}
 $recordsNotMeasured = $false
 $gateExit = 0
@@ -120,11 +123,16 @@ $gateExit = 0
 
 
 def _run(tmp_path: Path, rc: int, *, skip: bool = False,
-         strict: bool = False) -> tuple[subprocess.CompletedProcess, list[dict]]:
+         strict: bool = False, e2e: bool = False) -> tuple[subprocess.CompletedProcess, list[dict]]:
     pwsh = shutil.which("pwsh")
     if not pwsh:
-        pytest.skip("pwsh is not on PATH; STEP 1 activation needs a real PowerShell")
-    script, calls = _harness(tmp_path, rc, skip=skip, strict=strict)
+        # The quality auditor reads the expiry tag from the SKIP STATEMENT, not
+        # from the line above it: the tag must sit inside the open call.
+        pytest.skip(
+            # skip-until: 2027-06-30 needs pwsh on PATH; install PowerShell 7 to restore the STEP 1 activation proof
+            "CANNOT-MEASURE: pwsh is not on PATH; STEP 1 activation proof DID NOT RUN"
+        )
+    script, calls = _harness(tmp_path, rc, skip=skip, strict=strict, e2e=e2e)
     proc = subprocess.run(
         [pwsh, "-NoProfile", "-File", str(script)],
         cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
@@ -139,19 +147,24 @@ def _run(tmp_path: Path, rc: int, *, skip: bool = False,
     return proc, invocations
 
 
-def _assert_dispatch(tmp_path: Path, invocations: list[dict]) -> None:
+def _assert_dispatch(tmp_path: Path, invocations: list[dict], *, e2e: bool = False) -> None:
     assert len(invocations) == 1, invocations
     inv = invocations[0]
     expected = [
         str(VERIFY_PS1.parent / "revival-gate.py"),
         "--repo",
         str(tmp_path / "repo"),
+        "--require",
+        "budgets:basic,feature_map,angles",
     ]
+    if e2e:
+        expected += ["--add", "budgets:e2e"]
     assert os.path.normcase(inv["FilePath"]) == os.path.normcase(sys.executable)
     got = inv["Arguments"]
-    assert len(got) == len(expected), got
     assert os.path.normcase(got[0]) == os.path.normcase(expected[0]), got
-    assert got[1:3] == expected[1:3], got
+    # The whole argv is the contract: a dropped --require or an extra rail is
+    # a wrapper drift, even if the gate script and repo path still match.
+    assert got[1:] == expected[1:], got
 
 
 class TestStep1ActivationThroughRealCaller:
@@ -216,3 +229,26 @@ class TestStep1ActivationThroughRealCaller:
         assert strict.returncode == 3, strict_out  # skipped is never a pass
         assert "STEP 1 revival rails: NOT_MEASURED (-SkipRevival)" in strict.stdout, strict_out
         assert strict_inv == [], strict_inv
+
+    def test_e2e_flag_adds_the_registered_journeys_rail(self, tmp_path):
+        proc, inv = _run(tmp_path, rc=0, e2e=True)
+        out = proc.stdout + proc.stderr
+        assert proc.returncode == 0, out
+        assert "STEP 1 revival rails: PASS" in proc.stdout, out
+        _assert_dispatch(tmp_path, inv, e2e=True)
+        assert "budgets:e2e" in inv[0]["Arguments"], inv
+
+
+class TestMissingPwshIsDeclaredCannotMeasure:
+    def test_the_host_tool_gap_is_bounded_and_not_a_silent_pass(self):
+        lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+        call = next(i for i, line in enumerate(lines)
+                    if "CANNOT-MEASURE: pwsh is not on PATH" in line)
+        # Spelled through concatenation so this guard itself is not a skip site.
+        opener = next(i for i in range(call - 1, call - 4, -1)
+                      if lines[i].lstrip().startswith("pytest" + "." + "skip("))
+        match = re.search(r"skip-until:\s*(\d{4}-\d{2}-\d{2})",
+                          "\n".join(lines[opener:call + 1]))
+        assert match, lines[opener:call + 1]
+        assert datetime.strptime(match.group(1), "%Y-%m-%d").date() > date.today()
+        assert "DID NOT RUN" in lines[call], lines[call]

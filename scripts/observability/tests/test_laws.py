@@ -1467,9 +1467,15 @@ class TestGateWiring:
         # returns 0 for not_measured unless --strict, so a law suite that never ran
         # left the gate green - the exact false green the contract refuses.
         assert folded["verdict"] == core.FAIL
-        assert folded["reason_class"] == "not_run"
-        assert folded["n"] == 0 and folded["n_measured"] == 0
-        assert _abs(registry) in folded["reason"]
+        # The runner reported zero measured rows for a declared population;
+        # the gate names that as "absent" (a red for nothing measured), not
+        # "not_run" (a runner that never produced a report).
+        assert folded["reason_class"] == "absent"
+        # One law is declared in the fixture registry; none was measured.
+        assert folded["n"] == 1 and folded["n_measured"] == 0
+        # The reason quotes Path.__str__ (backslashes on Windows), not _abs's
+        # forward-slashed argv form; compare in the same form it was emitted.
+        assert str(registry) in folded["reason"]
         assert gate.LAWS_REGISTRY_REL not in folded["reason"], (
             "the reason named the shipped registry, not the one actually run")
 
@@ -1536,6 +1542,13 @@ class TestTheGateFoldsAnUnreadableRunnerAsFailed:
     """
 
     def _check(self, tmp_path, exit_code):
+        # A failed suite needs a DECLARED population. Without a registry the
+        # gate honestly reports NOT_MEASURED ("absent"), so a fixture with no
+        # registry cannot prove that exit 3/4 is folded as FAILED.
+        registry = tmp_path / "scripts" / "laws" / "laws.vodrip.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(json.dumps({"laws": [{"name": "declared-law", "cmd": []}]}),
+                            encoding="utf-8")
         chk = gate.LawsRunnerCheck("laws", tmp_path, tmp_path / "report.json")
         chk.exit_code = exit_code
         return chk
@@ -1568,3 +1581,8 @@ class TestVerifyPs1RunsTheRevivalRails:
         assert "revival-gate.py" in text
         assert "$SkipRevival" in text
         assert "exit 2" in text  # a red rail refuses before the expensive probe
+        # The wrapper's default MUST be the documented CI require-list: a
+        # `budgets:subsystem` CANNOT-RUN or a missing codeintel binary may not
+        # turn a CI landing red, but every rail still prints its own verdict.
+        assert "'--require', 'budgets:basic,feature_map,angles'" in text
+        assert "budgets:e2e" in text and "if ($E2e)" in text

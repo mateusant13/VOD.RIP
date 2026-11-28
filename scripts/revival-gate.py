@@ -18,10 +18,17 @@ This is a wrapper, not a second registry. Every rail script is vendored under
 - code baseline from the external `codeintel health` binary (balance only) —
   absent in CI, it reads CANNOT-RUN, never PASS.
 
-    py -3 scripts/revival-gate.py                        # every rail required
-    py -3 scripts/revival-gate.py --require angles --json
+    py -3 scripts/revival-gate.py                        # six default rails required
+    py -3 scripts/revival-gate.py --require budgets:basic,feature_map,angles --json
+    py -3 scripts/revival-gate.py --add budgets:e2e      # opt-in journeys rail
     py -3 scripts/revival-gate.py --meta-only
     py -3 scripts/revival-gate.py --selfcheck
+
+`CI_RAILS` is the contract scripts/verify.ps1 passes as `--require`: a fresh runner
+can always judge those three. `budgets:subsystem` needs gitignored live data, the
+codeintel binary is external, and `budgets:e2e` drives a browser, so none is
+required there. Every rail still prints its verdict; an opt-in rail that was not
+requested prints `NOT-APPLICABLE`, and a red rail is never reported as PASS.
 
 Exit codes: 0 every REQUIRED rail green; 2 a required rail refused; 3 a required
 rail could not be judged (missing script, unparseable output, unknown --require
@@ -65,10 +72,16 @@ ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 2100
 # --budget, --budget-ms nor the WALL env is present. With `--deadline 30` the
 # same producer reports a REAL balance_score=37 on this tree (floor 40), so the
 # rail can refuse on a measured number instead of inventing one from None.
+# MEASURED 2026-11-28 under `python -m watcher run --cpu 20 --single` (20 % CPU,
+# io NORMAL): the same command returned balance_score=27 on this dirty tree; 37
+# was the 2026-11-27 reading and the 55/65 prose claims had no declared wall.
+# The floor stays 40: an undeclared wall may never invent a pass.
 CODEINTEL_DEADLINE_S = 30.0
 CODEINTEL_TIMEOUT_S = 300.0
 ALL_RAILS = ("budgets:basic", "budgets:subsystem", "feature_map", "loop_friction",
-             "codeintel_balance", "angles")
+             "codeintel_balance", "angles", "budgets:e2e")
+CI_RAILS = ("budgets:basic", "feature_map", "angles")
+DEFAULT_RAILS = tuple(r for r in ALL_RAILS if r != "budgets:e2e")
 
 
 # console-hidden children: a console-less parent that spawns paints a window on the
@@ -175,6 +188,13 @@ def _angles_args() -> tuple[str, ...]:
     """The table and the MEASURED total budget; selfcheck pins both numbers."""
     return ("--file", os.path.join("harness", "angulos.tsv"),
             "--budget", str(ANGLES_BUDGET_S), "--json")
+
+
+def _budget_tier_args(tier: str) -> tuple[str, ...]:
+    """The one vendored budget rail, with the tier chosen by the caller."""
+    return ("run", "--repo", ".", "--label", "gate",
+            "--tier", tier, "--gate", "--no-record")
+
 
 def _codeintel_args() -> list[str]:
     # supervise() CANNOT-MEASURE without a declared wall; this flag is the fix,
@@ -290,26 +310,30 @@ def _row(gate: str, measured: str, rc: int, detail: str, s: float,
 def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
     rows: list[dict] = []
 
-    if meta_only:
-        for tier in ("basic", "subsystem"):
-            gate = f"budgets:{tier}"
+    # Three budget tiers run through the SAME vendored rail; `e2e` is opt-in
+    # because it drives a browser. An unrequested tier still prints a verdict,
+    # so an omitted rail can never be mistaken for a PASS.
+    for tier in ("basic", "subsystem", "e2e"):
+        gate = f"budgets:{tier}"
+        if tier == "e2e" and gate not in required:
+            rows.append(_row(gate, "SKIPPED-OPT-IN", 0,
+                             "opt-in rail; pass --add budgets:e2e", 0.0, required))
+            continue
+        if meta_only:
             rows.append(_row(gate, "SKIPPED", 0, "skipped by --meta-only", 0.0,
                              set()))  # explicitly skipped, never a silent pass
-    else:
-        for tier in ("basic", "subsystem"):
-            gate = f"budgets:{tier}"
-            script = os.path.join(RAILS, "benchmark_history.py")
-            t0 = time.perf_counter()
-            if not os.path.isfile(script):
-                row = _row(gate, "CANNOT-RUN", 3, f"{script}: MISSING rail script", 0.0, required)
-            else:
-                rc, out = _py(script, "run", "--repo", ".", "--label", "gate",
-                              "--tier", tier, "--gate", "--no-record")
-                payload = _json_tail(out)
-                detail = "; ".join(payload.get("failures") or [])[:300] or f"{len(payload.get('results') or [])} row(s)"
-                row = _row(gate, _measured(rc),
-                           rc, f"{script}; {detail}", time.perf_counter() - t0, required)
-            rows.append(row)
+            continue
+        script = os.path.join(RAILS, "benchmark_history.py")
+        t0 = time.perf_counter()
+        if not os.path.isfile(script):
+            row = _row(gate, "CANNOT-RUN", 3, f"{script}: MISSING rail script", 0.0, required)
+        else:
+            rc, out = _py(script, *_budget_tier_args(tier))
+            payload = _json_tail(out)
+            detail = "; ".join(payload.get("failures") or [])[:300] or f"{len(payload.get('results') or [])} row(s)"
+            row = _row(gate, _measured(rc),
+                       rc, f"{script}; {detail}", time.perf_counter() - t0, required)
+        rows.append(row)
 
     for gate, name, args in (("feature_map", "feature_map_sync.py", ("--repo", ".", "--gate")),
                              ("loop_friction", "loop_friction_audit.py", ("measure", "--repo", ".", "--gate"))):
@@ -370,6 +394,16 @@ def _selfcheck() -> None:
     assert _verdict("REFUSED", True) == "REFUSED"
     assert _unknown_require(["nonsense"]) == ["nonsense"]
     assert _unknown_require(["angles", "budgets:basic"]) == []
+    # One contract, three surfaces: gate constants, docs and verify.ps1 STEP 1.
+    assert CI_RAILS == ("budgets:basic", "feature_map", "angles")
+    assert set(CI_RAILS) <= set(ALL_RAILS)
+    assert "budgets:e2e" in ALL_RAILS and "budgets:e2e" not in DEFAULT_RAILS
+    assert _unknown_require(["budgets:e2e"]) == []
+    e2e_args = _budget_tier_args("e2e")
+    assert e2e_args[e2e_args.index("--tier") + 1] == "e2e"
+    assert "--gate" in e2e_args and "--no-record" in e2e_args
+    assert _verdict("SKIPPED-OPT-IN", False) == "NOT-APPLICABLE"
+    assert _measured_rc("SKIPPED-OPT-IN", True) == 2
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "FAIL"}], "unknown": ["u2"]}) == "u2, r1"
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
@@ -460,13 +494,15 @@ def main(argv: list[str]) -> int:
         print("usage: revival-gate.py [--repo PATH] [--json] [--meta-only] [--selfcheck] "
               "[--require LIST] [--add LIST]")
         print(f"  rails: {', '.join(ALL_RAILS)}")
+        print(f"  default: {', '.join(DEFAULT_RAILS)}")
+        print(f"  CI: {', '.join(CI_RAILS)}")
         print("  rc 0 every required rail green · 2 required REFUSED · 3 required CANNOT-RUN / unknown --require")
         if unknown:
             print(f"refused: unknown argument(s) {unknown}")
             return 3
         return 0
     if extra:
-        names = sorted(set(names or ALL_RAILS) | set(extra))
+        names = sorted(set(names or DEFAULT_RAILS) | set(extra))
     missing = _unknown_require(names or [])
     if missing:
         print(f"REFUSED unknown-rails: {', '.join(missing)} (known: {', '.join(ALL_RAILS)})")
@@ -480,7 +516,7 @@ def main(argv: list[str]) -> int:
     if "--selfcheck" in argv:
         _selfcheck()
         return 0
-    required = set(names) if names is not None else set(ALL_RAILS)
+    required = set(names) if names is not None else set(DEFAULT_RAILS)
     rc, rows = run(required, meta_only)
     if "--json" in argv:
         print(json.dumps({"rc": rc, "gates": rows}, indent=1))

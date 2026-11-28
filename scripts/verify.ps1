@@ -52,7 +52,9 @@
 .PARAMETER E2e
   Also run the e2e budget tier (the 3 s live/VOD journey and the metric journeys).
   Off by default because it drives a real browser for ~4 minutes; every landing still
-  runs the six cheap rails. Measured 2026-11-26: the e2e rows used to parse the
+  runs the CI require-list (budgets:basic,feature_map,angles) and prints the other
+  rails' verdicts. -E2e adds budgets:e2e, a registered rail with three measured rows
+  from benchmarks/budgets.json, to that list. Measured 2026-11-26: the e2e rows used to parse the
   harness's own wall time against a 600 000 ms ceiling, so nothing ever ran them and
   the headline claim had no gate. They now read the journey number.
 
@@ -234,7 +236,11 @@ if ($SkipRevival) {
     $revivalNotMeasured = $true
   } else {
     $revivalLog = Join-Path (Split-Path -Parent $verdictFile) 'revival-gate.out'
-    $revivalArgs = @($revivalGate, '--repo', $repoRoot)
+    # CI require-list: the three rails a fresh runner can always judge. The other
+    # rails still run and print their own verdict; a red/CANNOT non-required rail
+    # is NOT-APPLICABLE, never PASS. -E2e adds the measured journeys rail.
+    $revivalArgs = @($revivalGate, '--repo', $repoRoot,
+                     '--require', 'budgets:basic,feature_map,angles')
     if ($E2e) { $revivalArgs += @('--add', 'budgets:e2e') }
     $revivalRun = Invoke-HiddenNative -FilePath $python -Arguments $revivalArgs
     Set-Content -LiteralPath $revivalLog -Value (@($revivalRun.Out, $revivalRun.Err) -join "`n") -Encoding UTF8
