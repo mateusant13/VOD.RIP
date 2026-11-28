@@ -106,6 +106,7 @@ try {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ subs: [{ kind: 'caption', platform: 'kick', channel }] }),
+          signal: AbortSignal.timeout(15000),
         });
         subsStatus = res.status;
       } catch (err) { subsError = String(err); }

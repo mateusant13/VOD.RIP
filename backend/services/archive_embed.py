@@ -293,12 +293,18 @@ def embed_texts(texts: list[str], prefix: str) -> Optional[object]:
             pooled = (hidden * m).sum(1) / m.sum(1).clip(min=1e-9)
             out.append(pooled / np.linalg.norm(pooled, axis=1, keepdims=True))
         return np.vstack(out).astype(np.float32)
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — None is the "embedder unavailable" sentinel callers degrade on (lexical search)
         return None
 
 
 def embed_query(q: str) -> Optional[object]:
-    return embed_texts([q], _QUERY_PREFIX)
+    """Embed one search query. Also records that this install uses semantic
+    search, so the next boot is allowed to warm the session (see
+    `_SEMANTIC_USED_KEY`)."""
+    vec = embed_texts([q], _QUERY_PREFIX)
+    if vec is not None:
+        mark_semantic_search_used()
+    return vec
 
 def _model_fingerprint(model_dir: str) -> Optional[str]:
     """Stable identity of one model's files (dir + size + mtime of each
@@ -313,7 +319,7 @@ def _model_fingerprint(model_dir: str) -> Optional[str]:
             st = (root / f).stat()
             parts.append(f"{f}:{st.st_size}:{int(st.st_mtime)}")
         return f"{model_dir}|{'|'.join(parts)}"
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — an unreadable model dir must not fail boot; None means "unknown", re-probed next time
         return None
 
 
@@ -360,6 +366,58 @@ def warm_after_idle() -> None:
     except Exception:
         logger.debug("archive_embed: matrix not warmed", exc_info=True)  # stays lazy; the first search pays the build
 
+
+# ─── Demand gate: the ONNX session is never loaded for a search nobody asked for
+# MEASURED 2026-11-28 in a real `uvicorn app:app` child on a spare port with
+# `run.py`'s exact BLAS pins (psutil private commit, whole process tree):
+#
+#   boot (/api/health 200)                        148.8 MB / 38 thr
+#   +20 s  (warm_after_idle fires, unconditionally) 180.0 MB
+#   +45 s  (session built, held with no work)       657.3 MB / 59 thr
+#   +70 s  (still held, nobody interacting)         651.2 MB / 49 thr
+#
+# ~500 MB of the API's post-boot commit was an OPTIMISATION holding an idle
+# model; after it landed, `sys.modules` carried onnxruntime + tokenizers for
+# the life of a process that never ran a semantic search. The warm existed to
+# skip a ~5 s first-search load; paying 500 MB of parked commit on every boot
+# to save one search the load is the wrong trade, so it now happens ONLY when
+# this archive has actually been searched semantically before. First-ever use
+# still pays `_load()` itself, under `_lock`, exactly as the lazy path always
+# did — nothing can starve, and a new model installed mid-process is still
+# picked up because `_load()` is not pinned on failure.
+_SEMANTIC_USED_KEY = "semantic_search_used"
+
+
+def _marker_path() -> "Path":
+    from services.settings import _get_appdata_dir
+
+    return _get_appdata_dir() / _SEMANTIC_USED_KEY
+
+
+def semantic_search_used() -> bool:
+    """Has anybody actually run a semantic search against this install?
+
+    One `exists()` on a small appdata file: the cheapest possible answer to
+    "should this boot pay 500 MB for the embedder". A missing or unreadable
+    marker answers False — the lazy path is always correct, just not warmed.
+    """
+    try:
+        return _marker_path().exists()
+    except Exception:  # noqa: BLE001 - a marker must never break boot
+        logger.debug("archive_embed: usage marker unreadable", exc_info=True)
+        return False
+
+
+def mark_semantic_search_used() -> None:
+    """Record first real demand, so the NEXT boot may warm the session."""
+    try:
+        path = _marker_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1", encoding="utf-8")
+    except Exception:  # noqa: BLE001 - a marker must never fail a search
+        logger.debug("archive_embed: usage marker not written", exc_info=True)
+
+
 def warmup_if_indexed() -> None:
     """Background-warm the semantic-search stack when the archive already
     holds vectors (the user has run a semantic search before): the ONNX
@@ -390,12 +448,31 @@ def warmup_if_indexed() -> None:
         row = archive_db.query(
             "SELECT 1 AS n FROM transcript_embeddings WHERE vec IS NOT NULL LIMIT 1"
         )
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a failed probe says nothing about demand; refusing the ~500 MB warm is the safe direction
+        # Keep boot moving; the next boot re-probes.
         return
     if not row:
         return
+    # Demand gate (see the measurement above `_SEMANTIC_USED_KEY`): vectors on
+    # disk mean the backfill ran, NOT that a person ever searched. Without this
+    # check every boot parked ~500 MB of ONNX session for a search that may
+    # never come.
+    if not semantic_search_used():
+        logger.info(
+            "embed warm skipped: no semantic search has run on this install yet "
+            "(the first one loads the model itself)"
+        )
+        return
 
     threading.Thread(target=warm_after_idle, name="embed-warmup", daemon=True).start()
+
+
+# Self-check: the gate must be a CALL in the warm path, and the warm thread must
+# stay behind it. A reinstated unconditional `Thread(...)` here puts the ~500 MB
+# session back on every boot (measured 148.8 -> 657.3 MB, see `_SEMANTIC_USED_KEY`).
+assert "semantic_search_used" in warmup_if_indexed.__code__.co_names, (
+    "the boot embed warm must stay behind the demand gate"
+)
 
 
 def backfill_allowed() -> bool:
@@ -458,7 +535,7 @@ def _backfill_lock_path() -> Optional[Path]:
         from services import archive_db
 
         return Path(str(archive_db._db_path()) + ".embed-backfill.lock")
-    except Exception:  # noqa: BLE001 - a lock we cannot place must not stop work
+    except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — None selects the in-process lock; an unplaceable cross-process lock must not stop the backfill
         return None
 
 

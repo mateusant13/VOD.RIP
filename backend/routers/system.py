@@ -103,12 +103,18 @@ async def server_info():
         # The liveness test already documents this route as INFO_EXEC.
         return get_enabled_map()
 
+    _feats_error: Optional[str] = None
     try:
         _feats = await asyncio.get_running_loop().run_in_executor(
             INFO_EXECUTOR, _features,
         )
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - a dead registry must not fail liveness
+        # {} alone is indistinguishable from "no feature enabled", the same
+        # broken-counter-reads-as-healthy-zero class the ASR/loop counters
+        # below already answer with a *_error field.
         _feats = {}
+        _feats_error = "%s: %s" % (type(exc).__name__, exc)
+        logger.warning("health: feature registry probe failed: %s", _feats_error)
     try:
         from services._version import __version__ as app_version
     except ImportError:
@@ -121,6 +127,7 @@ async def server_info():
         "description": "Kick & Twitch VOD and clip downloader",
         "python_version": platform.python_version(),
         "features": _feats,
+        **({"features_error": _feats_error} if _feats_error else {}),
     }
 
 

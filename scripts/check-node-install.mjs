@@ -55,7 +55,7 @@ const MIN_FILES = minIdx !== -1 ? Number(argv[minIdx + 1]) : 8000;
  * checkout's install repairs the tree without copying ~8 000 files into every
  * worktree; a worktree that already has its own install is left alone. */
 function mainCheckout(dir) {
-  const r = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: dir, encoding: "utf8", windowsHide: true });
+  const r = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: dir, encoding: "utf8", windowsHide: true, timeout: 20000 });
   if (r.status !== 0) return null;
   const common = r.stdout.trim();
   if (!common) return null;
@@ -70,7 +70,7 @@ if (argv.includes("--link") && !fs.existsSync(NM)) {
     process.exit(2);
   }
   if (process.platform === "win32") {
-    const r = spawnSync("cmd", ["/c", "mklink", "/J", NM, mainNm], { windowsHide: true, encoding: "utf8" });
+    const r = spawnSync("cmd", ["/c", "mklink", "/J", NM, mainNm], { windowsHide: true, encoding: "utf8", timeout: 20000 });
     if (r.status !== 0) {
       console.error(`check-node-install: junction failed: ${(r.stderr || r.stdout || "").trim()}`);
       process.exit(2);

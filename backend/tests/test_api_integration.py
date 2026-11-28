@@ -186,6 +186,25 @@ class TestSystemAPI:
         assert "version" in data
 
     @pytest.mark.asyncio
+    async def test_info_marks_a_dead_feature_registry(self, client, monkeypatch):
+        """`features: {}` is also what "no plugin enabled" looks like, so a fault
+        must say so — the same *_error convention the ASR/loop counters use."""
+        ok = await client.get("/api/info", timeout=10.0)
+        assert ok.status_code == 200
+        assert "features_error" not in ok.json()
+
+        from services import feature_registry
+        monkeypatch.setattr(
+            feature_registry, "get_enabled_map",
+            lambda: (_ for _ in ()).throw(RuntimeError("registry down")),
+        )
+        dead = await client.get("/api/info", timeout=10.0)
+        assert dead.status_code == 200
+        body = dead.json()
+        assert body["features"] == {}
+        assert "registry down" in body["features_error"]
+
+    @pytest.mark.asyncio
     async def test_health_endpoint(self, client):
         """Aggregate liveness consumed by dev-all / launcher watchdog."""
         resp = await client.get("/api/health", timeout=10.0)

@@ -2,6 +2,7 @@
 Main download entry point — yt-dlp wrapper, InstrumentedFFmpegPP, URL helpers, and video info.
 Depends on `ytdlp_ffmpeg`, `ytdlp_hls`, and `ytdlp_cache`.
 """
+import functools
 import itertools
 import json
 import logging
@@ -169,8 +170,21 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
         max_cache_mb = settings_mgr.get().max_cache_mb
         cookies_file = settings_mgr.get().youtube_cookies_file or None
     max_bytes = max_cache_mb * 1024 * 1024
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    _prune_cache_dir(cache_dir, max_bytes)
+
+    # The cache prelude is a REAL filesystem walk: `_prune_cache_dir` stats
+    # every entry and recursively sizes every subdirectory, and it used to run
+    # on the event loop on the first line of this coroutine. MEASURED
+    # 2026-11-28 with a 6 000-file cache: 998-1 099 ms per call, and while it
+    # ran the loop gaped 1 174 ms - every other endpoint (the preview click,
+    # the SSE panel) parked behind one metadata paste. It runs on
+    # INFO_EXECUTOR, the pool that already owns this route's extracts.
+    from deps import INFO_EXECUTOR
+
+    def _cache_prelude() -> None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        _prune_cache_dir(cache_dir, max_bytes)
+
+    await asyncio.get_running_loop().run_in_executor(INFO_EXECUTOR, _cache_prelude)
 
     def _extract():
         if platform == "YouTube":
@@ -280,7 +294,12 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
 
         vid = extract_video_id(full_url)
         if vid:
-            meta = innertube_video_row_metadata(vid, read_timeout=5.0)
+            # Off-loop: this is a live InnerTube player fetch (read_timeout
+            # 5.0). On the loop it parked every other endpoint for its whole
+            # RTT; the same reason the resolves above run on INFO_EXECUTOR.
+            meta = await asyncio.get_running_loop().run_in_executor(
+                INFO_EXECUTOR,
+                functools.partial(innertube_video_row_metadata, vid, read_timeout=5.0))
             if meta:
                 try:
                     fallback = float(meta.get("duration") or 0)
@@ -296,37 +315,45 @@ async def get_video_info(url: str, settings_mgr=None) -> VideoInfo:
     # (serving) → the fetched copy is the original; en → the yt-dlp copy IS
     # the original, just recorded; anything else → left alone.
     if platform == "YouTube" or re.match(r"^[a-zA-Z0-9_-]{11}$", full_url.strip()):
-        try:
-            from services.youtube_innertube import extract_video_id, innertube_original_meta
-            from services import archive_db
+        # Off-loop end to end: one SQLite read plus, on a cache miss, a live
+        # InnerTube player fetch AND a write. Left inline it blocked the loop
+        # for a full network RTT on every first lookup of a video.
+        def _prefer_original_title() -> None:
+            try:
+                from services.youtube_innertube import extract_video_id, innertube_original_meta
+                from services import archive_db
 
-            vid = extract_video_id(full_url)
-            row = None
-            if vid:
-                rows = archive_db.query(
-                    "SELECT original_title, original_language FROM videos"
-                    " WHERE platform='youtube' AND video_id=?",
-                    (vid,),
-                )
-                row = rows[0] if rows else None
-            original_title = str(row["original_title"] or "") if row else ""
-            if not original_title and vid:
-                meta = innertube_original_meta(vid)
-                if meta and meta.get("title") and meta.get("language") in ("pt", "en"):
-                    original_title = (
-                        meta["title"] if meta["language"] == "pt"
-                        else str(info.get("title") or "")
+                vid = extract_video_id(full_url)
+                row = None
+                if vid:
+                    rows = archive_db.query(
+                        "SELECT original_title, original_language FROM videos"
+                        " WHERE platform='youtube' AND video_id=?",
+                        (vid,),
                     )
-                    try:
-                        archive_db.set_original_title(
-                            "youtube", vid, original_title or None, meta["language"],
+                    row = rows[0] if rows else None
+                original_title = str(row["original_title"] or "") if row else ""
+                if not original_title and vid:
+                    meta = innertube_original_meta(vid)
+                    if meta and meta.get("title") and meta.get("language") in ("pt", "en"):
+                        original_title = (
+                            meta["title"] if meta["language"] == "pt"
+                            else str(info.get("title") or "")
                         )
-                    except Exception:
-                        logger.debug("ytdlp_download: swallowed in a best-effort path", exc_info=True)
-            if original_title:
-                info["title"] = original_title
-        except Exception as exc:
-            logger.debug("original-title preference failed: %s", exc)
+                        try:
+                            archive_db.set_original_title(
+                                "youtube", vid, original_title or None, meta["language"],
+                            )
+                        except Exception:
+                            logger.debug(
+                                "ytdlp_download: swallowed in a best-effort path",
+                                exc_info=True)
+                if original_title:
+                    info["title"] = original_title
+            except Exception as exc:
+                logger.debug("original-title preference failed: %s", exc)
+
+        await asyncio.get_running_loop().run_in_executor(INFO_EXECUTOR, _prefer_original_title)
     qualities = _qualities_from_formats(formats, is_clip_url(full_url))
 
     created_at = info.get("created_at") or info.get("upload_date")

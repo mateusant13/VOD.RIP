@@ -266,7 +266,7 @@ def _vod_head_meta(platform: str, vid: str, height: int) -> Optional[dict]:
         meta["path"] = str(bin_path)
         meta["bin_bytes"] = size
         return meta
-    except Exception:
+    except Exception:  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a corrupt or unreadable cache entry must read as "not cached"; the caller re-warms instead of failing a click
         return None
 
 
@@ -649,6 +649,43 @@ def _pick_variant(variants: List[dict], prefer_height: int) -> Tuple[str, dict]:
     return picked, fmt
 
 
+# --- the warm's transport: ONE handshake per host, not one per request -------
+# MEASURED 2026-11-28 on a live Kick clip head (`clips.kick.com`, the exact
+# three tagged ranges `_warm_hls` asks for): per-call
+# `cffi_requests.get(impersonate="chrome")` answered them in 121 / 80 / 89 ms,
+# the SAME three ranges on ONE reused `curl_cffi.Session` in 20 / 23 / 29 ms.
+# The difference is TCP+TLS setup, not bytes: a 3-request row paid 4 handshakes
+# (~290 ms of a 376 ms row), and a pass pays that once per REQUEST, not per row,
+# while the head it lands is only ~300-400 KB.
+_SESSION_LOCAL = threading.local()
+
+
+def _thread_session():
+    """This worker thread's curl_cffi Session, or None when it is unusable.
+
+    Per THREAD, not per module: `WARM_WORK_SEMAPHORE` lets eight warms run at
+    once and a curl_cffi handle is not shared across threads. `None` keeps the
+    old per-call path, so a build without curl_cffi still warms.
+    """
+    sess = getattr(_SESSION_LOCAL, "sess", None)
+    if sess is not None:
+        return sess
+    try:
+        from services.http_pool import cffi_session
+
+        sess = cffi_session()
+    except Exception:  # noqa: BLE001 - a transport helper must never break a warm
+        logger.debug("vod head: session pool unavailable", exc_info=True)
+        return None
+    _SESSION_LOCAL.sess = sess
+    return sess
+
+
+def _drop_thread_session() -> None:
+    """Forget the pooled session so the next request re-handshakes."""
+    _SESSION_LOCAL.sess = None
+
+
 def _fetch(
     url: str,
     headers: dict,
@@ -661,6 +698,21 @@ def _fetch(
     hdrs = dict(headers or {})
     if range_header:
         hdrs["Range"] = range_header
+    sess = _thread_session()
+    if sess is not None:
+        try:
+            return sess.get(url, headers=hdrs, stream=stream, timeout=(10, 30))
+        except Exception:  # noqa: BLE001 - a CDN drops an idle pooled socket
+            # Across a 6 h refresh gap the kept-alive socket is long gone;
+            # curl_cffi retries a stale connection itself, so reaching here means
+            # the pool is genuinely broken. One fresh session is the retry, and a
+            # second failure is the caller's to report.
+            logger.debug("vod head: pooled fetch failed, re-handshaking", exc_info=True)
+            _drop_thread_session()
+            sess = _thread_session()
+            if sess is not None:
+                return sess.get(url, headers=hdrs, stream=stream, timeout=(10, 30))
+            raise
     return cffi_requests.get(
         url,
         headers=hdrs,
@@ -873,7 +925,7 @@ def hls_master_tier(platform: str, vid: str) -> Optional[dict]:
             invalidate_head_index()
             return None
         return body
-    except Exception:  # noqa: BLE001 - a predicate must never raise
+    except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a predicate must never raise; an unreadable master reads as "not cached" and the caller fetches it again
         return None
 
 
@@ -1053,15 +1105,29 @@ def _warm_progressive(
     picked_height = int(fmt.get("height") or 0) or height
     # Pre-fetch budget gate: estimate from the variant's declared rate, so a
     # full tier refuses BEFORE any byte goes on the wire.
-    if not _fits_budget(
-        _head_bytes_target(0, _head_bytes_per_sec(fmt, 0, 0.0)), platform, vid
-    ):
+    want = _head_bytes_target(0, _head_bytes_per_sec(fmt, 0, 0.0))
+    if want <= 0:
+        # A declared rate so small that the 30 s sanity bound leaves no bytes:
+        # the exact range below would be malformed, and there is nothing worth
+        # caching anyway. (The old open-ended range broke on the first chunk and
+        # then refused at the floor; this refuses without opening a socket.)
+        return False
+    if not _fits_budget(want, platform, vid):
         return False
     bin_path, meta_path = _vod_head_paths(platform, vid, picked_height)
     tmp = bin_path.with_suffix(".part")
     try:
         _vod_head_dir().mkdir(parents=True, exist_ok=True)
-        resp = _fetch(src, headers, range_header="bytes=0-", stream=True)
+        # ASK FOR THE HEAD, NOT FOR THE FILE. This used to send `bytes=0-` and
+        # hang up once `_head_bytes_target` bytes had arrived, which asks the CDN
+        # to start streaming a multi-hour VOD: MEASURED 2026-11-28 on the live
+        # playlist host, the open-ended request held its socket ~2x longer than
+        # the same bytes asked for by an exact range, and the first row of a
+        # pass then re-handshook for every later request (see `_fetch`). `want`
+        # is the SAME number `need` is recomputed from below (both derive from
+        # `fmt`, duration is 0 here), so the range is exact, not a guess; the
+        # `Content-Range` of a 206 carries the real `total` the meta needs.
+        resp = _fetch(src, headers, range_header=f"bytes=0-{want - 1}", stream=True)
         try:
             if resp.status_code not in (200, 206):
                 logger.info(
@@ -1664,3 +1730,47 @@ assert _parse_master_variants(
     {"height": 360, "url": "https://cdn.example/vod/360p/index.m3u8", "bandwidth": 2},
 ]
 assert _HEAD_TARGET_SEC >= 5.0
+
+
+# --- transport self-check (pure: no disk, no network) ----------------------
+def _transport_selfcheck() -> None:
+    """The pooled path must answer a fetch, and a dead pool must fall back.
+
+    Both arms are exercised with fakes: the warm is best-effort everywhere, so a
+    transport that never reached the CDN would only ever show up as a row that
+    silently lands no head.
+    """
+
+    class _Resp:
+        status_code = 206
+        content = b"x"
+
+    class _Sess:
+        def __init__(self, boom=False):
+            self.calls = 0
+            self.boom = boom
+
+        def get(self, url, headers=None, stream=False, timeout=None):
+            self.calls += 1
+            if self.boom:
+                raise OSError("pooled socket closed")
+            return _Resp()
+
+    saved_sess = getattr(_SESSION_LOCAL, "sess", None)
+    saved_mint = _thread_session
+    try:
+        sess = _Sess()
+        _SESSION_LOCAL.sess = sess
+        assert _fetch("https://x/y", {}, range_header="bytes=0-9").status_code == 206
+        assert sess.calls == 1
+        _SESSION_LOCAL.sess = _Sess(boom=True)
+        fresh = _Sess()
+        globals()['_thread_session'] = lambda: fresh
+        assert _fetch("https://x/y", {}).status_code == 206
+        assert fresh.calls == 1
+    finally:
+        _SESSION_LOCAL.sess = saved_sess
+        globals()['_thread_session'] = saved_mint
+
+
+_transport_selfcheck()

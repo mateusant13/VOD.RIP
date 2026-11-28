@@ -14,12 +14,16 @@ capped job is inside the cap (JobObjectCpuRateControlInformation in force, and
 `run` returns the child's own exit code).
 
 Usage:
-    py -3 scripts/suite-gate.py                # whole backend, ceiling 20 %
-    py -3 scripts/suite-gate.py backend/tests/test_x.py ...   # a slice, same ceiling
-    py -3 scripts/suite-gate.py --cpu 12  ...  # a lower ceiling, when the owner is working
+    py -3 scripts/suite-gate.py backend/tests/test_x.py ...   # a slice, ceiling 20 %
+    py -3 scripts/suite-gate.py --slice transcribe            # a named slice
+    py -3 scripts/suite-gate.py --full                        # whole backend, ceiling 20 %
+    py -3 scripts/suite-gate.py --slice chat --cpu 12         # a lower ceiling, owner working
 
-A slice is the DEFAULT answer for a re-check: re-running the whole suite to prove
-one edited file is exactly the cost this file exists to remove.
+A SLICE IS THE DEFAULT AND THE ONLY DEFAULT. A bare invocation used to mean the
+whole backend — 673 s uncapped / 967 s under this file's own ceiling — so every
+verification that did not name its targets bought the entire suite, which is the
+bill this file exists to remove. A bare run now REFUSES with rc 2 and prints the
+slice names; the whole-suite case has to be asked for with `--full`.
 
 WHY 20 AND NOT LOWER (measured 2026-11-08, two full capped runs): at 12 % of the
 box the suite goes red on arms that measure wall-clock latency, because a starved
@@ -201,7 +205,9 @@ def main(argv: list[str]) -> int:
                     help="run only the fail-fast rail preflight, no suite")
     ap.add_argument("--failfast-repo", default=str(REPO),
                     help="tree the rail scans; a fixture seam for --failfast-only")
-    ap.add_argument("targets", nargs="*", help="pytest targets (default: backend/tests)")
+    ap.add_argument("targets", nargs="*", help="pytest targets (required unless --slice/--full)")
+    ap.add_argument("--full", action="store_true",
+                    help="run the whole backend suite (673-967 s); a bare run refuses instead")
     args = ap.parse_args(argv)
     rail_rc = failfast_preflight(Path(args.failfast_repo))
     if rail_rc:
@@ -209,6 +215,20 @@ def main(argv: list[str]) -> int:
     if args.failfast_only:
         return 0
 
+    if args.slice and args.full:
+        print("suite-gate: --slice and --full are exclusive", file=sys.stderr)
+        return 2
+    if args.full and args.targets:
+        print("suite-gate: --full and explicit targets are exclusive", file=sys.stderr)
+        return 2
+    if not args.targets and not args.slice and not args.full:
+        # A bare run is the whole suite, and that is a 673-967 s bill nobody asked
+        # for. Refuse with the names, so the caller chooses instead of defaulting.
+        print("suite-gate: REFUSED - name your targets, a --slice, or --full.\n"
+              "  slices: %s\n"
+              "  re-check by slice (`git diff --name-only` gives the files); --full is the whole backend."
+              % ", ".join(sorted(SLICES)), file=sys.stderr)
+        return 2
     if args.slice:
         if args.targets:
             print("suite-gate: --slice and explicit targets are exclusive", file=sys.stderr)

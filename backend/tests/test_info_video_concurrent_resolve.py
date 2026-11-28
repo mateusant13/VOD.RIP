@@ -219,10 +219,10 @@ def test_non_youtube_submits_exactly_one_executor_job(monkeypatch, tmp_path):
     class Recorder:
         def __init__(self, inner):
             self.inner = inner
-            self.submits = 0
+            self.calls = []
 
         def submit(self, fn, *a, **k):
-            self.submits += 1
+            self.calls.append(getattr(fn, "__name__", repr(fn)))
             return self.inner.submit(fn, *a, **k)
 
     rec = Recorder(INFO_EXECUTOR)
@@ -251,5 +251,9 @@ def test_non_youtube_submits_exactly_one_executor_job(monkeypatch, tmp_path):
     monkeypatch.setattr("services.ytdlp_ffmpeg._ytdlp_engine_opts", lambda: {})
 
     info = asyncio.run(yd.get_video_info("https://www.twitch.tv/videos/2833943352"))
-    assert rec.submits == 1
+    # NAME the two submits instead of counting them: the cache prelude (a real
+    # filesystem walk, moved off the loop on 2026-11-28) belongs here, and a
+    # third submit — the useless InnerTube resolve this arm exists to refuse —
+    # still fails the sequence.
+    assert rec.calls == ["_cache_prelude", "_extract"], rec.calls
     assert info.platform == "Twitch"

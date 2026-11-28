@@ -223,6 +223,49 @@ async def test_clip_events_validation(_isolated_data_dir):
         assert res.status_code == 422
 
 
+@pytest.mark.anyio
+async def test_clip_events_get_replays_the_sink(_isolated_data_dir):
+    """The module docstring and src/twitchClip.ts both promise
+    GET /api/debug/clip-events; before this arm the route did not exist."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for event in ("ext_start", "ext_saved"):
+            res = await client.post(
+                "/api/debug/clip-events",
+                json={"src": "ext", "event": event, "data": {"startSec": 12}},
+                timeout=10.0)
+            assert res.status_code == 200
+        res = await client.get("/api/debug/clip-events?limit=10", timeout=10.0)
+        assert res.status_code == 200
+        body = res.json()
+    assert [row["event"] for row in body["events"]] == ["ext_start", "ext_saved"]
+    assert all(row["src"] == "ext" and row["ts"] for row in body["events"])
+    assert body["count"] == 2 and body["limit"] == 10
+
+
+def test_clip_events_rotation_keeps_only_valid_lines(_isolated_data_dir, monkeypatch):
+    """Rotation must not tear a line or lose the newest event: the old path read
+    the whole file and rewrote it inside a fire-and-forget POST."""
+    import routers.twitch_clips as tc
+    # 40 one-line events are ~3.8 KB, so the cap has to be under that for the
+    # rotation to fire at all — the first version of this arm capped at 4 000 B
+    # and asserted a rotation that never happened.
+    monkeypatch.setattr(tc, "CLIP_EVENTS_MAX_BYTES", 1500)
+    monkeypatch.setattr(tc, "CLIP_EVENTS_KEEP", 12)
+    monkeypatch.setattr(tc, "CLIP_EVENTS_TAIL_BYTES", 4096)
+    for i in range(40):
+        tc._append_clip_event("app", "step_%d" % i, {"i": i})
+    raw = (tc.data_dir() / tc.CLIP_EVENTS_FILE).read_bytes()
+    lines = raw.splitlines()
+    assert lines, "rotation emptied the log"
+    rows = [json.loads(line) for line in lines]  # every kept line is a whole row
+    assert rows[-1]["event"] == "step_39", rows[-1]
+    assert rows[0]["event"] != "step_0", "rotation never fired"
+    assert raw.endswith(b"\n")
+    # The cap is on BYTES, so the file may sit a line or two above it; the
+    # invariant is that it can never grow far past and never tears a row.
+    assert len(raw) <= 1500 + 200, len(raw)
+
+
 def test_clip_event_terminal_line_is_compact():
     line = _format_clip_event(
         "ext",

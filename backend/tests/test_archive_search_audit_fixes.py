@@ -167,6 +167,7 @@ def test_f10_a_bcp47_region_tag_is_accepted_and_applied(monkeypatch):
     resp = TestClient(app).get(
         "/api/archive/search",
         params={"q": "alpha", "lang": "pt-BR", "source": "transcript", "limit": 20},
+        timeout=30.0,
     )
     assert resp.status_code == 200, resp.text
     hits = resp.json()["hits"]

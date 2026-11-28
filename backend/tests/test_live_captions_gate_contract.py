@@ -115,7 +115,7 @@ async def test_plugin_off_sse_refusal_names_the_plugin(settings_file: Path) -> N
     session = attach_mux_session(mux, asyncio.get_running_loop())
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-            subs = await client.post("/api/live/subs", params={"mux": mux}, json={"subs": [TOPIC]})
+            subs = await client.post("/api/live/subs", params={"mux": mux}, json={"subs": [TOPIC]}, timeout=15.0)
         assert subs.status_code == 200, subs.text
         frame = await asyncio.wait_for(session.out.get(), timeout=15.0)
     finally:

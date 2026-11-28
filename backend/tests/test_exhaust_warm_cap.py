@@ -105,9 +105,11 @@ def test_get_video_info_runs_extract_on_info_executor(monkeypatch, tmp_path):
         def __init__(self, inner):
             self.inner = inner
             self.submits = 0
+            self.calls = []
 
         def submit(self, fn, *a, **k):
             self.submits += 1
+            self.calls.append(getattr(fn, "__name__", repr(fn)))
             return self.inner.submit(fn, *a, **k)
 
     recorder = _RecordingExecutor(INFO_EXECUTOR)
@@ -123,7 +125,15 @@ def test_get_video_info_runs_extract_on_info_executor(monkeypatch, tmp_path):
     info = asyncio.run(
         _yd.get_video_info("https://www.twitch.tv/videos/2833943352")
     )
-    assert recorder.submits == 1, "extract must run through INFO_EXECUTOR"
+    # Two submits, both intentionally on this bounded pool:
+    #   _cache_prelude — the yt-dlp cache walk (mkdir + _prune_cache_dir stats
+    #                    every entry; 998-1 099 ms on a 6 000-file cache). It
+    #                    used to run on the event loop and gape it for that
+    #                    whole second, measured 2026-11-28.
+    #   _extract       — the yt-dlp player resolve this test exists for.
+    assert recorder.calls == ["_cache_prelude", "_extract"], (
+        "both the cache prelude and the extract must run through INFO_EXECUTOR"
+    )
     assert info.id == "2833943352"
     assert info.platform == "Twitch"
 

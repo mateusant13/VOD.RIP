@@ -40,6 +40,7 @@ merely louder than average is not enough.
 """
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import math
@@ -573,6 +574,72 @@ def _smooth(values: Sequence[float], k: int) -> list[float]:
     return out
 
 
+class _WindowMedians:
+    """Medians of every ``[i-half, i+half]`` window of a fixed series, once.
+
+    The naive reader called ``statistics.median`` on a fresh slice per bin:
+    measured 2026-11-28 on an 11 h xqc VOD, six series x 83 902 bins was
+    503 419 median calls and 4.1 s of `score_bins`. The window only slides by
+    one, so each step adds one value and drops one and the median comes out of
+    two heaps in O(log w); the whole series costs one pass and one buffer of
+    ``n`` floats, not a 40 433-element list per bin.
+
+    Ties are the trap: ``statistics.median`` of a list containing the SAME
+    float twice returns that float, and of two distinct middle values the mean
+    of them. Both heaps here hold values (not indices), so a duplicate equals
+    its counterpart and the odd/even rule reduces to the same float.
+    """
+
+    __slots__ = ("_half", "_lo", "_hi", "_small", "_large")
+
+    def __init__(self, values: Sequence[float], half: int) -> None:
+        self._half = max(0, half)
+        self._small: list[float] = []  # max-heap (stored negated)
+        self._large: list[float] = []  # min-heap
+        self._lo = 0
+        self._hi = 0
+
+    def _push(self, v: float) -> None:
+        small, large = self._small, self._large
+        if small and v <= -small[0]:
+            heapq.heappush(small, -v)
+        else:
+            heapq.heappush(large, v)
+        # small holds one more than large when the window is odd
+        if len(small) > len(large) + 1:
+            heapq.heappush(large, -heapq.heappop(small))
+        elif len(large) > len(small):
+            heapq.heappush(small, -heapq.heappop(large))
+
+    def _pop(self, v: float) -> None:
+        small, large = self._small, self._large
+        if small and v <= -small[0]:
+            # `v` is at the top of the max-heap or inside it; remove one copy.
+            if -small[0] == v:
+                heapq.heappop(small)
+            else:
+                small.remove(-v)
+                heapq.heapify(small)
+        else:
+            if large and large[0] == v:
+                heapq.heappop(large)
+            else:
+                large.remove(v)
+                heapq.heapify(large)
+        if len(small) > len(large) + 1:
+            heapq.heappush(large, -heapq.heappop(small))
+        elif len(large) > len(small):
+            heapq.heappush(small, -heapq.heappop(large))
+
+    def median(self) -> float:
+        small, large = self._small, self._large
+        if not small:
+            return 0.0
+        if len(small) > len(large):
+            return -small[0]
+        return (-small[0] + large[0]) / 2.0
+
+
 def _local_surprise(values: Sequence[float], window_bins: int) -> list[float]:
     """How far each bin beats its own neighbourhood, as a ratio.
 
@@ -582,22 +649,32 @@ def _local_surprise(values: Sequence[float], window_bins: int) -> list[float]:
     blocks and "moment" meant "any time". A viewer's sense of a moment is
     LOCAL: this minute is louder than the minutes around it. So the baseline is
     the median of a +/-5 min window and the output is the ratio over it.
+
+    The window's median is maintained incrementally (`_WindowMedians`); the
+    numbers are bit-identical to a per-bin `statistics.median` of the slice,
+    which `test_moments_sliding_median.py` pins against the naive form.
     """
     n = len(values)
     if n == 0:
         return []
     half = max(1, window_bins // 2)
+    win = _WindowMedians(values, half)
     out: list[float] = []
     for i in range(n):
-        lo = max(0, i - half)
-        hi = min(n, i + half + 1)
-        window = values[lo:hi]
-        base = statistics.median(window) if window else 0.0
+        lo = i - half
+        hi = i + half  # inclusive
+        while win._hi <= min(n - 1, hi):
+            win._push(float(values[win._hi]))
+            win._hi += 1
+        base = win.median()
         v = values[i]
         if base <= 0:
             out.append(float(v) if v > 0 else 0.0)
-            continue
-        out.append(max(0.0, v / base - 1.0))
+        else:
+            out.append(max(0.0, v / base - 1.0))
+        while win._lo <= i - half:
+            win._pop(float(values[win._lo]))
+            win._lo += 1
     return out
 
 

@@ -20,7 +20,9 @@ Flow:
 import json
 import logging
 import math
+import os
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -103,6 +105,10 @@ class ClipEventBody(BaseModel):
 CLIP_EVENTS_FILE = "clip-events.log"
 CLIP_EVENTS_KEEP = 2000  # lines retained after the size cap kicks in
 CLIP_EVENTS_MAX_BYTES = 1_000_000
+# Rotation reads only this tail — never the whole file — and appends take this
+# lock so a line cannot be written between the tail read and the replace.
+CLIP_EVENTS_TAIL_BYTES = 512 * 1024
+CLIP_EVENTS_LOCK = threading.Lock()
 # DOM/network spam from the page-trace extension stays on disk only.
 _CLIP_ECHO_QUIET = frozenset(
     {
@@ -163,18 +169,56 @@ def _append_clip_event(src: str, event: str, data: Dict[str, Any]) -> None:
             },
             ensure_ascii=False,
         )
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-        # rotation = truncate to the tail once the file passes the
-        # cap; upgrade path: proper log rotation if this ever ships to users.
-        if path.stat().st_size > CLIP_EVENTS_MAX_BYTES:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            if len(lines) > CLIP_EVENTS_KEEP:
-                path.write_text(
-                    "\n".join(lines[-CLIP_EVENTS_KEEP:]) + "\n", encoding="utf-8"
-                )
+        with CLIP_EVENTS_LOCK:
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+            # rotation = keep the tail once the file passes the cap. A whole-file
+            # read + rewrite here was a 1 MB read-modify-write inside a
+            # fire-and-forget POST; the tail is bounded by CLIP_EVENTS_TAIL_BYTES
+            # and replaced atomically.
+            if path.stat().st_size > CLIP_EVENTS_MAX_BYTES:
+                _rotate_clip_events(path)
     except Exception as exc:  # logging must never fail the request
         logger.warning("clip event log write failed: %s", exc)
+
+
+def _rotate_clip_events(path: Path) -> None:
+    """Keep the last CLIP_EVENTS_KEEP complete lines, reading only the tail."""
+    with path.open("rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - CLIP_EVENTS_TAIL_BYTES))
+        blob = fh.read()
+    start = blob.find(b"\n")  # drop the partial line the seek landed inside
+    if start >= 0:
+        blob = blob[start + 1:]
+    kept = b"".join(blob.splitlines(keepends=True)[-CLIP_EVENTS_KEEP:])
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(kept)
+    os.replace(tmp, path)
+
+
+def read_clip_events(limit: int = 200) -> List[Dict[str, Any]]:
+    """Last `limit` parseable events, oldest first. Reader for the sink the
+    module docstring (and src/twitchClip.ts) promise: tail-only, tolerant of a
+    line torn mid-write."""
+    path = data_dir() / CLIP_EVENTS_FILE
+    try:
+        with path.open("rb") as fh:
+            size = fh.seek(0, 2)
+            span = min(size, max(limit * 512, 64 * 1024))
+            fh.seek(size - span)
+            blob = fh.read()
+    except FileNotFoundError:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for raw in blob.splitlines()[-limit:]:
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
 def _history_path() -> Path:
@@ -283,7 +327,7 @@ def _apply_twitch_published_range(entry: Dict[str, Any], clip_url: str) -> Dict[
         logger.debug("clip record GQL enrich skipped: %s", exc)
         return entry
     vod_id = info.get("vod_id")
-    if vod_id:
+    if isinstance(vod_id, (str, int)) and str(vod_id).strip():
         entry["vod_id"] = str(vod_id)
     mapped = published_clip_range_from_gql(info.get("offset_sec"), info.get("duration"))
     if mapped:
@@ -291,7 +335,7 @@ def _apply_twitch_published_range(entry: Dict[str, Any], clip_url: str) -> Dict[
     # TASK1: the GQL node carries the clip thumbnail — persist it so clip
     # history rows render a real image instead of the icon placeholder.
     gql_thumb = info.get("thumbnail")
-    if gql_thumb:
+    if isinstance(gql_thumb, str) and gql_thumb.startswith(("http://", "https://")):
         entry["thumbnail_url"] = gql_thumb
     return entry
 
@@ -311,6 +355,16 @@ def _set_clip_cors(response: Response) -> None:
     """Allow the clips.twitch.tv content script to READ the POST response
     (without ACAO the request lands but the caller's fetch rejects)."""
     response.headers["Access-Control-Allow-Origin"] = _CLIP_ORIGIN
+
+
+@router.get("/api/debug/clip-events")
+def get_clip_events(limit: int = 200) -> Dict[str, Any]:
+    """Replay the clip-flow event sequence (the GET the module docstring and
+    src/twitchClip.ts already name). `limit` is clamped: the log is a debug
+    sink, not a paged store."""
+    n = max(1, min(int(limit), CLIP_EVENTS_KEEP))
+    rows = read_clip_events(n)
+    return {"events": rows, "count": len(rows), "limit": n}
 
 
 @router.options("/api/debug/clip-events")
