@@ -60,9 +60,19 @@ MIN_BALANCE = 40  # codeintel health balance_score; 55 measured 2026-11-26
 # (worker-transcribe/A3-steady-state-decay, worker-transcribe/A16-resource-ceiling,
 # platform-switching/A9-stale-cache) instead of a starved table, so the estimate
 # above was 2x the truth and a 3335 s budget would sit idle for half an hour.
-# Budget = 1395 * 1.29 = 1800 s; ceiling = budget + 300 s (14.3% margin).
-ANGLES_BUDGET_S = 1800
-ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 2100
+# MEASURED 2026-11-28: a full 344-row table under `watcher run --cpu 20 --single
+# AnglesFullBudgetMeasure --io very-low --timeout 3300 -- py -3 scripts/angles-harness.py
+# --budget 3000 --json` finished in 1505.8 s child wall with zero budget-starved
+# rows (315 PASS / 29 FAIL / 13 CANNOT-MEASURE, all named). That is the new wall,
+# not a projection. The retired 1800 s budget starved named rows in the real
+# verify run at `req 1800.56s`, so this budget carries >= 50% headroom over the
+# measured wall: 1505.8 * 1.5 = 2258.7 s, rounded up to 2400 s. A genuine
+# starvation stays a NAMED CANNOT-MEASURE; the budget never hides it.
+ANGLES_MEASURED_WALL_S = 1505.8
+ANGLES_MIN_HEADROOM = 1.5
+RETIRED_ANGLES_BUDGET_S = 1800
+ANGLES_BUDGET_S = 2400
+ANGLES_CEILING_S = ANGLES_BUDGET_S + 300  # 2700 (12.5% margin)
 
 # MEASURED 2026-11-27: the bare `codeintel` binary DOES resolve here
 # (H:/Python311/Scripts/codeintel.exe) and `python -m codeintel` resolves too,
@@ -182,6 +192,12 @@ def _angle_detail(script: str, rc: int, out: str, payload: dict) -> str:
     tail = (out or "").strip().splitlines()
     last = tail[-1] if tail else "no output"
     return f"{script}; rc={rc} ({last})"
+
+
+def _angles_budget_ok(value: float) -> bool:
+    """A rail budget must clear the measured wall with headroom, not merely differ."""
+    return (value >= ANGLES_MEASURED_WALL_S * ANGLES_MIN_HEADROOM
+            and value > RETIRED_ANGLES_BUDGET_S)
 
 
 def _angles_args() -> tuple[str, ...]:
@@ -367,9 +383,12 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
         # The table has 336 executable rows across 14 features (24 each); 98 of
         # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
         # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
-        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. A FULL pass then
-        # finished in 1395.25 s, so the 2900 s serial estimate is retired and the
-        # 1800 s budget / 2100 s ceiling above are that measurement plus margin.
+        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. A 336-row full pass
+        # finished in 1395.25 s, but that budget starved named rows in the real
+        # verify run (req 1800.56 s). MEASURED 2026-11-28: 344 rows under
+        # watcher --cpu 20 --single --io very-low finished in 1505.8 s with zero
+        # starved rows, so the 2400 s budget / 2700 s ceiling above are that
+        # measurement plus >= 50% headroom; a real starvation is still named.
         rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
         payload = _json_tail(out)
         detail = _angle_detail(script, rc, out, payload)
@@ -414,9 +433,16 @@ def _selfcheck() -> None:
     truncated = "PASS boot/A1\nbooting channel-discovery/A7; lock queued"
     assert _angle_detail("s", 3, truncated, {}) == "s; rc=3 (booting channel-discovery/A7; lock queued)"
     args = _angles_args()
-    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "1800"
+    assert args[args.index("--budget") + 1] == str(ANGLES_BUDGET_S) == "2400"
     assert os.path.join("harness", "angulos.tsv") in args
     assert ANGLES_CEILING_S > ANGLES_BUDGET_S and ANGLES_CEILING_S - ANGLES_BUDGET_S == 300
+    assert ANGLES_CEILING_S == 2700
+    # Negative arm: the retired 1800 s budget starved named rows in the real
+    # verify run at req 1800.56 s. It must be REFUSED by the headroom check,
+    # and the pinned budget must be based on the measured 1505.8 s wall.
+    assert not _angles_budget_ok(RETIRED_ANGLES_BUDGET_S)
+    assert not _angles_budget_ok(1800)
+    assert _angles_budget_ok(ANGLES_BUDGET_S)
     assert _capped("short") == "short"
     assert _capped("x" * 305).endswith("(+5 chars omitted)")
     assert _json_tail('noise\n{"a": 1}\ntrailer')["a"] == 1
