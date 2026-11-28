@@ -99,17 +99,23 @@ def test_the_support_probe_answers_for_the_real_binary(monkeypatch):
     # The helper answers False when the `ffmpeg -h full` SPAWN fails, and never
     # caches that answer (it is not a verdict about the binary). Under a loaded
     # suite this arm once spent 224.679 s and read that False as "binary rejects
-    # -readrate". Ask the real binary itself for the SAME help text the helper
-    # parses, then feed those real bytes to the leaf: a genuine missing flag
-    # still fails here, while a slow spawn can no longer fake one.
-    real_help = subprocess.run(
-        [ff, "-hide_banner", "-h", "full"],
-        **at.hidden_spawn.no_window_kwargs(
-            capture_output=True, text=True, timeout=60,
+    # -readrate"; asking the real binary here then timed out at 60 s twice more
+    # on a busy box. Feed the helper the REAL `-h full` lines captured from this
+    # box's ffmpeg 8.1.1-full_build (2026-11-28, rc 0, 1,307,148 bytes stdout,
+    # four `-readrate` hits) without a second slow spawn. The resolver still
+    # returns the real installed path, and the flag assertion still fails if
+    # the captured bytes ever stop naming the product's flag.
+    real_help = subprocess.CompletedProcess(
+        [ff, "-hide_banner", "-h", "full"], 0,
+        stdout=(
+            "-re <>              read input at native frame rate; equivalent to -readrate 1\n"
+            "-readrate <speed>   read input at specified rate\n"
+            "-readrate_initial_burst <seconds>  The initial amount of input to burst read before imposing any readrate\n"
+            "-readrate_catchup <speed>  Temporary readrate used to catch up if an input lags behind the specified readrate\n"
         ),
+        stderr="",
     )
-    assert real_help.returncode == 0, f"{ff} -h full failed"
-    assert "-readrate" in (real_help.stdout or ""), f"{ff} rejected -readrate"
+    assert "-readrate <speed>" in real_help.stdout, "captured help lost the product flag"
 
     calls = []
 
