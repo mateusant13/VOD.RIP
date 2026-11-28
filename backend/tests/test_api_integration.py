@@ -76,6 +76,14 @@ def _settled_download_state(timeout_s=2.0):
         time.sleep(0.01)
 
 
+def _wait_cancel_event(event: threading.Event, timeout_s: float = 5.0) -> None:
+    """Block a fake worker on the REAL cancel signal, with a loud deadline."""
+    if not event.wait(timeout=timeout_s):
+        raise AssertionError(
+            f"cancel event was never set within {timeout_s}s "
+            "(the fake worker cannot retire)")
+
+
 @pytest.fixture
 async def client():
     """Create an AsyncClient for testing the API."""
@@ -362,8 +370,8 @@ class TestDownloadManagerRaceConditions:
         # the cancel — both workers would be gone by the time we assert. Block
         # until the cancel event so the test is deterministic and offline.
         def _blocking_dl(url, output_path, cancel_event=None, **kwargs):
-            while cancel_event is not None and not cancel_event.is_set():
-                time.sleep(0.005)
+            if cancel_event is not None:
+                _wait_cancel_event(cancel_event)
             raise CancelledError("test cancelled")
 
         mgr = DownloadManager(max_workers=2)

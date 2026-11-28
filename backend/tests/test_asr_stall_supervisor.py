@@ -195,12 +195,33 @@ def _spawn(mode: str, env_extra: dict | None = None):
     env["VODRIP_BACKEND_DIR"] = str(BACKEND)
     env["VODRIP_NO_DAEMONS"] = "1"
     env.update(env_extra or {})
-    return subprocess.Popen(
+    return subprocess.Popen(  # impl-gate: allow-SUBPROCESS-NO-CONSOLE - pytest owns a console; child output is piped and every arm kills/waits on it
         [sys.executable, "-c", _WEDGE_CHILD, mode],
         cwd=str(BACKEND), env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace",
     )
+
+
+def _wait_observable(probe, predicate, description: str, timeout_s: float):
+    """Poll a real signal until it satisfies `predicate`, or fail loudly."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        value = probe()
+        if predicate(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"{description} not observed within {timeout_s:.1f}s "
+                f"(last={value!r})")
+        time.sleep(0.05)
+
+
+def _wait_fresh_timestamp(previous: str, timeout_s: float = 2.5) -> str:
+    """Wait for the second-resolution heartbeat column to actually advance."""
+    return _wait_observable(
+        archive_db._now_iso, lambda value: value != previous,
+        "a fresh second-resolution timestamp", timeout_s)
 
 
 # --- 1. the premise: the wedge really freezes the child's own heartbeat ----
@@ -220,19 +241,29 @@ def test_wedged_child_freezes_its_own_heartbeat_and_burns_no_cpu(logf):
             time.sleep(0.2)
         beat0 = archive_db.worker_heartbeat_age("test-wedge-child")
         assert beat0 is not None, "child heartbeat never started"
-        cpu0 = ws._process_cpu_seconds(proc.pid)
-        assert cpu0 is not None
 
-        # Let the child get into the native call, then sample.
-        time.sleep(4.0)
+        # The child stamps progress just before entering the native call:
+        # that stamp, not a wall-clock guess, is the proof it got there.
+        _wait_observable(
+            lambda: (archive_db.get_job(job) or {}).get("progress"),
+            lambda value: value is not None and value >= 0.5,
+            "child progress stamp before the wedge", 10.0,
+        )
         # Check it is STILL wedged BEFORE trusting any heartbeat reading —
         # otherwise a child that bailed out of the native call would look
         # like a perfect freeze and assert vacuously.
         assert proc.poll() is None, (
             f"child exited (rc={proc.poll()}) instead of wedging — read "
             f"{proc.stderr.read() if proc.stderr else ''!r}")
-        time.sleep(6.0)
-        age1 = archive_db.worker_heartbeat_age("test-wedge-child")
+        cpu0 = ws._process_cpu_seconds(proc.pid)
+        assert cpu0 is not None
+        # Wait for the heartbeat to actually go stale, with a deadline that
+        # fails if the child kept ticking instead of silently sampling it.
+        age1 = _wait_observable(
+            lambda: archive_db.worker_heartbeat_age("test-wedge-child"),
+            lambda age: age is not None and age > 4.0,
+            "stale child heartbeat", 12.0,
+        )
         cpu1 = ws._process_cpu_seconds(proc.pid)
 
         assert age1 is not None and age1 > 4.0, (
@@ -652,8 +683,9 @@ def test_progress_marks_ignore_other_processes_heartbeats():
     assert theirs not in before, (
         "another process's running row must not be a mark for this child")
 
-    # The box keeps working: only the FOREIGN row advances.
-    time.sleep(1.1)  # the heartbeat column is second-resolution
+    # The box keeps working: only the FOREIGN row advances. Wait for the
+    # second-resolution column to actually roll over, not a guessed 1.1 s.
+    _wait_fresh_timestamp(archive_db._now_iso())
     archive_db.query(
         "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
         (archive_db._now_iso(), theirs))
@@ -662,7 +694,7 @@ def test_progress_marks_ignore_other_processes_heartbeats():
         "a foreign row advancing must not read as this child's progress")
 
     # The child's OWN row advancing DOES move its marks.
-    time.sleep(1.1)
+    _wait_fresh_timestamp(archive_db._now_iso())
     archive_db.query(
         "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
         (archive_db._now_iso(), mine))
@@ -671,7 +703,7 @@ def test_progress_marks_ignore_other_processes_heartbeats():
 
     # Unscoped, the foreign tick DOES move the marks — that is the defect.
     unscoped_before = ws._progress_marks()
-    time.sleep(1.1)
+    _wait_fresh_timestamp(archive_db._now_iso())
     archive_db.query(
         "UPDATE archive_jobs SET heartbeat = ? WHERE id = ?",
         (archive_db._now_iso(), theirs))

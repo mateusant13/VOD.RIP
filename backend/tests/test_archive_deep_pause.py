@@ -145,6 +145,65 @@ def _wait_terminal(job_id: str, timeout_s: float = 15.0) -> dict:
     raise AssertionError("deep job did not settle in time")
 
 
+def _wait_paused_flag(job_id: str, timeout_s: float = 5.0) -> dict:
+    """Poll the job's own poll flag until the pause is observable."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        snap = _poll(job_id)
+        if snap["paused"] is True:
+            return snap
+        time.sleep(0.02)
+    snap = _poll(job_id)
+    raise AssertionError(
+        f"pause never became observable within {timeout_s}s: "
+        f"{snap['status']}/paused={snap['paused']}"
+    )
+
+
+def _wait_pause_settled(job_id: str, timeout_s: float = 5.0) -> dict:
+    """Wait for in-flight fetches to land, then for scanned to hold still.
+
+    'Hold still' is the condition the test means by 'pause settled': a
+    changing counter here means workers are still running after the flag.
+    """
+    deadline = time.monotonic() + timeout_s
+    first_scanned = None
+    first_at = 0.0
+    while time.monotonic() < deadline:
+        snap = _poll(job_id)
+        if snap["paused"] is True and snap["results"]:
+            if first_scanned is None or snap["scanned"] != first_scanned:
+                # An in-flight fetch can still land after the flag: re-anchor
+                # on the new value instead of waiting for a stale one forever.
+                first_scanned, first_at = snap["scanned"], time.monotonic()
+            elif time.monotonic() - first_at >= 0.3:
+                return snap
+        time.sleep(0.02)
+    snap = _poll(job_id)
+    raise AssertionError(
+        f"paused job never settled within {timeout_s}s: "
+        f"scanned={snap['scanned']} (first={first_scanned}) "
+        f"results={len(snap['results'])}"
+    )
+
+
+def _assert_scanned_frozen(
+    job_id: str, expected: int, window_s: float = 0.8
+) -> None:
+    """Watch the paused job for `window_s`; fail on the FIRST counter move.
+
+    A fixed sleep followed by one comparison can miss a worker that advances
+    and then parks; this watches the observable counter for the whole window.
+    """
+    deadline = time.monotonic() + window_s
+    while time.monotonic() < deadline:
+        snap = _poll(job_id)
+        assert snap["paused"] is True, "job unpaused while freeze was asserted"
+        assert snap["scanned"] == expected, (
+            f"pause leaked progress: scanned {expected} -> {snap['scanned']}")
+        time.sleep(0.02)
+
+
 def _videos(prefix: str, n: int, **kwargs) -> list[dict]:
     return [
         _video(f"{prefix}{i}", f"2024-04-{(i % 28) + 1:02d}T00:00:00+00:00", **kwargs)
@@ -173,9 +232,9 @@ def test_pause_freezes_scanned_and_resume_continues(monkeypatch, fast_pace):
     assert fresh["paused"] is False, "a running job starts unpaused"
 
     assert archive.archive_search_deep_pause(job_id) == {"ok": True}
-    # In-flight fetches (<=2 pool workers) may still land — let them settle.
-    time.sleep(0.5)
-    frozen = _poll(job_id)
+    # Wait for the two in-flight fetches to land and scanned to hold still,
+    # watching the job's own poll snapshot instead of guessing a settle delay.
+    frozen = _wait_pause_settled(job_id)
     assert frozen["status"] == "running", "pause must NOT flip the status"
     assert frozen["paused"] is True
     assert frozen["scanned"] > 0
@@ -183,7 +242,8 @@ def test_pause_freezes_scanned_and_resume_continues(monkeypatch, fast_pace):
     # Poll while paused keeps serving the accumulated partials.
     assert len(frozen["results"]) > 0, "partial hits must be poll-visible while paused"
 
-    time.sleep(0.8)
+    # Watch for a full window; a worker that advances and re-parks is caught.
+    _assert_scanned_frozen(job_id, frozen["scanned"])
     again = _poll(job_id)
     assert again["scanned"] == frozen["scanned"], "pause must freeze scanned progress"
 
@@ -205,8 +265,7 @@ def test_cancel_while_paused_terminates_as_cancelled_unpaused(monkeypatch, fast_
 
     _wait_running_poll(job_id, want_scanned=2)
     assert archive.archive_search_deep_pause(job_id) == {"ok": True}
-    time.sleep(0.3)
-    assert _poll(job_id)["paused"] is True
+    assert _wait_paused_flag(job_id)["paused"] is True
 
     assert archive.archive_search_deep_cancel(job_id) == {"ok": True}
     final = _wait_terminal(job_id)
