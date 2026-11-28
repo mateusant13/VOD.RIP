@@ -7,7 +7,30 @@
 # text, and an absent intent is still refused (never defaulted to "allowed").
 declared="${GATE_DECLARED:-}"
 msg_file="$(git rev-parse --git-path COMMIT_EDITMSG 2>/dev/null)"
-if [ -z "$declared" ] && [ -f "$msg_file" ]; then declared="$(cat "$msg_file")"; fi
+if [ -z "$declared" ]; then
+  # COMMIT_EDITMSG at this point still holds the PREVIOUS commit's message: git
+  # 2.51 writes the new one only after the hook returns (MEASURED 2026-11-28 in a
+  # scratch repo: on the first commit it is empty, then it trails by one). So the
+  # fallback below can only be trusted when its text is NOT the message already in
+  # HEAD. When it is stale the intent is UNKNOWN, and that only matters for a
+  # commit that crosses a boundary -- a stale apology must never green one, and a
+  # docs commit must not be blocked for it.
+  head_msg="$(git log -1 --format=%B 2>/dev/null)"
+  candidate=""
+  if [ -f "$msg_file" ]; then candidate="$(cat "$msg_file")"; fi
+  if [ -z "$head_msg" ] || [ "$candidate" != "$head_msg" ]; then
+    declared="$candidate"
+  else
+    crossing=$(git diff --cached --name-only --diff-filter=ACMR -- \
+      'tests/' '*_test.py' 'test_*.py' '.codeintel/laws.json' 2>/dev/null | head -1)
+    if [ -n "$crossing" ]; then
+      echo "pre-commit REFUSED: this commit crosses a boundary ($crossing) and its intent is unknown." >&2
+      echo "  COMMIT_EDITMSG still holds the previous commit's message (git writes the new one after the hook)." >&2
+      echo "  Re-run with the intent in the environment: GATE_DECLARED='<what this commit declares>' git commit -F msg.txt" >&2
+      exit 1
+    fi
+  fi
+fi
 
 # RUNTIME-UNDEFINED-NAMES FENCE (ruff F821) -- the SIM cause `runtime-undefined-names`.
 # Measured 2026-11-27: a name used but never bound turns a feature into a no-op behind a bare `except`, and the

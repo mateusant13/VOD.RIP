@@ -284,8 +284,14 @@ def test_run_worker_swaps_pool_when_gpu_frees():
         mp.undo()
 
     assert len(calls) == 2, calls
+    # Pool WIDTH is the product's own rule, never a literal: run_worker sizes
+    # the executor as len(plan) + _chat_worker_slots() — the ASR lanes plus the
+    # surplus chat/events threads a replay needs so it never queues behind an
+    # ASR lane (archive_transcribe.run_worker, `_make_pool(plan, budget +
+    # _chat_worker_slots())`). The plan itself stays exactly the ASR lanes.
+    chat_slots = at._chat_worker_slots()
     budget0, initargs0 = calls[0]
-    assert budget0 == 2 and initargs0[0] == [
+    assert budget0 == len(initargs0[0]) + chat_slots and initargs0[0] == [
         ("cpu", "int8"), ("cpu", "int8"),
     ], calls[0]
 
@@ -295,7 +301,7 @@ def test_run_worker_swaps_pool_when_gpu_frees():
     assert all(event[-1] is True for event in lifecycle if event[0] == "shutdown"), lifecycle
     assert lifecycle[0][1] != lifecycle[2][1], lifecycle
     budget1, initargs1 = calls[1]
-    assert budget1 == 2 and initargs1[0] == [
+    assert budget1 == len(initargs1[0]) + chat_slots and initargs1[0] == [
         ("cuda", "int8"), ("cpu", "int8"),
     ], calls[1]
     assert len(initargs1) == 1, "pool initargs carry only the plan (lane model gone)"

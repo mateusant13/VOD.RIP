@@ -16,7 +16,12 @@ said exactly that while `judge()` was already doing it, and this file's first li
 
 A relative token must exist UNDER THE REPO ROOT, and an absolute one is judged as absolute. A path that only
 resolves against the process's cwd is not a fence to this repo -- measured 2026-11-27: `cwd_only.py` passed rc 0
-while the repo had no such file.
+while the repo had no such file. Containment is part of that sentence, not a second rule: `../escape_probe.py`
+resolved to an existing sibling of the root and was green, so the token is resolved and refused when it lands
+outside the root -- measured 2026-11-28. The same pass made the two malformed inputs a typed refusal instead of
+a traceback: a non-text `enforced_by` (a list) and a ledger line that is JSON but not an object both exited rc 1
+with `AttributeError`; the first is now a row problem, the second `unreadable` (rc 3), which is the documented
+refusal and never a green.
 
 Exit codes: 0 clean, 2 a row is unfenced, 3 the ledger is missing/unreadable (refusal, never green).
 `--selftest` builds ledgers in memory and pins both directions.
@@ -24,6 +29,7 @@ Exit codes: 0 clean, 2 a row is unfenced, 3 the ledger is missing/unreadable (re
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -44,10 +50,18 @@ DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?!/|$)")
 
 
 def rows_of(path: Path) -> list[dict]:
+    """A ledger line that is JSON but not an object is `unreadable`, not a row: `judge()` would call `.get` on it
+    and die with a traceback (rc 1) instead of the documented refusal (rc 3). Measured 2026-11-28: a line of `[1, 2]`
+    exited 1 with `AttributeError: 'list' object has no attribute 'get'`.
+    """
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            out.append(json.loads(line))
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError(f"line {lineno} is {type(row).__name__}, not a JSON object")
+        out.append(row)
     return out
 
 
@@ -56,11 +70,21 @@ def fence_exists(token: str, root: Path) -> bool:
     covers both spellings; `Path(token).exists()` was an OR-arm here and it judged the PROCESS CWD, so a fence
     naming a file wherever the shell stood passed rc 0 -- measured 2026-11-27: `cwd_only.py` under a scratch cwd
     returned no problems while the repo held no such file. `C:x.py` is not absolute to Windows and pathlib would
-    resolve it against the drive's cwd again, so it is refused rather than joined.
+    resolve it against the drive's cwd again, so it is refused rather than joined. A relative token that RESOLVES
+    outside the root is refused too: `../escape_probe.py` was green while the repo held no such file, so containment,
+    not just existence, is what "under the repo root" means -- measured 2026-11-28.
     """
     if DRIVE_RELATIVE.match(token):
         return False
-    return (root / token).exists()
+    candidate = Path(token)
+    if candidate.is_absolute():
+        return candidate.exists()
+    try:
+        resolved = (root / candidate).resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return resolved.exists()
 
 
 def judge(rows: list[dict], root: Path) -> list[str]:
@@ -68,7 +92,14 @@ def judge(rows: list[dict], root: Path) -> list[str]:
     for row in rows:
         cid = row.get("root_cause_id") or "<no id>"
         rung = row.get("defense_rung") or ""
-        fence = (row.get("enforced_by") or "").strip()
+        raw = row.get("enforced_by")
+        if raw is not None and not isinstance(raw, str):
+            problems.append(
+                f"{cid}: rung={rung} has a non-text enforced_by ({type(raw).__name__}) - a fence is a sentence "
+                f"naming an artifact, and a list/dict here used to crash the checker instead of refusing (rc 1)"
+            )
+            continue
+        fence = (raw or "").strip()
         if not fence:
             problems.append(f"{cid}: rung={rung} with no enforced_by - a row without a fence is prose")
             continue
@@ -143,11 +174,30 @@ def selftest() -> int:
          [{"root_cause_id": "m", "defense_rung": "prose", "enforced_by": "revival/sim.jsonl"}], 0, None),
         ("fence that only exists in the cwd",
          [{"root_cause_id": "n", "defense_rung": "cli", "enforced_by": "cwd_only.py (x)"}], 1, "does not exist"),
+        # a `..` token that RESOLVES outside the root is not under the repo: `../escape_probe.py` was green while
+        # the repo held no such file (measured 2026-11-28), so containment is part of the rule
+        ("fence that escapes the repo root",
+         [{"root_cause_id": "o", "defense_rung": "cli", "enforced_by": "../escape_probe.py (x)"}], 1,
+         "does not exist"),
+        # a list/dict field crashed judge() with AttributeError (rc 1) instead of a typed refusal
+        ("non-text enforced_by is refused",
+         [{"root_cause_id": "p", "defense_rung": "cli", "enforced_by": ["scripts/sim_rung_fence_check.py"]}], 1,
+         "non-text enforced_by"),
     ]
+    extras: list[str] = []
     scratch = tempfile.mkdtemp()
     previous = os.getcwd()
     try:
         Path(scratch, "cwd_only.py").write_text("", encoding="utf-8")
+        # a containment arm needs a root whose sibling EXISTS, otherwise it cannot tell containment from absence
+        mini_root = Path(scratch, "repo")
+        mini_root.mkdir()
+        Path(scratch, "outside_probe.py").write_text("", encoding="utf-8")
+        assert judge([{"root_cause_id": "q", "defense_rung": "cli",
+                       "enforced_by": "../outside_probe.py"}], mini_root), "a sibling of the root is not a fence"
+        Path(mini_root, "inside_probe.py").write_text("", encoding="utf-8")
+        assert not judge([{"root_cause_id": "r", "defense_rung": "cli", "enforced_by": "inside_probe.py"}], mini_root)
+        extras.append("containment: sibling refused, child accepted")
         os.chdir(scratch)
         for title, rows, want, needle in cases:
             problems = judge(rows, root)
@@ -159,11 +209,35 @@ def selftest() -> int:
         assert tokens and tokens[0] == "C:/dev/x.py", tokens
         # the ledger path is positional, so the acceptance invocation cannot silently judge the default file
         assert cli_parser().parse_args(["revival/sim.jsonl"]).file == "revival/sim.jsonl"
+        # a JSON line that is not an object is unreadable (rc 3), not a row that crashes judge() (rc 1)
+        bad = Path(scratch, "bad.jsonl")
+        bad.write_text("[1, 2]\n", encoding="utf-8")
+        try:
+            rows_of(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a non-object ledger line must be refused, not judged")
+        extras.append("non-object ledger line refused")
+        # and it surfaces as the documented rc 3, through main(), not as a traceback (no subprocess: impl-gate
+        # refuses a spawn with no ceiling, and the refusal is main()'s return value, not a child's exit code).
+        # main() writes the reason to stderr, so the arm captures it instead of letting it print as noise.
+        argv, stderr = sys.argv, sys.stderr
+        try:
+            sys.argv, sys.stderr = [argv[0], str(bad)], io.StringIO()
+            rc = main()
+            refusal = sys.stderr.getvalue()
+        finally:
+            sys.argv, sys.stderr = argv, stderr
+        assert rc == 3, f"an unreadable ledger must exit 3, got {rc}"
+        assert "unreadable" in refusal, refusal
+        extras.append("unreadable ledger exits 3")
     finally:
         os.chdir(previous)
         shutil.rmtree(scratch, ignore_errors=True)
-    print(f"sim_rung_fence_check selftest: ok ({len(cases) + 2} arms) - "
-          + "; ".join([c[0] for c in cases] + ["absolute token keeps its drive", "positional ledger path"]))
+    titles = [c[0] for c in cases] + extras + [
+        "absolute token keeps its drive", "positional ledger path"]
+    print(f"sim_rung_fence_check selftest: ok ({len(titles)} arms) - " + "; ".join(titles))
     return 0
 
 
