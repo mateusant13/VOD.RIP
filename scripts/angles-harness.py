@@ -51,6 +51,7 @@ UNREACHABLE = ("ConnectionRefusedError", "ConnectionResetError", "URLError",
 # `scripts/heavy-lock.mjs` prints these two lines and then runs nothing: a queued
 # row has no reading, so it is never a pass and never a red.
 LOCK_BUSY = re.compile(r"heavy-lock: (?:REFUSED|still waiting)\b")
+PREFLIGHT_UNREACHABLE = re.compile(r"(?m)^PREFLIGHT FAILED: app unreachable:")
 # MEASURED 2026-11-28 (I:/tmp/angles-full-3000.json): 16 of the 29 FAIL rows
 # came from a watcher heavy-ticket launcher exiting 75 with
 # "...python.lock — nothing was started" (the other two starvation rows were
@@ -226,6 +227,12 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     # MEASURED 2026-11-26: `archive-chat/A12` passed alone in 25.45 s and failed
     # inside the full table while a parallel lane held the lock — the same class of
     # false red the probe's `latency_refused` rule exists to prevent.
+    if PREFLIGHT_UNREACHABLE.search(out) and not TEST_SUMMARY.search(out):
+        # The UI probe refuses to start when :7897 is down; all three arms print
+        # CANNOT-MEASURE and no test summary. That is a missing live precondition,
+        # not a product red. A row that actually ran and failed keeps its FAIL.
+        return result("CANNOT-MEASURE", f"app unreachable at preflight: "
+                                        f"{out.strip().splitlines()[-1][:110]}", elapsed)
     if LOCK_BUSY.search(out):
         return result("CANNOT-MEASURE", f"heavy-lock refused/queued, no measurement: "
                                         f"{out.strip().splitlines()[-1][:110]}", elapsed)
@@ -348,6 +355,15 @@ def selfcheck() -> int:
          "rc=0;out~=14 passed", bad, "FAIL"),
         ("C6", emit("Error: ENOSPC: disk almost full, write", 1),
          "rc=0;out~=1 passed", bad, "FAIL"),
+        # MEASURED 2026-11-28: the live UI probe's preflight refusal (rc 3, no
+        # test summary) is a missing server, not a FAIL; the control arms below
+        # prove that a real test summary still reads red.
+        ("C7", emit("PREFLIGHT FAILED: app unreachable: http://127.0.0.1:7897/api/health -> no response", 3),
+         "rc=0;out~=says 338 messages", bad, "CANNOT-MEASURE"),
+        ("C8", emit("PREFLIGHT FAILED: app unreachable: http://127.0.0.1:7897/api/health -> no response\n1 failed, 5 passed", 1),
+         "rc=0;out~=6 passed", bad, "FAIL"),
+        ("C9", emit("PREFLIGHT maybe app unreachable: http://127.0.0.1:7897/api/health", 3),
+         "rc=0;out~=says 338 messages", bad, "FAIL"),
     ]
     # THE BUDGET ARMS. A row that EXISTS and is cut mid-run is a starved
     # instrument, not a missing capability: it must read CANNOT-MEASURE. A row the
@@ -376,10 +392,10 @@ def selfcheck() -> int:
     got = {i["angle"]: i["verdict"] for i in table["rows"]}
     for code, _, _, _, want in cases:
         assert got[code] == want, (code, got[code], want, table["rows"])
-    assert table["counts"] == {"PASS": 1, "FAIL": 7, "HOLE": 4, "CANNOT-MEASURE": 3}, \
+    assert table["counts"] == {"PASS": 1, "FAIL": 9, "HOLE": 4, "CANNOT-MEASURE": 4}, \
         table["counts"]
     assert table["rc"] == 2 and table["failures"] and table["holes"], table
-    assert table["unreachable"] == ["fA9/A9", "fC1/C1", "fC2/C2"], table["unreachable"]
+    assert table["unreachable"] == ["fA9/A9", "fC1/C1", "fC2/C2", "fC7/C7"], table["unreachable"]
     no_instrument = {"feature": "f", "angle": "A10",
                      "cmd": "py -3 -c \"print('MODULE_NOT_FOUND node_modules/vitest')\"",
                      "expect": "rc=0;out~=OK", "neg": bad}
