@@ -23,7 +23,11 @@
     "backend/background_server.py"
    ],
    "verify_cmd": "py -3 -m pytest backend/tests/test_health_probe_is_liveness_not_readiness.py -q",
-   "metric_ids": ["boot.health", "boot.plugins", "boot.settings"]
+   "metric_ids": [
+    "boot.health",
+    "boot.plugins",
+    "boot.settings"
+   ]
   },
   {
    "id": "live-preview",
@@ -41,7 +45,9 @@
     "backend/services/preview_timing.py"
    ],
    "verify_cmd": "node scripts/verify-live-preview-3s.mjs",
-   "metric_ids": ["boot.health"]
+   "metric_ids": [
+    "boot.health"
+   ]
   },
   {
    "id": "vod-preview",
@@ -59,7 +65,9 @@
     "backend/routers/previews.py"
    ],
    "verify_cmd": "node scripts/verify-seek-1s.mjs",
-   "metric_ids": ["browse.cache"]
+   "metric_ids": [
+    "browse.cache"
+   ]
   },
   {
    "id": "download",
@@ -134,7 +142,10 @@
     "backend/services/archive_db.py"
    ],
    "verify_cmd": "py -3 -m pytest backend/tests/test_archive_search_relevance.py -q",
-   "metric_ids": ["browse.search", "browse.searchhard"]
+   "metric_ids": [
+    "browse.search",
+    "browse.searchhard"
+   ]
   },
   {
    "id": "channel-discovery",
@@ -323,11 +334,40 @@
    ],
    "verify_cmd": "py -3 -m pytest backend/tests/test_archive_watchdog_pass_cost.py -q",
    "metric_ids": []
+  },
+  {
+   "id": "moment-verdicts",
+   "name": "Human moment verdicts",
+   "owner_surface": "a kept span can be marked keep or reject, the verdict is stored per span and survives the detector memo, and the tuner reads the population it creates",
+   "entrypoints": [
+    "POST /api/preview/moments/{platform}/{video_id}/verdict",
+    "GET /api/preview/moments/{platform}/{video_id}"
+   ],
+   "owner_paths": [
+    "backend/services/archive_db.py",
+    "backend/routers/preview.py",
+    "scripts/moment-tune.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_moment_verdicts.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "live-batch-concurrency",
+   "name": "Live batch concurrency budget",
+   "owner_surface": "one watchdog batch refresh submits every stale channel's fetches to the single bounded pool before settling any, so the declared width is actually used",
+   "entrypoints": [
+    "archive watchdog live batch refresh (no route)"
+   ],
+   "owner_paths": [
+    "backend/routers/live.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_live_batch_cost.py -q",
+   "metric_ids": []
   }
  ],
  "counts": {
-  "capabilities": 21,
+  "capabilities": 23,
   "routes_indexed": 0,
-  "note": "24 angle classes x 21 capabilities = 504 possible rows; the table carries 341 baseline rows plus 9 armed rows for the seven capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
+  "note": "24 angle classes x 23 capabilities = 552 possible rows; the table carries 341 baseline rows plus 13 armed rows for the nine capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
  }
 }
