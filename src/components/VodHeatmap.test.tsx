@@ -1092,6 +1092,36 @@ describe('per-span verdicts', () => {
     expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 1');
   });
 
+  it('keeps a pending removal visible until the server answers', async () => {
+    // The served gate waits on the row's attribute to know the DELETE landed.
+    // If the row reads unlabelled the instant the owner clicks, "the delete
+    // landed" and "the delete is queued" are the same screen (measured on the
+    // live archive, 2026-11-27: the gate then read the route and saw the row).
+    stubVerdictGet([{ start_sec: 30, end_sec: 90, verdict: 'reject' }]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const post = vi.spyOn(apiClient, 'apiPost').mockImplementation((async () => {
+      await gate;
+      return {};
+    }) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBe('reject'));
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBe('unset'));
+    expect(row(container, 30).getAttribute('data-verdict-saved')).toBe('false');
+    // The count stops reading a discard the moment the owner drops it, while
+    // the removal itself is still `não salvo`.
+    expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 0');
+    expect(container.querySelector('[data-verdict-unsaved-count]')?.textContent).toBe('1 não salvo');
+    release();
+    await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBeNull());
+    expect(post).toHaveBeenCalledWith('/api/preview/moments/twitch/v1/verdict', {
+      start_sec: 30, end_sec: 90, verdict: 'unset',
+    });
+  });
+
   it('prints the detector stage when the route is degraded instead of an empty panel', async () => {
     // A detector that raised is NOT a broadcast with no moments; the route
     // tags it (`detail.degraded`) and the panel must say so.

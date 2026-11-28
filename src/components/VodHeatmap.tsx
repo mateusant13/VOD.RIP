@@ -72,9 +72,15 @@ interface WireVerdict {
 
 /** A verdict plus whether the server confirmed it. `saved: false` is the
  *  local-only fallback: the control already flipped, the route did not take
- *  it, and the row must say `não salvo` instead of looking stored. */
+ *  it, and the row must say `não salvo` instead of looking stored.
+ *
+ *  `'unset'` exists ONLY here, while a removal is in flight: the server never
+ *  stores it. Painting the row as unlabelled the instant the owner clicks made
+ *  "the delete landed" indistinguishable from "the delete is queued" - measured
+ *  2026-11-27, the served gate read the route before the DELETE and saw the row
+ *  still there. A pending removal is a state, so the row carries it. */
 interface StoredVerdict {
-  verdict: 'keep' | 'reject';
+  verdict: 'keep' | 'reject' | 'unset';
   saved: boolean;
 }
 
@@ -474,7 +480,7 @@ export default function VodHeatmap({
     const seq = (verdictSeq.current.get(key) ?? 0) + 1;
     verdictSeq.current.set(key, seq);
     const before = verdicts.get(key) ?? null;
-    const shown = next === 'unset' ? null : { verdict: next, saved: false };
+    const shown: StoredVerdict = { verdict: next, saved: false };
     const put = (value: StoredVerdict | null) => {
       setVerdicts((cur) => {
         const map = new Map(cur);
