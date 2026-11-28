@@ -90,6 +90,14 @@ _SETTINGS_REPLACE_RETRY_SEC = 2.0
 _LOCK_FALLBACK_WARNED_AT = 0.0  # rate-limited: a once-per-process flag hides every later event behind the first
 _LOCK_FALLBACK_COUNT = 0
 
+# ONE in-process serialization point for every SettingsManager instance. The
+# per-instance `self._lock` cannot protect two managers, and the per-file OS
+# lock is best-effort (read-only data dir, no fcntl/msvcrt, expired deadline).
+# Card #238 / report.md #15: when the OS lock is unavailable, a read → merge →
+# replace that spans two managers still loses a key. This RLock closes that
+# window; the OS lock adds cross-process exclusion on top.
+_SETTINGS_PROCESS_LOCK = threading.RLock()
+
 
 def _try_os_lock(fh) -> bool:  # type: ignore[no-untyped-def]
     """Take a non-blocking exclusive lock on *fh*'s first byte. True if held.
@@ -118,52 +126,54 @@ def _try_os_lock(fh) -> bool:  # type: ignore[no-untyped-def]
 def _settings_write_lock(directory: Path):
     """Serialise read→merge→replace of settings.json across ALL writers.
 
-    Per-file OS lock, so it spans the second `SettingsManager` instance
-    (`services/app_lifecycle.py`) and a second VOD.RIP process — the startup
-    race — not just the threads behind one manager's `self._lock`. Released by
-    closing the handle. Best-effort: if the lock cannot be taken within the
-    deadline the body still runs, because a wedged lock file must never block a
-    settings save forever.
+    `_SETTINGS_PROCESS_LOCK` is the single in-process point: every manager
+    instance holds it across the whole section, even when the OS lock below
+    cannot be taken. The per-file OS lock spans a second VOD.RIP process (the
+    startup race) and is released by closing the handle. Best-effort: if the
+    lock cannot be taken within the deadline the body still runs, but only
+    AFTER the process lock has been acquired — a wedged lock file must never
+    block a save forever, and an unserialised save must never lose a key.
     """
-    fh = None
-    locked = False
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        fh = open(directory / "settings.lock", "a+b")
-    # no lock file (read-only data dir) — degrade to the in-process lock
-    except OSError:
+    with _SETTINGS_PROCESS_LOCK:
         fh = None
-    if fh is not None:
-        deadline = time.monotonic() + _SETTINGS_LOCK_TIMEOUT_SEC
-        while not _try_os_lock(fh):
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.01)
-        else:  # the while-else runs only when no break happened: the lock is ours
-            locked = True
-    try:
-        global _LOCK_FALLBACK_WARNED_AT, _LOCK_FALLBACK_COUNT
-        if not locked:
-            # Never silent, and never just once per process: an unserialised save can lose a concurrent write,
-            # and a flag latched by the first event reports every later one as protected. One line per minute
-            # carries the count so a storm is visible without flooding the log.
-            _LOCK_FALLBACK_COUNT += 1
-            now = time.monotonic()
-            if now - _LOCK_FALLBACK_WARNED_AT >= 60.0:
-                _LOCK_FALLBACK_WARNED_AT = now
-                logger.warning(
-                    "settings lock not held (%s) — %d save(s) ran unserialised",
-                    "no lock file" if fh is None else "deadline %.1fs" % _SETTINGS_LOCK_TIMEOUT_SEC,
-                    _LOCK_FALLBACK_COUNT,
-                )
-        yield
-    finally:
+        locked = False
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            fh = open(directory / "settings.lock", "a+b")
+        # no lock file (read-only data dir) — degrade to the in-process lock
+        except OSError:
+            fh = None
         if fh is not None:
-            try:
-                fh.close()
-            # best-effort — closing releases the lock either way
-            except OSError:
-                logger.debug("settings: swallowed in a best-effort path", exc_info=True)
+            deadline = time.monotonic() + _SETTINGS_LOCK_TIMEOUT_SEC
+            while not _try_os_lock(fh):
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            else:  # the while-else runs only when no break happened: the lock is ours
+                locked = True
+        try:
+            global _LOCK_FALLBACK_WARNED_AT, _LOCK_FALLBACK_COUNT
+            if not locked:
+                # Never silent, and never just once per process: an unserialised save can lose a concurrent write,
+                # and a flag latched by the first event reports every later one as protected. One line per minute
+                # carries the count so a storm is visible without flooding the log.
+                _LOCK_FALLBACK_COUNT += 1
+                now = time.monotonic()
+                if now - _LOCK_FALLBACK_WARNED_AT >= 60.0:
+                    _LOCK_FALLBACK_WARNED_AT = now
+                    logger.warning(
+                        "settings OS lock not held (%s) — %d save(s) relied on the in-process lock",
+                        "no lock file" if fh is None else "deadline %.1fs" % _SETTINGS_LOCK_TIMEOUT_SEC,
+                        _LOCK_FALLBACK_COUNT,
+                    )
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    fh.close()
+                # best-effort — closing releases the lock either way
+                except OSError:
+                    logger.debug("settings: swallowed in a best-effort path", exc_info=True)
 
 
 def _replace_with_retry(src: str, dst: Path) -> None:

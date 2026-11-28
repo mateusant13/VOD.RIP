@@ -39,6 +39,8 @@ def _isolated_settings_file():
     exactly equal to the test's own.
     """
     original_file = settings_mgr._settings_file
+    original_settings = settings_mgr._settings
+    original_probe_failed = settings_mgr._ffmpeg_probe_failed
     temp_file = original_file.parent / f"settings_interleave_{os.getpid()}.json"
     temp_file.unlink(missing_ok=True)
     settings_mgr._settings_file = temp_file
@@ -49,7 +51,8 @@ def _isolated_settings_file():
     settings_mgr.save(settings_mgr.get())
     yield
     settings_mgr._settings_file = original_file
-    settings_mgr._ffmpeg_probe_failed = False
+    settings_mgr._settings = original_settings
+    settings_mgr._ffmpeg_probe_failed = original_probe_failed
     temp_file.unlink(missing_ok=True)
 
 
