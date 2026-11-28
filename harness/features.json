@@ -222,11 +222,84 @@
    ],
    "verify_cmd": "node scripts/verify-preview-ui-defects.mjs",
    "metric_ids": []
+  },
+  {
+   "id": "moments-partition",
+   "name": "Moments dropped-payload partition",
+   "owner_surface": "a moments audited payload partitions every second exactly once and a replay is byte-identical",
+   "entrypoints": [
+    "GET /api/preview/moments/{platform}/{video_id}/dropped"
+   ],
+   "owner_paths": [
+    "backend/services/moments.py",
+    "backend/routers/preview.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_moments_property_partition.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "warm-cache-cap",
+   "name": "Preview warm cache cap",
+   "owner_surface": "the global YouTube warm cache stops at its cap and drops the oldest insert",
+   "entrypoints": [
+    "GET /api/preview/cache/stats"
+   ],
+   "owner_paths": [
+    "backend/services/preview/warm.py",
+    "backend/services/preview/_state.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_preview_warm_cache_cap.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "off-loop-reads",
+   "name": "Off-loop archive and settings reads",
+   "owner_surface": "sync archive/settings reads never park the event loop, including through module-level helpers",
+   "entrypoints": [
+    "GET /api/archive/search",
+    "POST /api/session/cookies/import-browser",
+    "POST /api/ai/ask"
+   ],
+   "owner_paths": [
+    "backend/routers/archive.py",
+    "backend/routers/cookie_bridge.py",
+    "backend/services/archive_db.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_off_loop_siblings.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "pin-rung-prefetch",
+   "name": "Live pin-rung warm prefetch",
+   "owner_surface": "a live handover reuses the warmed pin-rung playlist instead of paying an upstream fetch",
+   "entrypoints": [
+    "POST /api/preview/live",
+    "GET /api/hls/{session_id}/master.m3u8"
+   ],
+   "owner_paths": [
+    "backend/services/preview/session.py",
+    "backend/services/preview/hls.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_live_click_path_no_upstream_wait.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "fragment-in-flight",
+   "name": "Live fragment in-flight guard",
+   "owner_surface": "the starved watchdog never aborts a fragment already on the wire and keeps a decoding frame",
+   "entrypoints": [
+    "live popup starved watchdog (no route)"
+   ],
+   "owner_paths": [
+    "src/components/LivePlayerPopup.tsx"
+   ],
+   "verify_cmd": "node node_modules/vitest/vitest.mjs run src/components/LivePlayerPopup.test.tsx",
+   "metric_ids": []
   }
  ],
  "counts": {
-  "capabilities": 14,
+  "capabilities": 19,
   "routes_indexed": 0,
-  "note": "24 angles x 14 capabilities = 336 rows. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
+  "note": "24 angle classes x 19 capabilities = 456 possible rows; the table carries 336 baseline rows plus 5 armed rows for the five capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
  }
 }
