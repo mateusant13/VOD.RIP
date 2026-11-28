@@ -55,31 +55,60 @@ def test_the_warning_is_re_armed_by_a_process_restart(tmp_path, monkeypatch, cap
     assert len(warnings) == 2
 
 
-def test_the_warm_waits_for_idle_before_reading_148_mb(monkeypatch):
-    """The 148.4 MB model read must not land in the boot window.
+def test_boot_does_not_load_the_embedder(monkeypatch):
+    """Boot must not pay the embedder's 463.8 MB before anyone searches.
 
-    MEASURED 2026-11-16 in a cold process: `_load()` = 148.4 MB / 5.33 s, and it
-    started the instant the process did — the exact window a watcher tick billed
-    this tree for 136.60 MB / 600 581 read ops in two seconds. The same work one
-    idle-wait later is free.
+    MEASURED 2026-11-28 on real `backend/run.py` with an archive that holds
+    vectors, BLAS pinned, ZERO requests: health answered 200 at 107.8 MB
+    private, and one idle minute later the process was 571.6 MB. With the warm
+    gated off the same boot read 123.9 MB.
     """
+    calls: list[str] = []
+    monkeypatch.setattr(archive_embed, "_load", lambda: calls.append("load"))
+    monkeypatch.setattr(
+        archive_embed, "start_idle_reaper", lambda: calls.append("reaper")
+    )
+    monkeypatch.setattr(
+        "services.archive_db.query", lambda *a, **k: {"n": 1}
+    )
+
+    archive_embed.warmup_if_indexed()
+
+    assert calls == ["reaper"], f"boot must not load the model, got {calls}"
+
+
+def test_the_reaper_releases_only_after_a_full_idle_window(monkeypatch):
+    """`reap_if_idle` is the only thing that gives the 378.1 MB back, and it
+    must not take it from a stack that was just used."""
     from services import user_activity
 
-    monkeypatch.setattr(archive_embed, "_WARM_DELAY_S", 0.0)
-    order: list[str] = []
+    monkeypatch.setattr(archive_embed, "_loaded", object())
+    monkeypatch.setattr(archive_embed, "_last_use", 1000.0)
+    monkeypatch.setattr(archive_embed, "_EMBED_IDLE_RELEASE_S", 600.0)
+    monkeypatch.setattr(user_activity, "user_is_active", lambda *a: False)
+    freed: list[float] = []
     monkeypatch.setattr(
-        user_activity, "wait_until_idle",
-        lambda **kw: (order.append(f"idle:{kw.get('max_wait_s')}"), True)[1],
+        archive_embed, "release", lambda: (freed.append(378.1), 378.1)[1]
     )
-    monkeypatch.setattr(archive_embed, "_load", lambda: order.append("load"))
-    import services.archive_db as adb
-    monkeypatch.setattr(adb, "_embed_matrix", lambda: (order.append("matrix"), ([], None, None))[1])
 
-    archive_embed.warm_after_idle()
-
-    assert order == ["idle:300.0", "load", "matrix"], order
+    assert archive_embed.reap_if_idle(now=1000.0 + 599.0) == 0.0, "released too early"
+    assert freed == []
+    assert archive_embed.reap_if_idle(now=1000.0 + 601.0) == 378.1
+    assert freed == [378.1]
 
 
-def test_the_warm_delay_is_not_a_test_wait():
-    """The module constant is what the boot delay reads, so a test can zero it."""
-    assert archive_embed._WARM_DELAY_S > 0
+def test_the_reaper_leaves_the_stack_alone_while_the_owner_is_active(monkeypatch):
+    """A click means the next search is imminent; the 1.5 s reload would be
+    charged to the owner for nothing."""
+    from services import user_activity
+
+    monkeypatch.setattr(archive_embed, "_loaded", object())
+    monkeypatch.setattr(archive_embed, "_last_use", 1000.0)
+    monkeypatch.setattr(archive_embed, "_EMBED_IDLE_RELEASE_S", 600.0)
+    monkeypatch.setattr(user_activity, "user_is_active", lambda *a: True)
+    monkeypatch.setattr(
+        archive_embed, "release", lambda: (_ for _ in ()).throw(AssertionError("released"))
+    )
+
+    assert archive_embed.reap_if_idle(now=9999.0) == 0.0
+    assert archive_embed._last_use == 9999.0, "the window must restart at the sample"

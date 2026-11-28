@@ -520,11 +520,13 @@ async def _app_lifespan(_app: FastAPI):
         except Exception:
             logger.debug("startup fts optimize skipped", exc_info=True)
 
-        # Warm the semantic-search embedding model (only when the archive
-        # already has vectors) so the first CTX search of a fresh boot skips
-        # the ~2s ONNX session + tokenizer load. Racing the embed-backfill
-        # thread's load is harmless: both hit the same module-level session
-        # cache and the loser's session is garbage-collected.
+        # Start the embedder's idle reaper (only when the archive already has
+        # vectors). This does NOT load the model any more: MEASURED 2026-11-28
+        # on real `backend/run.py` with vectors present, ZERO requests,
+        # health-200 at 107.8 MB private -> 571.6 MB one idle minute later.
+        # The load is now purely lazy (first semantic search, or the embed
+        # backfill when enabled) and `reap_if_idle()` gives the 378.1 MB back
+        # after `_EMBED_IDLE_RELEASE_S` of no use.
         try:
             if not _no_daemons_warm_skip():
                 from services.archive_embed import warmup_if_indexed

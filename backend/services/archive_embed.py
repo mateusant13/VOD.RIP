@@ -164,6 +164,17 @@ def cache_dir_changed() -> None:
 
 _lock = threading.Lock()
 _loaded: Optional[tuple] = None  # (session, tokenizer) for the embedder
+# Monotonic time of the last _load() hit, so the idle reaper can tell a stack
+# that is still serving from one parked in RAM after the last search.
+_last_use = 0.0
+# How long the pair may sit unused before release() takes it back. MEASURED
+# 2026-11-28: it costs 463.8 MB PRIVATE at boot with zero traffic (real
+# backend/run.py, archive with vectors: 107.8 MB at health-200 -> 571.6 MB
+# one idle minute later) and a semantic search is a deliberate, occasional
+# act — the next one pays 1.05-1.48 s, the same load the first query already
+# paid. 600 s is longer than any preview/chat/search burst the owner runs
+# back to back and short enough that a forgotten tab gives the RAM back.
+_EMBED_IDLE_RELEASE_S = float(os.environ.get("VODRIP_EMBED_IDLE_RELEASE_S", "600"))
 
 # ORT's default intra-op pool is ONE THREAD PER LOGICAL CPU (20 here), so the
 # embedder alone asked for the whole box: the backfill ran ONNX batches inside
@@ -203,11 +214,44 @@ def _session_options(ort) -> "object":
     return opts
 
 
+def release() -> float:
+    """Drop the (session, tokenizer) pair and return the private MB recovered.
+
+    MEASURED 2026-11-28 (psutil private commit, BLAS pinned, this box):
+    deleting the pair returns **258.8 MB** for the tokenizer and **119.3 MB**
+    for the ONNX graph — 378.1 MB of a 602.1 MB fully-staged process. The next
+    `_load()` costs 1.05-1.48 s (the same first-query cost the process pays
+    anyway) and 8 load/release cycles drift only +5.5 MB, so this is a
+    reusable pair of handles, not a one-way teardown.
+
+    The tokenizer is the whale because `tokenizers` 0.22.2 keeps its 250 002
+    Unigram pieces in 16 MiB Rust allocator segments; deleting the Python
+    handle alone returns only 25.7 MB (the allocator retains the segments),
+    which is why this drops the SESSION too and lets both go at once.
+    """
+    global _loaded
+    if _loaded is None:
+        return 0.0
+    import gc
+
+    from services import memory_ceiling  # local: keep module import cheap
+
+    def _mb() -> float:
+        return float(memory_ceiling.sample().get("private_mb") or 0.0)
+
+    before = _mb()
+    with _lock:
+        _loaded = None
+    gc.collect()
+    return before - _mb()
+
+
 def _load():
     """Lazy singleton (onnx session, tokenizer). Returns None on any
     failure — callers degrade to lexical search."""
-    global _loaded
+    global _loaded, _last_use
     if _loaded is not None:
+        _last_use = time.monotonic()
         return _loaded
     with _lock:
         if _loaded is not None:
@@ -298,13 +342,9 @@ def embed_texts(texts: list[str], prefix: str) -> Optional[object]:
 
 
 def embed_query(q: str) -> Optional[object]:
-    """Embed one search query. Also records that this install uses semantic
-    search, so the next boot is allowed to warm the session (see
-    `_SEMANTIC_USED_KEY`)."""
-    vec = embed_texts([q], _QUERY_PREFIX)
-    if vec is not None:
-        mark_semantic_search_used()
-    return vec
+    """Embed one search query. The load happens here on first use; the idle
+    reaper releases it again after `_EMBED_IDLE_RELEASE_S` unused."""
+    return embed_texts([q], _QUERY_PREFIX)
 
 def _model_fingerprint(model_dir: str) -> Optional[str]:
     """Stable identity of one model's files (dir + size + mtime of each
@@ -328,123 +368,36 @@ def embed_fingerprint() -> Optional[str]:
     return _model_fingerprint(MODEL_ID)
 
 
-# The boot window in seconds before the embedder's 148.4 MB read may start.
-_WARM_DELAY_S = 20.0
-
-def warm_after_idle() -> None:
-    """Load the embedder, then open the matrix mmap — but only once the owner is quiet.
-
-    MEASURED 2026-11-16 in a cold process: `_load()` reads 148.4 MB and takes 5.33 s,
-    and it used to start the instant the process did — inside the boot window, which is
-    exactly when a watcher tick billed this tree for 136.60 MB / 600 581 read ops in two
-    seconds at disk 98 ms/op. `_embed_matrix()` after it is 8.3 MB and 0.03 s (mmap +
-    shape check), so the load IS the cost and its timing is the whole fix.
-
-    The wait is bounded: a session that is never quiet still gets the warm after 300 s, and
-    if a search arrives first it pays the load itself through `_load()`'s lock — the path
-    that always existed. Nothing here can starve; it only stops the boot from being the
-    moment the 148 MB is read.
-    """
-    # Let the boot window finish first. At boot nothing has recorded activity
-    # yet, so `wait_until_idle` returns immediately — the gate alone would put
-    # the 148.4 MB read straight back into the seconds a click lands in. This
-    # delay is the same shape the other boot warms use (a bounded wait, then
-    # idle), and it costs nothing: the first search still loads the model
-    # itself if it arrives sooner.
-    threading.Event().wait(_WARM_DELAY_S)
-    try:
-        from services.user_activity import wait_until_idle
-
-        wait_until_idle(max_wait_s=300.0)
-    except Exception:
-        logger.debug("archive_embed: idle gate unavailable", exc_info=True)
-    _load()
-    try:
-        from services import archive_db as _adb
-
-        _adb._embed_matrix()  # mmap + shape check, 8.3 MB measured
-    except Exception:
-        logger.debug("archive_embed: matrix not warmed", exc_info=True)  # stays lazy; the first search pays the build
-
-
-# ─── Demand gate: the ONNX session is never loaded for a search nobody asked for
-# MEASURED 2026-11-28 in a real `uvicorn app:app` child on a spare port with
-# `run.py`'s exact BLAS pins (psutil private commit, whole process tree):
-#
-#   boot (/api/health 200)                        148.8 MB / 38 thr
-#   +20 s  (warm_after_idle fires, unconditionally) 180.0 MB
-#   +45 s  (session built, held with no work)       657.3 MB / 59 thr
-#   +70 s  (still held, nobody interacting)         651.2 MB / 49 thr
-#
-# ~500 MB of the API's post-boot commit was an OPTIMISATION holding an idle
-# model; after it landed, `sys.modules` carried onnxruntime + tokenizers for
-# the life of a process that never ran a semantic search. The warm existed to
-# skip a ~5 s first-search load; paying 500 MB of parked commit on every boot
-# to save one search the load is the wrong trade, so it now happens ONLY when
-# this archive has actually been searched semantically before. First-ever use
-# still pays `_load()` itself, under `_lock`, exactly as the lazy path always
-# did — nothing can starve, and a new model installed mid-process is still
-# picked up because `_load()` is not pinned on failure.
-_SEMANTIC_USED_KEY = "semantic_search_used"
-
-
-def _marker_path() -> "Path":
-    from services.settings import _get_appdata_dir
-
-    return _get_appdata_dir() / _SEMANTIC_USED_KEY
-
-
-def semantic_search_used() -> bool:
-    """Has anybody actually run a semantic search against this install?
-
-    One `exists()` on a small appdata file: the cheapest possible answer to
-    "should this boot pay 500 MB for the embedder". A missing or unreadable
-    marker answers False — the lazy path is always correct, just not warmed.
-    """
-    try:
-        return _marker_path().exists()
-    except Exception:  # noqa: BLE001 - a marker must never break boot
-        logger.debug("archive_embed: usage marker unreadable", exc_info=True)
-        return False
-
-
-def mark_semantic_search_used() -> None:
-    """Record first real demand, so the NEXT boot may warm the session."""
-    try:
-        path = _marker_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("1", encoding="utf-8")
-    except Exception:  # noqa: BLE001 - a marker must never fail a search
-        logger.debug("archive_embed: usage marker not written", exc_info=True)
-
-
 def warmup_if_indexed() -> None:
-    """Background-warm the semantic-search stack when the archive already
-    holds vectors (the user has run a semantic search before): the ONNX
-    session (~2.5s) and `_embed_matrix()`, which OPENS the mmap and checks
-    its shape — it does not page the 754 MB matrix in.
+    """Start the idle reaper. Does NOT load the embedder any more.
 
-    MEASURED 2026-11-16: this docstring used to promise a "~5-10s cold
-    page-in" of the matrix. `np.load(mmap_mode="r")` faults nothing, so the
-    promise was never kept, and it read as a licence to "warm" the matrix by
-    scanning it — which is what the boot did until that scan was removed
-    (4.8 s and ~750 MB per process start, pages gone before anyone clicked).
-    The first real semantic query still pays the scan; that is the algorithm.
-    Archives without vectors never
-    pay the load: semantic search stays fully lazy for them (and degrades
-    to lexical anyway)."""
+    MEASURED 2026-11-28, real `backend/run.py`, archive WITH vectors, BLAS
+    pinned, ZERO requests: health-200 at 107.8 MB private, then 571.6 MB one
+    idle minute later — +463.8 MB for a feature nobody had asked for yet.
+    With the warm gated off the same boot sat at 123.9 MB, i.e. **447.7 MB**
+    of the API's resident cost was a model loaded in anticipation. The
+    promise in the old docstring ("so the first CTX search skips the ~2s
+    load") bought 2.4 s once, in exchange for the process's largest single
+    allocation held for the life of the boot.
+
+    `_load()` is still the only loader and still lazy (first semantic search,
+    or the embed backfill when that is enabled), so nothing here can make a
+    search slower than it was on a cold process. What remains is the way
+    BACK: `reap_if_idle()` releases the pair after
+    `_EMBED_IDLE_RELEASE_S` of no use, which returns 378.1 MB (measured:
+    delete tokenizer -258.8, delete session -119.3) and costs 1.05-1.48 s to
+    reload.
+
+    Warmed matrix: skipped, because the matrix mmap is cheap and lazy and the
+    load was the cost (the previous docstring measured the scan removal at
+    4.8 s / ~750 MB per start).
+    """
     try:
         from services import archive_db  # lazy: no import cycle at boot
 
-        # EXISTENCE, not COUNT(*). `COUNT(*) ... WHERE vec IS NOT NULL` walks
-        # the whole 2.8 GB blob b-tree - archive_db.py says so itself
-        # (~21 s, which is why the matrix cache stamps MAX(transcript_id)
-        # instead). Called from _boot_maintenance, that 21 s landed in the
-        # middle of the boot window competing with the first clicks, and it
-        # was one of the three GIL holders py-spy caught while a preview that
-        # needs no work took 2.5 s to answer (measured 2026-10-20). The
-        # question here is only "does any vector exist?", and LIMIT 1 answers
-        # it from the first matching row.
+        # EXISTENCE, not COUNT(*): `COUNT(*) ... WHERE vec IS NOT NULL` walks
+        # the whole blob b-tree (~21 s on this box). LIMIT 1 answers "is there
+        # any vector at all", which is all a reaper needs to know.
         row = archive_db.query(
             "SELECT 1 AS n FROM transcript_embeddings WHERE vec IS NOT NULL LIMIT 1"
         )
@@ -452,26 +405,84 @@ def warmup_if_indexed() -> None:
         # Keep boot moving; the next boot re-probes.
         return
     if not row:
-        return
-    # Demand gate (see the measurement above `_SEMANTIC_USED_KEY`): vectors on
-    # disk mean the backfill ran, NOT that a person ever searched. Without this
-    # check every boot parked ~500 MB of ONNX session for a search that may
-    # never come.
-    if not semantic_search_used():
-        logger.info(
-            "embed warm skipped: no semantic search has run on this install yet "
-            "(the first one loads the model itself)"
-        )
-        return
-
-    threading.Thread(target=warm_after_idle, name="embed-warmup", daemon=True).start()
+        return  # no index -> nothing will ever load the embedder here
+    start_idle_reaper()
 
 
-# Self-check: the gate must be a CALL in the warm path, and the warm thread must
-# stay behind it. A reinstated unconditional `Thread(...)` here puts the ~500 MB
-# session back on every boot (measured 148.8 -> 657.3 MB, see `_SEMANTIC_USED_KEY`).
-assert "semantic_search_used" in warmup_if_indexed.__code__.co_names, (
-    "the boot embed warm must stay behind the demand gate"
+def reap_if_idle(now: Optional[float] = None) -> float:
+    """Release the embedder when it has been unused for a full idle window.
+
+    Returns the private MB recovered (0.0 when nothing was released). Safe to
+    call from any thread and to call repeatedly: `release()` is a no-op on an
+    unloaded stack.
+
+    Why idle-gated instead of reference-counted: `_loaded` is handed out to
+    the backfill thread, the search path and `embed_query` with no shared
+    scope, so a refcount would need every caller changed. The owner's own
+    clock (`user_is_active`) is already the repo's answer to "is anyone
+    actually here" and a search that arrives between samples simply reloads.
+    """
+    global _last_use
+    if _loaded is None:
+        return 0.0
+    stamp = _last_use if _last_use else 0.0
+    if not stamp:
+        # Loaded by a path that did not go through _load() (a test or the
+        # backfill holding the tuple): start the window now rather than
+        # release something that may be in use this instant.
+        _last_use = now if now is not None else time.monotonic()
+        return 0.0
+    current = now if now is not None else time.monotonic()
+    if current - stamp < _EMBED_IDLE_RELEASE_S:
+        return 0.0
+    from services.user_activity import user_is_active
+
+    if user_is_active():
+        # The owner is clicking: the next search is likely imminent, and
+        # releasing here would charge them the 1.5 s reload for nothing.
+        _last_use = current
+        return 0.0
+    return release()
+
+
+_reaper_stop: "threading.Event | None" = None
+
+
+def start_idle_reaper() -> None:
+    """Sample `reap_if_idle()` a few times per idle window until shutdown."""
+    global _reaper_stop
+    if _reaper_stop is not None:
+        return  # already running (boot + a test may both call)
+    interval = max(1.0, _EMBED_IDLE_RELEASE_S / 4.0)
+    _reaper_stop = threading.Event()
+
+    def _loop() -> None:
+        while not _reaper_stop.wait(interval):
+            try:
+                freed = reap_if_idle()
+            except Exception:
+                logger.debug("archive_embed: idle release failed", exc_info=True)
+                continue
+            if freed:
+                logger.info(
+                    "embed_backfill released %.1f MB after %ds idle "
+                    "(reloads on the next semantic search)",
+                    freed,
+                    int(_EMBED_IDLE_RELEASE_S),
+                )
+
+    threading.Thread(target=_loop, name="embed-idle-reaper", daemon=True).start()
+
+
+# Self-check: `warmup_if_indexed` must NOT load the stack. A reinstated `_load()`
+# or a `Thread(...)` warm here puts ~500 MB of ONNX session back on every boot
+# (measured 148.8 -> 657.3 MB with an idle model parked); the reaper releases it
+# again only after a search, and the next search pays 1.05-1.48 s.
+assert "_load" not in warmup_if_indexed.__code__.co_names, (
+    "warmup_if_indexed must schedule the idle reaper, never the model load"
+)
+assert "start_idle_reaper" in warmup_if_indexed.__code__.co_names, (
+    "an indexed archive must arm the idle reaper on boot"
 )
 
 
