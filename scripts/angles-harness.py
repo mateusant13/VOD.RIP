@@ -54,6 +54,26 @@ class BadExpect(ValueError):
     """An expect string this runner cannot judge — never silently a pass."""
 
 
+def ensure_node_modules(rows: list[dict]) -> str:
+    """One junction for the whole rail; a lane worktree has no install of its own.
+
+    MEASURED 2026-11-28: 8 platform-switching rows read FAIL with MODULE_NOT_FOUND
+    inside a worktree while the same rows pass in the main checkout. The project's
+    own installer repairs that with `--link` (see scripts/check-node-install.mjs:
+    41-72), without copying ~8 000 files into every lane. Called once, not per row.
+    """
+    if not any("node_modules" in " ".join(str(r.get(k) or "")
+                                          for k in ("cmd", "neg", "note"))
+               for r in rows):
+        return ""
+    if (REPO / "node_modules" / "vitest" / "vitest.mjs").is_file():
+        return ""
+    out, code, _ = run("node scripts/check-node-install.mjs --link", 60.0)
+    if code != 0:
+        return (out or "check-node-install --link failed")[-300:]
+    return ""
+
+
 # The project-harness runner (the skill's `harness_run.matches`) judges `expect in out` or
 # `rc=N`, and this table must be readable by BOTH. A bare literal is therefore a
 # first-class expect here too: it is the same predicate, so no row can be green in
@@ -205,6 +225,12 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
             tail = out.strip().splitlines()[-1][:100] if out.strip() else "no output"
             return result("CANNOT-MEASURE", f"budget cut a row still running at {timeout:g}s: {tail}", elapsed)
         return result("FAIL", f"TIMEOUT after {timeout:g}s", elapsed)
+    if rc != 124 and "MODULE_NOT_FOUND" in out and "node_modules" in out:
+        # A lane without an install is not a product red: the instrument never
+        # ran. The rail's one --link bootstrap should prevent this; if it could
+        # not, say so instead of blaming the UI.
+        return result("CANNOT-MEASURE", f"node instrument absent: {out.splitlines()[-1][:120]}",
+                      elapsed)
     if rc == NO_SERVER and "CANNOT-MEASURE" in out:
         return result("HOLE", out.splitlines()[0][:180], elapsed)
     if not satisfied(out, rc, want_rc, regex):
@@ -306,7 +332,25 @@ def selfcheck() -> int:
         table["counts"]
     assert table["rc"] == 2 and table["failures"] and table["holes"], table
     assert table["unreachable"] == ["fA9/A9"], table["unreachable"]
-    print(f"angles-harness selfcheck: ok ({len(cases) + 2} arms (2 of them the budget pair), "
+    no_instrument = {"feature": "f", "angle": "A10",
+                     "cmd": "py -3 -c \"print('MODULE_NOT_FOUND node_modules/vitest')\"",
+                     "expect": "rc=0;out~=OK", "neg": bad}
+    assert judge(no_instrument, 10.0)["verdict"] == "CANNOT-MEASURE", \
+        "a missing node instrument is not a product failure"
+    saved_repo = REPO
+    with tempfile.TemporaryDirectory(prefix="angles-link-") as tmpl:
+        globals()["REPO"] = Path(tmpl)
+        try:
+            direct = ensure_node_modules([{"cmd": "node node_modules/vitest/vitest.mjs"}])
+            indirect = ensure_node_modules([{"cmd": "py -3 scripts/wrapper.py",
+                                             "note": "needs node_modules/vitest"}])
+            unrelated = ensure_node_modules([{"cmd": "py -3 -c print(1)", "note": ""}])
+        finally:
+            globals()["REPO"] = saved_repo
+    assert direct and indirect, "a failed --link must be reported for direct and indirect node rows"
+    assert unrelated == "", "a row with no node instrument must not trigger a link"
+    print(f"angles-harness selfcheck: ok ({len(cases) + 3} arms "
+          f"(2 budget, 1 missing-instrument, 2 link-detection), "
           f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
           f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
           f"CANNOT-MEASURE)")
@@ -347,6 +391,13 @@ def main(argv: list[str] | None = None) -> int:
               flush=True)
         return 3
 
+    link_error = ensure_node_modules(rows)
+    if link_error:
+        # Every node row would be judged against an instrument that never
+        # started. That is CANNOT-RUN for the rail, never a product red.
+        print(f"angles-harness: CANNOT-MEASURE — node install not linked: {link_error}",
+              file=sys.stderr, flush=True)
+        return 3
     table = judge_rows(rows, args.timeout, args.budget)
     if args.json:
         # `scripts/revival-gate.py` reads `rows` and calls every non-PASS entry a
