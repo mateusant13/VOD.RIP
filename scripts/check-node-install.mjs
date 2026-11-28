@@ -24,6 +24,7 @@
  *   node scripts/check-node-install.mjs            # quiet, exit 1 if incomplete
  *   node scripts/check-node-install.mjs --json     # machine-readable
  *   node scripts/check-node-install.mjs --min-files 8000   # raise the floor
+ *   node scripts/check-node-install.mjs --link    # junction the MAIN checkout's install here
  *
  * Exit codes
  *   0  install looks complete
@@ -31,6 +32,7 @@
  *   2  could not evaluate (no lockfile / no node_modules at all)
  */
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -45,6 +47,39 @@ const argv = process.argv.slice(2);
 const AS_JSON = argv.includes("--json");
 const minIdx = argv.indexOf("--min-files");
 const MIN_FILES = minIdx !== -1 ? Number(argv[minIdx + 1]) : 8000;
+
+/* --link: a lane worktree carries no install of its own. Measured 2026-11-27:
+ * six of six the `~/.omp/wt/<id>/m` trees had no node_modules, and a lane's first
+ * platform-switching rerun died 21/21 inside `run_main_module` - a module
+ * error that reads exactly like a product FAIL. A junction to the main
+ * checkout's install repairs the tree without copying ~8 000 files into every
+ * worktree; a worktree that already has its own install is left alone. */
+function mainCheckout(dir) {
+  const r = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: dir, encoding: "utf8", windowsHide: true });
+  if (r.status !== 0) return null;
+  const common = r.stdout.trim();
+  if (!common) return null;
+  return path.dirname(path.resolve(dir, common));
+}
+
+if (argv.includes("--link") && !fs.existsSync(NM)) {
+  const mainRoot = mainCheckout(ROOT);
+  const mainNm = mainRoot ? path.join(mainRoot, "node_modules") : null;
+  if (!mainNm || !fs.existsSync(mainNm)) {
+    console.error(`check-node-install: --link found no install to link (main=${mainRoot ?? "unknown"})`);
+    process.exit(2);
+  }
+  if (process.platform === "win32") {
+    const r = spawnSync("cmd", ["/c", "mklink", "/J", NM, mainNm], { windowsHide: true, encoding: "utf8" });
+    if (r.status !== 0) {
+      console.error(`check-node-install: junction failed: ${(r.stderr || r.stdout || "").trim()}`);
+      process.exit(2);
+    }
+  } else {
+    fs.symlinkSync(mainNm, NM, "dir");
+  }
+  console.log(`linked node_modules -> ${mainNm}`);
+}
 
 /** Shims that must exist for the frontend gates to run against THIS tree. */
 const REQUIRED_BINS = ["tsc", "vitest", "vite"];
