@@ -13,9 +13,11 @@
  * own effects, not by a mock component. Then it screenshots the
  * `[data-moment-panel]` element only.
  *
- * It also asserts the row's FIRST `button[data-action]` is still cut/restore:
- * `scripts/verify-control-panel.mjs` reads that exact selector as the cut
- * control, so the verdict buttons must stay behind it.
+ * It also asserts the row has EXACTLY ONE `button[data-action]` and that it is
+ * cut/restore: `scripts/verify-control-panel.mjs` resolves that selector as THE
+ * cut control, so a second `data-action` in the row breaks that gate in
+ * Playwright strict mode (measured 2026-11-27, VERDICT FAIL 2/9). The verdict
+ * buttons therefore carry `data-verdict-action`.
  *
  * Verdicts are hydrated from `GET .../moments` (`verdicts`), so the shot covers
  * both the count and the per-row `data-verdict` state without a click.
@@ -126,16 +128,21 @@ try {
   await page.locator('[data-verdict-count]', { hasText: 'descartados 2' }).waitFor({ timeout: 10000 });
   const rows = await page.locator('[data-moment-span][data-verdict="reject"]').count();
   if (rows !== 2) throw new Error(`expected 2 rejected rows, saw ${rows}`);
+  const actionCounts = await page.locator('[data-moment-span]').evaluateAll(
+    (rows) => rows.map((row) => row.querySelectorAll('button[data-action]').length),
+  );
+  const multi = actionCounts.filter((n) => n !== 1).length;
+  if (multi) throw new Error(`${multi} row(s) do not carry exactly one button[data-action]`);
   const firstAction = await page.locator('[data-moment-span] button[data-action]').first()
     .getAttribute('data-action');
-  if (firstAction !== 'cut') {
-    throw new Error(`row's first data-action is "${firstAction}", verify-control-panel needs cut`);
+  if (firstAction !== 'cut' && firstAction !== 'restore') {
+    throw new Error(`row's data-action is "${firstAction}", verify-control-panel needs cut/restore`);
   }
   // The failure arm, through the real handler: a rejected label the route
   // refuses must stay visible as `descartado (não salvo)`. The screenshot is
   // taken HERE, so the png proves the fallback is not merely a test assertion.
   const refusedRow = page.locator(`[data-moment-span][data-start-sec="${REFUSED_SEC}"]`);
-  await refusedRow.locator('button[data-action="reject"]').click();
+  await refusedRow.locator('button[data-verdict-action="reject"]').click();
   const unsaved = refusedRow.locator('[data-verdict-unsaved]');
   await unsaved.waitFor({ timeout: 10000 });
   const unsavedText = (await unsaved.textContent())?.trim();
@@ -164,8 +171,8 @@ try {
         return {
           start: row.getAttribute('data-start-sec'),
           cut: at('button[data-action="cut"], button[data-action="restore"]'),
-          keep: at('button[data-action="keep"]'),
-          reject: at('button[data-action="reject"]'),
+          keep: at('button[data-verdict-action="keep"]'),
+          reject: at('button[data-verdict-action="reject"]'),
           unsaved: at('[data-verdict-unsaved]'),
         };
       }),
@@ -187,7 +194,7 @@ try {
   if (bad.length) throw new Error(`layout: ${bad.join('; ')}`);
   await panel.screenshot({ path: SHOT });
   // Clearing it is accepted by the stub, and the row must go clean again.
-  await refusedRow.locator('button[data-action="reject"]').click();
+  await refusedRow.locator('button[data-verdict-action="reject"]').click();
   await unsaved.waitFor({ state: 'detached', timeout: 10000 });
   await page.locator('[data-verdict-count]', { hasText: 'descartados 2' }).waitFor({ timeout: 10000 });
   console.log(

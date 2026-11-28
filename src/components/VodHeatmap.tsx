@@ -906,11 +906,13 @@ export default function VodHeatmap({
                 <span className="min-w-0 flex-1 basis-0 truncate text-zinc-500">
                   {s.reasons.length ? s.reasons.join(', ') : t('no reasons')}
                 </span>
-                {/* Cut stays the FIRST `button[data-action]` in the row:
-                    scripts/verify-control-panel.mjs reads
-                    `row.querySelector('button[data-action]')` as the cut
-                    control, so a verdict button ahead of it would make that
-                    gate toggle a label instead of the selection. */}
+                {/* Cut/restore is the ONLY `data-action` in the row. The
+                    verdict buttons use `data-verdict-action` because
+                    scripts/verify-control-panel.mjs resolves
+                    `button[data-action]` as THE cut control: three matches
+                    turned that gate into a Playwright strict-mode violation
+                    (measured 2026-11-27, VERDICT FAIL 2/9). One attribute,
+                    one meaning. */}
                 <button
                   type="button"
                   data-action={isKept ? 'cut' : 'restore'}
@@ -930,7 +932,7 @@ export default function VodHeatmap({
                 </button>
                 <button
                   type="button"
-                  data-action="keep"
+                  data-verdict-action="keep"
                   aria-label={`${t('keep moment')} ${formatHmsFull(s.start_sec)}`}
                   aria-pressed={verdict?.verdict === 'keep'}
                   onClick={() => setSpanVerdict(s, verdict?.verdict === 'keep' ? 'unset' : 'keep')}
@@ -944,7 +946,7 @@ export default function VodHeatmap({
                 </button>
                 <button
                   type="button"
-                  data-action="reject"
+                  data-verdict-action="reject"
                   aria-label={`${t('reject moment')} ${formatHmsFull(s.start_sec)}`}
                   aria-pressed={verdict?.verdict === 'reject'}
                   onClick={() => setSpanVerdict(s, verdict?.verdict === 'reject' ? 'unset' : 'reject')}

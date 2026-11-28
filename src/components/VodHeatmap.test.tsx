@@ -1013,7 +1013,7 @@ describe('per-span verdicts', () => {
       <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
     );
     await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
-    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     // Named explicitly: the red proof for this arm is a missing POST, and the
     // failure has to say WHICH request never left.
     await waitFor(() => expect(post).toHaveBeenCalledWith(
@@ -1036,9 +1036,9 @@ describe('per-span verdicts', () => {
       <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
     );
     await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
-    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBe('reject'));
-    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     await waitFor(() => expect(post.mock.calls).toHaveLength(2));
     expect(post.mock.calls[1][1]).toEqual({ start_sec: 30, end_sec: 90, verdict: 'unset' });
     await waitFor(() => expect(row(container, 30).getAttribute('data-verdict')).toBeNull());
@@ -1053,7 +1053,7 @@ describe('per-span verdicts', () => {
       <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
     );
     await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
-    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     await waitFor(() => expect(post.mock.calls).toHaveLength(1));
     await waitFor(() => expect(row(container, 30).getAttribute('data-verdict-saved')).toBe('false'));
     expect(row(container, 30).getAttribute('data-verdict')).toBe('reject');
@@ -1070,14 +1070,14 @@ describe('per-span verdicts', () => {
     );
     await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
     expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 0');
-    (row(container, 30).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 30).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     await waitFor(() => expect(container.querySelector('[data-verdict-count]')?.textContent)
       .toBe('descartados 1'));
-    (row(container, 120).querySelector('button[data-action="reject"]') as HTMLButtonElement).click();
+    (row(container, 120).querySelector('button[data-verdict-action="reject"]') as HTMLButtonElement).click();
     await waitFor(() => expect(container.querySelector('[data-verdict-count]')?.textContent)
       .toBe('descartados 2'));
     // `keep` is not a rejection and must not inflate the count.
-    (row(container, 120).querySelector('button[data-action="keep"]') as HTMLButtonElement).click();
+    (row(container, 120).querySelector('button[data-verdict-action="keep"]') as HTMLButtonElement).click();
     await waitFor(() => expect(row(container, 120).getAttribute('data-verdict')).toBe('keep'));
     expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 1');
   });
