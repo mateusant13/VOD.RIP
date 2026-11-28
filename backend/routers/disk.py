@@ -152,7 +152,12 @@ def _path_size(path: Path) -> int:
 # live download does not change any directory mtime, so an mtime index would
 # report a stale size in exactly the case the owner watches.
 _USAGE_TTL_S = 60.0
-_usage_cache: "tuple[float, dict[str, int]] | None" = None
+# (monotonic stamp, path-set the numbers describe, payload). The path set is
+# part of the key: the owner can repoint the AI-models folder or the cache root
+# in Settings, and a total for the OLD tree presented as the new one is the
+# staleness a TTL alone would admit. Resolution costs ~2 ms warm (measured;
+# 4.9 s on the first call while the drive probe runs) against a 403-1197 ms walk.
+_usage_cache: "tuple[float, tuple, dict[str, int]] | None" = None
 _usage_lock = threading.Lock()
 
 
@@ -222,21 +227,29 @@ def disk_usage() -> dict[str, int]:
 
     The lock serializes the walk: a second caller inside the window either
     reads the fresh memo or waits for the one walk instead of paying its own
-    1.2 s of scandir on the same two trees.
+    1.2 s of scandir on the same two trees. The memo is keyed on the resolved
+    path set, so a repointed cache/models folder is re-measured on the next
+    poll rather than reporting the old tree's bytes as the new one's.
     """
     global _usage_cache
     with _usage_lock:
+        by_cat = _category_paths()
+        key = tuple((cat, tuple(str(p) for p in paths)) for cat, paths in by_cat.items())
         cached = _usage_cache
-        if cached is not None and time.monotonic() - cached[0] < _USAGE_TTL_S:
-            return dict(cached[1])
+        if (
+            cached is not None
+            and cached[1] == key
+            and time.monotonic() - cached[0] < _USAGE_TTL_S
+        ):
+            return dict(cached[2])
         usage: dict[str, int] = {}
         total = 0
-        for cat, paths in _category_paths().items():
+        for cat, paths in by_cat.items():
             cat_bytes = sum(_path_size(p) for p in paths)
             usage[cat] = cat_bytes
             total += cat_bytes
         usage["total"] = total
-        _usage_cache = (time.monotonic(), usage)
+        _usage_cache = (time.monotonic(), key, usage)
         return dict(usage)
 
 

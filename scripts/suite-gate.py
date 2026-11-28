@@ -95,7 +95,11 @@ SLICES = {
     # contract. Added 2026-11-25 because a change to the settings payload broke
     # `test_settings_no_loop_block.py` and NO slice matched it — the gate could
     # not have caught the regression it caused.
-    "settings": ["test_settings*.py", "test_*settings*.py"],
+    # `test_disk*.py` added 2026-11-28: the Settings > Disk surface (usage
+    # census, cleanups, the disk-burden sampler). A memo there touched
+    # `routers/disk.py` and NO slice matched its arms - the same gap this
+    # slice was created for, one surface over.
+    "settings": ["test_settings*.py", "test_*settings*.py", "test_disk*.py"],
     # The chat/dedupe surface: what a stutter episode on this lane actually
     # edits (sinks, the watchdog, the dedupe key, the ingest path). Added
     # 2026-11-19 after SIX accepted fixes on it were re-checked with hand-typed

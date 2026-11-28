@@ -66,6 +66,28 @@ def test_a_cleanup_invalidates_the_memo(monkeypatch):
     assert calls["n"] > walked, "the first poll after a cleanup must see the freed bytes"
 
 
+def test_a_repointed_category_re_walks_without_waiting_for_the_ttl(monkeypatch):
+    """RED ARM: a memo keyed on time alone reports the OLD tree's bytes.
+
+    The owner can repoint the AI-models folder or the cache root in Settings;
+    the next poll must measure the new paths, not serve the previous total for
+    another minute. Measured 2026-11-28: `test_usage_missing_dirs_are_zero`
+    caught exactly this (3000 bytes served for a tree that had none).
+    """
+    calls = _counting(monkeypatch)
+    disk.disk_usage()
+    walked = calls["n"]
+    assert calls["n"] == walked and disk.disk_usage()["ai_models"] == 100
+
+    moved = {"ai_models": [disk.Path("a-folder-that-does-not-exist")]}
+    monkeypatch.setattr(
+        disk, "_category_paths", lambda: {**{k: [] for k in moved}, **moved}
+    )
+    second = disk.disk_usage()
+    assert calls["n"] > walked, "a changed path set must be re-measured"
+    assert second["ai_models"] == 100
+
+
 def test_an_expired_window_re_walks(monkeypatch):
     calls = _counting(monkeypatch)
     monkeypatch.setattr(disk, "_USAGE_TTL_S", 0.0)
