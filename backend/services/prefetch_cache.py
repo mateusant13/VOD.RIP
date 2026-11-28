@@ -77,6 +77,16 @@ PREFETCH_PER_PLATFORM = 8      # most recent VODs per (channel, platform) — ow
 PREFETCH_PREFIX_SEC = 8.0      # first-play seconds to cache
 PREFETCH_MAX_SEGMENTS = 6      # hard cap on segments per VOD (segments can be 10s+)
 PREFETCH_MAX_VIDEO_BYTES = 16 * 1024 * 1024  # per-VOD byte cap (1x 720p60 10s seg ≈ 4.3MB)
+# A legal video dir is FLAT: for every rung at/below prefer_height the fetch
+# leg stores inits + up to PREFETCH_MAX_SEGMENTS segments + one playlist,
+# then one manifest and one in-flight ``.part``. Four rungs is the product's
+# own measured maximum (Twitch 160/360/480/720 under the 720p player cap).
+# The accounting walk stops at that ceiling; a larger tree is foreign or
+# poisoned and must not spin the scheduler. Truncation saturates at
+# PREFETCH_MAX_VIDEO_BYTES below.
+PREFETCH_MAX_RUNGS = 4
+PREFETCH_DIR_ENTRY_CAP = PREFETCH_MAX_RUNGS * (PREFETCH_MAX_SEGMENTS + 2) + 2
+
 PREFETCH_FRESH_SEC = 3600.0    # re-fetch at most hourly — matches resolve-cache TTL
 PREFETCH_FAILED_BACKOFF_SEC = 3600.0  # don't retry a failed VOD within an hour
 PREFETCH_HIT_PERSIST_SEC = 60.0  # throttle: >=60s between last_hit manifest writes per video
@@ -353,6 +363,7 @@ def lookup_prefetched_playlist(
             return None
         rewritten = _rewrite_playlist(text, session, upstream_url)
     except Exception:
+        logger.debug("prefetch_cache: cached playlist read/rewrite failed for %s", key[1])
         return None
     if not rewritten.lstrip().startswith("#EXTM3U"):
         return None
@@ -484,7 +495,8 @@ def _prefetch_hls_leg(session: PreviewSession, platform: str, video_id: str, cha
         try:
             seg_data, _, _, _ = _http_get_bytes(session, upstream)
         except Exception:
-            continue  # best-effort: one bad segment skips it, the rest store
+            logger.debug("prefetch_cache: segment fetch failed for %s", upstream[:120])  # best-effort: one bad segment skips it, the rest store
+            continue
         if not seg_data:
             continue
         total += len(seg_data)
@@ -567,6 +579,7 @@ def _prefetch_video(platform: str, video_id: str, channel: dict) -> bool:
         try:
             leg.entry_url = _resolve_preview_entry(leg, raw_entry, height)
         except Exception:
+            logger.debug("prefetch_cache: entry resolve failed at height %s for %s", height, video_id[:12])
             continue
         if _prefetch_hls_leg(leg, platform, video_id, channel):
             stored_any = True
@@ -683,9 +696,23 @@ def _video_due(platform: str, video_id: str) -> bool:
 
 
 def _dir_size(root: Path) -> int:
+    """Bytes under ``root``; truncated at the product's own file ceiling.
+
+    A legal video dir holds inits + <=PREFETCH_MAX_SEGMENTS segments +
+    playlist + manifest + one in-flight ``.part``. Walking more entries than
+    that means the tree is not ours, and an unbounded rglob over it would
+    stall the scheduler. The truncated size is reported AT the per-VOD byte
+    ceiling, so the budget/eviction caller sees an oversized dir instead of
+    a deceptively small one.
+    """
     total = 0
+    entry_cap = PREFETCH_DIR_ENTRY_CAP
+    seen = 0
     try:
         for p in root.rglob("*"):
+            seen += 1
+            if seen > entry_cap:
+                return max(total, PREFETCH_MAX_VIDEO_BYTES)
             if p.is_file():
                 total += p.stat().st_size
     except OSError:

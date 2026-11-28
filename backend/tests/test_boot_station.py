@@ -22,6 +22,10 @@ they are pinned here:
 
 from __future__ import annotations
 
+import ast
+import pathlib
+import subprocess
+import sys
 import logging
 import socket
 import threading
@@ -156,4 +160,78 @@ def test_both_counters_carry_pid_and_cpu_seconds(caplog):
         and "cpu_s=" in m
         and m.endswith("reason=some-reason")
         for m in messages
+    )
+
+
+def test_pip_install_timeout_reaches_the_spawn_leaf(monkeypatch):
+    """GREEN: the leaf subprocess sees the numeric ceiling, and a timeout is fatal."""
+    seen = {}
+
+    def fake_check_call(args, **kw):
+        seen["args"] = list(args)
+        seen["timeout"] = kw.get("timeout")
+        raise subprocess.TimeoutExpired(args, seen["timeout"])
+
+    # Patch the LEAF, not hidden_spawn.check_call: the wrapper is what forwards
+    # timeout=, so stubbing it would make this arm unfalsifiable.
+    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    with pytest.raises(TimeoutError) as exc:
+        run._install_dependencies()
+    assert seen["args"] == [
+        sys.executable, "-m", "pip", "install", "-r", "requirements.txt",
+    ], "the install argv changed while the ceiling was added"
+    assert seen["timeout"] == run._PIP_INSTALL_TIMEOUT_S == 900, (
+        "timeout did not reach the spawn leaf: %r" % seen
+    )
+    message = str(exc.value)
+    assert "900" in message and "install" in message.lower(), (
+        "a timeout must fail loudly with a typed, bounded message: %r" % message
+    )
+
+
+def test_red_control_unbounded_install_call_is_visible_at_the_leaf(monkeypatch):
+    """RED: a call shaped like the old run.py:1208 has NO ceiling at the leaf."""
+    seen = {}
+
+    def fake_check_call(args, **kw):
+        seen.update(kw)
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    run.hidden_spawn.check_call(
+        [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]
+    )
+    assert "timeout" not in seen, (
+        "the leaf can now see a ceiling on the unbounded call: %r" % seen
+    )
+
+
+def test_main_routes_its_install_through_the_bounded_helper():
+    """The runtime arm must exercise what main actually calls, not a twin."""
+    tree = ast.parse(pathlib.Path(run.__file__).read_text(encoding="utf-8"))
+    main = next(
+        n for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "main"
+    )
+    helper_calls = [
+        n for n in ast.walk(main)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id == "_install_dependencies"
+    ]
+    assert len(helper_calls) == 1, "main no longer calls the bounded install helper"
+    helper = next(
+        n for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_install_dependencies"
+    )
+    leaf_calls = [
+        n for n in ast.walk(helper)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "check_call"
+    ]
+    assert len(leaf_calls) == 1, "the helper lost its single spawn site"
+    timeout = next(
+        (kw.value for kw in leaf_calls[0].keywords if kw.arg == "timeout"), None
+    )
+    assert isinstance(timeout, ast.Name) and timeout.id == "_PIP_INSTALL_TIMEOUT_S", (
+        "the helper's spawn is not keyed on the declared ceiling"
     )

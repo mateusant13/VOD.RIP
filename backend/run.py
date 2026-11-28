@@ -6,6 +6,7 @@ import logging
 import math
 import socket
 import sys
+import subprocess
 import os
 import threading
 import time
@@ -1137,6 +1138,27 @@ def _claim_pid_file(port: int) -> None:
         logger.exception("api pid file not written - one instance is unproven")
 
 
+# The opt-in `pip install -r requirements.txt` is the one boot-time child whose
+# registry excuse was "the user owns the lifetime". It is a network/compile
+# child, not an interactive console: 900 s matches the archive transcribe
+# subprocess ceiling (archive_transcribe.py:7113) and stops a stalled registry
+# from holding the launcher open forever.
+_PIP_INSTALL_TIMEOUT_S = 900
+
+
+def _install_dependencies() -> None:
+    """Install requirements under a hard ceiling; never swallow a timeout."""
+    try:
+        hidden_spawn.check_call(
+            [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+            timeout=_PIP_INSTALL_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f"dependency install exceeded {_PIP_INSTALL_TIMEOUT_S}s ceiling"
+        ) from exc
+
+
 def main():
     _install_fatal_hooks()
     _install_logging()
@@ -1205,7 +1227,7 @@ def main():
     except ImportError:
         if os.environ.get("VODRIP_ALLOW_PIP_INSTALL") == "1":
             print("Installing dependencies...")
-            hidden_spawn.check_call([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+            _install_dependencies()
         else:
             print("WARNING: Missing dependencies. Set VODRIP_ALLOW_PIP_INSTALL=1 to auto-install.")
 

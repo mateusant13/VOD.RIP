@@ -157,6 +157,12 @@ def measure(rows, min_seconds, workers):
 _MISS_PROBE_BATCH = 24      # urls per child; the app import is paid ONCE per batch
 _MISS_PROBE_TIMEOUT_S = 600  # whole batch, not per row
 _MISS_PROBE_CHILD_THREADS = "2"  # declared ceiling: the child's BLAS/omp pools
+# Overall ceiling: 4 batches x 24 = 96 candidates. MEASURED 2026-11-28: 24 noop
+# spawns cost 1 747.3 ms and one real child may run for 600 s, so an unbounded
+# walk over 1 000 misses (~42 batches) is a potential ~7 h lane. Past the cap the
+# rows are left unprobed and reported as real misses, never silently passed.
+_MISS_PROBE_MAX_BATCHES = 4
+
 
 _MISS_PROBE_SCRIPT = (
     "import json,sys\n"
@@ -325,6 +331,17 @@ def classify_misses(urls):
     if not ordered:
         return {}
 
+    cap = _MISS_PROBE_MAX_BATCHES * _MISS_PROBE_BATCH
+    truncated = ordered[cap:]
+    if truncated:
+        print(
+            f"TRUNCATED: {len(ordered)} cold candidates exceed "
+            f"{_MISS_PROBE_MAX_BATCHES} batches x {_MISS_PROBE_BATCH} = {cap}; "
+            f"{len(truncated)} left unprobed (reported as real misses)",
+            file=_sys.stderr, flush=True,
+        )
+        ordered = ordered[:cap]
+
     def _bodies(text):
         found = {}
         for line in (text or "").splitlines():
@@ -386,6 +403,11 @@ def classify_misses(urls):
                 # NOT `unavailable upstream?`: that prefix is excluded from the gate,
                 # so a crashed child would have turned real misses into a pass.
                 reasons[url] = f"unclassified (batch child produced no verdict: {failure or _cause(stderr)})"
+    for url in truncated:
+        reasons[url] = (
+            f"unclassified (TRUNCATED beyond {cap} candidates; "
+            f"{len(truncated)} left unprobed)"
+        )
     return reasons
 
 
@@ -906,6 +928,46 @@ def main(argv):
         )
         assert len(real_misses(lone_misses)) == 1, (
             "a master row with no planned twin and no head is a real miss"
+        )
+        # Batch-count ceiling (MEASURED 2026-11-28: 24 noop spawns 1 747.3 ms,
+        # one real child 600 s -> 1 000 misses ~42 batches ~7 h). RED was proven
+        # BEFORE the fix: 9 batches for 200 rows and no warning. GREEN: at most
+        # 4 batches, a warning naming the 104 left, and a reason for every row.
+        # Only the leaf child spawn is patched - the function under test is real.
+        import contextlib
+        import io
+        import subprocess as _sp
+
+        fake_urls = [f"https://example.invalid/v/{i}" for i in range(200)]
+        spawns = []
+        real_run = _sp.run
+
+        def _fake_run(argv, **kwargs):
+            spawns.append(len(argv))
+            return _sp.CompletedProcess(argv, 0, "", "")
+
+        _sp.run = _fake_run
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                capped = classify_misses(fake_urls)
+        finally:
+            _sp.run = real_run
+        warning = stderr.getvalue()
+        ceiling = _MISS_PROBE_MAX_BATCHES * _MISS_PROBE_BATCH
+        expected_left = 200 - ceiling
+        assert len(spawns) <= _MISS_PROBE_MAX_BATCHES, (
+            f"200 candidates must spawn at most {_MISS_PROBE_MAX_BATCHES} "
+            f"batches, got {len(spawns)}"
+        )
+        assert "TRUNCATED" in warning and str(expected_left) in warning, (
+            f"the warning must name the {expected_left} unprobed rows, got {warning!r}"
+        )
+        assert len(capped) == 200, (
+            "every candidate still needs a reason (truncated rows are real misses)"
+        )
+        assert all("TRUNCATED" in capped[u] for u in fake_urls[ceiling:]), (
+            "each unprobed row must say TRUNCATED in its own reason"
         )
         print("self-check OK: live/structure and upstream-refused excluded; real miss and "
               "unexplained miss fail; muxed-only-HLS and a dead batch child fail too; the "

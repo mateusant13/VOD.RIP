@@ -264,7 +264,7 @@ def test_pass_keeps_top5_of_every_saved_channel(tmp_path, monkeypatch):
     def _fake_query(sql, params=()):
         limit = params[-1] if params else None
         rows = list(channel_rows.get(params[1], []))
-        return rows[:limit] if limit else rows
+        return rows[:limit] if limit else rows  # impl-gate: allow-SILENT-TRUNCATION — test fake emulates SELECT LIMIT; rows outside the requested limit are not this query's population
 
     def _fake_prefetch(platform, video_id, channel):
         fetched.append(video_id)
@@ -358,6 +358,72 @@ def test_failed_evictions_do_not_claim_disk_was_freed(tmp_path, monkeypatch, cap
     assert cached_dir.exists()
     assert totals["twitch"] == 0.1  # 100,000 bytes remain; no false subtraction
     assert "remains over disk budget" in caplog.text
+
+
+def test_dir_size_sums_legal_tree_exactly(tmp_path):
+    root = tmp_path / "twitch" / "legal"
+    (root / "nested").mkdir(parents=True)
+    (root / "seg_a.bin").write_bytes(b"a" * 500)
+    (root / "nested" / "seg_b.bin").write_bytes(b"b" * 250)
+
+    assert pc._dir_size(root) == 750
+
+
+def test_dir_size_counts_full_legal_multi_rung_dir_exactly(tmp_path):
+    """Every rung a player can ask for fits under the cap; no false eviction."""
+    root = tmp_path / "twitch" / "four-rungs"
+    expected = 0
+    root.mkdir(parents=True)
+    for rung in range(pc.PREFETCH_MAX_RUNGS):
+        for j in range(pc.PREFETCH_MAX_SEGMENTS + 1):  # init + segments
+            p = root / f"rung-{rung}-seg-{j}.bin"
+            data = b"s" * (j + 1)
+            p.write_bytes(data)
+            expected += len(data)
+        pl = root / f"rung-{rung}.m3u8"
+        pl.write_bytes(b"#EXTM3U\n")
+        expected += 8
+    (root / "manifest.json").write_bytes(b"{}")
+    expected += 2
+
+    assert len(list(root.iterdir())) <= pc.PREFETCH_DIR_ENTRY_CAP
+    assert pc._dir_size(root) == expected
+
+
+
+def test_dir_size_walk_bounded_by_file_ceiling(tmp_path, monkeypatch):
+    """A foreign/poisoned tree must not let the scheduler walk forever.
+
+    RED: the original rglob visited every entry and returned its tiny true sum.
+    """
+    root = tmp_path / "twitch" / "poisoned"
+    for i in range(pc.PREFETCH_DIR_ENTRY_CAP * 4):
+        d = root / f"nested-{i // 8}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"f{i}.bin").write_bytes(b"x" * 16)
+
+    visited = []
+    real_is_file = Path.is_file
+
+    def counting_is_file(path):
+        visited.append(path)
+        return real_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", counting_is_file)
+
+    size = pc._dir_size(root)
+
+    # A tree four times the product's own entry ceiling is already foreign;
+    # the walk must stop there, not stat hundreds of entries.
+    assert len(visited) <= pc.PREFETCH_DIR_ENTRY_CAP, (
+        f"walked {len(visited)} entries; cap is {pc.PREFETCH_DIR_ENTRY_CAP}"
+    )
+    # Truncation is explicit: a dir with more entries than the product's own
+    # file ceiling is reported AT the per-VOD byte ceiling, never as a small
+    # dir the budget caller would leave in place.
+    assert size == pc.PREFETCH_MAX_VIDEO_BYTES, (
+        f"truncated size must saturate to the per-VOD ceiling, got {size}"
+    )
 
 
 def test_video_due_freshness_and_failure_backoff(tmp_path, monkeypatch):

@@ -154,3 +154,16 @@ cap_gib = 0.035  # 35 MB — 3 twins x <= 8 MB (master + one media playlist + 2 
 # commit. Bodies are content-addressed (`bodies/<sha256>.bin`), so a duplicate
 # capture costs zero bytes, and `harness/twins/** -text -diff` keeps git from
 # eol-normalising an MPEG-TS body into a fixture that fails its own sha256.
+
+[[family]]
+name = "transcribe-twitch-scratch"
+roots = ["G:/Temp/vodrip-transcribe-twitch-*"]
+producer = "backend/services/archive_transcribe.py (per-video FLAC pull scratch; .fetch.lock holds the owner pid)"
+kind = "external"
+cap_gib = 1.25  # 1.25 GiB — 1 277 369 983 B (1.19 GiB) measured 2026-11-28: 843 579 531 B (2915459074) + 433 790 452 B (2932887239)
+# retention: never bulk-delete by age. Both measured dirs belong to `queued`
+# archive_jobs rows (0/3 and 1/3 attempts) whose pulls resume from these FLAC
+# parts; deleting them restarts from byte 0. Reclaim belongs to the app reapers:
+# disk_hygiene.sweep_orphaned_temps (24 h orphan / terminal row) and
+# archive_transcribe._reap_stale_transcribe_dirs (dead owner pid, 6 h floor).
+# This janitor measures the family; it must not reclaim it.
