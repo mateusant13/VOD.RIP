@@ -1298,12 +1298,16 @@ def _language_from_player_data(data: dict) -> Optional[str]:
         vss = str(t.get("vssId") or "")
         if vss.startswith("a.") and "." not in vss[len("a."):]:
             code = t.get("languageCode")
-            if code:
-                return str(code).strip().lower() or None
+            if code is not None:
+                value = str(code).strip().lower()
+                if value:
+                    return value
     for t in tracks:
         code = t.get("languageCode")
-        if code:
-            return str(code).strip().lower() or None
+        if code is not None:
+            value = str(code).strip().lower()
+            if value:
+                return value
     return None
 
 
@@ -1373,6 +1377,7 @@ def _info_from_player_data(
         "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
         "extractor": "youtube",
         "formats": formats,
+        "channel_id": details.get("channelId") or "",
         "http_headers": dict(_STREAM_HEADERS),
         "is_live": is_live,
         "live_status": live_status,
@@ -1813,7 +1818,8 @@ def innertube_video_language(
             data, _status, _kind = _player_request(
                 video_id, profile, read_timeout, session=session,
             )
-        except Exception:
+        except Exception as exc:
+            logger.debug("innertube_video_language: %s probe failed: %s", name, exc)
             continue
         if not data:
             continue

@@ -36,6 +36,13 @@ _YT_LIVE_PAGE_RE = re.compile(
     rb'"videoId":\s*"([a-zA-Z0-9_-]{11})"',
 )
 
+# The /live page header carries the requested channel's canonical UC id.
+# MEASURED 2026-11-27 on @LofiGirl/@BaianoTV1/@titiltei/@CellbitLives: the first
+# browseId is the page owner's id in 4/4 pages, and it matches the player
+# response's videoDetails.channelId. It confirms a live InnerTube answer whose
+# display name differs from the handle, without paying the yt-dlp fallback.
+_YT_LIVE_CHANNEL_ID_RE = re.compile(rb'"browseId":"(UC[A-Za-z0-9_-]{22})"')
+
 # ---------------------------------------------------------------------------
 # Kick
 # ---------------------------------------------------------------------------
@@ -942,7 +949,9 @@ def _yt_live_probe(vid: str) -> Optional[dict]:
         return {"__probe_failed": True}
 
 
-def youtube_payload_owned_by(info: Optional[dict], handle: str) -> bool:
+def youtube_payload_owned_by(
+    info: Optional[dict], handle: str, page_channel_id: Optional[str] = None
+) -> bool:
     """Does this live extract belong to the channel we asked about?
 
     THE INVARIANT THAT WAS MISSING (owner report 2026-11-20: "o youtube ta
@@ -963,6 +972,12 @@ def youtube_payload_owned_by(info: Optional[dict], handle: str) -> bool:
     An extract that names nobody is ACCEPTED: absence of identity is not
     evidence of foreignness, and rejecting it would break every resolver that
     stops reporting the uploader.
+
+    When ``page_channel_id`` is supplied, the uploader UC id in the player
+    response is stronger evidence than a display name: InnerTube reports
+    "Lofi Girl" for @LofiGirl, so the name check alone refused a live answer
+    and sent every pass into a 13-29 s yt-dlp fallback (MEASURED 2026-11-27).
+    The page id comes from the /live page already fetched for the videoId.
     """
     from services.youtube_service import _channel_handle
 
@@ -971,6 +986,10 @@ def youtube_payload_owned_by(info: Optional[dict], handle: str) -> bool:
     wanted = _channel_handle(handle)
     if not wanted:
         return True
+    player_channel_id = _channel_handle(info.get("channel_id"))
+    if page_channel_id and player_channel_id:
+        if player_channel_id == _channel_handle(page_channel_id):
+            return True
     named = [
         _channel_handle(info.get(k))
         for k in ("uploader_id", "channel_url", "uploader_url", "channel", "uploader", "channel_id")
@@ -986,7 +1005,9 @@ def youtube_payload_owned_by(info: Optional[dict], handle: str) -> bool:
     return wanted in named
 
 
-def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
+def _yt_live_payload(
+    info: dict, vid: str, handle: str, page_channel_id: Optional[str] = None
+) -> Optional[dict]:
     """Payload for a confirmed-live extract, None when it lists no HLS rung.
     Best m3u8 at <=720p, ORDER-INDEPENDENT: the loop this replaces latched on
     the FIRST rendition whenever the list began with a low rung (`best is None`
@@ -994,7 +1015,7 @@ def _yt_live_payload(info: dict, vid: str, handle: str) -> Optional[dict]:
     download took whatever the extract happened to list first — the same stream
     gave 144p or 1080p depending on list order.
     """
-    if not youtube_payload_owned_by(info, handle):
+    if not youtube_payload_owned_by(info, handle, page_channel_id):
         logger.warning(
             "youtube_live_info(%r): refusing a live extract owned by %r "
             "(videoId %s, title %r) - the /live page named another channel",
@@ -1077,9 +1098,11 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
     # before, plus one bounded probe.
     key = _yt_live_memo_key(handle)
     remembered = _yt_live_last_vid(key)
+    warm_info: Optional[dict] = None
     probe_failed = False
     if remembered:
         info = _yt_live_probe(remembered)
+        warm_info = info
         probe_failed = bool(info and info.get("__probe_failed"))
         if info and _youtube_info_is_live(info):
             payload = _yt_live_payload(info, remembered, handle)
@@ -1101,6 +1124,9 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
         logger.debug("youtube_live_info(%r) page fetch failed: %s", handle, exc)
         return unknown("") if fast else {"reason": f"Page fetch failed: {exc}"}
 
+
+    channel_match = _YT_LIVE_CHANNEL_ID_RE.search(resp.content or b"")
+    page_channel_id = channel_match.group(1).decode() if channel_match else None
     vid_match = _YT_LIVE_PAGE_RE.search(resp.content or b"")
     if not vid_match:
         return {"reason": "Could not find videoId in live page"}
@@ -1141,14 +1167,14 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
     # `is_live` False and falls through to yt-dlp exactly as before.
     # The scraped id is usually the one the hint above already asked about:
     # never pay for the same player request twice.
-    info = None
+    info = warm_info if vid == remembered else None
     if vid != remembered:
         info = _yt_live_probe(vid)
         probe_failed = bool(info and info.get("__probe_failed"))
     if info and _youtube_info_is_live(info):
         # The stream is actually up: drop any backoff this id was carrying.
         _yt_live_note_started(vid)
-        payload = _yt_live_payload(info, vid, handle)
+        payload = _yt_live_payload(info, vid, handle, page_channel_id)
         if payload:
             _yt_live_set_last_vid(key, vid)
             return payload
