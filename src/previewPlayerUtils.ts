@@ -742,6 +742,33 @@ export function channelRowWarmKind(
   return 'none';
 }
 
+/**
+ * The row indices of a visible channel VOD grid that a click can reach.
+ *
+ * The click is on any rendered `[data-vod-row]` and resolves THAT row's own
+ * URL (`SelectedChannelPanel.tsx`); the verifier picks the 9th row. Warming
+ * only the first VODs left the row the owner clicks cold while rows he never
+ * touches were warm (open finding, revival/live-preview-20261127.md:69).
+ * One pass over the rendered rows, so the set is O(visible rows) and cannot
+ * fan out past a row that exists in the DOM. The row under the pointer is a
+ * member of this set — hover may start its warm sooner, but can never add a
+ * row a click could not reach.
+ *
+ * `canClick` is supplied by the caller: it owns the platform, clip,
+ * members-only and content-filter predicates that decide whether the row has
+ * a preview affordance at all.
+ */
+export function pickClickableVodRowIndices<T>(
+  rows: ReadonlyArray<T>,
+  canClick: (row: T) => boolean,
+): number[] {
+  const picked: number[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (canClick(rows[i]!)) picked.push(i);
+  }
+  return picked;
+}
+
 export function warmChannelRowVod(ch: {
   id?: string;
   vodVideos?: ReadonlyArray<{ platform?: string; url?: string; content_kind?: string }>;

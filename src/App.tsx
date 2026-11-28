@@ -100,6 +100,7 @@ import {
   measuredPreviewCap,
   createPreviewSessionWithRetry,
   pickChannelRowVodToWarm,
+  pickClickableVodRowIndices,
   channelRowWarmKind,
   isCurrentPreviewRequest,
   pinHlsToLowestLevel,
@@ -2708,26 +2709,26 @@ export default function App() {
 
   // Twitch/Kick: warm the rows the channel list just RENDERED, not only the ones
   // a pointer happens to cross. The list appears on the expand click, so a fast
-  // click on the first VOD row happens before any hover warm can start — and the
-  // click then pays the whole GQL resolve. Measured 2026-10-30 with the gate's
-  // vod arm (which clicks the row with no dwell): the clip-less row measured
-  // 2 016-3 837 ms, while the same row after a 350 ms dwell measured 515-907 ms.
-  // Bounded to the first two rows and deduped client-side for 90 s
-  // (`warmTwitchVodPreview`), and the backend coalesces repeats anyway.
+  // click on ANY row (the gate picks row 9) happens before any hover warm can
+  // start — and the click then pays the whole GQL resolve. Measured 2026-10-30
+  // with the gate's vod arm (which clicks the row with no dwell): the clip-less
+  // row measured 2 016-3 837 ms, while the same row after a 350 ms dwell
+  // measured 515-907 ms. Warming only the first VODs left row 9 cold while rows
+  // nobody touches were warm (revival/live-preview-20261127.md:69).
+  // Bounded to the rendered rows (one pass, no fan-out) and deduped
+  // client-side for 90 s (`warmTwitchVodPreview`); the backend coalesces repeats.
   useEffect(() => {
     if (tab !== 'channels' || !selectedChannelId) return;
-    const urls: string[] = [];
-    for (const v of visibleChannelVideos) {
-      const kind = channelRowWarmKind(v.platform, {
+    const indices = pickClickableVodRowIndices(visibleChannelVideos, (v) =>
+      channelRowWarmKind(v.platform, {
         membersOnly: isMembersOnlyVideo(v),
         clip: v.content_kind === 'clip' || isClipLikeFilter(channelContentFilter),
         short: isShortsVideo(v),
-      });
-      if (kind !== 'vod') continue;
-      urls.push(buildVodUrl(v));
-      if (urls.length >= 2) break;
+      }) === 'vod');
+    for (const i of indices) {
+      const url = buildVodUrl(visibleChannelVideos[i]!);
+      if (url) warmTwitchVodPreview(url, 120);
     }
-    for (const u of urls) warmTwitchVodPreview(u, 120);
   }, [tab, selectedChannelId, visibleChannelVideos, channelContentFilter]);
 
   // Live status: state, batch poll, derived live entries and the add-channel

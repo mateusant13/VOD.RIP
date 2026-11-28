@@ -12,6 +12,7 @@ vi.mock('./hooks/useApiClient', () => ({
 import {
   __resetWarmChannelRowVodMisses,
   pickChannelRowVodToWarm,
+  pickClickableVodRowIndices,
   warmChannelRowVod,
 } from './previewPlayerUtils';
 import { warmChannelRowVodMisses } from './previewPlayerUtils';
@@ -154,5 +155,39 @@ describe('pickChannelRowVodToWarm accepts the platform label the API sends', () 
     expect(pickChannelRowVodToWarm(channel([
       { platform: 'YouTube', url: 'https://youtube.com/watch?v=1', content_kind: 'vod' },
     ]))).toBeNull();
+  });
+});
+
+// The click resolves a row of the VISIBLE grid, not the head of the list.
+// The gate picks the 9th newest row per platform (0-based index 8). Warming
+// only the first VODs left that row cold while rows nobody touches were warm
+// (open finding: revival/live-preview-20261127.md:69).
+describe('visible VOD row warm selection', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    id: `vod-${i + 1}`,
+    content_kind: 'vod',
+  }));
+  const CLICK_INDEX = 8; // row 9, as the verifier addresses it
+  const clickable = (v: { content_kind?: string }) => v.content_kind !== 'clip';
+
+  it('includes the row index the click resolves and excludes nothing a click can reach', () => {
+    const picked = pickClickableVodRowIndices(rows, clickable);
+    const warmed = picked.map((i) => rows[i]!.id);
+    const clicked = [rows[CLICK_INDEX]!.id];
+    expect(
+      warmed,
+      `warmed=${JSON.stringify(warmed)} clicked=${JSON.stringify(clicked)}`,
+    ).toEqual(rows.map((r) => r.id));
+    expect(picked).toContain(CLICK_INDEX);
+  });
+
+  it('drops only rows a click cannot start a preview for', () => {
+    const mixed = [
+      { id: 'vod-1', content_kind: 'vod' },
+      { id: 'clip-1', content_kind: 'clip' },
+      { id: 'vod-9', content_kind: 'vod' },
+      { id: 'clip-2', content_kind: 'clip' },
+    ];
+    expect(pickClickableVodRowIndices(mixed, clickable)).toEqual([0, 2]);
   });
 });
