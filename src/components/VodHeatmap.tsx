@@ -326,6 +326,10 @@ export default function VodHeatmap({
   const [detected, setDetected] = useState<MomentSpan[]>([]);
   const [events, setEvents] = useState<MomentEvent[]>([]);
   const [cutKeys, setCutKeys] = useState<Set<string>>(() => new Set());
+  // A detector that RAISED is not a broadcast with no moments. The route tags
+  // the failure (`detail.degraded = {stage, reason}`), so the panel prints the
+  // stage instead of an empty list the owner would read as "nothing here".
+  const [degraded, setDegraded] = useState<string | null>(null);
   // Per-span verdicts: the owner's own label on a span the detector kept.
   // `saved` is the only thing separating "the server has this" from the
   // local-only fallback the UI paints as `não salvo` — a failed POST must
@@ -337,6 +341,7 @@ export default function VodHeatmap({
     setEvents([]);
     setCutKeys(new Set());
     setVerdicts(new Map());
+    setDegraded(null);
     if (!platform || !videoId) return;
     const ac = new AbortController();
     apiGet<{ spans?: MomentSpan[]; events?: MomentEvent[]; verdicts?: WireVerdict[] }>(
@@ -377,8 +382,14 @@ export default function VodHeatmap({
           spans: Array.isArray(e?.spans) ? e.spans : [],
         })));
       })
-      .catch(() => {
-        if (!ac.signal.aborted) setDetected([]);
+      .catch((err: unknown) => {
+        if (ac.signal.aborted) return;
+        setDetected([]);
+        const marker = (err as { detail?: { degraded?: { stage?: unknown; reason?: unknown } } })
+          ?.detail?.degraded;
+        const stage = typeof marker?.stage === 'string' ? marker.stage : null;
+        const reason = typeof marker?.reason === 'string' ? marker.reason : null;
+        setDegraded([stage, reason].filter(Boolean).join(' — ') || 'momentos indisponíveis');
       });
     return () => ac.abort();
   }, [platform, videoId]);
@@ -812,6 +823,17 @@ export default function VodHeatmap({
               <span className="text-zinc-100 truncate">{m.text}</span>
             </div>
           ))}
+        </div>
+      )}
+      {/* A detector that raised produces ZERO spans, so a marker inside the
+          panel above would never render — the panel is gated on spans. The
+          chip therefore stands on its own: no panel, but not silence either. */}
+      {degraded && (
+        <div
+          data-moments-degraded
+          className="pointer-events-none absolute bottom-full right-0 z-50 w-[280px] border border-amber-700 bg-zinc-950/95 p-1 text-[10px] font-mono text-amber-400"
+        >
+          detector falhou: {degraded}
         </div>
       )}
       {detected.length > 0 && (

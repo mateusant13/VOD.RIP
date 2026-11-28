@@ -558,6 +558,14 @@ def _moments_memo(route: str, platform: str, video_id: str, duration_sec: Option
     return payload
 
 
+def _moments_degraded(exc: moments.DetectorFault) -> HTTPException:
+    """A detector failure is an error naming its stage, never an empty answer."""
+    return HTTPException(
+        status_code=500,
+        detail={"degraded": {"stage": exc.stage, "reason": exc.reason}},
+    )
+
+
 def _preview_panel_sync(
     platform: str,
     video_id: str,
@@ -1627,7 +1635,10 @@ async def preview_moments(
         # The memo wraps ONLY the detector (9.8 s on an 11 h broadcast). A
         # verdict is stored state, not a detector output: reading it here,
         # outside the memo, means a POST is visible on the very next GET.
-        payload = _moments_memo("kept", p, video_id, duration_sec, _detect)
+        try:
+            payload = _moments_memo("kept", p, video_id, duration_sec, _detect)
+        except moments.DetectorFault as exc:
+            raise _moments_degraded(exc) from exc
         return {
             **payload,
             "verdicts": archive_db.moment_verdicts_for(p, video_id),
@@ -1680,15 +1691,17 @@ async def preview_moments_dropped(
     if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
         raise HTTPException(status_code=400, detail="Invalid video ID")
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        PANEL_EXECUTOR,
-        _moments_memo,
-        "dropped",
-        p,
-        video_id,
-        duration_sec,
-        lambda: moments.detect_dropped(p, video_id, duration_sec),
-    )
+
+    def _load() -> dict:
+        try:
+            return _moments_memo(
+                "dropped", p, video_id, duration_sec,
+                lambda: moments.detect_dropped(p, video_id, duration_sec),
+            )
+        except moments.DetectorFault as exc:
+            raise _moments_degraded(exc) from exc
+
+    return await loop.run_in_executor(PANEL_EXECUTOR, _load)
 
 
 @router.get("/api/preview/heatmap/{platform}/{video_id}/chat")

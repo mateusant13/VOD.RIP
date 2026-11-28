@@ -147,9 +147,14 @@ function apiErrorMessage(res: Response, fallback: string, path?: string): string
  *  gone) from a transient blip. Network/timeout throws stay plain Error. */
 export class ApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** The backend's own `detail` payload, unformatted. A marker the consumer has
+   *  to read (e.g. `{degraded: {stage, reason}}` from the moments route) must
+   *  not be flattened into a sentence and then parsed back out of it. */
+  readonly detail: unknown;
+  constructor(message: string, status: number, detail?: unknown) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -201,7 +206,7 @@ async function apiGetUncached<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
-    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status, err?.detail);
   }
   // A 2xx with a non-JSON body (dead proxy / stale dir serving HTML) must not
   // leak a raw SyntaxError into the 13 surfaced caller catches.
@@ -254,7 +259,7 @@ export async function apiStreamNdjson<T>(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
-    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status, err?.detail);
   }
   // Check the content type BEFORE touching res.body: getReader() locks the
   // stream, and a locked body can no longer be consumed by res.json().
@@ -307,7 +312,7 @@ export async function apiPost<T>(path: string, body: unknown, init?: RequestInit
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
-    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status, err?.detail);
   }
   invalidateAfterMutation(path);
   return res.json().catch(() => {
@@ -325,7 +330,7 @@ export async function apiPut<T>(path: string, body: unknown, init?: RequestInit)
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = formatApiDetail(err.detail) || `HTTP ${res.status}`;
-    throw new ApiError(apiErrorMessage(res, detail, path), res.status);
+    throw new ApiError(apiErrorMessage(res, detail, path), res.status, err?.detail);
   }
   invalidateAfterMutation(path);
   return res.json().catch(() => {

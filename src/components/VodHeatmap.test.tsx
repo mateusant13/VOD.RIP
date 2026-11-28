@@ -1091,5 +1091,26 @@ describe('per-span verdicts', () => {
     expect(row(container, 120).getAttribute('data-verdict-saved')).toBe('true');
     expect(container.querySelector('[data-verdict-count]')?.textContent).toBe('descartados 1');
   });
+
+  it('prints the detector stage when the route is degraded instead of an empty panel', async () => {
+    // A detector that raised is NOT a broadcast with no moments; the route
+    // tags it (`detail.degraded`) and the panel must say so.
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (path: string) => {
+      if (String(path).includes('/dropped')) return { summary: {} } as never;
+      const err = new Error('detector failed') as Error & { detail?: unknown };
+      err.detail = { degraded: { stage: 'detection', reason: 'bad chat row at 12' } };
+      throw err;
+    }) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector('[data-moments-degraded]')?.textContent)
+        .toContain('detection');
+    });
+    expect(container.querySelector('[data-moments-degraded]')?.textContent)
+      .toContain('bad chat row at 12');
+    expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(0);
+  });
 });
 

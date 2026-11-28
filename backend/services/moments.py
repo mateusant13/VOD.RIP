@@ -50,6 +50,14 @@ from typing import Any, Iterable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
+class DetectorFault(Exception):
+    """A detector stage failed; the route turns this into a marked failure."""
+
+    def __init__(self, stage: str, reason: str):
+        super().__init__(f"{stage}: {reason}")
+        self.stage = stage
+        self.reason = reason
+
 # --- tunables (declared, so a reader can argue with a number) ----------------
 BIN_SEC = 1.0                 # signal resolution
 Z_HIGH_PCT = 0.97            # a seed is the top 3 % of this broadcast's bins
@@ -1272,7 +1280,10 @@ def detect_from_rows_with_continuity(
     surprise = surprise_series()
     spans, _refused, _seeds = _select_spans(bins, scores, surprise, cfg)
     linked = link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg)
-    merged, continuity = merge_continuity(linked)
+    try:
+        merged, continuity = merge_continuity(linked)
+    except Exception as exc:
+        raise DetectorFault("merge", str(exc)) from exc
     return _annotate_spans(merged), continuity
 
 
@@ -1353,7 +1364,10 @@ def _dropped_report(
         for i in range(lo, hi):
             covered[i] = 1
             seen[i] = 1
-    linked, continuity = merge_continuity(linked_before)
+    try:
+        linked, continuity = merge_continuity(linked_before)
+    except Exception as exc:
+        raise DetectorFault("merge", str(exc)) from exc
     linked = _annotate_spans(linked)
     # A merge crossed only short silences; they belong to the moment now, so
     # they are no longer reported as uncovered gaps. `covered_sec` stays the
@@ -1579,7 +1593,10 @@ def _fetch_rows(
 
 def detect(platform: str, video_id: str, duration_sec: float | None = None) -> dict[str, Any]:
     """Detect moments for one archived broadcast, reading archive.db only."""
-    fetched = _fetch_rows(platform, video_id, duration_sec)
+    try:
+        fetched = _fetch_rows(platform, video_id, duration_sec)
+    except Exception as exc:
+        raise DetectorFault("rows", str(exc)) from exc
     dur = fetched["duration_sec"]
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "moments": [],
@@ -1587,10 +1604,15 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
                 "note": "duration unknown: nothing to bucket"}
 
     rows = fetched["rows"]
-    spans, continuity = detect_from_rows_with_continuity(
-        rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
-        platform=platform, channel=fetched["channel"],
-    )
+    try:
+        spans, continuity = detect_from_rows_with_continuity(
+            rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
+            platform=platform, channel=fetched["channel"],
+        )
+    except DetectorFault:
+        raise
+    except Exception as exc:
+        raise DetectorFault("detection", str(exc)) from exc
     return {
         "platform": platform,
         "video_id": video_id,
@@ -1610,7 +1632,10 @@ def detect_dropped(
     platform: str, video_id: str, duration_sec: float | None = None
 ) -> dict[str, Any]:
     """`detect`'s kept spans plus every refusal and every uncovered region."""
-    fetched = _fetch_rows(platform, video_id, duration_sec)
+    try:
+        fetched = _fetch_rows(platform, video_id, duration_sec)
+    except Exception as exc:
+        raise DetectorFault("rows", str(exc)) from exc
     dur = fetched["duration_sec"]
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "kept": [], "gaps": [],
@@ -1618,10 +1643,15 @@ def detect_dropped(
                 "note": "duration unknown: nothing to bucket"}
 
     rows = fetched["rows"]
-    report = audit_dropped(
-        rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
-        platform=platform, channel=fetched["channel"],
-    )
+    try:
+        report = audit_dropped(
+            rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
+            platform=platform, channel=fetched["channel"],
+        )
+    except DetectorFault:
+        raise
+    except Exception as exc:
+        raise DetectorFault("detection", str(exc)) from exc
     report.update(
         {
             "platform": platform,
