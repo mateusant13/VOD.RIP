@@ -20,11 +20,13 @@ unresponsive listener") - five boots in two minutes, each launching another
 wave. The owner's report was "nada que eu clico como preview carrega".
 
 A warm that lands in 250 s cannot beat the owner to a click, so depth is no
-longer the lever. The contract that replaced it, pinned here:
+longer the lever. The contract, pinned here:
 
-  1. the sync warm is SEQUENTIAL - no pool inside _warm_first_wave_sync,
+  1. the fan-out is capped at TWO workers and only genuinely cold URLs reach
+     it (a snapshot live on disk is reused, never re-extracted) - measured
+     2026-11-26, reinstating a WIDE pool is what starved the click path,
   2. it takes at most TWO channels and only their newest VOD (one kind),
-  3. it STOPS on the first URL that breaches the cap, and
+  3. every URL is capped at 15 s and the wave STOPS on the first breach, and
   4. it STOPS as soon as the owner is using the app,
 
 and the follow-on STARTUP_WAVE queues ONE URL per channel for the same two
@@ -60,17 +62,50 @@ def _func_source(name: str) -> str:
     )
 
 
-def test_sync_warm_is_sequential_not_a_wide_pool():
-    """RED ARM: putting the ThreadPoolExecutor back fails here.
+def _pool_max_workers(src: str) -> list[str]:
+    """Unparsed `max_workers=` of every ThreadPoolExecutor call in ``src``."""
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+        if name != "ThreadPoolExecutor":
+            continue
+        for kw in node.keywords:
+            if kw.arg == "max_workers":
+                out.append(ast.unparse(kw.value))
+    return out
 
-    A parallel wave only helps if the warms finish inside the round. Measured
-    2026-10-20 they take ~250 s each, so a pool converts every boot into N
-    concurrent four-minute extracts and the abandoned threads outlive the wave.
+
+def test_sync_warm_fan_out_is_capped_at_two_cold_urls():
+    """RED ARM: a WIDE (or unbounded) pool fails here.
+
+    MEASURED 2026-10-20: every booted warm URL took 248-261 s, so a wide pool
+    converts one boot into N four-minute extracts whose abandoned threads hold
+    the GIL (a preview POST that does no work took 2.5 s, /api/health went
+    silent for 18.6 s). The 2026-11-26 redesign keeps the fan-out, so the law
+    is the CEILING plus the gates that keep it to two genuinely cold URLs - a
+    wide pool, an uncapped URL, or losing the snapshot-reuse gate fails here.
     """
     src = _func_source("_warm_first_wave_sync")
-    assert "ThreadPoolExecutor" not in src, (
-        "the startup sync warm must not fan out: measured 2026-10-20 each warm "
-        "takes ~250 s, and the abandoned threads starve the click path."
+    workers = _pool_max_workers(src)
+    assert workers == ["min(2, len(active))"], (
+        "the sync warm's fan-out must stay capped at two cold URLs, got %r; "
+        "the 2026-10-20 measurement is why a wide pool starves the click path"
+        % (workers,)
+    )
+    assert "_SYNC_WARM_URL_CAP_SEC = 15.0" in src, (
+        "every URL in the pool must still carry the 15 s wall-clock cap"
+    )
+    assert "_get_session_snapshot" in src, (
+        "only snapshot-COLD URLs may reach the pool; a live on-disk snapshot "
+        "must be reused instead of re-extracted (measured 2026-11-26: the "
+        "duplicate extract was the ~10 s sequential tail of every restart)"
+    )
+    assert "yt-sync-warm-url" in src, (
+        "each warm must run on its own daemon thread so the 15 s cap only caps "
+        "the WAIT; a pool that joins the extract itself re-creates the stall"
     )
 
 
