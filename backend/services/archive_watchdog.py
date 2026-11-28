@@ -19,7 +19,7 @@ import os
 import random
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
@@ -153,7 +153,8 @@ def _default_channels() -> list:
     return settings_mgr.get().saved_channels or []
 
 
-def _poll_live(channel: dict, warm_pool=None, platform_pool=None) -> list:
+def _poll_live(channel: dict, warm_pool=None, platform_pool=None, *,
+               max_age_sec: Optional[float] = None) -> list:
     """Live entries for one saved channel — the live router's own poller.
 
     ``routers.live._fetch_or_cached_channel_live_payload`` reads the shared
@@ -174,6 +175,13 @@ def _poll_live(channel: dict, warm_pool=None, platform_pool=None) -> list:
     minute instead of 45, and on Kick each extra one is a Cloudflare attempt
     against a 60 s gate. `POLL_INTERVAL_SEC` is therefore equal to that TTL
     (see its comment); the TTL is what governs.
+
+    ``max_age_sec`` is only for the batch's own pass: a long batch stamps its
+    first channels before it finishes, so a fixed TTL makes the pass re-fetch
+    those same entries a second time (MEASURED 2026-11-27, 65 channels:
+    51 452 ms of duplicate full payload fetches in the pass phase plus
+    28 078 ms of 1 s cache-wait timeouts). The caller passes the batch's
+    elapsed time; ordinary callers keep the TTL.
     """
     from routers.live import (
         _LIVE_STATUS_TTL_SEC,
@@ -181,7 +189,7 @@ def _poll_live(channel: dict, warm_pool=None, platform_pool=None) -> list:
     )
 
     payload = _fetch_or_cached_channel_live_payload(
-        channel, max_age_sec=_LIVE_STATUS_TTL_SEC,
+        channel, max_age_sec=_LIVE_STATUS_TTL_SEC if max_age_sec is None else max_age_sec,
         warm_pool=warm_pool, platform_pool=platform_pool,
     )
     out: list = []
@@ -357,58 +365,159 @@ def distinct_channels(channels) -> tuple:
     return out, deduped
 
 
+
+class _PassStopped(Exception):
+    """Internal signal: the owner asked to stop between lookup and side effects."""
+
+
+class _StartBudget:
+    """The pass's remaining STARTS, claimed atomically under one lock.
+
+    A plain local int would be a race once the reconcile loop uses its pool:
+    two workers could read the same positive value and both start a capture.
+    `_start_capture` claims a token at the point of start, so the check and
+    the spend cannot be separated by another worker.
+    """
+    __slots__ = ("_remaining", "_lock")
+
+    def __init__(self, n: int):
+        self._remaining = max(0, int(n))
+        self._lock = threading.Lock()
+
+    def claim(self) -> bool:
+        with self._lock:
+            if self._remaining <= 0:
+                return False
+            self._remaining -= 1
+            return True
+
+    @property
+    def remaining(self) -> int:
+        with self._lock:
+            return self._remaining
+
+
+
+def _run_reconciles(distinct, lookup, sink_factory, restart_cooldown: float,
+                    budget: _StartBudget) -> int:
+    """Visit distinct channels on a bounded pool, never past a stop request.
+
+    The lookup pools stay separate on purpose: a reconciler that occupied a
+    lookup pool slot would wait on a refresh queued behind ITSELF (the 1 s
+    `_LIVE_REFRESH_WAIT_SEC` turn into 65 s of serial timeouts). This pool is
+    the SAME width as those lookup pools, so the number of channels in flight
+    is still `max_lookups_in_flight()`, while the two-level lookup pools keep
+    their own bounds.
+
+    Distinct channels own disjoint `channel_id:platform` capture keys, and
+    every mutation of `_captures` is under `_lock`, so two workers cannot
+    double-start or stop each other's capture. The only budget writer is
+    `_StartBudget`'s lock.
+    """
+    n = max(1, max_lookups_in_flight())
+    lookups = 0
+    spent_logged = False
+
+    def _worker(ch) -> bool:
+        if _stop.is_set():
+            return False
+
+        def _checked_lookup(c):
+            entries = lookup(c)
+            if _stop.is_set():
+                raise _PassStopped()
+            return entries
+
+        try:
+            _reconcile(ch, _checked_lookup, sink_factory, restart_cooldown, budget)
+            return True
+        except _PassStopped:
+            return False            # stop arrived before any capture side effect
+        except Exception as exc:
+            logger.debug("archive watchdog: reconcile failed for %s: %s",
+                         ch.get("id"), exc)
+            return False
+
+
+    with ThreadPoolExecutor(max_workers=n,
+                            thread_name_prefix="watchdog-reconcile") as pool:
+        pending: dict = {}
+        rows = iter(distinct)
+
+        def submit_next() -> bool:
+            for ch in rows:
+                pending[pool.submit(_worker, ch)] = ch
+                return True
+            return False
+
+        # Keep exactly n reconciles in flight. Nothing is queued behind a
+        # stop request, so a click mid-pass cannot start new work.
+        while len(pending) < n and not _stop.is_set() and submit_next():
+            pass
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in done:
+                pending.pop(fut)
+                lookups += 1
+                try:
+                    fut.result()
+                except Exception as exc:  # noqa: BLE001 - one channel cannot fail the pass
+                    logger.debug("archive watchdog: reconcile task failed: %s", exc)
+                if budget.remaining <= 0 and not spent_logged:
+                    spent_logged = True
+                    logger.debug(
+                        "archive watchdog: start budget spent (%d/pass) - remaining "
+                        "channels start on the next pass", max_starts_per_pass())
+                if not _stop.is_set():
+                    submit_next()
+    return lookups
+
+
+
 def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
     """Visit every DISTINCT saved channel once, then log the pass.
 
     Returns ``{"channels", "lookups", "deduped", "ms", "batched"}``. The pass
     asks ``routers.live`` for ONE live-status request per platform up front;
-    the per-channel calls below then read the shared cache, so the two-wide
-    platform pool still bounds whatever the batch could not cover (Kick,
-    YouTube) and any channel whose batch slot failed.
+    the batch's answers are reused for the whole pass (it can run longer than
+    its own TTL), and the bounded reconcile pool visits the rest in parallel.
     """
     started = time.monotonic()
     rows = len(channels or [])
     distinct, deduped = distinct_channels(channels)
-    budget = max_starts_per_pass()
-    budget_spent_logged = False
+    budget = _StartBudget(max_starts_per_pass())
     lookup = poll
     if poll is _poll_live:
         warm_pool, platform_pool = _lookup_pools()
-        from routers.live import batch_refresh_channel_live_status
+        from routers.live import (
+            _LIVE_STATUS_TTL_SEC,
+            batch_refresh_channel_live_status,
+        )
 
+        batch_started = time.monotonic()
         batch = batch_refresh_channel_live_status(
             distinct, platform_pool=platform_pool)
         ready = batch["ready"]
 
-        def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool, _ready=ready):
-            # Cache reads do no wire work, so they need no jitter. Only the
-            # fallback refresh for a channel the batch did not answer keeps
-            # the gap that stops the two pools landing in lockstep.
-            if str(ch.get("id") or "") not in _ready:
+        def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool,
+                         _ready=ready, _batch_started=batch_started):
+            cid = str(ch.get("id") or "")
+            if cid not in _ready:
+                # Only a fallback refresh needs jitter: a cache read is no
+                # wire work, so staggering it just lengthens the pass.
                 time.sleep(random.uniform(0.0, LOOKUP_STAGGER_SEC))
-            return _poll_live(ch, warm_pool=_warm, platform_pool=_plat)
+                return _poll_live(ch, warm_pool=_warm, platform_pool=_plat)
+            # The batch stamped this entry up to one whole batch ago. Keep
+            # THAT answer fresh for this pass instead of paying a second full
+            # extract for a payload we already have.
+            return _poll_live(
+                ch, warm_pool=_warm, platform_pool=_plat,
+                max_age_sec=_LIVE_STATUS_TTL_SEC + (time.monotonic() - _batch_started),
+            )
 
         lookup = _pass_lookup
 
-    lookups = 0
-    for ch in distinct:
-        if _stop.is_set():
-            break
-        try:
-            budget = _reconcile(ch, lookup, sink_factory, restart_cooldown, budget)
-            lookups += 1
-        except Exception as exc:
-            logger.debug("archive watchdog: reconcile failed for %s: %s",
-                         ch.get("id"), exc)
-        # A spent budget stops STARTS for the rest of the pass, but the loop
-        # keeps going so stream-ended / dead-sink STOPS are still applied:
-        # deferring a start by one pass is the point, leaking a capture past
-        # its stream end is not.
-        if budget <= 0 and not budget_spent_logged:
-            budget_spent_logged = True
-            logger.debug(
-                "archive watchdog: start budget spent (%d/pass) - remaining "
-                "channels start on the next pass", max_starts_per_pass())
+    lookups = _run_reconciles(distinct, lookup, sink_factory, restart_cooldown, budget)
     ms = int((time.monotonic() - started) * 1000)
     stats = {"channels": rows, "lookups": lookups, "deduped": deduped,
              "ms": ms, "batched": batch["twitch_batches"] if poll is _poll_live else 0}
@@ -421,8 +530,9 @@ def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
     return stats
 
 
+
 def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float,
-               budget: Optional[int] = None) -> Optional[int]:
+               budget: Optional[int | _StartBudget] = None) -> Optional[int]:
     """Reconcile one channel. ``budget`` is the number of captures this pass may
     still start (None = unbounded, for direct callers); the remaining budget is
     returned."""
@@ -452,14 +562,21 @@ def _reconcile(channel: dict, poll, sink_factory, restart_cooldown: float,
         if cooldown_left > 0:
             logger.debug("archive watchdog: %s restart cooldown %.0fs", key, cooldown_left)
             continue
-        if budget is not None and budget <= 0:
+        if isinstance(budget, _StartBudget):
+            if budget.remaining <= 0:
+                break
+        elif budget is not None and budget <= 0:
             break
-        if _start_capture(channel, plat, entry, sink_factory) and budget is not None:
+        started = _start_capture(
+            channel, plat, entry, sink_factory,
+            budget=budget if isinstance(budget, _StartBudget) else None)
+        if started and isinstance(budget, int):
             budget -= 1
     return budget
 
 
-def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> bool:
+def _start_capture(channel: dict, platform: str, entry: dict, sink_factory,
+                   budget: Optional[_StartBudget] = None) -> bool:
     """Start one capture. Returns True when a capture was actually started (so
     the pass budget is only spent on real work)."""
     ch_id = str(channel.get("id") or "")
@@ -471,6 +588,9 @@ def _start_capture(channel: dict, platform: str, entry: dict, sink_factory) -> b
     video_id = entry.get("videoId") or f"{platform}-live-{slug}-{int(start_ms)}"
     title = entry.get("title") or slug
     key_title = canonical_key(title, entry.get("started_at"))
+    if budget is not None:
+        if _stop.is_set() or not budget.claim():
+            return False
     sink = sink_factory(platform, channel, entry, video_id, start_ms)
     cap = Capture(ch_id, platform, video_id, slug, title, start_ms, key_title, sink)
     key = f"{ch_id}:{platform}"

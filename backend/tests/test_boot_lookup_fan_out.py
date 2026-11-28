@@ -153,11 +153,11 @@ def test_watchdog_pass_bounds_and_dedupes_the_boot_lookups(monkeypatch, caplog):
 
 
 def test_the_bound_is_what_limits_the_pass(monkeypatch):
-    """Negative arm: with the bound raised the SAME pass fans out.
+    """Negative arm: with the bound raised the SAME pass overlaps >=3 reconciles.
 
-    Without this, a pass that never overlaps anything would satisfy "at most
-    two" while proving nothing about the bound. The knob is the production
-    one (`VODRIP_CHAT_LOOKUPS_IN_FLIGHT`).
+    The old control measured duplicate platform refreshes kicked off by the
+    serial loop. Those refreshes are gone by design — the batch's answer is
+    reused for the whole pass — so the knob now bounds the reconcile pool.
     """
     probe = _Probe()
     _patch_leaves(monkeypatch, probe)
@@ -165,10 +165,26 @@ def test_the_bound_is_what_limits_the_pass(monkeypatch):
     monkeypatch.setenv("VODRIP_CHAT_LOOKUPS_IN_FLIGHT", "8")
     monkeypatch.setattr(wd, "_pools", (None, None))
 
+    active = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+    original = wd._reconcile
+
+    def counted(ch, *args, **kwargs):
+        with guard:
+            active["now"] += 1
+            active["peak"] = max(active["peak"], active["now"])
+        try:
+            time.sleep(0.05)   # long enough for the other pool workers to overlap
+            return original(ch, *args, **kwargs)
+        finally:
+            with guard:
+                active["now"] -= 1
+
+    monkeypatch.setattr(wd, "_reconcile", counted)
     wd._run_pass(_rows(), wd._poll_live, _no_sink, 0.0)
     assert _wait_until(lambda: probe.active == 0 and len(probe.handles) == DISTINCT)
-    assert probe.peak >= 3, (
-        f"control arm never exceeded 2 concurrent lookups (peak={probe.peak}) - "
+    assert active["peak"] >= 3, (
+        f"control arm never overlapped 3 reconciles (peak={active['peak']}) - "
         "the bound assertion above would be vacuous"
     )
 

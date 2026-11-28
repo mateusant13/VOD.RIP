@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -41,6 +42,13 @@ def _watchdog_scratch_db():
         os.environ["VODRIP_ARCHIVE_DB"] = prev
     archive_db._conn = None
     archive_db._schema_ready = False
+    # A LIFECYCLE MODULE MUST LEAVE THE MODULE USABLE. The arms below call
+    # stop_archive_watchdog(), which sets the shared `_stop` and never clears
+    # it; every later module in the same process then read a stopped watchdog
+    # (measured: test_watchdog_batched_lookup.py reported `lookups == 0` when
+    # this file ran first). Reset it to the state a fresh process has.
+    wd._thread = None
+    wd._stop = threading.Event()
 
 CHANNEL = {"id": "ch_test", "twitchSlug": "testuser"}
 STARTED_AT = "2026-08-02T10:00:00Z"
