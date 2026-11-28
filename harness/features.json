@@ -5,7 +5,7 @@
   "scripts/angles_gate.py"
  ],
  "generated_at": "2026-11-26T20:58:00Z",
- "git_head": "78945aa1",
+ "git_head": "0e005566",
  "capabilities": [
   {
    "id": "boot",
@@ -363,6 +363,26 @@
    ],
    "verify_cmd": "py -3 -m pytest backend/tests/test_live_batch_cost.py -q",
    "metric_ids": []
+  },
+  {
+   "id": "moments-failure-surface",
+   "name": "Honest panel state (detector failure, queued write)",
+   "owner_surface": "the watershed panel says a detector failed instead of showing an empty list, and a click that removes a verdict reads as pending until the archive answers",
+   "entrypoints": [
+    "GET /api/preview/moments/{platform}/{video_id}",
+    "POST /api/preview/moments/{platform}/{video_id}/verdict"
+   ],
+   "owner_paths": [
+    "backend/services/moments.py",
+    "backend/routers/preview.py",
+    "src/components/VodHeatmap.tsx",
+    "src/hooks/useApiClient.ts"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_moments_detector_fault.py -q",
+   "metric_ids": [
+    "moments.degraded",
+    "moments.verdict.pending"
+   ]
   }
  ],
  "counts": {
