@@ -85,6 +85,13 @@ STALE_QUEUED_JOB_S = 1800.0          # a queued row older than 30 min is not a p
 # channel_snapshots table — the same table routers/channels.py consults, same
 # contract: touch after a successful non-empty fetch, skip while fresh).
 TWITCH_CHANNEL_FRESH_SEC = 600.0     # matches deps.TWITCH_CHANNEL_FRESH_SEC
+# Kick obeys the SAME snapshot contract, and for the same reason: it had NO
+# gate, so every saved Kick channel paid a Kick API round-trip on EVERY 180 s
+# pass while its VOD metadata changed slowly. MEASURED 2026-11-28: 24 Kick
+# slugs in this archive, and `channel_snapshots` already carried `kick` rows
+# written by routers/channels.py, so the table and the window were there —
+# only the scheduler read was missing.
+KICK_CHANNEL_FRESH_SEC = 600.0       # matches deps.KICK_CHANNEL_FRESH_SEC
 # Persistent no-captions cooldown: a video stamped captions_unavailable_at is
 # not re-extracted for this long (survives restarts; the in-memory 1h
 # _yt_attempted_at backoff remains the fast-path within a process).
@@ -267,11 +274,20 @@ def _ingest_kick(channel: dict, dedupe_groups: Optional[list] = None) -> None:
     slug = (channel.get("kickSlug") or "").strip().lower()
     if not slug:
         return
+    # Snapshot gate (same contract as _ingest_twitch and channels.py): a
+    # channel fetched within the freshness window is skipped for this pass.
+    age = archive_db.channel_snapshot_age_sec("kick", slug)
+    if age is not None and age < KICK_CHANNEL_FRESH_SEC:
+        return
     try:
         from services.archive_kick import ingest_channel
 
         rows = ingest_channel(slug, limit=KICK_INGEST_LIMIT, download=False,
                                   groups=dedupe_groups)
+        if rows:
+            # Touch only after a successful NON-EMPTY fetch — an empty or
+            # failed walk must be retried next pass, not parked by a stamp.
+            archive_db.touch_channel_snapshot("kick", slug)
         logger.info("scheduler kick ingest %s: %d VOD(s) upserted", slug, len(rows))
     except Exception as exc:  # noqa: BLE001 — Kick API 429 / dead channel
         _log_ingest_failure("kick", slug, exc)

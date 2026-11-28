@@ -1018,6 +1018,7 @@ def _init_schema() -> None:
         _ensure_worker_heartbeat_pid_column(_conn)
         _ensure_jobs_stall_count_column(_conn)
         _ensure_jobs_status_paused(_conn)
+        _ensure_jobs_video_lookup_index(_conn)
         _ensure_rate_limit_events(_conn)
         _ensure_youtube_channel_outcomes_table(_conn)
         rebuilt = _migrate_fts_contentless(_conn)
@@ -1897,6 +1898,34 @@ def _ensure_jobs_kind_chat(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_jobs_status_priority ON archive_jobs(status, priority, created_at)"
+    )
+
+
+def _ensure_jobs_video_lookup_index(conn: sqlite3.Connection) -> None:
+    """Idempotent migration: index the (platform, video_id, kind) lookup.
+
+    ``latest_job`` is the queue's hottest read: the scheduler's chat-backfill
+    producer asks it once per candidate video, every pass. Without this index
+    that statement planned as ``SCAN archive_jobs`` plus
+    ``USE TEMP B-TREE FOR ORDER BY``. MEASURED 2026-11-28 on the real archive's
+    10 162 job rows over the real 5 811 chat-less YouTube streams, read-only:
+    5 798 ms median for the whole candidate walk (3 490 us/call warm). With the
+    index the plan is ``SEARCH archive_jobs USING INDEX idx_jobs_video_lookup
+    (platform=? AND video_id=? AND kind=?)`` with no temp B-tree, and the same
+    walk costs 245 ms median — 23.7x. The whole ``_backfill_youtube_chat`` leg
+    went 41 415 ms -> 4 969 ms, and the pass's DB-side legs together
+    46 218 ms -> 6 251 ms, from the SAME rows and the SAME queue outcome.
+
+    The trailing ``created_at`` is what makes it covering for the ORDER BY:
+    the statement picks the NEWEST row per (platform, video_id, kind), so the
+    index is scanned backwards and stops at the first hit.
+
+    Created HERE and never in SCHEMA: index columns are resolved at definition
+    time, so a legacy DB without ``kind``/``priority`` would fail the
+    executescript before the rebuilds that add them could run."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_jobs_video_lookup "
+        "ON archive_jobs(platform, video_id, kind, created_at)"
     )
 
 

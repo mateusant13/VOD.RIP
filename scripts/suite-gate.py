@@ -113,6 +113,10 @@ SLICES = {
         "test_*chat*.py", "test_*sink*.py", "test_archive_watchdog.py",
         "test_content_dedup.py", "test_*dedupe*.py", "test_*dedup*.py",
         "test_archive_kick*.py", "test_kick_*.py", "test_rl_counter.py",
+        # The scheduler's Kick ingest leg: its snapshot freshness gate is the
+        # SAME contract as Twitch's, on the same table. Named explicitly
+        # because `test_kick_*.py` above does not match `test_scheduler_*`.
+        "test_scheduler_kick_snapshot_gate.py",
     ],
     # The playback/refresh surface: hls signing, the Twitch/LiveRefresh
     # 403-resign path, segment retry, the yt-dlp render picker. Added the same
@@ -150,6 +154,12 @@ SLICES = {
         "test_claim_gate*.py", "test_gpu_batching.py", "test_supervisor_*.py",
         "test_*stall*.py", "test_*deadlock*.py", "test_*_gate.py",
         "test_*gate_escape*.py", "test_hidden_spawn_job.py", "test_suite_lock.py",
+        # The archive_jobs LOOKUP surface: `latest_job(platform, video_id, kind)`
+        # is the queue's hottest read (every chat/transcribe producer asks it
+        # once per candidate per pass). Named explicitly because the file is
+        # about an INDEX, and `test_*_gate.py` above does not match it — a test
+        # that matches no slice is the defect this registry exists to prevent.
+        "test_jobs_video_lookup_index.py",
     ],
 }
 

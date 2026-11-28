@@ -386,8 +386,8 @@
   }
  ],
  "counts": {
-  "capabilities": 23,
+  "capabilities": 24,
   "routes_indexed": 0,
-  "note": "24 angle classes x 23 capabilities = 552 possible rows; the table carries 341 baseline rows plus 13 armed rows for the nine capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
+  "note": "24 angle classes x 24 capabilities = 576 possible rows. 336 are the full-coverage rows of the 14 capabilities that carry all 24 classes; 21 are the armed rows of the 10 capabilities landed 2026-11-27, which cite the class they were measured on (A3 always, plus one or two peers) instead of 22 unpaid holes. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
  }
 }
