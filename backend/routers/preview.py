@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
-from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest, PreviewBatchWarmStatusRequest, PreviewVodWarmRequest
+from models.schemas import LivePreviewRequest, LiveRotateRequest, PreviewMomentVerdictRequest, PreviewQualityUpdateRequest, PreviewSeekRequest, PreviewSessionCreateRequest, PreviewSessionResponse, PreviewSessionStatusResponse, PreviewTimingRequest, PreviewWarmRequest, PreviewBatchWarmRequest, PreviewBatchWarmStatusRequest, PreviewVodWarmRequest
 
 from deps import (
     INFO_EXECUTOR,
@@ -1608,6 +1608,8 @@ async def preview_moments(
     peak/per-minute bumps, while `spans` here are the detector's time ranges.
     `title` and `continuity`/`continues` are computed by the detector, so this
     route forwards the same labels every other consumer of `as_dict()` reads.
+    `verdicts` is the human-labelled population, read fresh on every call so a
+    POST is visible even while the 30 s detector memo is still warm.
     """
     p = (platform or "").strip().lower()
     if p not in archive_db.PLATFORMS:
@@ -1621,9 +1623,42 @@ async def preview_moments(
         payload["spans"] = payload.pop("moments", [])
         return payload
 
-    return await loop.run_in_executor(
-        PANEL_EXECUTOR, _moments_memo, "kept", p, video_id, duration_sec, _detect
-    )
+    def _load() -> dict:
+        # The memo wraps ONLY the detector (9.8 s on an 11 h broadcast). A
+        # verdict is stored state, not a detector output: reading it here,
+        # outside the memo, means a POST is visible on the very next GET.
+        payload = _moments_memo("kept", p, video_id, duration_sec, _detect)
+        return {
+            **payload,
+            "verdicts": archive_db.moment_verdicts_for(p, video_id),
+        }
+
+    return await loop.run_in_executor(PANEL_EXECUTOR, _load)
+
+@router.post("/api/preview/moments/{platform}/{video_id}/verdict")
+async def preview_moment_verdict(
+    platform: str, video_id: str, req: PreviewMomentVerdictRequest
+):
+    """Store (or unset) one human verdict on a kept span.
+
+    `archive_db` owns the three accepted values and the span-order check; a
+    refusal is a 400 naming the reason, not a schema dump.
+    """
+    p = (platform or "").strip().lower()
+    if p not in archive_db.PLATFORMS:
+        raise HTTPException(status_code=400, detail="Unknown platform")
+    if not video_id or len(video_id) > _PANEL_VIDEO_ID_MAX:
+        raise HTTPException(status_code=400, detail="Invalid video ID")
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(
+            PANEL_EXECUTOR,
+            lambda: archive_db.set_moment_verdict(
+                p, video_id, req.start_sec, req.end_sec, req.verdict, req.note
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/preview/moments/{platform}/{video_id}/dropped")

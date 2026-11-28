@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -44,6 +45,83 @@ def _lives(limit: int) -> list[tuple[str, str]]:
     # Same PLATFORM:VIDEO_ID spelling the --videos flag takes, so one loop
     # downstream handles both sources.
     return [f"{r[0]}:{r[1]}" for r in rows]
+
+# A verdict names the knob it speaks to in its free-text note, e.g.
+# "z_high_pct: this highlight should never have been kept". A note that names
+# no knob lands in `unattributed` rather than being dropped: the support line
+# must reconcile with the stored population.
+_UNATTRIBUTED = "unattributed"
+
+
+def _verdict_knob(note: str | None, knobs: list[str]) -> str:
+    text = (note or "").lower()
+    for knob in knobs:
+        if re.search(rf"\b{re.escape(knob.lower())}\b", text):
+            return knob
+    return _UNATTRIBUTED
+
+
+def verdict_support(videos: list[str], knobs: list[str]) -> dict:
+    """Read the labelled population. Never writes a verdict or a threshold."""
+    from services import archive_db as db
+
+    by_knob: dict[str, dict[str, int]] = {}
+    keep = 0
+    reject = 0
+    for target in videos:
+        platform, _, video_id = target.partition(":")
+        if not platform or not video_id:
+            continue
+        for row in db.moment_verdicts_for(platform, video_id):
+            verdict = str(row.get("verdict") or "")
+            if verdict not in ("keep", "reject"):
+                continue
+            if verdict == "keep":
+                keep += 1
+            else:
+                reject += 1
+            knob = _verdict_knob(row.get("note"), knobs)
+            cell = by_knob.setdefault(knob, {"keep": 0, "reject": 0})
+            cell[verdict] += 1
+    return {"keep": keep, "reject": reject, "by_knob": by_knob}
+
+
+def report_verdict_support(
+    videos: list[str], knobs: list[str]
+) -> tuple[dict, list[dict]]:
+    """Print per-knob support; a tightening rule needs at least one reject."""
+    support = verdict_support(videos, knobs)
+    print(
+        f"moment-tune: verdict support overall: keep {support['keep']} / "
+        f"reject {support['reject']}",
+        file=sys.stderr,
+    )
+    rules = []
+    for knob in sorted(support["by_knob"]):
+        cell = support["by_knob"][knob]
+        print(
+            f"moment-tune: verdict support {knob}: keep {cell['keep']} / "
+            f"reject {cell['reject']}",
+            file=sys.stderr,
+        )
+        if cell["reject"]:
+            rules.append(
+                {"tunable": knob, "direction": "tighten", "support": cell["reject"]}
+            )
+    if not support["reject"]:
+        print(
+            "moment-tune: no reject spans - tightening rules refused "
+            "(no labelled evidence)",
+            file=sys.stderr,
+        )
+        return support, []
+    for rule in rules:
+        print(
+            f"moment-tune: rule {rule['direction']} {rule['tunable']} "
+            f"support={rule['support']}",
+            file=sys.stderr,
+        )
+    return support, rules
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,7 +177,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     result = propose_tuning(reports, min_support=args.min_support)
-    payload = {"checked": checked, "proposals": result.get("proposals", [])}
+    knobs = sorted(
+        {item["tunable"] for item in result.get("proposals", [])}
+        | set(moments.TUNABLE_DEFAULTS)
+    )
+    support, verdict_rules = report_verdict_support(targets, knobs)
+    payload = {
+        "checked": checked,
+        "proposals": result.get("proposals", []),
+        "verdict_support": support,
+        "verdict_rules": verdict_rules,
+    }
     if result.get("reason"):
         payload["reason"] = result["reason"]
 
@@ -108,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(f"\nbroadcasts read: {len(reports)}")
+    print(f"verdict support: keep {support['keep']} / reject {support['reject']}")
     for row in checked:
         print(
             f"  {row['video']}: {row['kept_spans']} spans, {row['covered_pct']}% covered, "

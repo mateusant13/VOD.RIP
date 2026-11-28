@@ -471,6 +471,16 @@ class PreviewVodWarmRequest(BaseModel):
     # platform, so the capture is scheduled, one at a time.
     wave: bool = False
 
+class PreviewMomentVerdictRequest(BaseModel):
+    """One human verdict on a kept span; `unset` removes the stored row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_sec: float
+    end_sec: float
+    verdict: str
+    note: Optional[str] = None
+
 
 class PreviewSessionCreateRequest(BaseModel):
     url: str

@@ -27,6 +27,7 @@ import itertools
 import bisect
 import json
 import logging
+import math
 import os
 import pickle
 import random
@@ -49,6 +50,9 @@ PLATFORMS = ("youtube", "twitch", "kick")
 # broadcasts). Without it, _normalize_kind mapped every stream row to "vod",
 # so stream VODs were indistinguishable from regular uploads in the index.
 KINDS = ("vod", "clip", "short", "live", "stream", "video")
+MOMENT_VERDICTS = ("keep", "reject", "unset")
+# `unset` is not stored: it deletes the row so the tuner's labelled population
+# counts only spans a human actually decided on.
 
 # The rate_limit_events DDL, as a CONSTANT that SCHEMA concatenates, so there
 # is exactly one copy of it in this file. That is what lets
@@ -368,6 +372,22 @@ CREATE TABLE IF NOT EXISTS channel_avatars (
   url        TEXT NOT NULL,
   fetched_at TEXT NOT NULL,
   PRIMARY KEY (platform, channel)
+);
+
+-- Human verdicts on detector-kept spans. The labelled population moment-tune
+-- needs to argue in BOTH directions: `reject` spans are the evidence a
+-- tightening rule would fire on, `keep` spans the evidence for loosening.
+-- One verdict per span: a second call REPLACES the first (upsert), and
+-- `unset` removes the row entirely.
+CREATE TABLE IF NOT EXISTS moment_verdicts (
+  platform   TEXT NOT NULL,
+  video_id   TEXT NOT NULL,
+  start_sec  REAL NOT NULL,
+  end_sec    REAL NOT NULL,
+  verdict    TEXT NOT NULL CHECK (verdict IN ('keep','reject','unset')),
+  note       TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (platform, video_id, start_sec, end_sec)
 );
 """ + _RL_EVENT_DDL
 
@@ -2643,6 +2663,86 @@ def query(sql: str, params: Any = ()) -> list[sqlite3.Row]:
                 " ".join(sql.split())[:160],
             )
 
+
+def _moment_span(start_sec: Any, end_sec: Any) -> tuple[float, float]:
+    """Validate a span before SQLite sees it; the reason is raised verbatim."""
+    try:
+        start = float(start_sec)
+        end = float(end_sec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("start_sec and end_sec must be numbers") from exc
+    if not math.isfinite(start) or not math.isfinite(end):
+        raise ValueError("start_sec and end_sec must be finite")
+    if start < 0.0:
+        raise ValueError("start_sec must be >= 0")
+    if start >= end:
+        raise ValueError("start_sec must be < end_sec")
+    return start, end
+
+
+def set_moment_verdict(
+    platform: str,
+    video_id: str,
+    start_sec: Any,
+    end_sec: Any,
+    verdict: str,
+    note: Optional[str] = None,
+) -> dict:
+    """Upsert one human verdict; `unset` deletes it.
+
+    The UNIQUE key is the span, so a second verdict replaces the first instead
+    of leaving two conflicting labels for the tuner to reconcile. Returns the
+    row now in force (for `unset`, the removed row plus `deleted: True`).
+    """
+    p = (platform or "").strip().lower()
+    if p not in PLATFORMS:
+        raise ValueError(f"Unknown platform: {platform}")
+    if not video_id:
+        raise ValueError("Invalid video ID")
+    if verdict not in MOMENT_VERDICTS:
+        raise ValueError(f"Invalid verdict: {verdict!r} (expected keep/reject/unset)")
+    start, end = _moment_span(start_sec, end_sec)
+    row = {
+        "platform": p, "video_id": video_id, "start_sec": start, "end_sec": end,
+        "verdict": verdict, "note": note,
+    }
+    if verdict == "unset":
+        execute(
+            "DELETE FROM moment_verdicts WHERE platform=? AND video_id=? "
+            "AND start_sec=? AND end_sec=?",
+            (p, video_id, start, end),
+        )
+        return {**row, "deleted": True}
+    execute(
+        "INSERT INTO moment_verdicts "
+        "(platform, video_id, start_sec, end_sec, verdict, note, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(platform, video_id, start_sec, end_sec) DO UPDATE SET "
+        "verdict=excluded.verdict, note=excluded.note, created_at=excluded.created_at",
+        (p, video_id, start, end, verdict, note, _utc_now()),
+    )
+    return row
+
+
+def moment_verdicts_for(platform: str, video_id: str) -> list[dict]:
+    """Verdicts currently stored for one broadcast (tombstones are absent)."""
+    p = (platform or "").strip().lower()
+    rows = query(
+        "SELECT start_sec, end_sec, verdict, note FROM moment_verdicts "
+        "WHERE platform=? AND video_id=? ORDER BY start_sec, end_sec",
+        (p, video_id),
+    )
+    return [dict(row) for row in rows]
+
+
+def moment_verdict_counts() -> dict[str, int]:
+    """Labelled spans: `keep` supports loosening, `reject` supports tightening."""
+    counts = {"keep": 0, "reject": 0}
+    for row in query("SELECT verdict, COUNT(*) AS n FROM moment_verdicts GROUP BY verdict"):
+        verdict = str(row["verdict"])
+        if verdict in counts:
+            counts[verdict] = int(row["n"])
+    return counts
 
 def _query_id_array(sql: str, params: Any = ()):
     """Run a single-column integer query straight into an int64 numpy array.
@@ -9156,7 +9256,7 @@ def resolve_moment_targets(moments: list[dict]) -> list[dict]:
     placeholders: list[str] = []
     params: list[Any] = []
     for m in targets:
-        vid = str(m.get("video_id"))
+        vid = str(m.get("video_id") or "")
         if vid not in keys:
             keys[vid] = []
             placeholders.append("?")
