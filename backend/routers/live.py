@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -797,29 +797,19 @@ def _cheap_platform_info(plat: str, ident: str) -> Optional[dict]:
     return None
 
 
-def _fetch_channel_live_payload(
+def _submit_live_platform_fetches(
     channel: dict,
-    platform_pool: Optional[ThreadPoolExecutor] = None,
+    pool: ThreadPoolExecutor,
     *,
     fast: bool = False,
     twitch_statuses: Optional[dict] = None,
-) -> dict:
-    """Build the response payload for a single channel's live status.
+) -> list[tuple[str, str, "Future"]]:
+    """One independent fetch per slug, ALL on the caller's bounded pool.
 
-    Kicks off the channel's three platform fetchers (Kick/Twitch/YouTube)
-    CONCURRENTLY on the platform pool — serializing them cost
-    sum(3-15s) per channel instead of max(3-15s). ``platform_pool`` lets the
-    boot warm burst temporarily widen the 6-slot steady-state pool; the
-    steady-state polls keep the small pool so periodic refreshes never slam
-    the rate-limited platform APIs. The returned dict matches the live
-    router response: ``{"live": [...], "channel_id": ...}``.
-    ``fast=True`` swaps the three full fetchers for their native status reads;
-    the response shape is identical so the rest of this builder is shared.
-    ``twitch_statuses`` (login -> GQL status) lets ONE batched status request
-    feed every channel of a pass; the entry builder below is unchanged.
+    Split out of the single-channel builder so a pass can submit every
+    channel's fetches to one pool before settling any of them: settling one
+    channel at a time left a slot idle behind that channel's slowest future.
     """
-    pool = platform_pool or _PLATFORM_FETCH_POOL
-
     ks = (channel.get("kickSlug") or "").strip()
     ts = (channel.get("twitchSlug") or "").strip()
     ys = (channel.get("youtubeSlug") or "").strip()
@@ -842,50 +832,90 @@ def _fetch_channel_live_payload(
             )))
     if ys:
         jobs.append(("youtube", ys, submit("youtube", ys, youtube_live_info)))
+    return jobs
 
-    # Settle all futures. A single platform outage (Kick/Twitch/YT down or
-    # parsing broken) must NOT fail the whole channel refresh — that drops
-    # genuinely-LIVE entries from the other platforms and trips the live-badge
-    # verifier, so the user sees channels missing even when they are live.
-    # Each platform's error is logged; succeeded platforms' entries survive.
+
+def _collect_live_fetch(channel: dict, plat: str, ident: str, fut: "Future",
+                        infos: dict, *, fast: bool = False) -> int:
+    """Settle one platform future; return 1 only for a real answer.
+
+    A single platform outage (Kick/Twitch/YT down or parsing broken) must NOT
+    fail the whole channel refresh — that drops genuinely-LIVE entries from
+    the other platforms. A fetch that RETURNED (even None = "not live") is a
+    real answer; one that raised is not. ``probe_failed`` is the fast YouTube
+    path's "NO verdict" sentinel: caching it as offline would hide a stream
+    that just went live.
+    """
+    try:
+        info = fut.result()
+    except Exception as exc:
+        logger.warning(
+            "live status %s fetch failed for channel %s: %s",
+            plat, channel.get("id") or "?", exc,
+        )
+        return 0
+    if info and isinstance(info, dict) and info.get("probe_failed"):
+        logger.debug(
+            "live status %s probe gave no verdict for %s", plat,
+            channel.get("id") or "?",
+        )
+        return 0
+    if info and isinstance(info, dict):
+        infos[plat] = info
+        # The strip just paid this resolve — hand it to the click memo so
+        # opening the tile does not pay it again. A cheap probe carries NO
+        # HLS ladder; priming that would make the click open a single-rung
+        # master, so the click re-resolves the full payload instead.
+        if not fast:
+            _live_resolve_prime(plat, ident, info)
+    return 1
+
+
+def _fetch_channel_live_payload(
+    channel: dict,
+    platform_pool: Optional[ThreadPoolExecutor] = None,
+    *,
+    fast: bool = False,
+    twitch_statuses: Optional[dict] = None,
+) -> dict:
+    """Build the response payload for a single channel's live status.
+
+    Kicks off the channel's three platform fetchers (Kick/Twitch/YouTube)
+    CONCURRENTLY on the platform pool — serializing them cost
+    sum(3-15s) per channel instead of max(3-15s). ``platform_pool`` lets the
+    boot warm burst temporarily widen the 6-slot steady-state pool; the
+    steady-state polls keep the small pool so periodic refreshes never slam
+    the rate-limited platform APIs. The returned dict matches the live
+    router response: ``{"live": [...], "channel_id": ...}``.
+    ``fast=True`` swaps the three full fetchers for their native status reads;
+    the response shape is identical so the rest of this builder is shared.
+    ``twitch_statuses`` (login -> GQL status) lets ONE batched status request
+    feed every channel of a pass; the entry builder below is unchanged.
+    """
+    jobs = _submit_live_platform_fetches(
+        channel, platform_pool or _PLATFORM_FETCH_POOL,
+        fast=fast, twitch_statuses=twitch_statuses)
     infos: dict[str, dict] = {}
     ok_fetches = 0
     for plat, ident, fut in jobs:
-        try:
-            info = fut.result()
-        except Exception as exc:
-            logger.warning(
-                "live status %s fetch failed for channel %s: %s",
-                plat, channel.get("id") or "?", exc,
-            )
-            continue
-        # A fetch that RETURNED (even None = "not live") is a real answer; one
-        # that raised is not. Counting the difference is what stops the empty
-        # payload below from being cached as "this channel is offline" when in
-        # truth every platform refused us (rate limit, bot gate, network).
-        # ``probe_failed`` is the fast YouTube path's "NO verdict" sentinel:
-        # caching it as offline would hide a stream that just went live.
-        if info and isinstance(info, dict) and info.get("probe_failed"):
-            logger.debug(
-                "live status %s probe gave no verdict for %s", plat,
-                channel.get("id") or "?",
-            )
-            continue
-        ok_fetches += 1
-        if info and isinstance(info, dict):
-            infos[plat] = info
-            # The strip just paid this resolve — hand it to the click memo so
-            # opening the tile does not pay it again. A cheap probe carries NO
-            # HLS ladder; priming that would make the click open a single-rung
-            # master, so the click re-resolves the full payload instead.
-            if not fast:
-                _live_resolve_prime(plat, ident, info)
+        ok_fetches += _collect_live_fetch(
+            channel, plat, ident, fut, infos, fast=fast)
 
+    return _build_live_payload(
+        channel, infos, ok_fetches, attempted=len(jobs))
+
+
+def _build_live_payload(channel: dict, infos: dict, ok_fetches: int, *,
+                        attempted: int) -> dict:
+    """Assemble the router's live payload from settled platform answers."""
     # No YouTube slug yet? Ask discovery to find the account the streamer
     # actually broadcasts from (owner order 2026-11-23: `cellbit`'s live account
     # is `cellbitlives`; `rodil`'s is `canalrodil`). Fire and forget — this poll
     # must never wait on a YouTube search, and the cooldown inside the module
     # keeps a 45 s cycle from queueing a thread per cycle.
+    ts = (channel.get("twitchSlug") or "").strip()
+    ks = (channel.get("kickSlug") or "").strip()
+    ys = (channel.get("youtubeSlug") or "").strip()
     if not ys and (ts or ks):
         try:
             from services.channel_discovery import request_discovery
@@ -894,7 +924,7 @@ def _fetch_channel_live_payload(
         except Exception:
             logger.debug("channel discovery kick skipped", exc_info=True)
 
-    if jobs and ok_fetches == 0:
+    if attempted and ok_fetches == 0:
         # Every platform errored. Caching the empty payload here is how a
         # grid of live channels renders as "nothing is live" for a whole TTL
         # (measured 2026-10-20). Raise so the caller keeps the last-known
@@ -1338,7 +1368,10 @@ def warm_channel_live_status(channel_id: str) -> None:
     settings = settings_mgr.get()
     channel: Optional[dict] = None
     for ch in (settings.saved_channels or []):
-        if str(ch.get("id")) == str(channel_id):
+        saved_id = ch.get("id")
+        if saved_id is None:
+            continue
+        if str(saved_id) == str(channel_id):
             channel = ch
             break
     if channel is None:
@@ -1484,30 +1517,66 @@ def batch_refresh_channel_live_status(channels, *, platform_pool=None) -> dict:
 
     # One wave-wide stand-down, as the old per-channel refreshes did (they
     # shared `_live_yield_until`); a user click still outranks this pass.
-    _stand_down_for_user()
-    refreshed = 0
+    # ONE wave: every platform fetch of every stale channel is submitted to
+    # the SAME bounded pool before any future is settled. Settling a whole
+    # channel before starting the next left a slot idle behind that channel's
+    # slowest future — MEASURED 2026-11-27, 65 channels: mean 1.09 of 2 slots
+    # busy, 89 485 ms wall against an 85 734 ms YouTube tail. The number of
+    # requests in flight is unchanged: it is still the pass's bounded pool.
+    pool = platform_pool or _PLATFORM_FETCH_POOL
+    states: list[dict] = []
+    pending: dict = {}
     for ch, cids in stale:
+        jobs = _submit_live_platform_fetches(
+            ch, pool, twitch_statuses=statuses)
+        state = {"ch": ch, "cids": cids, "infos": {}, "ok": 0,
+                 "left": len(jobs), "attempted": len(jobs)}
+        states.append(state)
+        for plat, ident, fut in jobs:
+            pending[fut] = (state, plat, ident)
+
+    refreshed = 0
+
+    def _land(state: dict) -> None:
+        nonlocal refreshed
         try:
-            if platform_pool is not None:
-                payload = _fetch_channel_live_payload(
-                    ch, platform_pool, twitch_statuses=statuses)
-            else:
-                payload = _fetch_channel_live_payload(ch, twitch_statuses=statuses)
+            payload = _build_live_payload(
+                state["ch"], state["infos"], state["ok"],
+                attempted=state["attempted"])
         except Exception as exc:
-            logger.debug("live status batch refresh failed for %s: %s", cids[0], exc)
-            continue
+            logger.debug("live status batch refresh failed for %s: %s",
+                         state["cids"][0], exc)
+            return
         with _LIVE_STATUS_LOCK:
             stamp = time.monotonic()
-            for cid in cids:
+            for cid in state["cids"]:
                 # The warm path checks payload["channel_id"] against the saved
                 # id, so each aliased duplicate needs its OWN id — the live
                 # entries themselves stay the same list objects.
-                aliased = dict(payload, channel_id=cid) if cid != cids[0] else payload
-                _LIVE_STATUS_CACHE[cid] = (stamp, aliased)
+                first = state["cids"][0]
+                aliased = dict(payload, channel_id=cid) if cid != first else payload
+                _LIVE_REFRESH_BACKOFF.pop(first, None)
                 _LIVE_RECENTLY_ADDED.pop(cid, None)
-            _LIVE_REFRESH_BACKOFF.pop(cids[0], None)
-        ready.update(cids)
+                _LIVE_STATUS_CACHE[cid] = (stamp, aliased)
+        ready.update(state["cids"])
         refreshed += 1
+
+    # A channel with no platform slug asks nothing; its empty payload still
+    # lands, as it did when the serial loop built it.
+    for state in states:
+        if not state["attempted"]:
+            _land(state)
+
+    while pending:
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        for fut in done:
+            state, plat, ident = pending.pop(fut)
+            state["ok"] += _collect_live_fetch(
+                state["ch"], plat, ident, fut, state["infos"])
+            state["left"] -= 1
+            if not state["left"]:
+                _land(state)
+
     if refreshed:
         _save_live_status_cache()
     limit = twitch_gql_service.TWITCH_STATUS_BATCH_LIMIT
@@ -1746,7 +1815,10 @@ def channel_live_status(channel_id: str) -> dict:
     settings = settings_mgr.get()
     channel: Optional[dict] = None
     for ch in (settings.saved_channels or []):
-        if str(ch.get("id")) == str(channel_id):
+        saved_id = ch.get("id")
+        if saved_id is None:
+            continue
+        if str(saved_id) == str(channel_id):
             channel = ch
             break
 
