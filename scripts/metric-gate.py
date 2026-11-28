@@ -43,12 +43,16 @@ HERE = Path(__file__).resolve().parent
 # the pack path does not exist on this box, so every metric run refused with
 # "driver not found" and the budget rail answered CANNOT-MEASURE for weeks while
 # the instrument it needed sat in the tree.
-_DRIVER_CANDIDATES = (
-    HERE / "metric-load-driver.py",
-    Path(r"C:/Users/Administrador/.agents/skills/_packs/performance/metric-load-audit/scripts/load_driver.py"),
-)
-DEFAULT_DRIVER = Path(os.environ.get("METRIC_LOAD_DRIVER", "")) if os.environ.get("METRIC_LOAD_DRIVER") else next(
-    (p for p in _DRIVER_CANDIDATES if p.is_file()), _DRIVER_CANDIDATES[0]
+_DRIVER_CANDIDATES = (HERE / "metric-load-driver.py",)
+# The skill-pack fallback that used to sit beside the in-repo driver was a
+# RETIRED path (`C:/Users/Administrador/.agents/skills/_packs/performance/
+# metric-load-audit/scripts/load_driver.py`) that exists on no box after the
+# skills unification, and the "canonical" replacement does not exist either.
+# A dead second candidate cannot make a run work; it only moves the refusal one
+# layer down, so the in-repo driver is the default and
+# `METRIC_LOAD_DRIVER` is the explicit override.
+DEFAULT_DRIVER = Path(
+    os.environ.get("METRIC_LOAD_DRIVER") or (HERE / "metric-load-driver.py")
 )
 
 

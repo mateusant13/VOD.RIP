@@ -759,8 +759,10 @@ def _spawn(
                     pass
                 rc = None
                 cause = f"law_timeout: killed after {timeout_s:g}s"
-    except FileNotFoundError:
-        return None, "spawn_failed: executable not found", "", "", False, False
+    except FileNotFoundError as exc:
+        # Name the executable: "executable not found" alone cannot tell a
+        # missing interpreter from a typo'd law command cwd.
+        return None, f"spawn_failed: executable not found: {exc}", "", "", False, False
     except PermissionError:
         return None, "spawn_denied: not executable by this user", "", "", False, False
     except OSError as exc:
