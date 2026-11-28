@@ -101,3 +101,52 @@ measurement is a labelled set of "kept but worthless" spans. No rule was invente
 - Live transcription on the owner's archive: no producer writes live audio to
   disk, and `plugin_transcribe: False` in the owner's settings. Both are owner
   decisions, not code defects.
+
+## Appended 2026-11-27, later in the same session (HEAD 93d6919e)
+
+Everything below is a reading of a command run after the table above was written.
+
+### The live path, before and after
+
+| row | before | after | where |
+|---|---:|---:|---|
+| `live#1` click to first frame | 16 629 ms | 627 ms / 1274 ms | `verify-live-preview-3s.mjs`, 2 runs |
+| 20 s hold | overlay painted | PLAYED THROUGH, 0 ms overlay | same |
+| live#2 | NO MEDIA | 622 ms, painted frame | same |
+| handover buffer | 2 rebuffers, longest 1544 ms | longest 0 ms / 91 ms | same, `live#1:buffer` |
+
+Five causes, each with its red arm, are in the sections above: the clock is the only
+honest health signal, a one-shot handler that disarms its own timer must re-arm, a
+high-water mark is not health, a reload under an in-flight fragment kills it, and the
+pin rung was never warmed.
+
+### Landed after the table
+
+| sha | what | proof |
+|---|---|---|
+| `5c79bea2` | `covered_sec` is the union of kept bins; `_YOUTUBE_WARM_CACHE_MAX = 128` | `covered 30319.0 exceeds seen_by_a_rule_sec 22176.0`; `assert 168 == 128` |
+| `16257a8a` | un-chew merge (`MOMENT_CONTINUITY_GAP_SEC = 60.0`) | `continuity disabled ... merged_from=23 merged_into=23` |
+| `8b2a8f03` | watchdog pass: bounded reconcile pool, atomic start budget, pass-scoped `max_age_sec` | `8 x 1s lookups took 8016ms - the pass is serial` |
+| `5dd78c32`, `93d6919e` | five + two capabilities added to the angles census | `PASS rows=350 pass=350 hole=0 capabilities=21` |
+| `2d758bfa` | mock-theater census: 201 in-scope files, all LEGITIMATE | `revival/mock-theater-census-20261127.md` |
+
+### Owner-visible numbers, on the served surface after a declared restart
+
+- `GET /api/preview/moments/twitch/twitch-live-cellbit-1794996197000` -> `spans 17`
+  with `continuity {gap_sec: 60.0, merged_from: 23, merged_into: 17}`; the control
+  broadcast `1795289737000` stays at `65 -> 65` (no sub-60 s gaps there).
+- `verify-control-panel.mjs` -> `PASS (9/9)`, `arc-bands-render bands=11 chips=11`,
+  `arc-chip-cuts-its-spans click1 kept=65/65 chip=true; click2 kept=59/65 chip=false`.
+- `test_quality_audit --gate` -> score 80 / PASS (was 70; the `prop_tests == 0` deduction
+  is gone with two `@given` arms, and `mock_theater` stays saturated by a rule that
+  counts mocks rather than theater).
+
+### Still CANNOT-MEASURE, or blocked by an owner decision
+
+- Live transcription on the owner's archive: no producer writes live audio to disk and
+  `plugin_transcribe: False` in the owner's settings.
+- A tightening rule for the moment detector: 0 of 244 kept spans carry fewer than two
+  reasons, so the only evidence class that exists argues for loosening. A per-span
+  human verdict is being built to create the missing population.
+- The remaining 60.9-127.7 s inside the Twitch batch (`routers/live` per-channel payload
+  fetches): measured, named, not yet cut.
