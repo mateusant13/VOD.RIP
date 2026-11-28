@@ -34,7 +34,6 @@ import time
 
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="vodrip-asr-idle-"))
 os.environ["VODRIP_ARCHIVE_DB"] = str(_TMP / "archive.db")
-os.environ["VODRIP_WHISPER_DEVICE"] = "cpu"  # deterministic CPU lane
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -42,6 +41,19 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from services import archive_transcribe as at  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _cpu_lane(monkeypatch):
+    """Deterministic CPU lane, restored after THIS module.
+
+    A module-scope `os.environ[...] = "cpu"` leaked into every later test's
+    subprocess import: the selfcheck probe test then saw zero nvidia-smi
+    calls in the 669-test slice although it passes alone. Set it per test,
+    let monkeypatch undo it, never touch the pytest process globally.
+    """
+    monkeypatch.setenv("VODRIP_WHISPER_DEVICE", "cpu")
+
 
 # A speech file (16 kHz mono wav, or any ffmpeg-decodable media). Defaults to
 # the checked-in Twitch capture; env override mirrors test_parakeet_e2e_real.

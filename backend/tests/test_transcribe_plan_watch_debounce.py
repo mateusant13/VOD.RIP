@@ -178,7 +178,7 @@ def test_watch_loop_does_not_publish_alternating_observations(monkeypatch):
     monkeypatch.setattr(at, "_pool_plan", lambda _mw: next(cycle))
     monkeypatch.setattr(at, "ThreadPoolExecutor", CountingTPE)
     monkeypatch.setattr(at, "_PLAN_RECHECK_S", 0.02)
-    monkeypatch.setattr(at, "_claim_next_job", lambda: None)
+    monkeypatch.setattr(at, "_claim_next_job", lambda *args, **kwargs: None)
     monkeypatch.setattr(at, "_maybe_close_idle_model", lambda: None)
     monkeypatch.setattr(at, "close_model", lambda: None)
     monkeypatch.setattr(at, "_transcription_worker_owner", contextlib.nullcontext)
