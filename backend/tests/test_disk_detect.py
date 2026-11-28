@@ -144,6 +144,44 @@ def test_relocate_failure_leaves_source_intact(tmp_path, monkeypatch):
     assert src.is_dir() and (src / "sub" / "b.bin").is_file(), "source must survive a failed relocation"
 
 
+def test_relocate_refuses_oversized_verification_walk(tmp_path, monkeypatch):
+    """A tree beyond the disk-scan entry ceiling must fail loudly: a truncated
+    listing is never allowed to pass verification and delete the source."""
+    from services import disk_hygiene
+    cap = getattr(disk_detect, "_COPY_VERIFY_MAX_ENTRIES",
+                  disk_hygiene._SCRATCH_SCAN_ENTRIES)
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(cap + 1):
+        (src / f"f{i:05d}.bin").write_bytes(b"x")
+    dst = tmp_path / "dst"
+    monkeypatch.setattr(disk_detect, "_same_volume", lambda a, b: False)
+
+    result = relocate_cache(src, dst)
+
+    assert result["moved"] is False, result
+    assert result["reason"].startswith("copy-failed:"), result
+    assert "entry" in result["reason"] and "limit" in result["reason"], result
+    assert src.is_dir(), "source must survive an explicitly truncated verification"
+    assert len(list(src.iterdir())) == cap + 1
+    assert disk_detect._COPY_VERIFY_MAX_ENTRIES == disk_hygiene._SCRATCH_SCAN_ENTRIES
+
+
+def test_relocate_accepts_tree_at_verification_ceiling(tmp_path, monkeypatch):
+    """Exactly at the entry cap is still a complete copy, not a truncation."""
+    cap = getattr(disk_detect, "_COPY_VERIFY_MAX_ENTRIES", 400)
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(cap):
+        (src / f"f{i:05d}.bin").write_bytes(b"x")
+    dst = tmp_path / "dst"
+    monkeypatch.setattr(disk_detect, "_same_volume", lambda a, b: False)
+
+    assert relocate_cache(src, dst) == {"moved": True, "reason": "copied-and-verified"}
+    assert not src.exists()
+    assert len(list(dst.iterdir())) == cap
+
+
 def test_relocate_missing_source_noop(tmp_path):
     assert relocate_cache(tmp_path / "nope", tmp_path / "dst") == {
         "moved": False,

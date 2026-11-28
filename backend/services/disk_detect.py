@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -167,14 +168,42 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+# disk_hygiene's scratch sweep already refuses to certify a directory with
+# more than 400 entries (_SCRATCH_SCAN_ENTRIES). Verification gates source
+# deletion, so it uses that same ceiling per side — one for src, one for dst.
+# Exceeding it raises instead of certifying a truncated listing.
+_COPY_VERIFY_MAX_ENTRIES = 400
+
+
+def _bounded_files(root: Path, side: str, max_entries: int) -> list[Path]:
+    """Files under *root*, counting dirs too, with one hard entry cap.
+
+    A tree past the cap is reported as an OSError: a truncated listing must
+    never be mistaken for a complete copy.
+    """
+    files: list[Path] = []
+    seen = 0
+    for entry in root.rglob("*"):
+        seen += 1
+        if seen > max_entries:
+            raise OSError(
+                f"verification entry limit exceeded for {side}: "
+                f">{max_entries} entries under {root}"
+            )
+        if entry.is_file():
+            files.append(entry)
+    return sorted(files)
+
+
 def _copy_tree_verified(src: Path, dst: Path) -> None:
     """Copy *src* into *dst*, verify (file count + one sha256), then remove
     *src*. Raises OSError on any mismatch — the caller keeps *src* intact."""
     if dst.exists():
         raise OSError(f"destination exists: {dst}")
     shutil.copytree(src, dst)
-    src_files = sorted(p for p in src.rglob("*") if p.is_file())
-    dst_files = sorted(p for p in dst.rglob("*") if p.is_file())
+    max_entries = _COPY_VERIFY_MAX_ENTRIES
+    src_files = _bounded_files(src, "source", max_entries)
+    dst_files = _bounded_files(dst, "destination", max_entries)
     if len(src_files) != len(dst_files):
         raise OSError(
             f"file count mismatch after copy: src={len(src_files)} dst={len(dst_files)}"
@@ -255,9 +284,8 @@ def _volume_label(drive: str) -> str:
 
 
 def _run_powershell(script: str) -> Optional[dict]:
-    """Run a PowerShell one-liner and parse stdout as JSON; None on any
-    failure (missing powershell, non-zero exit, unparseable output). Fail-soft
-    by design — callers fall back to Unknown classification."""
+    """Run a PowerShell one-liner and parse stdout as JSON; None on spawn,
+    exit or parse failure. Fail-soft by design — callers fall back to Unknown."""
     if os.name != "nt":
         return None
     try:
@@ -275,7 +303,7 @@ def _run_powershell(script: str) -> Optional[dict]:
             text=True,
             timeout=30,  # Storage module cold start can take ~20s
         )
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
         return None

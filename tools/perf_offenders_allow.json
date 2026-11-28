@@ -52,10 +52,6 @@
       "why": "the archive supervisor's respawn loop — this is the design; the ceiling is the backoff",
       "bound": "consumer-wait backoff (CONSUMER_WAIT_MAX_S), crash-loop cooldown, worker-gave-up marker 900 s"
     },
-    "UNBOUNDED-WALK|backend/services/disk_detect.py|_copy_tree_verified": {
-      "why": "copies a user-chosen model/tool tree BY DESIGN; the walk IS the work",
-      "bound": "source tree size (one copy pass per requested migration)"
-    },
     "UNBOUNDED-WALK|backend/services/photon_asr.py|_iter_blobs": {
       "why": "enumerates the model blob directory, which holds a fixed number of model files",
       "bound": "files in the model dir (single-digit per model)"
