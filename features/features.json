@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "c5fd3acf",
-  "generated_at": "2026-11-28T03:17:37Z",
-  "total_tracked_files": 1812,
+  "git_head": "107371b5",
+  "generated_at": "2026-11-28T20:06:29Z",
+  "total_tracked_files": 1830,
   "feature_count": 15,
   "features": [
     {
@@ -147,6 +147,7 @@
         "backend/services/probe_gate.py",
         "backend/services/queue_policy.py",
         "backend/services/rate_budget.py",
+        "backend/services/raw_json.py",
         "backend/services/resource_governor.py",
         "backend/services/rl_counter.py",
         "backend/services/search_gate.py",
@@ -256,6 +257,7 @@
         "backend/tests/test_archive_transcribe_selection.py",
         "backend/tests/test_archive_transcript_position_unique.py",
         "backend/tests/test_archive_twitch_wait_ceiling.py",
+        "backend/tests/test_archive_video_index_arm.py",
         "backend/tests/test_archive_vocab_lock_lint.py",
         "backend/tests/test_archive_watchdog.py",
         "backend/tests/test_archive_watchdog_backoff.py",
@@ -263,6 +265,7 @@
         "backend/tests/test_archive_worker_supervision.py",
         "backend/tests/test_archive_yt_captions.py",
         "backend/tests/test_asr_device_reporting.py",
+        "backend/tests/test_asr_idle_unload_lazy.py",
         "backend/tests/test_asr_manifest_does_not_fail_the_release.py",
         "backend/tests/test_asr_manifest_handles_a_big_archive.py",
         "backend/tests/test_asr_one_model.py",
@@ -354,9 +357,11 @@
         "backend/tests/test_decode_audio_throttle.py",
         "backend/tests/test_dev_server_log_retention.py",
         "backend/tests/test_disk_burden.py",
+        "backend/tests/test_disk_burden_sampler.py",
         "backend/tests/test_disk_detect.py",
         "backend/tests/test_disk_router.py",
         "backend/tests/test_disk_tiering.py",
+        "backend/tests/test_disk_usage_memo.py",
         "backend/tests/test_download_cancel_deadlock.py",
         "backend/tests/test_download_cancel_spin.py",
         "backend/tests/test_download_cleanup.py",
@@ -412,6 +417,7 @@
         "backend/tests/test_instant_preview.py",
         "backend/tests/test_instant_preview_backoff.py",
         "backend/tests/test_job_liveness_reclaim.py",
+        "backend/tests/test_jobs_video_lookup_index.py",
         "backend/tests/test_json_gzip_media_bypass.py",
         "backend/tests/test_kick_403_is_a_row_answer.py",
         "backend/tests/test_kick_fetch_concurrency.py",
@@ -467,6 +473,7 @@
         "backend/tests/test_master_open_rung.py",
         "backend/tests/test_master_progressive_ready.py",
         "backend/tests/test_memory_ceiling.py",
+        "backend/tests/test_messages_count_index.py",
         "backend/tests/test_metric_gate_box_load.py",
         "backend/tests/test_mirror_first.py",
         "backend/tests/test_moment_tuning_report.py",
@@ -477,6 +484,7 @@
         "backend/tests/test_moments_detector_fault.py",
         "backend/tests/test_moments_property_partition.py",
         "backend/tests/test_moments_route_cache.py",
+        "backend/tests/test_moments_sliding_median.py",
         "backend/tests/test_neg_cache_strike_escalation.py",
         "backend/tests/test_no_console_children.py",
         "backend/tests/test_no_daemons_warm_gate.py",
@@ -487,6 +495,7 @@
         "backend/tests/test_orig_titles_sweep_pacing.py",
         "backend/tests/test_original_titles.py",
         "backend/tests/test_os_services.py",
+        "backend/tests/test_panel_memo_budget.py",
         "backend/tests/test_panel_pool_headroom.py",
         "backend/tests/test_parakeet_e2e_real.py",
         "backend/tests/test_parakeet_lane.py",
@@ -585,6 +594,7 @@
         "backend/tests/test_rate_ceiling_recovers.py",
         "backend/tests/test_rate_events_migration.py",
         "backend/tests/test_rate_limit_history.py",
+        "backend/tests/test_raw_json_views_arm.py",
         "backend/tests/test_release_api_port_snapshot.py",
         "backend/tests/test_release_downloads_have_deadlines.py",
         "backend/tests/test_remote_challenge_solver.py",
@@ -597,6 +607,8 @@
         "backend/tests/test_run_exit_is_disarmable.py",
         "backend/tests/test_run_listener_watchdog.py",
         "backend/tests/test_same_vod_hybrid.py",
+        "backend/tests/test_scheduler_ingest_failure_severity.py",
+        "backend/tests/test_scheduler_kick_snapshot_gate.py",
         "backend/tests/test_scheduler_live_placeholder_skip.py",
         "backend/tests/test_scheduler_yields_to_owner.py",
         "backend/tests/test_scheduler_yt_chat_backfill.py",
@@ -709,6 +721,7 @@
         "backend/tests/test_warm_batch_coalescer.py",
         "backend/tests/test_warm_batch_law.py",
         "backend/tests/test_warm_click_disk_session.py",
+        "backend/tests/test_warm_coverage_duplicates.py",
         "backend/tests/test_warm_eligibility_law.py",
         "backend/tests/test_warm_freshness_law.py",
         "backend/tests/test_warm_growing_probe.py",
@@ -816,15 +829,16 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 804,
-      "recent_commit_touches": 493,
+      "file_count": 817,
+      "recent_commit_touches": 449,
       "recent_commit_subjects": [
-        "three verified fixes: the arcs are a control, a hung test names itself, and the audio refusal names its source",
-        "transcribe: a finished live with no audio says so instead of reporting done",
-        "transcribe: a finished live becomes a candidate, and a held owner refuses in 30 s",
-        "fix(transcribe): enforce the private-commit ceiling instead of logging it",
+        "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
         "moments: a detector that raised must read as a failure, not as an empty broadcast",
-        "moments: the tuner had only one direction of evidence, so now a human verdict is stored",
+        "moments: one moment arrived as confetti, and the report summed it as if it were whole",
+        "moments: a share is a set of seconds, and the cache had no cap for a warm without a channel",
+        "perf: cap WinGet ffmpeg discovery and scratch directory walks",
+        "Rewire the warm-coverage gate to the planner's own dedupe rule",
+        "perf(scheduler): index the jobs lookup, gate the Kick re-walk, keep the DB legs off the idle path",
         "f6: the audit receipt, the one-name table, and a control panel a real click can reach"
       ],
       "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -875,10 +889,8 @@
         "e2e/tests/search-flows.spec.ts"
       ],
       "file_count": 14,
-      "recent_commit_touches": 5,
+      "recent_commit_touches": 1,
       "recent_commit_subjects": [
-        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
-        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
         "audit: every skip states its expiry, and a disabled plugin stops looking like a broken model"
       ],
       "how_it_works": "Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
@@ -982,10 +994,8 @@
         "runs/tmp-probe/yt_live_search.py"
       ],
       "file_count": 38,
-      "recent_commit_touches": 2,
-      "recent_commit_subjects": [
-        "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box"
-      ],
+      "recent_commit_touches": 0,
+      "recent_commit_subjects": [],
       "how_it_works": "Macro subsystem owning 36 tracked code file(s) under `runs`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each watched red then green",
       "inputs": [
         "CLI args / stdin",
@@ -1013,6 +1023,7 @@
       "name": "Scripts",
       "status": "active",
       "files": [
+        "scripts/_api_latency_census.py",
         "scripts/_devall_always_on_test.mjs",
         "scripts/_devall_resource_bounds_test.mjs",
         "scripts/_download_activity_test.mjs",
@@ -1046,6 +1057,7 @@
         "scripts/build-ui.mjs",
         "scripts/check-chrome-profile.ps1",
         "scripts/check-node-install.mjs",
+        "scripts/check_slice_coverage.py",
         "scripts/cold_click_probe.py",
         "scripts/console_flash_probe.py",
         "scripts/deploy-asr-runtime.mjs",
@@ -1105,9 +1117,11 @@
         "scripts/observability/tests/test_laws.py",
         "scripts/observability/tests/test_probe_core.py",
         "scripts/observability/tests/test_verify_gate.py",
+        "scripts/observability/tests/test_verify_ps1_step1_activation.py",
         "scripts/observability/verify_gate.py",
         "scripts/pane-threads.py",
         "scripts/panel-verdict-shot.mjs",
+        "scripts/precommit_intent_selftest.py",
         "scripts/preview-row-census.py",
         "scripts/preview-warm-cold-audit.py",
         "scripts/probe-card-vs-wave.mjs",
@@ -1172,16 +1186,17 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 158,
-      "recent_commit_touches": 152,
+      "file_count": 162,
+      "recent_commit_touches": 138,
       "recent_commit_subjects": [
         "proof: the buffer line now judges what the arm judges",
         "preview: the vod arm was measuring its own load",
         "live: a frozen clock with 34 s of buffer is starved, not healthy",
         "fix(verify): let the pin wait outlast one strip paint",
+        "gate(suite): refuse a new test file that matches no slice",
         "gate: retire the 2900 s angles estimate for the measured 1395 s pass",
         "fix(live): recover a dry playhead below the hls load frontier",
-        "f6: the audit receipt, the one-name table, and a control panel a real click can reach"
+        "chore(fence): keep a fence inside the root, and stop trusting a stale commit intent"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1346,15 +1361,13 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 134,
-      "recent_commit_touches": 38,
+      "recent_commit_touches": 13,
       "recent_commit_subjects": [
         "live: a frozen clock with 34 s of buffer is starved, not healthy",
         "fix(live): retry a recovery move that did not end the freeze",
         "fix(live): recover a dry playhead below the hls load frontier",
-        "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
         "warm picker: the warm set was not the set a click can reach",
-        "fix: gate every preview stage, keep the 294px popup on screen, count heatmap hover honestly",
-        "fix(live): keep the hls.js load target inside the governor aim"
+        "laws: nine law rows and one probe verdict now fail on the old shape"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1476,13 +1489,13 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 92,
-      "recent_commit_touches": 62,
+      "recent_commit_touches": 45,
       "recent_commit_subjects": [
-        "live: warm the rung the player pins, and never cut a fragment in flight",
-        "live: the watchdog was disarming itself",
-        "live: a frozen clock with 34 s of buffer is starved, not healthy",
-        "audit: every skip states its expiry, and a disabled plugin stops looking like a broken model",
+        "panel: the dropped report names its stage too, not \"indispon\u00edvel\"",
         "panel: a queued delete is not a landed delete",
+        "moments: a detector that raised must read as a failure, not as an empty broadcast",
+        "panel: three controls sharing one attribute turned a passing gate into a strict-mode failure",
+        "live: warm the rung the player pins, and never cut a fragment in flight",
         "fix(ui): one modal z base, enforced by a sweep instead of a 4-file list"
       ],
       "how_it_works": "Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1532,10 +1545,9 @@
         "src/hooks/useSettingsSync.ts"
       ],
       "file_count": 18,
-      "recent_commit_touches": 5,
+      "recent_commit_touches": 1,
       "recent_commit_subjects": [
-        "moments: a detector that raised must read as a failure, not as an empty broadcast",
-        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects"
+        "moments: a detector that raised must read as a failure, not as an empty broadcast"
       ],
       "how_it_works": "Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek, neutral chrome",
       "inputs": [
@@ -1578,12 +1590,8 @@
         "src/lib/plugins.tsx"
       ],
       "file_count": 13,
-      "recent_commit_touches": 4,
-      "recent_commit_subjects": [
-        "fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
-        "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box",
-        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects"
-      ],
+      "recent_commit_touches": 0,
+      "recent_commit_subjects": [],
       "how_it_works": "Macro subsystem owning 13 tracked code file(s) under `src/lib`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
       "inputs": [
         "Caller arguments / internal API"
@@ -1615,11 +1623,10 @@
         "src/panels/channelSort.test.ts"
       ],
       "file_count": 6,
-      "recent_commit_touches": 5,
+      "recent_commit_touches": 2,
       "recent_commit_subjects": [
         "f6: the audit receipt, the one-name table, and a control panel a real click can reach",
-        "test(harness): fill channel-discovery and platform-switching angle holes",
-        "fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects"
+        "test(harness): fill channel-discovery and platform-switching angle holes"
       ],
       "how_it_works": "Macro subsystem owning 5 tracked code file(s) under `src/panels`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
       "inputs": [
@@ -1733,11 +1740,10 @@
         "tools/smoke_paired.py"
       ],
       "file_count": 7,
-      "recent_commit_touches": 5,
+      "recent_commit_touches": 4,
       "recent_commit_subjects": [
         "fix(transcribe): the app-hosted generation releases its arenas instead of stopping",
-        "fix(gates): every rail that refused for the wrong reason now measures its real population",
-        "perf(preview): give the 3 s claim a gate, count dead resources, refuse a starved box"
+        "fix(gates): every rail that refused for the wrong reason now measures its real population"
       ],
       "how_it_works": "Macro subsystem owning 6 tracked code file(s) under `tools`; recent evolution: feat(bend): law family 21 -- the admission is the media adjacency, not a counter",
       "inputs": [
