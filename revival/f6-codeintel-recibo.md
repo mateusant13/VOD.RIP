@@ -103,3 +103,49 @@ Existe e está versionado (`4f44b679`): renomeado de `harness/angles.tsv` com os
 28 referenciadores migrados no mesmo commit. `python scripts/angles_gate.py` →
 `PASS rows=336 pass=336 hole=0 malformed=0`. A falta que a preflight leu era o
 nome antigo, não a ausência do arquivo.
+
+## Terceira medição — o instrumento destravou, e o veredito mudou de classe
+
+Mesma lane, mesmo binário (`H:/codeintel-worktrees/triad-milestones-20261105`), mesmo escopo da
+segunda medição, rodado sob `heavy-lock` e `watcher run --cpu 25 --single` (650,7 s no processo
+filho):
+
+```
+python -m codeintel full . --scope backend/services,backend/routers,backend/tests,backend/models,src,scripts \
+       --max-population-files 1500 --json
+rc=1
+```
+
+```
+verdict            fail
+findings           717
+population_counts  {scope: 717, outside-scope: 0, scratch: 0}
+measured           18 / 18 detectores
+cannot_measure     0
+complete           True
+severity           {high: 181, medium: 385, info: 151}
+```
+
+**HEAD medido: 60a89141**
+
+O `wired_read` que se recusava (população 852 > cap 8) agora mede: 18/18, `cannot_measure 0`. O
+veredito deixa de ser `cannot-measure` e passa a ser `fail` — não é regressão, é o instrumento
+finalmente julgando a árvore inteira. As duas medições acima continuam sem sha porque o recibo não
+o registrava; elas valem como histórico de quando o `wired_read` recusava, não como número atual.
+
+Distribuição dos 717, e o que ela diz:
+
+| classe | n | leitura |
+|---|---:|---|
+| `DEAD-IMPORT` | 252 | classe nova no topo; precisa de adjudicação antes de virar campanha — a amostra de `HALLUCINATED-IMPORT` nesta árvore deu 0/17 de precisão |
+| `ABSOLUTE-DEFAULT-PATH` | 112 | 110 na medição anterior: subiu com a população, não com o código |
+| `SUPPRESS-BROAD-EXCEPT` | 89 | estável (90 antes) |
+| `TYPED-FIELD-GUARD` | 62 | 67 antes |
+| `ENV-VAR-WITHOUT-PRODUCER` | 62 | igual |
+| `DUPLICATED-CONSTANT` | 47 | 46 antes |
+| `SILENT-TRUNCATION` | 28 | 35 antes |
+| `SUBPROCESS-NO-CONSOLE` | 22 | igual |
+
+Nenhuma dessas linhas autoriza um "achado do produto": precisão só vale por adjudicação, e a única
+amostra adjudicada nesta árvore (17 `HALLUCINATED-IMPORT`) deu **0/17** porque o resolvedor não
+conhece `scripts/lib` e `scripts/observability` como raízes de import.
