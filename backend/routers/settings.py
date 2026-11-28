@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from models.schemas import AppSettings, CalibrateChannelRequest, OpenFolderRequest, SettingsUpdate
 
 from deps import settings_mgr, download_mgr, OS_EXECUTOR
+from services.raw_json import raw_json
 from utils import (
     open_folder_sync,
     pick_folder_sync,
@@ -160,7 +161,10 @@ async def get_saved_channels():
     are merged and persisted before the list is returned, so a picker that
     opens before the first settings GET still sees the whole list.
     """
-    return (await asyncio.to_thread(_load_settings_with_reconcile)).saved_channels or []
+    channels = (await asyncio.to_thread(_load_settings_with_reconcile)).saved_channels or []
+    # 65 channels, 2.6 MB, and the per-node re-walk WAS the cost: measured
+    # 2026-11-28, 123.6 ms of jsonable_encoder+dumps vs 27.2 ms of dumps alone.
+    return raw_json(channels)
 
 
 @router.post("/api/settings", response_model=AppSettings, response_model_exclude={"saved_channels"})

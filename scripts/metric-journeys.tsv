@@ -5,6 +5,8 @@ boot	settings	GET	/api/settings		"plugins"	0.3	262144	ci
 info	meta	GET	/api/info		"version"	0.3	4096	ci
 browse	cache	GET	/api/preview/cache/stats		"cache_bytes"	0.5	4096	ci
 browse	list	GET	/api/archive/videos?limit=20		"videos"	1.0	262144	ci
+browse	videoindex	GET	/api/archive/video-index		"videos"	1.0	8388608	ci
+browse	dedupe	GET	/api/archive/dedupe		"content_groups"	1.0	4194304	ci
 browse	search	GET	/api/archive/search?q=shaco&limit=5		"hits"	3.0	262144	ci
 browse	searchhard	GET	/api/archive/search?q=mandy&limit=5		"hits"	3.0	262144	ci
 live	resolve	GET	/api/live/Kick?slug=gaules		"is_live":true	3.0	262144	owner
