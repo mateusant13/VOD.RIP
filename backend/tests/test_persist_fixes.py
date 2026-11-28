@@ -109,7 +109,10 @@ def test_twitch_reingest_metadata_only_row_stays_known(scratch_db, monkeypatch):
 def test_scheduler_twitch_snapshot_gate(scratch_db, monkeypatch):
     calls = {"n": 0}
 
-    def _fake_ingest(slug, limit=3):
+    # Mirror the REAL signature: production passes `groups=`, and a fake that
+    # does not accept it raises TypeError inside _ingest_twitch's own
+    # except-Exception, so the snapshot gate was being tested against silence.
+    def _fake_ingest(slug, limit=3, groups=None):
         calls["n"] += 1
         return [{"video_id": "1234567890", "channel": slug}]
 
