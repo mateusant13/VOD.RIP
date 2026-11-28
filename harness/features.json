@@ -295,11 +295,39 @@
    ],
    "verify_cmd": "node node_modules/vitest/vitest.mjs run src/components/LivePlayerPopup.test.tsx",
    "metric_ids": []
+  },
+  {
+   "id": "moments-continuity",
+   "name": "Moments continuity un-chew",
+   "owner_surface": "adjacent kept spans inside the continuity gap merge into one moment and the payload reports what was merged",
+   "entrypoints": [
+    "GET /api/preview/moments/{platform}/{video_id}",
+    "GET /api/preview/moments/{platform}/{video_id}/dropped"
+   ],
+   "owner_paths": [
+    "backend/services/moments.py",
+    "backend/routers/preview.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_moments_continuity.py -q",
+   "metric_ids": []
+  },
+  {
+   "id": "watchdog-pass-concurrency",
+   "name": "Watchdog pass concurrency budget",
+   "owner_surface": "one watchdog pass reconciles channels in a bounded pool, starts at most its budget and reuses live status within a pass-scoped TTL",
+   "entrypoints": [
+    "archive watchdog reconcile pass (no route)"
+   ],
+   "owner_paths": [
+    "backend/services/archive_watchdog.py"
+   ],
+   "verify_cmd": "py -3 -m pytest backend/tests/test_archive_watchdog_pass_cost.py -q",
+   "metric_ids": []
   }
  ],
  "counts": {
-  "capabilities": 19,
+  "capabilities": 21,
   "routes_indexed": 0,
-  "note": "24 angle classes x 19 capabilities = 456 possible rows; the table carries 336 baseline rows plus 5 armed rows for the five capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
+  "note": "24 angle classes x 21 capabilities = 504 possible rows; the table carries 341 baseline rows plus 9 armed rows for the seven capabilities landed 2026-11-27. The old axis was 168 route strings x 24 angles = 4032 rows, every one VERDICT: PASS with empty cmd/expect/neg."
  }
 }
