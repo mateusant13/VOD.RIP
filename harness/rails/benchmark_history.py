@@ -1,5 +1,7 @@
 # Vendored 2026-11-26 from C:/Users/Administrador/.agents/skills/project-revival/scripts/benchmark_history.py
-# Unchanged except this header: the gate must run on a fresh checkout / GitHub runner.
+# Local fixes 2026-11-28 (budget rails): process-tree kill at the declared timeout
+# and a tracked subsystem population twin (gitignored state/preview-timing.jsonl
+# cannot gate a fresh checkout). Re-vendor these into upstream from this copy.
 # SINGLE SOURCE: this repo copy; revival-gate resolves it first.
 # The upstream copy is a local convenience, never a second source for the gate.
 # Stdlib only; --selftest included at the bottom of this file.
@@ -14,17 +16,23 @@ snapshots in `benchmarks/history.jsonl`, and blocks regressions in `--gate` mode
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000
+DEMOTED_PRIORITY_CLASS = 0x00004000
+BUDGET_TWIN = "harness/twins/budget-subsystem.json"
 
 STARTER_BUDGETS = {
     "schema": "revival.budgets/v1",
@@ -55,32 +63,66 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _kill_tree(pid: int) -> None:
+    """Kill the timed-out process AND its descendants (Windows taskkill /T /F)."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=CREATE_NO_WINDOW, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def _run(cmd: str | list[str], cwd: Path, *, shell: bool = True, timeout: float = 120.0) -> tuple[int | None, str, float]:
-    # The ceiling and the console flag sit on the call, not in a `**dict`: a shared
-    # kwargs bag hides both from `impl_gate` (`SUBPROCESS-NO-TIMEOUT` /
-    # `SUBPROCESS-NO-CONSOLE` read the call's own keywords), and the gate's job here
-    # is to judge this line, not to trust a variable's name.
-    flags = CREATE_NO_WINDOW if os.name == "nt" else 0
+    # subprocess.run(timeout=...) kills only the shell it spawned. On Windows a
+    # shell=True command leaves the real probe alive holding the inherited stdout
+    # pipe, so communicate() waits for the ORPHAN and the declared 60 s ceiling
+    # measured 109 556 ms in the real gate (2026-11-28, budgets:basic). Own the
+    # process, drain the pipe on a daemon thread, and kill the whole tree at the
+    # declared deadline: TIMEOUT must name the ceiling, not the orphan's lifetime.
+    # The console flag sits on the CALL, not in a kwargs bag: a gate reading this
+    # line must see the no-window flag instead of trusting a variable's name.
+    flags = CREATE_NO_WINDOW | DEMOTED_PRIORITY_CLASS if os.name == "nt" else 0
     t0 = time.perf_counter()
+    proc = subprocess.Popen(
+        cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", shell=shell,
+        creationflags=flags, start_new_session=(os.name != "nt"),
+    )
+    chunks: list[str] = []
+
+    def _drain() -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for chunk in iter(lambda: proc.stdout.read(4096), ""):
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
     try:
-        p = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            shell=shell,
-            creationflags=flags,
-        )
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        return p.returncode, p.stdout, round(dt_ms, 2)
-    except subprocess.TimeoutExpired as exc:
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        out = exc.output.decode("utf-8", "replace") if isinstance(exc.output, bytes) else str(exc.output or "")
-        return None, out, round(dt_ms, 2)
+        proc.wait(timeout=timeout)
+        reader.join(timeout=2.0)
+        return proc.returncode, "".join(chunks), round((time.perf_counter() - t0) * 1000.0, 2)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+        reader.join(timeout=1.0)
+        return None, "".join(chunks), round((time.perf_counter() - t0) * 1000.0, 2)
 
 
 def _git_head(repo: Path) -> str:
@@ -109,7 +151,7 @@ def _extract_value(spec: dict, out: str, wall_ms: float) -> float | None:
                     continue
                 cur = cur[int(part)] if isinstance(cur, list) else cur[part]
             return float(cur)
-        except Exception:
+        except (ValueError, TypeError, KeyError, IndexError):
             return None
     if mode == "regex":
         pat = str(spec.get("parse_pattern") or "")
@@ -173,6 +215,52 @@ def _load_history(hist_path: Path) -> list[dict]:
     return rows
 
 
+def cmd_probe(args: argparse.Namespace) -> int:
+    """Emit the subsystem population from a repo-owned recorded twin.
+
+    `state/preview-timing.jsonl` is gitignored, so a fresh checkout / GitHub
+    runner has no ledger and the rail reported 0 rows -> CANNOT-RUN. The twin is
+    tracked, immutable and replayable; the rail prints `population_source` on
+    every row so a replay is never mistaken for a live heartbeat. A missing or
+    malformed twin is a typed refusal, never a green with invented numbers.
+    """
+    repo = Path(args.repo).resolve()
+    rel = str(args.twin or os.environ.get("VODRIP_BUDGET_TWIN") or BUDGET_TWIN)
+    path = Path(rel)
+    if not path.is_absolute():
+        path = repo / path
+    if not path.is_file():
+        print(json.dumps({"ok": False, "verdict": "MISSING_POPULATION",
+                          "missing_path_reason": f"recorded twin not found: {rel}",
+                          "live_ledger_path": "state/preview-timing.jsonl"}))
+        return 2
+    try:
+        twin = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"ok": False, "verdict": "BAD_POPULATION",
+                          "missing_path_reason": f"twin {rel} unreadable: {exc}"}))
+        return 2
+    metrics = twin.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        print(json.dumps({"ok": False, "verdict": "BAD_POPULATION",
+                          "missing_path_reason": f"twin {rel} has no metrics object"}))
+        return 2
+    try:
+        shown = str(path.resolve().relative_to(repo)).replace("\\", "/")
+    except ValueError:
+        shown = path.name
+    out = {str(k): v for k, v in metrics.items()}
+    out.update({
+        "population_source": shown,
+        "population_mode": str(twin.get("mode") or "recorded-replay"),
+        "recorded_at": twin.get("recorded_at"),
+        "recorded_git_head": twin.get("git_head"),
+        "live_ledger_path": "state/preview-timing.jsonl",
+    })
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     bdir = repo / "benchmarks"
@@ -230,6 +318,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             continue
 
         val = _extract_value(spec, out, wall_ms)
+        # A replayed population must say so in the RAIL output, not only in the
+        # probe's stdout: otherwise a reviewer cannot tell a twin PASS from a
+        # live measured PASS.
+        population_source = None
+        if str(spec.get("parse_mode")) == "json_key":
+            try:
+                payload = json.loads(out)
+                if isinstance(payload, dict):
+                    population_source = payload.get("population_source")
+            except (ValueError, TypeError):
+                pass
         if val is None:
             results.append({"id": mid, "tier": spec.get("tier"), "verdict": "CANNOT-MEASURE", "value": None, "ceiling": ceiling})
             failures.append(f"{mid}: CANNOT-MEASURE ({_null_reason(spec, out)})")
@@ -276,6 +375,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "baseline": baseline_vals.get(mid),
             "delta_vs_baseline_pct": delta_pct,
             "blast_radius_touched": blast_hit,
+            "population_source": population_source,
             "verdict": verdict,
         })
 
@@ -423,7 +523,27 @@ def _selftest() -> int:
         budgets["metrics"][1]["parse_pattern"] = r"NOPE=([0-9.]+)"
         (repo / "benchmarks" / "budgets.json").write_text(json.dumps(budgets, indent=2), encoding="utf-8")
         assert main(["run", "--repo", str(repo), "--label", "red-and-refused", "--gate"]) == 1
-    print(json.dumps({"selftest": "PASS", "script": "benchmark_history.py", "arms": 6}))
+        # Recorded-population arm: a tracked twin is a real population, and a
+        # missing twin refuses with the path instead of inventing numbers.
+        twin_path = Path(td) / "budget-twin.json"
+        twin_path.write_text(json.dumps({"schema": "revival.budget-twin/v1",
+                                         "mode": "recorded-replay",
+                                         "metrics": {"playlist_serve_p95_ms": 250.0}}), encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_twin = cmd_probe(argparse.Namespace(repo=str(repo), twin=str(twin_path)))
+        probe_payload = json.loads(buf.getvalue())
+        assert rc_twin == 0 and probe_payload["playlist_serve_p95_ms"] == 250.0
+        assert probe_payload["population_mode"] == "recorded-replay"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_missing = cmd_probe(argparse.Namespace(repo=str(repo), twin="harness/twins/absent.json"))
+        assert rc_missing == 2 and "absent.json" in buf.getvalue()
+        # Hard timeout arm: a shell child that sleeps past the deadline must be
+        # killed with its tree at the declared ceiling, not 109 s later.
+        rrc, _, dt_to = _run(f'{py} -c "import time; time.sleep(30)"', repo, shell=True, timeout=0.5)
+        assert rrc is None and dt_to < 4000.0, (rrc, dt_to)
+    print(json.dumps({"selftest": "PASS", "script": "benchmark_history.py", "arms": 9}))
     return 0
 
 
@@ -446,6 +566,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--verify-red", action="store_true")
     p_run.add_argument("--no-record", action="store_true")
 
+    p_probe = sub.add_parser("probe", help="emit a tracked subsystem population twin as probe JSON")
+    p_probe.add_argument("--repo", default=".")
+    p_probe.add_argument("--twin", default="", help=f"twin path (default: {BUDGET_TWIN}, overridable by env VODRIP_BUDGET_TWIN)")
+
     p_cmp = sub.add_parser("compare")
     p_cmp.add_argument("--repo", default=".")
     p_cmp.add_argument("--from-label", default="baseline")
@@ -458,6 +582,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_init(args)
     if args.cmd == "run":
         return cmd_run(args)
+    if args.cmd == "probe":
+        return cmd_probe(args)
     if args.cmd == "compare":
         return cmd_compare(args)
     ap.print_help()

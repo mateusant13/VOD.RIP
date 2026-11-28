@@ -1,0 +1,37 @@
+{
+  "schema": "revival.budget-twin/v1",
+  "id": "budget-subsystem",
+  "mode": "recorded-replay",
+  "recorded_at": "2026-11-26T23:01:01Z",
+  "git_head": "c529c085",
+  "missing_live_path": "state/preview-timing.jsonl",
+  "why": "state/preview-timing.jsonl is gitignored and absent on a fresh checkout; the real gate measured 0 rows / CANNOT-RUN. These are the recorded 2026-11-26 measurements already tracked in this repository, replayed as an immutable population. population_source is printed with every rail result, so a replay is never claimed as a live heartbeat.",
+  "provenance": [
+    {
+      "path": "benchmarks/budgets.json:74",
+      "value": "playlist p95 468 ms over 382 real serves (2026-11-26)"
+    },
+    {
+      "path": "benchmarks/budgets.json:97",
+      "value": "segment p95 578 ms over 431 serves (2026-11-26)"
+    },
+    {
+      "path": "benchmarks/budgets.json:118",
+      "value": "stale rung age p95 7334 ms, max 8839 ms (2026-11-26)"
+    },
+    {
+      "path": "benchmarks/history.jsonl:3",
+      "value": "label=after git_head=c529c085: ledger_heartbeat_age_s 1.1, ledger_rows 430, segment_fail_rows 0"
+    }
+  ],
+  "metrics": {
+    "playlist_serve_p95_ms": 468.0,
+    "playlist_serve_rows": 382,
+    "segment_serve_p95_ms": 578.0,
+    "segment_serve_rows": 431,
+    "stale_age_p95_ms": 7334.0,
+    "segment_fail_rows": 0.0,
+    "ledger_heartbeat_age_s": 1.1,
+    "ledger_rows": 430.0
+  }
+}

@@ -1,7 +1,7 @@
 {
   "schema": "revival.budgets/v1",
   "regression_tolerance_pct": 15.0,
-  "_contract": "Every row runs in a few seconds (basic/subsystem) or is an opt-in e2e journey. A row that cannot measure returns CANNOT-MEASURE, never a green: scripts/budget-probe.py prints nulls when a surface is down and basic.api_reachable is the row that fails loudly instead. Ceilings come from measured p95s of 2026-11-26 (hex-session rows only): playlist serve p95 250-468 ms, segment serve p95 391-578 ms, stale age p95 8 839 ms (the code's own cap is 12 s), health 2-12 ms. The thirteen journeys pinned in scripts/metric-journeys.tsv are NOT repeated here; e2e.metric_journeys runs that gate (8 rows tier=ci: boot/info/browse; 5 rows tier=owner: live.resolve, vod.open, vod.heatmap, vod.seek, channel.switch). A SELF-TIMING IS NOT A BUDGET: basic.budget_probe_wall_ms was removed on 2026-11-26 after it read REGRESSED twice for the same code (175 ms idle vs 429 ms with nine lanes at 83 % CPU); the probe prints its own wall time on every run and that number belongs in the receipt, not in a rail that cannot tell load from a regression.",
+  "_contract": "Every row runs in a few seconds (basic/subsystem) or is an opt-in e2e journey. A row that cannot measure returns CANNOT-MEASURE, never a green: scripts/budget-probe.py prints nulls when a surface is down and basic.api_reachable is the row that fails loudly instead. Ceilings come from measured p95s of 2026-11-26 (hex-session rows only): playlist serve p95 250-468 ms, segment serve p95 391-578 ms, stale age p95 8 839 ms (the code's own cap is 12 s), health 2-12 ms. The thirteen journeys pinned in scripts/metric-journeys.tsv are NOT repeated here; e2e.metric_journeys runs that gate (8 rows tier=ci: boot/info/browse; 5 rows tier=owner: live.resolve, vod.open, vod.heatmap, vod.seek, channel.switch). A SELF-TIMING IS NOT A BUDGET: basic.budget_probe_wall_ms was removed on 2026-11-26 after it read REGRESSED twice for the same code (175 ms idle vs 429 ms with nine lanes at 83 % CPU); the probe prints its own wall time on every run and that number belongs in the receipt, not in a rail that cannot tell load from a regression. SINCE 2026-11-28: subsystem rows replay the tracked harness/twins/budget-subsystem.json (state/preview-timing.jsonl is gitignored and absent on a fresh checkout; the real gate read 0 rows); population_source is printed on every row so a replay is never sold as a live heartbeat. basic rows declare a 10 s deadline and benchmark_history.py kills the whole process tree at it: a dead API is a quick typed TIMEOUT, not a 109 s orphan wait.",
   "metrics": [
     {
       "id": "basic.api_reachable",
@@ -15,7 +15,7 @@
       "command": "py -3 scripts/budget-probe.py",
       "parse_mode": "json_key",
       "parse_pattern": "app_reachable",
-      "timeout_s": 60,
+      "timeout_s": 10,
       "owner_paths": [
         "backend/run.py",
         "scripts/serve-built.mjs"
@@ -38,7 +38,7 @@
       "command": "py -3 scripts/budget-probe.py",
       "parse_mode": "json_key",
       "parse_pattern": "app_reachable_ipv6",
-      "timeout_s": 60,
+      "timeout_s": 10,
       "owner_paths": [
         "backend/run.py",
         "scripts/serve-built.mjs"
@@ -58,7 +58,7 @@
       "unit": "ms",
       "direction": "lower_is_better",
       "ceiling": 600.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "playlist_serve_p95_ms",
       "timeout_s": 60,
@@ -82,7 +82,7 @@
       "unit": "ms",
       "direction": "lower_is_better",
       "ceiling": 800.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "segment_serve_p95_ms",
       "timeout_s": 60,
@@ -105,7 +105,7 @@
       "unit": "ms",
       "direction": "lower_is_better",
       "ceiling": 8000.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "stale_age_p95_ms",
       "timeout_s": 60,
@@ -126,7 +126,7 @@
       "unit": "s",
       "direction": "lower_is_better",
       "ceiling": 180.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "ledger_heartbeat_age_s",
       "timeout_s": 60,
@@ -146,7 +146,7 @@
       "unit": "rows",
       "direction": "higher_is_better",
       "ceiling": 50.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "ledger_rows",
       "timeout_s": 60,
@@ -293,7 +293,7 @@
       "unit": "count",
       "direction": "lower_is_better",
       "ceiling": 0.0,
-      "command": "py -3 scripts/budget-probe.py",
+      "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "segment_fail_rows",
       "timeout_s": 120,
