@@ -45,11 +45,9 @@ def _scratch_db():
         archive_db._conn = None
         archive_db._schema_ready = False
     archive_db.get_conn()
-    with preview._PANEL_MEMO_LOCK:
-        preview._PANEL_MEMO.clear()
+    preview._panel_memo_reset()
     yield
-    with preview._PANEL_MEMO_LOCK:
-        preview._PANEL_MEMO.clear()
+    preview._panel_memo_reset()
     if prev is None:
         os.environ.pop("VODRIP_ARCHIVE_DB", None)
     else:

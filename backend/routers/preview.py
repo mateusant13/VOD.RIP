@@ -509,11 +509,36 @@ _LIVE_CREATE_INFLIGHT: dict[str, "asyncio.Future"] = {}
 # (below), so the progress bar is never frozen by this window.
 _PANEL_MEMO_TTL_SEC = 3.0
 _PANEL_MEMO_MAX = 64
-_PANEL_MEMO: dict[tuple, tuple[float, dict]] = {}
+# A count cap is not a ceiling. MEASURED 2026-11-28 on the live API: 21 distinct
+# panel windows pulled 6.0 MB of JSON and left +49.9 MB of private bytes, because
+# parsed dicts/lists retain ~8x the JSON; within one family the payloads differ 4x
+# (moments 0.08 MB, panel 0.07-0.29 MB), and `limit` is clamped at 20 000 rows, so
+# ONE key can carry a multi-MB payload. 64 entries therefore bounded nothing in
+# bytes, and `clear()` on a full memo threw away the entries the next poll asks
+# for again. The budget is the unit that grows; charged bytes are ~1/8 of what
+# the process retains, so 16 MiB is a ~130 MB retention ceiling. A payload that
+# alone exceeds the budget is served but never stored.
+_PANEL_MEMO_MAX_BYTES = 16 * 1024 * 1024
+_PANEL_MEMO_BYTES = 0
+_PANEL_MEMO: dict[tuple, tuple[float, dict, int]] = {}
 _PANEL_MEMO_LOCK = threading.Lock()
 
 
+def _payload_bytes(payload: dict) -> int:
+    """Cheap, monotone estimate of what a payload retains.
+
+    `repr` renders the containers once (~1 ms for a 0.3 MB payload, against the
+    93-411 ms archive query it caches) and grows with the content, which is all
+    an eviction budget needs - it is not a claim about RSS.
+    """
+    try:
+        return len(repr(payload))
+    except Exception:  # a payload that cannot be rendered is not cacheable
+        return _PANEL_MEMO_MAX_BYTES + 1
+
+
 def _panel_memo_get(key: tuple, ttl: float = _PANEL_MEMO_TTL_SEC) -> Optional[dict]:
+    global _PANEL_MEMO_BYTES
     now = time.monotonic()
     with _PANEL_MEMO_LOCK:
         hit = _PANEL_MEMO.get(key)
@@ -521,19 +546,34 @@ def _panel_memo_get(key: tuple, ttl: float = _PANEL_MEMO_TTL_SEC) -> Optional[di
             return None
         if now - hit[0] > ttl:
             _PANEL_MEMO.pop(key, None)
+            _PANEL_MEMO_BYTES -= hit[2]
             return None
         return hit[1]
 
 
 def _panel_memo_put(key: tuple, payload: dict, ttl: float = _PANEL_MEMO_TTL_SEC) -> None:
+    global _PANEL_MEMO_BYTES
+    size = _payload_bytes(payload)
     now = time.monotonic()
     with _PANEL_MEMO_LOCK:
-        if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
-            for k in [k for k, (ts, _) in _PANEL_MEMO.items() if now - ts > ttl]:
-                _PANEL_MEMO.pop(k, None)
-            if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
-                _PANEL_MEMO.clear()
-        _PANEL_MEMO[key] = (now, payload)
+        # Expired entries cannot be served again; they free budget first.
+        for k in [k for k, (ts, _, _) in _PANEL_MEMO.items() if now - ts > ttl]:
+            _PANEL_MEMO_BYTES -= _PANEL_MEMO.pop(k)[2]
+        if size > _PANEL_MEMO_MAX_BYTES:
+            return
+        # Oldest first, never `clear()`: the newest entry is the one a poll is
+        # about to ask for, and the oldest is the one it has moved past.
+        while _PANEL_MEMO and (
+            len(_PANEL_MEMO) >= _PANEL_MEMO_MAX
+            or _PANEL_MEMO_BYTES + size > _PANEL_MEMO_MAX_BYTES
+        ):
+            oldest = min(_PANEL_MEMO, key=lambda k: _PANEL_MEMO[k][0])
+            _PANEL_MEMO_BYTES -= _PANEL_MEMO.pop(oldest)[2]
+        previous = _PANEL_MEMO.pop(key, None)
+        if previous is not None:
+            _PANEL_MEMO_BYTES -= previous[2]
+        _PANEL_MEMO[key] = (now, payload, size)
+        _PANEL_MEMO_BYTES += size
 
 
 # MOMENTS MEMO. The cut panel is a click, not a poll, so it reuses the memo
@@ -544,6 +584,18 @@ def _panel_memo_put(key: tuple, payload: dict, ttl: float = _PANEL_MEMO_TTL_SEC)
 # enough that a live broadcast's growing chat is not frozen for the operator
 # and long enough that opening the panel, then asking what it dropped, pays
 # nothing twice. Every input that changes the answer is in the key.
+def _panel_memo_reset() -> None:
+    """Drop every entry and zero the byte accounting (tests and diagnostics).
+
+    Clearing `_PANEL_MEMO` alone leaves `_PANEL_MEMO_BYTES` describing entries
+    that no longer exist, so the next `put` evicts against a phantom total.
+    """
+    global _PANEL_MEMO_BYTES
+    with _PANEL_MEMO_LOCK:
+        _PANEL_MEMO.clear()
+        _PANEL_MEMO_BYTES = 0
+
+
 _MOMENTS_MEMO_TTL_SEC = 30.0
 
 

@@ -74,8 +74,7 @@ def client(tmp_path, monkeypatch):
 
 
 def _clear_memo():
-    with preview._PANEL_MEMO_LOCK:
-        preview._PANEL_MEMO.clear()
+    preview._panel_memo_reset()
 
 
 def _row_read_fault():
