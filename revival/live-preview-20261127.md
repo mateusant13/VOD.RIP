@@ -150,3 +150,33 @@ pin rung was never warmed.
   human verdict is being built to create the missing population.
 - The remaining 60.9-127.7 s inside the Twitch batch (`routers/live` per-channel payload
   fetches): measured, named, not yet cut.
+
+## Appended 2026-11-27 (late), HEAD 4826b1b6: the watchdog pass finally fits its own interval
+
+`archive_watchdog pass: channels=65 lookups=65` read from `backend/logs/api-seat.log`,
+every sample on the running app after a declared restart to APPLY.
+
+| when | ms | what had changed |
+|---|---:|---|
+| before | 176 719 / 286 640 (worst of 3) | serial reconcile |
+| after `8b2a8f03` | 65 500 / 99 750 / 93 484 | bounded pool, atomic start budget |
+| after `ff57bae5` (batch fix) | 118 875 | occupancy 1.09 -> 1.98 of 2, one sample, no improvement claimed |
+| after `9ba868c9` (resolve fix) | 74 750 / 44 218 / 14 703 / 18 155 | InnerTube payload accepted on a UC-id match |
+
+The pass interval is 60 s. Before the resolve fix it never fitted; now three of four
+samples do. The 8.6 s-per-channel YouTube cost was an ownership check rejecting
+InnerTube's display-name-only identity and falling back to yt-dlp - measured per channel
+13.4-17.9 s -> 0.9-2.5 s on four independent channels, with the yt-dlp stage gone from
+the trace entirely.
+
+Also landed: the human verdict store (`89ffdcc0`) and its panel control (`5b7a0a9f`),
+which gives the detector the labelled population it has never had; and `4826b1b6`, which
+caught on the served surface what 27 unit arms could not - three controls sharing
+`data-action` made `verify-control-panel.mjs` fail with `resolved to 3 elements`.
+
+### What the numbers still do not cover
+
+- One pass sample at 44 s is still two thirds of the 60 s interval; the ceiling is the
+  product's own two-wide bound, not a bug.
+- The `moment_verdicts` table has zero rows on the owner's archive: the tightening side
+  of the tuner stays empty until the buttons are used.
