@@ -1246,7 +1246,11 @@ def _dropped_report(
 
     gaps.sort(key=lambda g: (-g["score_vs_seed_floor"], g["start_sec"]))
     refused_regions = _coalesce_refusals(refused, max_regions)
-    covered_sec = sum(s.end_sec - s.start_sec for s in linked)
+    # Linked spans can overlap: two rare-token groups may cover the same
+    # seconds (measured 2026-11-27 on twitch-live-cellbit-1794996197000:
+    # 23 spans summed to 30 319 s over a 22 176 s union). A second is reported
+    # once, so the kept share is the union of kept bins, not the sum of widths.
+    covered_sec = BIN_SEC * sum(covered)
     return {
         "kept": [s.as_dict() for s in linked],
         "refused_seeds": refused_regions,

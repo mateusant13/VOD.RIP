@@ -48,6 +48,12 @@ _SESSION_SNAPSHOT_LOCK = threading.Lock()
 _YOUTUBE_WARM_INFLIGHT: Dict[str, threading.Event] = {}
 
 # --- YouTube warm cache ---
+# THE PER-CHANNEL SLOT CAP DOES NOT COVER A WARM WITHOUT A CHANNEL. The slot
+# list is only touched when `channel_key` is truthy, so a warm that arrives
+# without one inserted here and nothing ever evicted it. This is the global
+# backstop: 128 entries is the frontend's 8-per-channel horizon times sixteen
+# channels still in play - past that the oldest insert goes, FIFO.
+_YOUTUBE_WARM_CACHE_MAX: int = 128
 _YOUTUBE_WARM_CACHE: dict[str, Any] = {}
 
 # --- Channel warm slots ---

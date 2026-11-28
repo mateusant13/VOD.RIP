@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:  # annotation-only; session imports warm, so never at runtime
     from services.preview.session import PreviewSession
@@ -59,6 +59,7 @@ from services.preview._state import (
     _WARM_DEAD_VID_TTL_SEC,
     _YOUTUBE_WARM_CACHE,
     _YOUTUBE_WARM_CACHE_LOCK,
+    _YOUTUBE_WARM_CACHE_MAX,
     _YOUTUBE_WARM_CONSECUTIVE_FAILURES,
     _YOUTUBE_WARM_COOLDOWN_UNTIL,
     _YOUTUBE_WARM_INFLIGHT,
@@ -1559,6 +1560,22 @@ def warm_youtube_preview_resolve(
         )
     _warm_note_success()
     return True
+def _remember_warm_snapshot(key: str, snap: Any) -> None:
+    """Store a YouTube warm snapshot under a GLOBAL cap, not only per channel.
+
+    The per-channel slot list (`_CHANNEL_WARM_SLOTS`) is what evicts today, and
+    it only runs when a `channel_key` is present. A warm without one inserted
+    into `_YOUTUBE_WARM_CACHE` and stayed forever. This is the backstop for that
+    shape: re-inserting an existing key refreshes its position, and past
+    `_YOUTUBE_WARM_CACHE_MAX` the oldest insert is dropped.
+    """
+    with _YOUTUBE_WARM_CACHE_LOCK:
+        _YOUTUBE_WARM_CACHE.pop(key, None)
+        _YOUTUBE_WARM_CACHE[key] = snap
+        while len(_YOUTUBE_WARM_CACHE) > _YOUTUBE_WARM_CACHE_MAX:
+            _YOUTUBE_WARM_CACHE.pop(next(iter(_YOUTUBE_WARM_CACHE)))
+
+
 def warm_youtube_resolve_only(
     url: str,
     cookies_file: Optional[str] = None,
@@ -1696,8 +1713,7 @@ def warm_youtube_resolve_only(
 
         inflight_key = youtube_watch_url_to_key(url)
         if inflight_key:
-            with _YOUTUBE_WARM_CACHE_LOCK:
-                _YOUTUBE_WARM_CACHE[inflight_key] = snap
+            _remember_warm_snapshot(inflight_key, snap)
         if channel_key:
             with _CHANNEL_WARM_SLOTS_LOCK:
                 slots = _CHANNEL_WARM_SLOTS.setdefault(channel_key, [])
