@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -187,6 +188,42 @@ def test_a_payload_that_fails_its_hash_is_refused(hermetic, monkeypatch):
 
     with pytest.raises(photon_asr.PhotonWeightsMissing):
         photon_asr.resolve_weights()
+
+
+def test_blob_walk_stops_at_the_cap_and_marks_the_scan_truncated(hermetic, monkeypatch, caplog):
+    """A pathological blob tree must not be walked to the end, and a cut scan
+    must be reported: a best-effort recovery cannot silently claim that the
+    whole cache was searched."""
+    blobs = hermetic / "photon-hf" / "hub" / "blobs" / "aa"
+    blobs.mkdir(parents=True)
+    for i in range(5):
+        (blobs / f"blob{i}").write_bytes(b"x" * photon_asr._MIN_REAL_WEIGHT_BYTES)
+    cap = 3
+    monkeypatch.setattr(photon_asr, "_BLOB_SCAN_CAP", cap)
+    truncated = []
+
+    with caplog.at_level(logging.WARNING, logger=photon_asr.logger.name):
+        seen = list(photon_asr._iter_blobs(hermetic / "photon-hf", truncated=truncated))
+
+    assert len(seen) == cap, "the walk kept going past the measured entry cap"
+    assert truncated == [True], "a cut walk was not reported to the caller"
+    assert "truncated" in caplog.text.lower(), "the cut was invisible in the logs"
+
+
+def test_blob_walk_under_the_cap_is_not_marked_truncated(hermetic, caplog):
+    """The flag must mean 'cut', not 'a scan happened' — otherwise a recovered
+    payload would be reported as an incomplete search."""
+    blobs = hermetic / "photon-hf" / "hub" / "blobs" / "aa"
+    blobs.mkdir(parents=True)
+    (blobs / "blob0").write_bytes(b"x" * photon_asr._MIN_REAL_WEIGHT_BYTES)
+    truncated = []
+
+    with caplog.at_level(logging.WARNING, logger=photon_asr.logger.name):
+        seen = list(photon_asr._iter_blobs(hermetic / "photon-hf", truncated=truncated))
+
+    assert len(seen) == 1
+    assert truncated == []
+    assert "truncated" not in caplog.text.lower()
 
 
 # --- 2. missing weights: a NAMED error, never a timeout --------------------

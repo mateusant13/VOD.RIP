@@ -610,20 +610,29 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _iter_blobs(hub: Path):
-    """Regular files under the cache's blob store, bounded."""
+def _iter_blobs(hub: Path, *, truncated: Optional[list[bool]] = None):
+    """Regular files under the cache's blob store, bounded.
+
+    The ceiling is an existing measured constant, not a new guess. A cut scan
+    appends True to *truncated* (when given) and says so in the log: callers
+    must never mistake a partial sweep of a pathological cache for a full one.
+    """
+    entry_budget = _BLOB_SCAN_CAP
     seen = 0
     root = hub / "hub" / "blobs"
     if not root.is_dir():
         return
     for dirpath, _dirnames, filenames in os.walk(root):
         for name in filenames:
-            seen += 1
-            if seen > _BLOB_SCAN_CAP:
+            if seen >= entry_budget:
                 logger.warning(
-                    "photon: stopped scanning %s after %d blobs", root, _BLOB_SCAN_CAP
+                    "photon: blob scan TRUNCATED at %d entries under %s; "
+                    "the cache was not fully searched", entry_budget, root
                 )
+                if truncated is not None:
+                    truncated.append(True)
                 return
+            seen += 1
             yield Path(dirpath) / name
 
 
@@ -1115,7 +1124,7 @@ def run_sidecar(
     # actual problem — which is the whole reason a missing cache must not be
     # reported as a hang.
     if isinstance(payload, dict) and payload.get("ok") is not True:
-        msg = str(payload.get("error"))
+        msg = str(payload.get("error") or "")
         if WEIGHTS_MISSING_MARKER in msg:
             _note_failure("weights_missing", msg)
             raise PhotonWeightsMissing(msg)
