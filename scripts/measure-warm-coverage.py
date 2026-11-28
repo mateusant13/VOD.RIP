@@ -113,7 +113,7 @@ def status(url):
     try:
         with urllib.request.urlopen(query, timeout=25) as resp:
             body = json.load(resp)
-    except Exception as exc:  # noqa: BLE001 - the probe reports, never raises
+    except Exception as exc:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a status probe records the failure as data and keeps the walk alive
         return {"error": type(exc).__name__, "url": url}
     return {
         "ready": bool(body.get("ready")),
@@ -369,7 +369,7 @@ def classify_misses(urls):
             stdout, timeout_hit = exc.stdout or "", True
             stderr = exc.stderr or ""
             failure = f"batch timed out after {_MISS_PROBE_TIMEOUT_S:.0f}s"
-        except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
+        except Exception as exc:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a batch probe turns any failure into one `failure` string, keeping the rows it already answered
             failure = f"{type(exc).__name__}: {str(exc)[:160]}"
         if isinstance(stdout, bytes):
             stdout = stdout.decode("utf-8", "replace")
@@ -633,6 +633,12 @@ def duplicates(settings, urls):
     Kick half of a jb_sniper simulcast whose Twitch twin was planned, and the
     pre-fix table attributed them to "no muxed tier at any height".
 
+    THE RULE IS THE PLANNER'S OWN: `same_warm_stream` was deleted in cb5ec115 when
+    per-platform rows stopped being collapsed (`warm_refresher.py:72-90`), and this
+    function kept importing it, so the whole gate aborted with ImportError on every
+    run. A row is a duplicate only when it names the SAME (platform, id) - the same
+    video saved under two channels - which is exactly `vod_identity`.
+
     Only the COLD rows are looked up (the walk is per channel, the comparison is
     rows x planned), so a clean table costs nothing.
     """
@@ -640,7 +646,8 @@ def duplicates(settings, urls):
     if not wanted:
         return {}
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
-    from services.preview.warm_refresher import build_plan, same_warm_stream  # noqa: PLC0415
+    from services.preview.vod_head import vod_identity  # noqa: PLC0415
+    from services.preview.warm_refresher import build_plan  # noqa: PLC0415
 
     out = {}
     for chan in settings.get("saved_channels") or []:
@@ -653,13 +660,20 @@ def duplicates(settings, urls):
             continue
         planned = {r["url"] for r in build_plan([chan])["rows"]}
         kept = [r for r in (chan.get("vodVideos") or []) if str((r or {}).get("url") or "") in planned]
+        kept_ids = [
+            (vod_identity(str((k or {}).get("url") or ""), str((k or {}).get("platform") or "")), str((k or {}).get("url") or ""))
+            for k in kept
+        ]
         for row in rows:
             url = str(row.get("url") or "")
             if url in planned or url in out:
                 continue
-            twin = next((k for k in kept if same_warm_stream(k, row)), None)
+            ident = vod_identity(url, str(row.get("platform") or ""))
+            if ident is None:
+                continue
+            twin = next((k_url for k_ident, k_url in kept_ids if k_ident == ident), None)
             if twin is not None:
-                out[url] = str(twin.get("url") or "")
+                out[url] = twin
     return out
 
 
@@ -698,7 +712,7 @@ def plan_overlap(settings):
         try:
             with urllib.request.urlopen(BASE + "/api/channel/videos?" + qs, timeout=180) as r:
                 body = json.loads(r.read())
-        except Exception:  # noqa: BLE001 - a probe failure is data, not a crash
+        except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a channel fetch that fails contributes no URLs to `live`; the overlap it feeds is a measurement, not a control flow
             continue
         for row in body.get("videos") or []:
             if (row.get("platform") or "") == "YouTube" and row.get("url"):

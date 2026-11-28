@@ -533,7 +533,8 @@ def _payload_bytes(payload: dict) -> int:
     """
     try:
         return len(repr(payload))
-    except Exception:  # a payload that cannot be rendered is not cacheable
+    except (TypeError, ValueError, RecursionError):
+        # A payload that cannot be rendered is served but never stored.
         return _PANEL_MEMO_MAX_BYTES + 1
 
 
