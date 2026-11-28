@@ -60,6 +60,14 @@ MAX_SPAN_SEC = 1800.0         # longer than 30 min is a broadcast, not a moment
 MAX_MOMENT_FRACTION = 0.25    # nor may a merged span cover a quarter of it
 LONG_RANGE_BRIDGE_SEC = 3600.0
 
+#: Silence this short does not start a new moment. Measured 2026-11-27 on the
+#: six chat-heaviest cellbit lives: 238 gaps between consecutive kept spans,
+#: six at 0 s (adjacent or overlapping confetti), then NONE until 121 s
+#: (p10 131 s, median 241 s, p90 954 s). Every threshold in (0, 121) merges
+#: exactly the same six pairs on those lives, so a round one-minute value is
+#: chosen; it also leaves the real 121 s lulls alone.
+MOMENT_CONTINUITY_GAP_SEC = 60.0
+
 #: Ceiling on ONE event, so pairwise grouping cannot chain a whole
 #: broadcast into a single event (measured: 65 spans over 10.9 h, one group).
 MAX_EVENT_SEC = 3600.0        # an hour-1 thread can pay off at hour 7
@@ -901,6 +909,117 @@ def link_by_rare_tokens(
     merged.sort(key=lambda s: s.start_sec)
     return merged
 
+#: Scalar evidence that says HOW MUCH happened: beats add up.
+_CONTINUITY_COUNT_KEYS = (
+    "messages", "clips", "shout_messages", "profane_messages", "fear_hits",
+)
+#: Scalar evidence that says how LOUD the loudest beat was: beats do not add.
+_CONTINUITY_SCORE_KEYS = ("acoustic_score", "chat_share")
+
+
+def _evidence_layers(evidence: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
+    """This evidence plus the evidence of every linked part, once each."""
+    yield evidence
+    for part in evidence.get("parts") or ():
+        yield from _evidence_layers(part.get("evidence") or {})
+
+
+def _merge_continuity_evidence(members: Sequence[Span]) -> dict[str, Any]:
+    """One evidence map for beats that were separate kept spans.
+
+    Counts add, scores take the loudest beat, tokens keep first-seen order,
+    and member rows stay under `parts` (the key the rare-token merge already
+    uses). Map-valued evidence is LEFT to the parts: `_evidence_scores` sums
+    those across `parts`, so copying them here would count them twice.
+    """
+    layers = [e for m in members for e in _evidence_layers(m.evidence)]
+    out: dict[str, Any] = {}
+    for key in _CONTINUITY_COUNT_KEYS:
+        out[key] = sum(int(float(e.get(key) or 0)) for e in layers)
+    for key in _CONTINUITY_SCORE_KEYS:
+        out[key] = max((float(e.get(key) or 0.0) for e in layers), default=0.0)
+    tokens: list[str] = []
+    for e in layers:
+        for token in e.get("distinctive_tokens") or ():
+            if token not in tokens:
+                tokens.append(token)
+    out["distinctive_tokens"] = tokens
+    out["parts"] = [m.as_dict() for m in members]
+    return out
+
+
+def merge_continuity(
+    spans: Sequence[Span], gap_sec: float | None = None,
+) -> tuple[list[Span], dict[str, Any]]:
+    """Un-chew: consecutive kept spans within `gap_sec` become one moment.
+
+    The chain is transitive, so overlapping spans and a run of short beats
+    collapse into one row. Reasons are deduplicated in first-seen (time) order;
+    evidence counts add and scores take the maximum. `continuity_gaps` records
+    the silences the merge crossed, so a consumer can still tell which seconds
+    were KEPT from the ones that were merely BRIDGED. A threshold of zero is
+    the OFF switch: the pre-merge payload comes back byte for byte. The
+    returned descriptor is the payload's `continuity` block; no second count
+    is derived elsewhere.
+    """
+    gap = MOMENT_CONTINUITY_GAP_SEC if gap_sec is None else float(gap_sec)
+    ordered = sorted(spans, key=lambda s: (s.start_sec, s.end_sec))
+    if gap <= 0.0:
+        # Zero is the OFF switch, including for spans that merely touch:
+        # a report with no un-chew must be byte-identical to the old payload.
+        return list(ordered), {
+            "gap_sec": gap,
+            "merged_from": len(ordered),
+            "merged_into": len(ordered),
+        }
+
+    groups: list[list[Span]] = []
+    for span in ordered:
+        if groups and max(0.0, span.start_sec - groups[-1][-1].end_sec) <= gap:
+            groups[-1].append(span)
+        else:
+            groups.append([span])
+    out: list[Span] = []
+    for members in groups:
+        if len(members) == 1:
+            out.append(members[0])
+            continue
+        reasons: list[str] = []
+        bridged: list[dict[str, Any]] = []
+        silences: list[list[float]] = []
+        for earlier, later in zip(members, members[1:]):
+            if later.start_sec > earlier.end_sec:
+                silences.append([earlier.end_sec, later.start_sec])
+        for member in members:
+            for reason in member.reasons:
+                if reason not in reasons:
+                    reasons.append(reason)
+            for item in member.bridged:
+                if item not in bridged:
+                    bridged.append(item)
+        evidence = _merge_continuity_evidence(members)
+        evidence["continuity_gaps"] = silences
+        out.append(
+            Span(
+                start_sec=members[0].start_sec,
+                end_sec=max(m.end_sec for m in members),
+                score=sum(m.score for m in members),
+                reasons=reasons,
+                evidence=evidence,
+                bridged=bridged,
+            )
+        )
+    return out, {
+        "gap_sec": gap,
+        "merged_from": len(ordered),
+        "merged_into": len(out),
+    }
+
+
+def _no_continuity() -> dict[str, Any]:
+    """Descriptor for a broadcast with no duration: nothing was merged."""
+    return {"gap_sec": MOMENT_CONTINUITY_GAP_SEC, "merged_from": 0, "merged_into": 0}
+
 
 #: A reason that can carry a span on its own. A clip is a human's verdict, but
 #: it is a strong prior and NOT sufficient alone: a clip with no audience signal
@@ -1130,6 +1249,33 @@ def _coalesce_refusals(
     return merged[:max_regions]
 
 
+def detect_from_rows_with_continuity(
+    messages: Sequence[Any],
+    transcripts: Sequence[Any],
+    events: Sequence[Any],
+    clips: Sequence[Any],
+    duration_sec: float,
+    *,
+    tuning: Mapping[str, float] | None = None,
+    platform: str | None = None,
+    channel: str | None = None,
+) -> tuple[list[Span], dict[str, Any]]:
+    """The whole pipeline plus the un-chew descriptor, over fetched rows.
+
+    Pure: no DB, no network. `tuning` is the explicit per-request override;
+    otherwise the channel map, the global map and the module defaults are
+    resolved for this broadcast's (platform, channel).
+    """
+    cfg = resolve_tunables(tuning, platform=platform, channel=channel)
+    bins = build_bins(messages, transcripts, events, clips, duration_sec)
+    scores = score_bins(bins, cfg)
+    surprise = surprise_series()
+    spans, _refused, _seeds = _select_spans(bins, scores, surprise, cfg)
+    linked = link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg)
+    merged, continuity = merge_continuity(linked)
+    return _annotate_spans(merged), continuity
+
+
 def detect_from_rows(
     messages: Sequence[Any],
     transcripts: Sequence[Any],
@@ -1141,18 +1287,11 @@ def detect_from_rows(
     platform: str | None = None,
     channel: str | None = None,
 ) -> list[Span]:
-    """The whole pipeline over already-fetched rows. Pure; no DB, no network.
-
-    `tuning` is the explicit per-request override; otherwise the channel map,
-    the global map and the module defaults are resolved for this broadcast's
-    (platform, channel).
-    """
-    cfg = resolve_tunables(tuning, platform=platform, channel=channel)
-    bins = build_bins(messages, transcripts, events, clips, duration_sec)
-    scores = score_bins(bins, cfg)
-    surprise = surprise_series()
-    spans, _refused, _seeds = _select_spans(bins, scores, surprise, cfg)
-    return _annotate_spans(link_by_rare_tokens(spans, bins, duration_sec, tuning=cfg))
+    """The kept moments; `detect_from_rows_with_continuity` adds the counts."""
+    return detect_from_rows_with_continuity(
+        messages, transcripts, events, clips, duration_sec,
+        tuning=tuning, platform=platform, channel=channel,
+    )[0]
 
 
 _MISSING_SIGNAL = "no messages, no transcript, no sound"
@@ -1195,7 +1334,7 @@ def _dropped_report(
     scores = score_bins(bins, cfg)
     surprise = surprise_series()
     kept, refused, seeds = _select_spans(bins, scores, surprise, cfg)
-    linked = _annotate_spans(link_by_rare_tokens(kept, bins, duration_sec, tuning=cfg))
+    linked_before = link_by_rare_tokens(kept, bins, duration_sec, tuning=cfg)
     hi_mark, lo_mark = span_thresholds(scores, surprise, tuning=cfg)
     total_msgs = sum(b.n_msgs for b in bins)
     n = len(bins)
@@ -1208,12 +1347,23 @@ def _dropped_report(
         for i in range(max(0, lo_bin), min(n, hi_bin + 1)):
             seen[i] = 1
     covered = bytearray(n)
-    for span in linked:
+    for span in linked_before:
         lo = max(0, int(round(span.start_sec / BIN_SEC)))
         hi = min(n, int(round(span.end_sec / BIN_SEC)))
         for i in range(lo, hi):
             covered[i] = 1
             seen[i] = 1
+    linked, continuity = merge_continuity(linked_before)
+    linked = _annotate_spans(linked)
+    # A merge crossed only short silences; they belong to the moment now, so
+    # they are no longer reported as uncovered gaps. `covered_sec` stays the
+    # PRE-merge union of kept bins: a merge must not create seconds.
+    for span in linked:
+        for lo_sec, hi_sec in span.evidence.get("continuity_gaps") or ():
+            lo = max(0, int(round(lo_sec / BIN_SEC)))
+            hi = min(n, int(round(hi_sec / BIN_SEC)))
+            for i in range(lo, hi):
+                seen[i] = 1
 
     gaps: list[dict[str, Any]] = []
     i = 0
@@ -1253,6 +1403,7 @@ def _dropped_report(
     covered_sec = BIN_SEC * sum(covered)
     return {
         "kept": [s.as_dict() for s in linked],
+        "continuity": continuity,
         "refused_seeds": refused_regions,
         "gaps": gaps[:max_regions],
         "thresholds": {"seed_floor": round(hi_mark, 4), "end_floor": round(lo_mark, 4)},
@@ -1432,10 +1583,11 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
     dur = fetched["duration_sec"]
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "moments": [],
-                "events": [], "note": "duration unknown: nothing to bucket"}
+                "events": [], "continuity": _no_continuity(),
+                "note": "duration unknown: nothing to bucket"}
 
     rows = fetched["rows"]
-    spans = detect_from_rows(
+    spans, continuity = detect_from_rows_with_continuity(
         rows["messages"], rows["transcripts"], rows["audio_events"], rows["clips"], dur,
         platform=platform, channel=fetched["channel"],
     )
@@ -1451,6 +1603,7 @@ def detect(platform: str, video_id: str, duration_sec: float | None = None) -> d
         },
         "moments": [s.as_dict() for s in spans],
         "events": _event_rows(spans),
+        "continuity": continuity,
     }
 
 def detect_dropped(
@@ -1461,7 +1614,7 @@ def detect_dropped(
     dur = fetched["duration_sec"]
     if dur <= 0:
         return {"platform": platform, "video_id": video_id, "kept": [], "gaps": [],
-                "refused_seeds": [],
+                "refused_seeds": [], "continuity": _no_continuity(),
                 "note": "duration unknown: nothing to bucket"}
 
     rows = fetched["rows"]
