@@ -1170,6 +1170,9 @@ def close_connections() -> int:
         with _conns_lock:
             conns = list(_conns)
             _conns.clear()
+            # The count memo keys on connection handles; dropping it here is
+            # what lets this function's callers delete a scratch DB dir.
+            _COUNT_MEMO.clear()
             _conn_gen += 1  # stale thread-locals must re-open, not return a corpse
         _conn = None
         _conn_path = None
@@ -4363,14 +4366,68 @@ def chat_for(platform: str, video_id: str, limit: int = 200_000) -> list[dict]:
     return out
 
 
-def count_messages(platform: str, video_id: str) -> int:
-    """Total chat rows for one video (cheap COUNT over the video index)."""
+def _count_video_rows(platform: str, row_id: str) -> int:
+    """Exact chat-row count for one stored row id (one index walk)."""
     return int(
         query(
             "SELECT COUNT(*) n FROM messages WHERE platform = ? AND video_id = ?",
-            (platform, chat_row_id(platform, video_id)),
+            (platform, row_id),
         )[0]["n"]
     )
+
+
+# A COUNT(*) over idx_messages_video is an O(rows) index walk, and the preview
+# panel pays it on every COLD build for `total_rows` — a number the client only
+# reads in its search-with-no-match note ("loaded 2 000 of N"). MEASURED
+# 2026-11-28 on the live archive: 13.9 ms / 112 825 rows (cellbit),
+# 17.9-82.4 ms / 190 537 rows (xqc capture) against a 15-20 us tail probe, i.e.
+# the walk is the whole cost and its answer never moves between two polls of an
+# idle video.
+#
+# The witness is `PRAGMA data_version` on the caller's OWN read connection:
+# SQLite bumps it when any OTHER connection commits, so a cached count served
+# under an unchanged value describes exactly the database this connection sees
+# (each `query()` statement takes its own snapshot, and the witness is read
+# BEFORE the count, so a commit in between bumps the value and the next call
+# recomputes). It costs 7-8 us and needs no writer cooperation, no new table
+# and no write-path change — the 32-bit wrap is the only stale window and it
+# needs 2^32 commits between two polls of one video.
+#
+# Lockless on purpose: entries are per-connection (thread-local), every insert
+# is one atomic dict store, and the only cross-thread writers are `clear()` and
+# the eviction — both of which cost a recompute, never a wrong answer, because
+# a value is only trusted when its `data_version` still matches.
+_COUNT_MEMO: dict[tuple[sqlite3.Connection, str, str], tuple[int, int]] = {}
+_COUNT_MEMO_MAX = 8192
+
+
+def _count_rows_cached(platform: str, row_id: str) -> int:
+    """`_count_video_rows` memoized until another connection commits."""
+    conn = _get_read_conn()
+    try:
+        dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
+    except sqlite3.Error:
+        return _count_video_rows(platform, row_id)
+    # Keyed on the connection itself, not `id(conn)`: the dict holds the handle,
+    # so an id can never be reused underneath a live entry. Holding it is safe
+    # because close_connections() drops the memo before it closes anything —
+    # a reference here must not be what keeps a scratch DB open on Windows.
+    key = (conn, platform, row_id)
+    hit = _COUNT_MEMO.get(key)
+    if hit is not None and hit[0] == dv:
+        return hit[1]
+    n = _count_video_rows(platform, row_id)
+    if len(_COUNT_MEMO) >= _COUNT_MEMO_MAX:
+        # Bounded and rebuildable from one index walk: evicting everything
+        # costs one COUNT per re-asked video, never a wrong number.
+        _COUNT_MEMO.clear()
+    _COUNT_MEMO[key] = (dv, n)
+    return n
+
+
+def count_messages(platform: str, video_id: str) -> int:
+    """Total chat rows for one video (COUNT over the video index, memoized)."""
+    return _count_rows_cached(platform, chat_row_id(platform, video_id))
 
 
 # Bounded preview-panel chat window (WS-2): while a Twitch backfill runs the
@@ -4394,12 +4451,10 @@ def chat_slice_for(
     search stay exact while responses stay bounded. The
     (platform, video_id, offset_sec) index serves every query."""
     row_id = chat_row_id(platform, video_id)
-    total = int(
-        query(
-            "SELECT COUNT(*) n FROM messages WHERE platform = ? AND video_id = ?",
-            (platform, row_id),
-        )[0]["n"]
-    )
+    # SAME COUNT AS `count_messages`, so the panel's running-backfill polls
+    # (this slice is never memoized: the client polls to watch it grow) stop
+    # paying a second index walk per 2 500 ms poll for the same number.
+    total = _count_rows_cached(platform, row_id)
     if total == 0:
         return [], 0
     half = max(1, slice_rows // 2)
@@ -12536,6 +12591,29 @@ def _run_module_selfcheck() -> None:
     _sc_slice_tail, _sc_total_tail = chat_slice_for(_selfcheck_platform, _selfcheck_video, 999.0)
     assert _sc_total_tail == 1
     assert [r["offset_sec"] for r in _sc_slice_tail] == [1.0]
+    assert count_messages(_selfcheck_platform, _selfcheck_video) == 1
+    # The cached count (the panel's `total_rows`) must follow a write on ANOTHER
+    # connection: this module's own insert goes through the write conn while the
+    # read conn that memoized `1` above is a different one, which is exactly the
+    # shape `PRAGMA data_version` exists to catch.
+    assert count_messages(_selfcheck_platform, _selfcheck_video) == 1  # memoized
+    insert_messages(
+        _selfcheck_platform,
+        _selfcheck_video,
+        [{"offset_sec": 2.0, "username": "checker", "text": "arquivo local google teste 2"}],
+    )
+    assert count_messages(_selfcheck_platform, _selfcheck_video) == 2, (
+        "a cached COUNT must never survive another connection's commit"
+    )
+    assert _count_rows_cached(_selfcheck_platform, _selfcheck_video) == 2
+    assert chat_slice_for(_selfcheck_platform, _selfcheck_video, None)[1] == 2
+    with _lock:
+        _sc_conn = get_conn()
+        with _sc_conn:
+            _sc_conn.execute(
+                "DELETE FROM messages WHERE video_id=? AND offset_sec=2.0",
+                (_selfcheck_video,),
+            )
     assert count_messages(_selfcheck_platform, _selfcheck_video) == 1
     insert_transcript(
         _selfcheck_platform,
