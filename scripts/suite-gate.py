@@ -44,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from hidden_exec import no_window_kwargs  # noqa: E402
+from check_slice_coverage import check as coverage_check  # noqa: E402
 
 
 def _pid_alive(pid: int) -> bool:
@@ -225,7 +226,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("targets", nargs="*", help="pytest targets (required unless --slice/--full)")
     ap.add_argument("--full", action="store_true",
                     help="run the whole backend suite (673-967 s); a bare run refuses instead")
+    ap.add_argument("--coverage", action="store_true",
+                    help="refuse before running tests when a test file matches no slice")
     args = ap.parse_args(argv)
+
+    if args.coverage:
+        rc = coverage_check(REPO)
+        if rc:
+            return rc
     rail_rc = failfast_preflight(Path(args.failfast_repo))
     if rail_rc:
         return rail_rc
