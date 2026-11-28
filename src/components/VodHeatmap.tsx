@@ -405,9 +405,14 @@ export default function VodHeatmap({
   // never the kept spans the owner cuts/restores in the panel above.
   const [dropped, setDropped] = useState<DroppedReport | null>(null);
   const [droppedUnavailable, setDroppedUnavailable] = useState(false);
+  // The dropped route carries the same `degraded` marker as the kept one; a
+  // report that raised must name its stage here too, not read as "indisponível"
+  // (the sibling of the panel chip, same 500 body).
+  const [droppedDegraded, setDroppedDegraded] = useState<string | null>(null);
   useEffect(() => {
     setDropped(null);
     setDroppedUnavailable(false);
+    setDroppedDegraded(null);
     if (!platform || !videoId) return;
     const ac = new AbortController();
     apiGet<DroppedReport>(
@@ -431,8 +436,14 @@ export default function VodHeatmap({
           },
         });
       })
-      .catch(() => {
-        if (!ac.signal.aborted) setDroppedUnavailable(true);
+      .catch((err: unknown) => {
+        if (ac.signal.aborted) return;
+        setDroppedUnavailable(true);
+        const marker = (err as { detail?: { degraded?: { stage?: unknown; reason?: unknown } } })
+          ?.detail?.degraded;
+        const stage = typeof marker?.stage === 'string' ? marker.stage : null;
+        const reason = typeof marker?.reason === 'string' ? marker.reason : null;
+        setDroppedDegraded([stage, reason].filter(Boolean).join(' — ') || null);
       });
     return () => ac.abort();
   }, [platform, videoId]);
@@ -1005,7 +1016,9 @@ export default function VodHeatmap({
             <div className="pb-0.5 text-zinc-400">deixado de fora</div>
             {droppedUnavailable ? (
               <div data-dropped-unavailable className="text-zinc-500">
-                deixado de fora: indisponível
+                {droppedDegraded
+                  ? `deixado de fora: detector falhou — ${droppedDegraded}`
+                  : 'deixado de fora: indisponível'}
               </div>
             ) : dropped ? (
               <>

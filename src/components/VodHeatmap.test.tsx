@@ -1142,5 +1142,33 @@ describe('per-span verdicts', () => {
       .toContain('bad chat row at 12');
     expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(0);
   });
+
+  it('names the stage on the dropped report too, not just indisponível', async () => {
+    // Same 500 body, second consumer. The kept route SUCCEEDS here on purpose:
+    // the dropped section lives inside the panel, which only mounts with spans,
+    // so this is the reachable shape (kept spans fine, report degraded).
+    vi.spyOn(apiClient, 'apiGet').mockImplementation((async (url: string) => {
+      const path = String(url);
+      if (path.includes('/dropped')) {
+        const err = new Error('dropped report failed') as Error & { detail?: unknown };
+        err.detail = { degraded: { stage: 'merge', reason: 'overlapping seed windows' } };
+        throw err;
+      }
+      if (path.includes('/api/preview/moments/')) return { spans: verdictSpans, verdicts: [] };
+      if (path.includes('/chat?')) return { messages: [] };
+      return busy();
+    }) as never);
+    const { container } = render(
+      <VodHeatmap platform="twitch" videoId="v1" durationSec={400} height={14} />,
+    );
+    await waitFor(() => expect(container.querySelectorAll('[data-moment-span]')).toHaveLength(2));
+    await waitFor(() => {
+      expect(container.querySelector('[data-dropped-unavailable]')?.textContent)
+        .toContain('merge');
+    });
+    const text = container.querySelector('[data-dropped-unavailable]')?.textContent ?? '';
+    expect(text).toContain('overlapping seed windows');
+    expect(text).not.toBe('deixado de fora: indisponível');
+  });
 });
 
