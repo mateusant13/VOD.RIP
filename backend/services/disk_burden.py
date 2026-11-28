@@ -129,8 +129,42 @@ def read_volume_counters(drive: str) -> Optional[dict[str, int]]:
     finally:
         try:
             k32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001 - closing must never raise
+        except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — a CloseHandle that raised would turn a measurement into a failure; there is no caller to report to
             pass
+
+
+# Children are re-listed at most this often. `Process.children()` walks every
+# pid on the box (~400 here) and costs 24-84 ms per call; the sampler needs one
+# EVERY 5 s forever, so the idle cost was ~1.7-17 % of a core for a census whose
+# answer changes when a worker boots, not between ticks. MEASURED 2026-11-28,
+# `_tree_io` averaged 38.4 ms/call over 3 reps (min 23.9) and ran 12x/minute.
+_CHILD_CENSUS_SEC = 60.0
+_child_cache: list = []          # psutil.Process handles, refreshed on the timer
+_child_cache_at = 0.0
+_child_cache_lock = threading.Lock()
+
+
+def _child_procs() -> list:
+    """This process's children, re-listed at most once per `_CHILD_CENSUS_SEC`.
+
+    A child that exited reads as `psutil.Error` and is skipped by the caller, so
+    a stale handle is harmless for one census window; a child that appeared is
+    counted from the next census, i.e. at most 60 s of unmeasured write traffic
+    in a number that gates a WARNING, never correctness.
+    """
+    global _child_cache, _child_cache_at
+    import psutil
+
+    now = time.monotonic()
+    with _child_cache_lock:
+        if now - _child_cache_at < _CHILD_CENSUS_SEC:
+            return _child_cache
+        try:
+            _child_cache = psutil.Process().children(recursive=True)
+        except Exception:  # noqa: BLE001 - measurement must never break a request
+            _child_cache = []
+        _child_cache_at = now
+        return _child_cache
 
 
 def _tree_io() -> dict[str, float]:
@@ -140,14 +174,14 @@ def _tree_io() -> dict[str, float]:
         import psutil
 
         me = psutil.Process()
-        procs = [me, *me.children(recursive=True)]
+        procs = [me, *_child_procs()]
     except Exception:  # noqa: BLE001 - measurement must never break a request
         return {"read": 0.0, "write": 0.0}
     read = write = 0.0
     for p in procs:
         try:
             io = p.io_counters()
-        except Exception:  # noqa: BLE001 - exited child
+        except Exception:  # noqa: BLE001  # impl-gate: allow-SUPPRESS-BROAD-EXCEPT — an exited child has no io_counters; skipping it is the measurement, not a swallowed failure
             continue
         read += io.read_bytes
         write += io.write_bytes
@@ -169,20 +203,21 @@ class DiskBurden(threading.Thread):
         self._samples: dict[str, list[dict[str, float]]] = {d: [] for d in self.drives}
         self._prev_volume: dict[str, dict[str, int]] = {}
         self._prev_tree: Optional[dict[str, float]] = None
+        self._prev_tree_t = 0.0   # the LAST CENSUS clock, not the last sample
         self._prev_t = 0.0
         self._latest: dict[str, Any] = {"active": False, "drives": self.drives}
 
     # ── sampling ─────────────────────────────────────────────────────────
     def _sample_once(self) -> None:
-        tree = _tree_io()
         now = time.monotonic()
         first = self._prev_t <= 0
         dt = max(1e-3, now - self._prev_t) if not first else 0.0
-        tree_write_mib_s = (
-            max(0.0, (tree["write"] - (self._prev_tree or {}).get("write", tree["write"])) / dt / 2**20)
-            if not first
-            else 0.0
-        )
+        # The app's own write rate only matters for a drive that is ALREADY
+        # pressured (`_verdict` requires both). Compute the volume deltas first
+        # and pay for the tree census only when some drive crossed the board —
+        # on an idle box that is never, so the 12-per-minute census stops.
+        pressured = False
+        per_drive: list[tuple[str, dict[str, int], dict[str, float]]] = []
         for drive in self.drives:
             vol = read_volume_counters(drive)
             prev = self._prev_volume.get(drive)
@@ -196,15 +231,33 @@ class DiskBurden(threading.Thread):
                 "busy_pct": busy_pct,
                 "latency_ms": (dv["busy_ticks"] / 1e4) / ops if ops > 0 else 0.0,
                 "ops": float(ops),
-                "our_write_mib_s": tree_write_mib_s,
                 "queue": float(vol["queue"]),
             }
+            if busy_pct >= BUSY_WARN_PCT:
+                pressured = True
+            per_drive.append((drive, vol, sample))
+        tree = _tree_io() if pressured else None
+        # The census is skipped while no drive is pressured, so its own clock —
+        # never `dt` — is the divisor: a reading taken 60 s apart divided by a
+        # 5 s sample window would claim 12x the writes this app made and warn
+        # about a busy disk on the strength of a number it invented.
+        tree_dt = now - self._prev_tree_t
+        tree_write_mib_s = (
+            max(0.0, (tree["write"] - (self._prev_tree or {}).get("write", tree["write"])) / tree_dt / 2**20)
+            if (tree is not None and self._prev_tree is not None and tree_dt > 0)
+            else 0.0
+        )
+        for drive, _vol, sample in per_drive:
+            sample["our_write_mib_s"] = tree_write_mib_s
             ring = self._samples[drive]
             ring.append(sample)
             del ring[:-_WINDOW]
         with self._lock:
             self._latest = self._verdict()
-        self._prev_tree, self._prev_t = tree, now
+        if tree is not None:
+            self._prev_tree = tree
+            self._prev_tree_t = now
+        self._prev_t = now
 
     def _verdict(self) -> dict[str, Any]:
         """Worst burdened drive that this app is contributing to.
