@@ -110,6 +110,12 @@ zero CPU progress, at 98.5 % commit charge**, and the owner was in a game (`dead
   ASR run is deferred, not squeezed in; the transcribe lane keeps its ceiling (one process, 2 BLAS threads,
   `--cpu 40`) for when the machine is quiet.
 
+## Numeric worker: 2 threads is not a GB ceiling (measured 2026-11-28)
+
+- Bare `import numpy`: **631 MB private commit / 34 MB RSS** unpinned; **53 MB private / 34 MB RSS** with all five BLAS/OMP/MKL/NUMEXPR/VECLIB vars at `2` — 578 MB reserved but never touched.
+- `worker_server._child_env()` assigns those five to `2` for every worker child; `scripts/suite-gate.py` only cages CPU and `backend/conftest.py` pins four vars with `setdefault` — a hand-written probe inherits none of it.
+- **A numeric worker is thread-bounded, NOT GB-bounded**: declare private commit (GiB) beside threads, measured BEFORE the job starts; residual arena is debt, not speed. The 10x-weaker rules above still govern: one heavy job at a time, ceiling in threads/MB/s/GiB, cache + resume by every answer-changing input, no unbounded loop/fan-out/in-memory accumulation, and a cap only after the work itself got cheaper.
+
 ## A ceiling only holds on a CURRENT generation: the supervisor is the spec (measured 2026-11-26)
 
 The watcher filed a commit-pressure card on `python.exe(87596)` — 1.55 GiB private against 0.07 GiB resident.
