@@ -354,8 +354,14 @@ def test_hygiene_keeps_a_dir_whose_child_was_written_after_the_cutoff(tmp_path):
 # --- fix-on-sight: transcribe selfcheck gate ----------------------------
 
 def test_transcribe_selfcheck_gated_behind_env():
-    """Importing archive_transcribe must NOT spawn the nvidia-smi probe by
-    default; VODRIP_TRANSCRIBE_SELFCHECK=1 opts the import-time check in."""
+    """Import runs the selfcheck only when opted in, with one intended probe.
+
+    The old arm counted nvidia-smi calls and expected one under the opt-in.
+    The guarded selfcheck deliberately disables the governor probe so its
+    "pure logic; no model load, no GPU" promise holds; an external probe is
+    no longer evidence that the selfcheck ran. Count the selfcheck body
+    itself; the default arm still asserts a zero-probe import.
+    """
     backend = os.path.join(os.path.dirname(__file__), "..")
     code = (
         "import subprocess, os, sys\n"
@@ -366,8 +372,14 @@ def test_transcribe_selfcheck_gated_behind_env():
         "subprocess.run = fake\n"
         "sys.path.insert(0, %r)\n"
         "os.environ['VODRIP_NO_DAEMONS'] = '1'\n"
+        "ran = [0]\n"
+        "def profile(frame, event, arg):\n"
+        "    if event == 'call' and frame.f_code.co_name == '_run_module_selfcheck_body':\n"
+        "        ran[0] += 1\n"
+        "sys.setprofile(profile)\n"
         "import services.archive_transcribe\n"
-        "print(len(calls))\n"
+        "sys.setprofile(None)\n"
+        "print(ran[0], len(calls))\n"
     ) % backend
     base_env = dict(os.environ)
     base_env.pop("VODRIP_TRANSCRIBE_SELFCHECK", None)
@@ -378,7 +390,7 @@ def test_transcribe_selfcheck_gated_behind_env():
         env=base_env, timeout=300,
      **no_window_kwargs(),)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "0", "no probe when the selfcheck is not opted in"
+    assert out.stdout.strip() == "0 0", "no selfcheck and no probe by default"
 
     env_on = dict(base_env, VODRIP_TRANSCRIBE_SELFCHECK="1")
     out = subprocess.run(
@@ -386,7 +398,9 @@ def test_transcribe_selfcheck_gated_behind_env():
         env=env_on, timeout=300,
      **no_window_kwargs(),)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "1", "selfcheck opt-in must run the probe"
+    assert out.stdout.strip() == "1 1", (
+        "opt-in must run exactly one selfcheck and its one intended nvidia-smi probe"
+    )
 
 
 # --- reaper honesty: a skip is a REPORT, not a silence --------------------

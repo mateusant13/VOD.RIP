@@ -89,7 +89,10 @@ SLICES = {
         "test_*warm*.py", "test_prog_head*.py", "test_youtube*.py",
         "test_preview*.py", "test_instant*.py",
     ],
-    "search": ["test_archive_search*.py", "test_*search*.py", "test_semantic*.py"],
+    # `test_semantic*.py` resolved to ZERO files (the family is
+    # `test_archive_semantic*.py`); the correct family glob is one character
+    # wider and names both real arms.
+    "search": ["test_archive_search*.py", "test_*search*.py", "test_*semantic*.py"],
     # The settings surface: the boot payload (2.44 MB until it was split), the
     # saved-channels endpoint, the save path's lock behaviour and its liveness
     # contract. Added 2026-11-25 because a change to the settings payload broke
@@ -300,6 +303,17 @@ def main(argv: list[str]) -> int:
     env = dict(**__import__("os").environ)
     env.setdefault("PYTHONPATH", str(watcher))
     env["PYTHONUNBUFFERED"] = "1"
+    # PRIVATE-COMMIT CEILING (watcher dm-f843aa8e22284c3bafc8, 2026-11-28): the
+    # inner pytest of `--slice transcribe` parked 1.81 GB of private commit
+    # against 0.26 GB resident (7.0x) because torch/numpy size their native
+    # arenas from the CPU count at import. ASSIGNED, not `setdefault`: an
+    # inherited arena is exactly what this pins. Two threads is the measured
+    # production value in worker_server._BLAS_THREADS; a bare `import numpy` on
+    # this box costs 0.62 GB unpinned vs 0.05 GB pinned to 2.
+    for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+                      "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                      "VECLIB_MAXIMUM_THREADS"):
+        env[_blas_var] = "2"
     # The ceiling is the WALL, and it is a number: the child runs to completion
     # by design (it is the suite), so the timeout is not there to cut a long run
     # — it is there so a wedged one reports instead of hanging forever (the same

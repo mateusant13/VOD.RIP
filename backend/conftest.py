@@ -533,6 +533,11 @@ _SCRATCH_PREFIXES = (
     "vodrip-pgh-app-", "vodrip-pgh-cache-", "vodrip-pgh-data-", "vodrip-pol-",
     "vodrip-rel-", "vodrip-remediation-", "vodrip-sellaw-app-", "vodrip-sellaw-cache-",
     "vodrip-sellaw-data-", "vodrip-ws2-panel-", "vodrip-ws3-lang-",
+    # Created by tests added after the first discovery pass; each of these
+    # leaked one directory per pytest process until listed here.
+    "cellbit-asr-selection-", "archive-video-index-arm-", "vodrip-asr-idle-",
+    "jobs-lookup-index-", "moment-verdicts-", "raw-json-arm-",
+    "ingest-severity-", "sched-kick-gate-",
 )
 # Bare scratch dir names (not mkdtemp-prefixed) in the temp dir.
 # Deliberately NOT "VOD.RIP": in the SYSTEM temp dir that is the running

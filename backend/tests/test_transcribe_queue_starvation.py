@@ -32,12 +32,25 @@ def test_the_idle_path_reaps_orphans_but_not_once_per_poll(monkeypatch):
         lambda **kw: calls.append(kw) or 0,
     )
     monkeypatch.setattr(at, "_reap_lease_seconds", lambda: 600.0)
-    # _run_worker stamps the shared 'transcribe' heartbeat; leaving it fresh
-    # makes every later test believe a live consumer exists (measured: the
-    # supervisor suite then spawns nothing).
-    monkeypatch.setattr(at.archive_db, "worker_heartbeat", lambda *a, **kw: None)
+    # Stop on LOOP PROGRESS, not on sleep calls: `_run_worker` now performs a
+    # bounded POT-provider boot that sleeps 0.2 s and 15 s several times BEFORE
+    # the loop (MEASURED 2026-11-28: a sleep-counting fake consumed its budget
+    # during boot, so the loop never ran and the arm read "reap got 0" while
+    # the product was fine). One stamp proves the loop started.
+    stamps = []
+
+    def fake_heartbeat(tag, pid=None):
+        stamps.append((tag, pid))
+        if len(stamps) >= 3:
+            at._WORKER_STOP.set()
+
+    monkeypatch.setattr(at.archive_db, "worker_heartbeat", fake_heartbeat)
+    # `_run_worker` now calls `_claim_next_job(..., network_only=...)`
+    # (archive_transcribe.py:11914). A zero-kwarg fake raised TypeError inside the
+    # loop, so the reap arm "got 0" and the pid arm never reached its assertion.
     monkeypatch.setattr(
-        at, "_claim_next_job", lambda exclude_ids=None, *, allow_chat=True: None
+        at, "_claim_next_job",
+        lambda exclude_ids=None, *, allow_chat=True, network_only=False: None,
     )
     monkeypatch.setattr(at.time, "sleep", lambda s: None)
 
@@ -49,16 +62,9 @@ def test_the_idle_path_reaps_orphans_but_not_once_per_poll(monkeypatch):
 
     monkeypatch.setattr(at.time, "monotonic", fake_monotonic)
 
-    # Three idle passes 5 s apart: the first reaps, the next two are inside the
-    # 60 s interval and must NOT touch the DB (this path runs every 2 s).
-    state = {"n": 0}
-
-    def stop_after_three(_s):
-        state["n"] += 1
-        if state["n"] >= 3:
-            at._WORKER_STOP.set()
-
-    monkeypatch.setattr(at.time, "sleep", stop_after_three)
+    # Three loop passes, each advancing the fake clock 5 s: the first reaps,
+    # the next two are inside the 60 s interval and must NOT touch the DB.
+    monkeypatch.setattr(at.time, "sleep", lambda _s: None)
     try:
         at._run_worker(once=False, poll_interval=2.0, max_workers=1)
     finally:
@@ -115,25 +121,25 @@ def test_the_transcribe_heartbeat_carries_its_pid(monkeypatch):
     the reap lease to 10 min and can requeue a healthy silent download.
     """
     stamps = []
-    monkeypatch.setattr(
-        at.archive_db, "worker_heartbeat",
-        lambda tag, pid=None: stamps.append((tag, pid)),
-    )
+
+    def fake_heartbeat(tag, pid=None):
+        stamps.append((tag, pid))
+        if len(stamps) >= 2:
+            at._WORKER_STOP.set()
+
+    monkeypatch.setattr(at.archive_db, "worker_heartbeat", fake_heartbeat)
     monkeypatch.setattr(at.archive_db, "reap_orphaned_running_jobs", lambda **kw: 0)
     monkeypatch.setattr(at, "_last_reap_at", 0.0)
+    # `_run_worker` now calls `_claim_next_job(..., network_only=...)`
+    # (archive_transcribe.py:11914). A zero-kwarg fake raised TypeError inside the
+    # loop, so the reap arm "got 0" and the pid arm never reached its assertion.
     monkeypatch.setattr(
-        at, "_claim_next_job", lambda exclude_ids=None, *, allow_chat=True: None
+        at, "_claim_next_job",
+        lambda exclude_ids=None, *, allow_chat=True, network_only=False: None,
     )
     monkeypatch.setattr(at.time, "monotonic", lambda: 1e9)
 
-    state = {"n": 0}
-
-    def stop_after_two(_s):
-        state["n"] += 1
-        if state["n"] >= 2:
-            at._WORKER_STOP.set()
-
-    monkeypatch.setattr(at.time, "sleep", stop_after_two)
+    monkeypatch.setattr(at.time, "sleep", lambda _s: None)
     try:
         at._run_worker(once=False, poll_interval=0.1, max_workers=1)
     finally:
