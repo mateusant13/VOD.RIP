@@ -510,15 +510,21 @@ def test_lock_source_family_from_asr_lang():
 
 
 def test_translate_with_source_family(monkeypatch):
-    """translate() passes source_family through to the translator cache key."""
-    fake = _FakeNllb()
-    t = _make_translator(monkeypatch, fake)
+    """translate() keys its cache on source_family: switching the source
+    family must re-translate, repeating the same key must return the cached
+    result. The leaf returns a distinct value per run so both facts are
+    observable in translate()'s return value, not in the leaf's receipt."""
+    class _SourceAwareNllb:
+        def __init__(self):
+            self.calls = 0
 
-    # Same text, same target, different source → separate cache entries
-    t.translate("hello", "pt", source_family="en")
-    t.translate("hello", "pt", source_family="es")
-    assert fake.calls == 2  # two separate NLLB calls
+        def run(self, text, tgt, src_tok=None):
+            self.calls += 1
+            return f"{src_tok}:{text}:{self.calls}"
 
-    # Same text, same target, same source → cache hit
-    t.translate("hello", "pt", source_family="en")
-    assert fake.calls == 2  # no extra call
+    t = _make_translator(monkeypatch, _SourceAwareNllb())
+    first = t.translate("hello", "pt", source_family="en")
+    second = t.translate("hello", "pt", source_family="es")
+    assert first == "eng_Latn:hello:1"
+    assert second == "spa_Latn:hello:2"
+    assert t.translate("hello", "pt", source_family="en") == first  # cache hit

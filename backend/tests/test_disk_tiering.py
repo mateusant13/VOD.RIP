@@ -307,12 +307,18 @@ def test_data_dir_auto_pick_resolves_once(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_settings_route_persists_data_dir(client):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.download_manager import DownloadManager
+
     class FakeMgr:
         def __init__(self):
+            self.current = AppSettings()
             self.saved = None
 
         def get(self):
-            return AppSettings()
+            return self.current
 
         def save(self, settings):
             self.saved = settings
@@ -320,20 +326,42 @@ async def test_settings_route_persists_data_dir(client):
             # the router feeds that back into the response.
             return settings
 
+    class _RealApplyPool:
+        """Only a DownloadManager's executor state, with the REAL apply_settings
+        and set_max_workers methods: the resize is observable product state."""
+
+        def __init__(self):
+            self._executor_lock = threading.Lock()
+            self._executor = ThreadPoolExecutor(max_workers=1)
+
+        apply_settings = DownloadManager.apply_settings
+        set_max_workers = DownloadManager.set_max_workers
+
     mgr = FakeMgr()
+    pool = _RealApplyPool()
     # The route uses module-level names bound at import (from deps import
     # settings_mgr), so patch them on routers.settings, not on deps.
-    with patch("routers.settings.settings_mgr", mgr), patch("routers.settings.download_mgr") as dm:
+    with patch("routers.settings.settings_mgr", mgr), patch(
+        "routers.settings.download_mgr", pool
+    ):
         resp = await client.post(
             "/api/settings",
-            json={"cache_dir": "", "data_dir": "D:\\VOD.RIP-data"},
-         timeout=10.0)
+            json={
+                "cache_dir": "", "data_dir": "D:\\VOD.RIP-data",
+                "download_threads": 3,
+            },
+            timeout=10.0,
+        )
+    pool._executor.shutdown(wait=False)
     assert resp.status_code == 200
-    assert dm.apply_settings.called
     saved = resp.json()
     assert saved["data_dir"] == "D:\\VOD.RIP-data"
     assert saved["cache_dir"] == ""
+    assert saved["download_threads"] == 3
     assert mgr.saved.data_dir == "D:\\VOD.RIP-data"
+    assert mgr.saved.download_threads == 3
+    # POST /api/settings resizes the live download pool, not just the file.
+    assert pool._executor._max_workers == 3
 
     # Blank data_dir clears back to auto ('').
     with patch("routers.settings.settings_mgr", mgr), patch("routers.settings.download_mgr"):
