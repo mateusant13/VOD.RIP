@@ -543,9 +543,7 @@
           "env": {
             "OMP_LANE_ROLE": "infra"
           },
-          "file_scope": [
-            "scripts/fail_fast_audit.py"
-          ],
+          "file_scope": [],
           "target_metric": "slider:e2e_correctness",
           "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
           "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
