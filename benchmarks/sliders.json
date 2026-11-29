@@ -267,11 +267,11 @@
       "id": "test_quality",
       "label": "Agentic Test Quality (5-Layer: Consumer, Mutation-RED, Property, Counters, Hygiene)",
       "baseline": 0,
-      "current": 0,
+      "current": 65.0,
       "target": 90,
       "counterpart": "Fast-loop test wall (<=15s) & flake rate (0%)",
       "proof_cmd": "python C:/Users/Administrador/.agents/skills/project-revival/scripts/test_quality_audit.py scan --repo . --gate",
-      "evidence": "UNMEASURED",
+      "evidence": "2026-11-29: py -3 C:/Users/Administrador/.agents/skills/project-revival/scripts/test_quality_audit.py scan --repo . --gate under watcher --cpu 20 --single -> score=65/100 verdict=FAIL rc=2, files=754 tests=5929 zero_assert=0 vacuous=0 obj_new=0 mock_theater=217 skips=46 sleeps=360 prop=3 mut_refs=488; wrapper wall 40.8s. Earlier 2026-11-28 landing fixed raw sleeps in three backend test files (56 passed / 1 skip rc0); this score is the current whole-tree audit, not a PASS claim.",
       "levels": {
         "60": "0 vacuous assertions (assert True) and 0 zero-assertion test functions; test_quality_audit.py runs cleanly and every skip/#[ignore] has skip-until: YYYY-MM-DD.",
         "70": "Critical user journeys tested at real consumer boundaries (CLI/IPC/FS/DB or offline twin); 0 object.__new__ bypasses; mock-theater files (>=10 mocks/file) cut by >=50% and unit-test sleep() bounded.",
@@ -279,7 +279,7 @@
         "90": "test_quality_audit.py score >= 90/100 (0 zero-assert, 0 vacuous, 0 object.__new__, 0 unexpiring skips, <5% mock-theater files); property + fault/chaos injection (crash/restart, malformed bytes, concurrency, Windows locks) + deterministic hot-path counters cover every P0 subsystem; fast-loop suite <=15s.",
         "100": "Automated mutation testing kills >=95% of mutants on all P0 modules, 0 mock-theater files, 0 raw sleep() in unit tests, differential + property + chaos suites run continuously on offline twins with 0 flakes across 100-run soak and full coverage closure."
       },
-      "why_not_100": ""
+      "why_not_100": "Measured 65/100, below the 90 band: 217 mock-theater files, 46 skips and 360 unit-test sleep() sites remain across 754 files. Zero-assert, vacuous and object.__new__ counts are already 0; reaching 90 needs a separate sweep of those three populations, not a re-score of this row."
     }
   ],
   "natural_unit_pairs": [
