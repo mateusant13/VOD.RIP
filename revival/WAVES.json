@@ -1,79 +1,153 @@
 {
   "schema": "revival.waves/v1",
-  "generated_at": "2026-11-27T06:53:51Z",
+  "generated_at": "2026-11-28T04:08:57Z",
   "repo": "C:\\Users\\Administrador\\Desktop\\Nova pasta (3)\\TESTE\\VOD.RIP",
-  "recent_product_commit_ratio": 0.6,
+  "recent_product_commit_ratio": 0.85,
   "meta_cap_applied": false,
-  "active_lane_count": 22,
+  "active_lane_count": 40,
   "deferred_meta_count": 0,
   "max_lanes": 40,
   "sub_orchestrators": [
     {
-      "sub_orchestrator": "audit-scouts",
-      "title": "Audit & Read-Only Scouts",
-      "lane_count": 1,
-      "lanes": [
-        {
-          "lane_id": "scout-contradictions",
-          "domain": "audit-scouts",
-          "kind": "read",
-          "product_or_meta": "product",
-          "title": "Read-only contradiction, dead-wiring, and session-drift audit",
-          "model": "opencode-go/deepseek-v4.1-flash",
-          "env": {},
-          "file_scope": [],
-          "target_metric": "",
-          "red_cmd": "",
-          "green_cmd": "python \"$S/revival_verify.py\" --repo . --fast --json",
-          "self_land_cmd": ""
-        }
-      ]
-    },
-    {
       "sub_orchestrator": "twins-perf",
       "title": "Inner-Loop Twins & Metric Budgets",
-      "lane_count": 1,
+      "lane_count": 8,
       "lanes": [
         {
-          "lane_id": "twin-friction-inner_test_loop",
+          "lane_id": "failfast-check-node-install",
           "domain": "twins-perf",
           "kind": "write",
           "product_or_meta": "product",
-          "title": "Eliminate inner-loop friction friction.inner_test_loop (incremental_cache, target <=15.0s)",
+          "title": "Add fail-fast timeouts/bounds to scripts/check-node-install.mjs (2 hang risk(s))",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {},
           "file_scope": [
-            "harness/twins/friction_inner_test_loop/"
+            "scripts/check-node-install.mjs"
           ],
-          "target_metric": "friction.inner_test_loop",
-          "red_cmd": "python \"$S/loop_friction_audit.py\" measure --repo . --gate",
-          "green_cmd": "py -3 scripts/fast-loop.py --self-check",
-          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"py -3 scripts/fast-loop.py --self-check\" --cleanup"
+          "target_metric": "fail_fast:scripts/check-node-install.mjs",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-test_archive_search_audit_fixes",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to backend/tests/test_archive_search_audit_fixes.py (1 hang risk(s))",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "backend/tests/test_archive_search_audit_fixes.py"
+          ],
+          "target_metric": "fail_fast:backend/tests/test_archive_search_audit_fixes.py",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-test_live_captions_gate_contract",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to backend/tests/test_live_captions_gate_contract.py (1 hang risk(s))",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "backend/tests/test_live_captions_gate_contract.py"
+          ],
+          "target_metric": "fail_fast:backend/tests/test_live_captions_gate_contract.py",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-verify-sse-wire",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to scripts/verify-sse-wire.mjs (1 hang risk(s))",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "scripts/verify-sse-wire.mjs"
+          ],
+          "target_metric": "fail_fast:scripts/verify-sse-wire.mjs",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-useApiClient",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to src/hooks/useApiClient.ts (high fan-in 125)",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/hooks/useApiClient.ts"
+          ],
+          "target_metric": "fail_fast:src/hooks/useApiClient.ts",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-previewDiag",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to src/previewDiag.ts (high fan-in 94)",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/previewDiag.ts"
+          ],
+          "target_metric": "fail_fast:src/previewDiag.ts",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-channelContentFilter",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to src/channelContentFilter.ts (high fan-in 93)",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/channelContentFilter.ts"
+          ],
+          "target_metric": "fail_fast:src/channelContentFilter.ts",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
+        },
+        {
+          "lane_id": "failfast-backgroundBudget",
+          "domain": "twins-perf",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add fail-fast timeouts/bounds to src/lib/backgroundBudget.ts (high fan-in 68)",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/lib/backgroundBudget.ts"
+          ],
+          "target_metric": "fail_fast:src/lib/backgroundBudget.ts",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
         }
       ]
     },
     {
       "sub_orchestrator": "product-core",
       "title": "Product Core Fixes & Architecture",
-      "lane_count": 12,
+      "lane_count": 18,
       "lanes": [
-        {
-          "lane_id": "perf-e2e-live_arms_failed",
-          "domain": "product-core",
-          "kind": "write",
-          "product_or_meta": "product",
-          "title": "Fix failing/over-ceiling metric e2e.live_arms_failed (verdict=OVER, ceiling=0.0)",
-          "model": "opencode-go/deepseek-v4.1-flash",
-          "env": {},
-          "file_scope": [
-            "scripts/verify-live-preview-3s.mjs",
-            "src/components/LivePlayerPopup.tsx"
-          ],
-          "target_metric": "e2e.live_arms_failed",
-          "red_cmd": "node scripts/verify-live-preview-3s.mjs --break-buffer",
-          "green_cmd": "python \"$S/benchmark_history.py\" run --repo . --label wave-e2e.live_arms_failed --samples 3 --gate",
-          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/benchmark_history.py\" run --repo . --label wave-e2e.live_arms_failed --samples 3 --gate\" --cleanup"
-        },
         {
           "lane_id": "cover-launchAppBrowser",
           "domain": "product-core",
@@ -175,7 +249,7 @@
           "domain": "product-core",
           "kind": "write",
           "product_or_meta": "product",
-          "title": "Lift slider delivery_balance from 60.0 -> >= 90 (90+ standard)",
+          "title": "Lift slider delivery_balance from 71.0 -> >= 90 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {},
           "file_scope": [
@@ -191,7 +265,7 @@
           "domain": "product-core",
           "kind": "write",
           "product_or_meta": "product",
-          "title": "Lift slider inner_loop_speed from 70.0 -> >= 90 (90+ standard)",
+          "title": "Lift slider inner_loop_speed from 80.0 -> >= 90 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {},
           "file_scope": [
@@ -207,7 +281,7 @@
           "domain": "product-core",
           "kind": "write",
           "product_or_meta": "product",
-          "title": "Lift slider architecture_coherence from 60.0 -> >= 90 (90+ standard)",
+          "title": "Lift slider architecture_coherence from 66.0 -> >= 90 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {},
           "file_scope": [
@@ -223,7 +297,7 @@
           "domain": "product-core",
           "kind": "write",
           "product_or_meta": "product",
-          "title": "Lift slider harness_falsifiers from 55.0 -> >= 90 (90+ standard)",
+          "title": "Lift slider harness_falsifiers from 78.0 -> >= 90 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {},
           "file_scope": [
@@ -249,20 +323,132 @@
           "red_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
           "green_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
           "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence\" --cleanup"
+        },
+        {
+          "lane_id": "slider-test_quality",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Lift slider test_quality from 0 -> >= 90 (90+ standard)",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "benchmarks/sliders.json#test_quality"
+          ],
+          "target_metric": "slider:test_quality",
+          "red_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
+          "green_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence\" --cleanup"
+        },
+        {
+          "lane_id": "cover-i18n",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/i18n.tsx",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/i18n.tsx"
+          ],
+          "target_metric": "coverage:src/i18n.tsx",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/i18n.tsx --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/i18n.tsx --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/i18n.tsx --gate\" --cleanup"
+        },
+        {
+          "lane_id": "cover-types",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/types.ts",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/types.ts"
+          ],
+          "target_metric": "coverage:src/types.ts",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/types.ts --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/types.ts --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/types.ts --gate\" --cleanup"
+        },
+        {
+          "lane_id": "cover-formatters",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/formatters.ts",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/formatters.ts"
+          ],
+          "target_metric": "coverage:src/formatters.ts",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/formatters.ts --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/formatters.ts --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/formatters.ts --gate\" --cleanup"
+        },
+        {
+          "lane_id": "cover-channelUtils",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/channelUtils.ts",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/channelUtils.ts"
+          ],
+          "target_metric": "coverage:src/channelUtils.ts",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/channelUtils.ts --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/channelUtils.ts --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/channelUtils.ts --gate\" --cleanup"
+        },
+        {
+          "lane_id": "cover-previewPlayerUtils",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/previewPlayerUtils.ts",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/previewPlayerUtils.ts"
+          ],
+          "target_metric": "coverage:src/previewPlayerUtils.ts",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/previewPlayerUtils.ts --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/previewPlayerUtils.ts --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/previewPlayerUtils.ts --gate\" --cleanup"
+        },
+        {
+          "lane_id": "cover-directApi",
+          "domain": "product-core",
+          "kind": "write",
+          "product_or_meta": "product",
+          "title": "Add metric budget & RED/GREEN harness coverage for high-fan-in file src/lib/directApi.ts",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [
+            "src/lib/directApi.ts"
+          ],
+          "target_metric": "coverage:src/lib/directApi.ts",
+          "red_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/lib/directApi.ts --gate",
+          "green_cmd": "python \"$S/blast_radius_map.py\" impact --repo . --files src/lib/directApi.ts --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/blast_radius_map.py\" impact --repo . --files src/lib/directApi.ts --gate\" --cleanup"
         }
       ]
     },
     {
       "sub_orchestrator": "infra-gates",
       "title": "Infra, Gates & CI Wiring (OMP_LANE_ROLE=infra)",
-      "lane_count": 3,
+      "lane_count": 6,
       "lanes": [
         {
           "lane_id": "slider-observability",
           "domain": "infra-gates",
           "kind": "write",
           "product_or_meta": "meta",
-          "title": "Lift slider observability from 72.0 -> >= 90 (90+ standard)",
+          "title": "Lift slider observability from 80.0 -> >= 90 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {
             "OMP_LANE_ROLE": "infra"
@@ -298,7 +484,7 @@
           "domain": "infra-gates",
           "kind": "write",
           "product_or_meta": "meta",
-          "title": "Lift slider reversibility_safety from 75.0 -> >= 95 (90+ standard)",
+          "title": "Lift slider reversibility_safety from 82.0 -> >= 95 (90+ standard)",
           "model": "opencode-go/deepseek-v4.1-flash",
           "env": {
             "OMP_LANE_ROLE": "infra"
@@ -310,13 +496,67 @@
           "red_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
           "green_cmd": "python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence",
           "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/slider_scorecard.py\" report --repo . --min-overall 90 --strict-evidence\" --cleanup"
+        },
+        {
+          "lane_id": "slider-detectability",
+          "domain": "infra-gates",
+          "kind": "write",
+          "product_or_meta": "meta",
+          "title": "Measure unmeasured slider detectability with py -3 harness/twins/replay.py verify youtube",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {
+            "OMP_LANE_ROLE": "infra"
+          },
+          "file_scope": [
+            "harness/twins/replay.py"
+          ],
+          "target_metric": "slider:detectability",
+          "red_cmd": "py -3 harness/twins/replay.py verify youtube",
+          "green_cmd": "py -3 harness/twins/replay.py verify youtube",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"py -3 harness/twins/replay.py verify youtube\" --cleanup"
+        },
+        {
+          "lane_id": "slider-inner_loop_wall",
+          "domain": "infra-gates",
+          "kind": "write",
+          "product_or_meta": "meta",
+          "title": "Measure slider inner_loop_wall against its 15s target with the scripts/heavy-lock.mjs proof command",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {
+            "OMP_LANE_ROLE": "infra"
+          },
+          "file_scope": [
+            "scripts/heavy-lock.mjs"
+          ],
+          "target_metric": "slider:inner_loop_wall",
+          "red_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
+          "green_cmd": "node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/test_live_stale_rung_hedges_its_refresh.py -q\" --cleanup"
+        },
+        {
+          "lane_id": "slider-e2e_correctness",
+          "domain": "infra-gates",
+          "kind": "write",
+          "product_or_meta": "meta",
+          "title": "Measure unmeasured slider e2e_correctness with the fail-fast gate",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {
+            "OMP_LANE_ROLE": "infra"
+          },
+          "file_scope": [
+            "scripts/fail_fast_audit.py"
+          ],
+          "target_metric": "slider:e2e_correctness",
+          "red_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "green_cmd": "python \"$S/fail_fast_audit.py\" scan --repo . --gate",
+          "self_land_cmd": "python \"$S/git_checkpoint.py\" wt-land --repo . --worktree <wt> --receipt <receipt.json> --gate-cmd \"python \"$S/fail_fast_audit.py\" scan --repo . --gate\" --cleanup"
         }
       ]
     },
     {
       "sub_orchestrator": "adversarial-verify",
       "title": "Independent Adversarial Verification",
-      "lane_count": 5,
+      "lane_count": 8,
       "lanes": [
         {
           "lane_id": "verify-acc-01",
@@ -384,6 +624,48 @@
           "env": {},
           "file_scope": [],
           "target_metric": "ACC-05",
+          "red_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "green_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "self_land_cmd": ""
+        },
+        {
+          "lane_id": "verify-acc-06",
+          "domain": "adversarial-verify",
+          "kind": "verify",
+          "product_or_meta": "product",
+          "title": "Independently verify & falsify ACC-06: ",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [],
+          "target_metric": "ACC-06",
+          "red_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "green_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "self_land_cmd": ""
+        },
+        {
+          "lane_id": "verify-acc-07",
+          "domain": "adversarial-verify",
+          "kind": "verify",
+          "product_or_meta": "product",
+          "title": "Independently verify & falsify ACC-07: ",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [],
+          "target_metric": "ACC-07",
+          "red_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "green_cmd": "python \"$S/revival_verify.py\" --repo . --json",
+          "self_land_cmd": ""
+        },
+        {
+          "lane_id": "verify-acc-08",
+          "domain": "adversarial-verify",
+          "kind": "verify",
+          "product_or_meta": "product",
+          "title": "Independently verify & falsify ACC-08: ",
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "env": {},
+          "file_scope": [],
+          "target_metric": "ACC-08",
           "red_cmd": "python \"$S/revival_verify.py\" --repo . --json",
           "green_cmd": "python \"$S/revival_verify.py\" --repo . --json",
           "self_land_cmd": ""
