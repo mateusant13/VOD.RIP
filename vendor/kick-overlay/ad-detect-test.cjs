@@ -23,7 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8').replace(/\r\n/g, '\n');
 let failures = 0;
 const arms = [];
 function check(label, ok, detail) {
@@ -33,6 +33,21 @@ function check(label, ok, detail) {
   } else {
     failures++;
     console.log(`  - FAIL ${label}${detail ? ` (${detail})` : ''}`);
+  }
+}
+
+// Runs the same predicate against a source that restores the pre-fix line.
+// It MUST fail there; the failure is printed as a RED line and is not counted
+// as a suite failure, so one run shows the red mutation and the green arm.
+function redArm(label, mutantSrc, run) {
+  arms.push(label);
+  let detail = null;
+  const ok = run(mutantSrc, (d) => { detail = d; });
+  if (ok) {
+    failures++;
+    console.log(`  - FAIL ${label} (the mutation did not break the arm)`);
+  } else {
+    console.log(`  - FAIL RED ${label}${detail ? ` (${detail})` : ''}`);
   }
 }
 
@@ -52,7 +67,22 @@ function grab(name, src = SRC) {
   }
   return src.slice(start, i + 1);
 }
-const core = () => [grab('adSurfaceRect'), grab('adUiDetail'), grab('adHoldWorthy')].join('\n');
+// Same contract for a `const`: the marker regex has one owner in the shipped
+// file, and the arm must execute that owner rather than a copy of it.
+function grabConst(name, src = SRC) {
+  const m = new RegExp(`^\\s*const ${name} = (.+);$`, 'm').exec(src);
+  if (!m) throw new Error(`missing const ${name}`);
+  return `const ${name} = ${m[1]};`;
+}
+const core = (src = SRC) => [
+  'let adUiDetailOverride = null;',
+  'const AD_SURFACE_MAX_NODES = 256;',
+  'const mainVideo = () => null;',
+  'const adLog = () => {}, overlay = { layoutSaved: null };',
+  grab('adSurfaceRect', src), grab('isOurOwnVideo', src), grab('adWrapperPaint', src),
+  grab('adLayoutNodes', src), grab('adLayoutRelease', src), grab('adLayoutRestore', src), grab('adLayoutWrite', src),
+  grab('adUiDetail', src), grab('adHoldWorthy', src),
+].join('\n');
 
 // ---- DOM stubs ------------------------------------------------------------
 // `paint` is what getComputedStyle answers: a node that paints has
@@ -90,7 +120,7 @@ function runner({ wrappers = [], texts = [], player = true } = {}) {
   const playerEl = node({ cls: 'video-player', rect: [1236, 695] });
   const doc = {
     querySelectorAll(sel) {
-      if (sel.includes('sda-wrapper')) return wrappers;
+      if (sel.includes('sda-wrapper') || sel.includes('stream-display-ad')) return wrappers;
       if (sel.includes('aria-label')) {
         const out = [];
         const walk = (n) => {
@@ -158,8 +188,8 @@ check(
 // ---- 2. the pre-fix class-token branch is the mutation ------------------
 // Restore `!/hidden/i.test(className)` and require the arm above to go RED.
 const mutated = SRC.replace(
-  'const r = adSurfaceRect(sda);\n        if (r.width > 20 && r.height > 20) {',
-  "const r = sda.getBoundingClientRect();\n        if (!/hidden/i.test(String(sda.className || '')) && r.width > 20 && r.height > 20) {",
+  '        const r = adWrapperPaint(sda);\n        if (!r || !widthBase || r.width < 0.5 * widthBase) continue;',
+  "        const r = sda.getBoundingClientRect();\n        if (!/hidden/i.test(String(sda.className || '')) && r.width > 20 && r.height > 20) {} else continue;",
 );
 check('the class-token mutation applied to the shipped file', mutated !== SRC);
 if (mutated !== SRC) {
@@ -167,11 +197,11 @@ if (mutated !== SRC) {
     'document',
     'NodeFilter',
     'getComputedStyle',
-    `${[grab('adSurfaceRect', mutated), grab('adUiDetail', mutated), grab('adHoldWorthy', mutated)].join('\n')}
+    `${core(mutated)}
      return adUiDetail();`,
   );
   const doc = {
-    querySelectorAll: (sel) => (sel.includes('sda-wrapper') ? [realWrapper] : []),
+    querySelectorAll: (sel) => ((sel.includes('stream-display-ad') || sel.includes('sda-wrapper')) ? [realWrapper] : []),
     querySelector: () => null,
     createTreeWalker: () => ({ nextNode: () => null }),
   };
@@ -205,11 +235,205 @@ check('the slate/countdown kinds are hold-worthy (no size to measure)', holdWort
 // defect that already cost one wave.
 const banner = node({ rect: [160, 90] });
 const seenBanner = runner({ wrappers: [banner] })();
-check('a 160x90 banner is detected as an ad surface', !!seenBanner && seenBanner.w === 160, JSON.stringify(seenBanner));
+check('a bare 160x90 banner is not painted wide enough to squeeze', seenBanner === null, JSON.stringify(seenBanner));
+// A BARE 160x90 banner on an unshrunk 1236x695 player is the control: too
+// narrow to be the squeeze, and never worth costing the user his stream.
 check(
-  'a 160x90 banner is NOT worth pausing a 1236x695 player for',
-  holdWorthy(seenBanner, node({ rect: [1236, 695] })) === false,
+  'a bare banner on an unshrunk player is NOT worth pausing for',
+  holdWorthy({ kind: 'wrapper', w: 160, h: 90 }, node({ rect: [1236, 695] })) === false,
 );
+
+// ---- 4b. the BANNER SQUEEZE paints a WIDE ad over the shrunk picture ----
+// Measured in the isolated guest on 2026-11-24: a HEALTHY player has the video
+// at 714x325 inside a 714x402 player box (the viewport cap), so a video-vs-
+// player ratio gate fires on a healthy player and is not an ad signal. The
+// signal is a PAINTED wrapper whose biggest painted surface spans at least
+// half the player's WIDTH. The permanent hidden shell is not an ad.
+function squeezeNode({ rect, style: s = {}, cls = '', attrs = {} } = {}) {
+  return {
+    tagName: 'DIV', className: cls, style: s, children: [], parentElement: null,
+    isConnected: true, closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: rect[0], height: rect[1] }),
+    getAttribute: (k) => attrs[k] ?? null,
+    querySelectorAll: () => [],
+  };
+}
+function squeezeRun(src, o = {}) {
+  const {
+    cw = 1340, ch = 751, vw = 1340, vh = 605,
+    bw = 1340, bh = 90,
+    fullscreen = false, ownFrame = false, shellHidden = false,
+    noWrapper = false, noNodes = false, persistentH = 751, wrapperW = cw,
+    logoFirst = false, logoW = 40, logoH = 24, replaceMidPod = false,
+  } = o;
+  const logs = [];
+  const box = { display: 'block', visibility: 'visible', opacity: '1', position: 'relative' };
+  const container = squeezeNode({ rect: [cw, ch], style: { ...box, height: '', width: '', 'max-height': '' } });
+  const videoRef = squeezeNode({ rect: [cw, ch], style: { height: '', width: '', 'max-height': '' } });
+  const videoStyle = { width: '960px', height: '540px', 'max-height': '540px' };
+  const persistent = squeezeNode({ rect: [cw, persistentH] });
+  const wrapper = squeezeNode({
+    rect: [wrapperW, bh], cls: 'stream-display-ad__wrapper',
+    style: shellHidden ? { visibility: 'hidden', opacity: '0' } : { visibility: '' },
+  });
+  const painted = squeezeNode({ rect: [bw, bh] });
+  const logo = squeezeNode({ rect: [logoW, logoH] });
+  wrapper.children = logoFirst ? [logo, painted] : [painted];
+  wrapper.querySelectorAll = () => wrapper.children;
+  const video = squeezeNode({ rect: [vw, vh], style: { ...videoStyle } });
+  video.tagName = 'VIDEO';
+  if (ownFrame) video.closest = () => ({});
+  const playerEl = squeezeNode({ rect: [cw, ch] });
+  const doc = {
+    fullscreenElement: fullscreen ? {} : null,
+    querySelector: (sel) => {
+      if (sel.includes('video-player__container')) return noNodes ? null : container;
+      if (sel.includes('video-ref')) return noNodes ? null : videoRef;
+      if (sel.includes('persistent-player')) return noNodes ? null : persistent;
+      if (sel.includes('video-player')) return playerEl;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('stream-display-ad')) return noWrapper ? [] : [wrapper];
+      if (sel === 'video') return [video];
+      return [];
+    },
+    createTreeWalker: () => ({ nextNode: () => null }),
+  };
+  const names = [
+    'adSurfaceRect', 'adUiDetail', 'adHoldWorthy',
+    'isOurOwnVideo', 'adWrapperPaint', 'adLayoutNodes', 'adLayoutRelease', 'adLayoutRestore', 'adLayoutWrite',
+  ];
+  const fn = new Function(
+    'document', 'NodeFilter', 'getComputedStyle', 'overlay', 'adLog', 'mainVideo', 'video', 'wrapper', 'container', 'videoRef', 'logs',
+    `const AD_SURFACE_MAX_NODES = 256;\nlet adUiDetailOverride = null;\n${names.map((n) => grab(n, src)).join('\n')}
+     return { detail: adUiDetail(), release: adLayoutRelease, holdWorthy: adHoldWorthy, video, wrapper, container, videoRef, logs };`,
+  );
+  const result = fn(
+    doc, { SHOW_TEXT: 4 }, (el) => (el === wrapper && shellHidden
+      ? { ...box, visibility: 'hidden', opacity: '0' } : box),
+    { layoutSaved: null }, (ev, d) => logs.push({ ev, d }), () => video, video, wrapper, container, videoRef, logs,
+  );
+  if (replaceMidPod) {
+    // Twitch swaps the player nodes mid-pod. The new wrapper is a clone of the
+    // one we hid, so a release that writes into the DETACHED saved wrapper
+    // leaves the visible page hidden.
+    const repContainer = squeezeNode({ rect: [cw, ch], style: { ...container.style } });
+    const repVideoRef = squeezeNode({ rect: [cw, ch], style: { ...videoRef.style } });
+    const repVideo = squeezeNode({ rect: [vw, vh], style: { ...video.style } });
+    repVideo.tagName = 'VIDEO';
+    const repWrapper = squeezeNode({
+      rect: [wrapperW, bh], cls: wrapper.className, style: { visibility: 'hidden' },
+    });
+    const repPainted = squeezeNode({ rect: [bw, bh] });
+    repWrapper.children = [repPainted];
+    repWrapper.querySelectorAll = () => [repPainted];
+    for (const n of [container, videoRef, video, wrapper]) n.isConnected = false;
+    doc.querySelector = (sel) => {
+      if (sel.includes('video-player__container')) return repContainer;
+      if (sel.includes('video-ref')) return repVideoRef;
+      if (sel.includes('persistent-player')) return persistent;
+      if (sel.includes('video-player')) return playerEl;
+      return null;
+    };
+    doc.querySelectorAll = (sel) => {
+      if (sel.includes('stream-display-ad')) return [repWrapper];
+      if (sel === 'video') return [repVideo];
+      return [];
+    };
+    Object.assign(result, { repWrapper, repContainer, repVideoRef, repVideo });
+  }
+  return result;
+}
+check(
+  'a healthy 714x325 video in a 714x402 player is NOT a squeeze',
+  squeezeRun(SRC, { cw: 714, ch: 325, vw: 714, vh: 325, noWrapper: true }).detail === null,
+);
+const sq = squeezeRun(SRC);
+check(
+  'a painted wide banner is a banner squeeze with both box pairs',
+  !!sq.detail && sq.detail.kind === 'banner-squeeze' && sq.detail.cw === 1340 && sq.detail.vh === 605
+    && sq.detail.dw === 1340 && sq.detail.dh === 90 && !!sq.detail.wrapper,
+  JSON.stringify(sq.detail),
+);
+check(
+  'a wide lower third at 12% of the area is worth holding',
+  sq.holdWorthy(sq.detail, sq.video) === true,
+  `area ratio ${(1340 * 90 / (1340 * 751)).toFixed(3)}`,
+);
+check(
+  'the picture is kept full-size and the ad wrapper is hidden',
+  sq.container.style.height === `${751 + 90}px` && sq.videoRef.style.height === `${751 + 90}px`
+    && sq.video.style.height === '100%' && sq.wrapper.style.visibility === 'hidden',
+  JSON.stringify({ c: sq.container.style, r: sq.videoRef.style, v: sq.video.style, w: sq.wrapper.style }),
+);
+check(
+  'ad-layout restore logs before, after and the banner',
+  sq.logs.some((l) => l.ev === 'ad-layout' && l.d.act === 'restore' && l.d.before && l.d.after
+    && l.d.banner.w === 1340 && l.d.banner.h === 90),
+  JSON.stringify(sq.logs),
+);
+sq.release();
+check(
+  'ad-layout release restores the EXACT original inline styles',
+  sq.container.style.height === '' && sq.videoRef.style.height === '' && sq.video.style.height === '540px'
+    && sq.wrapper.style.visibility === '',
+  JSON.stringify({ c: sq.container.style, r: sq.videoRef.style, v: sq.video.style, w: sq.wrapper.style }),
+);
+check(
+  'ad-layout release is logged once',
+  sq.logs.filter((l) => l.ev === 'ad-layout' && l.d.act === 'release').length === 1,
+  JSON.stringify(sq.logs),
+);
+for (const [label, opts] of [
+  ['the permanent hidden shell is NOT an ad', { shellHidden: true }],
+  ['a wrapper below half the player width is NOT a squeeze', { bw: 600, wrapperW: 600 }],
+  ['a fullscreen player is never squeezed', { fullscreen: true }],
+  ['our own clean frame is never squeezed', { ownFrame: true }],
+]) {
+  const r = squeezeRun(SRC, opts);
+  check(label, r.detail === null, JSON.stringify(r.detail));
+}
+const fullAd = squeezeRun(SRC, { bh: 500 });
+check(
+  'a full-height painted ad is a wrapper, never a layout change',
+  !!fullAd.detail && fullAd.detail.kind === 'wrapper' && fullAd.container.style.height === '',
+  JSON.stringify(fullAd.detail),
+);
+const missingNodeRun = squeezeRun(SRC, { noNodes: true });
+check(
+  'a missing layout node is reported, not guessed',
+  missingNodeRun.logs.some((l) => l.ev === 'ad-layout' && l.d.act === 'restore' && l.d.skipped === 'missing-node'
+    && Array.isArray(l.d.missing) && l.d.missing.length > 0),
+  JSON.stringify(missingNodeRun.logs),
+);
+const squeezeBlind = SRC.replace(
+  '        if (!r || !widthBase || r.width < 0.5 * widthBase) continue;',
+  '        if (true) continue;',
+);
+check('the painted-wrapper mutation applied to the shipped file', squeezeBlind !== SRC);
+if (squeezeBlind !== SRC) {
+  const blind = squeezeRun(squeezeBlind);
+  check('RED: without the painted wrapper the banner squeeze is invisible', blind.detail === null, JSON.stringify(blind.detail));
+}
+const restoreBlind = SRC.replace("    nodes.video.style.height = '100%';", '    void 0;');
+check('the layout-restore mutation applied to the shipped file', restoreBlind !== SRC);
+if (restoreBlind !== SRC) {
+  const blind = squeezeRun(restoreBlind);
+  check('RED: without the layout restore the picture stays shrunk', blind.video.style.height !== '100%', blind.video.style.height);
+}
+const areaBlind = SRC.replace(
+  '      return detail.w >= 0.5 * r.width; // a wide lower third is a played ad',
+  '      return detail.w * detail.h >= 0.5 * r.width * r.height;',
+);
+check('the width-gate mutation applied to the shipped file', areaBlind !== SRC);
+if (areaBlind !== SRC) {
+  const blind = squeezeRun(areaBlind);
+  check(
+    'RED: the old area gate refuses the wide lower third',
+    blind.holdWorthy({ kind: 'wrapper', w: 1340, h: 90 }, blind.video) === false,
+  );
+}
 
 // ---- 5. the worker hooks -------------------------------------------------
 // `SharedWorker` is what Twitch's current player uses: wrapping only
@@ -381,6 +605,9 @@ check(
     'stub',
     `let adUiHeldAt = 0;
      let adUiReasserts = 0;
+     let adUiFailedAt = 0;
+     let adUiFailedLogged = false;
+     const userResumedHeld = () => false;
      const AD_OVERLAY_ENABLED = true;
      const AD_UI_HOLD_MAX_MS = 12000;
      const overlay = { adActive: false, standby: false, frame: null, selfPausedAt: 0 };
@@ -388,6 +615,7 @@ check(
      const adHoldWorthy = () => true;
      const adLog = () => {};
      const adLogState = () => {};
+     const markAdPark = () => {};
      const mainVideo = () => stub.video;
      const document = { visibilityState: 'visible' };
      ${grab('adUiHold')}
@@ -411,6 +639,9 @@ check(
       'stub',
       `let adUiHeldAt = 0;
        let adUiReasserts = 0;
+       let adUiFailedAt = 0;
+       let adUiFailedLogged = false;
+       const userResumedHeld = () => false;
        const AD_OVERLAY_ENABLED = true;
        const AD_UI_HOLD_MAX_MS = 12000;
        const overlay = { adActive: false, standby: false, frame: null, selfPausedAt: 0 };
@@ -418,6 +649,7 @@ check(
        const adHoldWorthy = () => true;
        const adLog = () => {};
        const adLogState = () => {};
+       const markAdPark = () => {};
        const mainVideo = () => stub.video;
        const document = { visibilityState: 'visible' };
        ${grab('adUiHold', mutatedHold)}
@@ -490,9 +722,11 @@ check(
      // The three episode flags are MODULE state in the shipped file, so they are
      // carried on ctx here: a harness that re-initialised them per call would let
      // a per-episode row fire on every tick and then report that as correct.
-     const state = ctx.state || (ctx.state = { heldAt: 0, reasserts: 0, hiddenLogged: false, ownerLogged: false });
+     const state = ctx.state || (ctx.state = { heldAt: 0, reasserts: 0, hiddenLogged: false, ownerLogged: false, failedAt: 0, failedLogged: false });
      const AD_OVERLAY_ENABLED = true;
      const AD_UI_HOLD_MAX_MS = 12000;
+     const userResumedHeld = () => false;
+     const adLayoutRelease = () => {};
      const overlay = ctx.overlay || (ctx.overlay = { adActive: false, standby: false, frame: null, selfPausedAt: 0, revealed: false });
      const ownerAttr = () => page.owner || '';
      const overlayOwnsPlayback = () => !!page.owns;
@@ -513,6 +747,11 @@ check(
      // the next one); the stub must do the same or a second pod early-returns.
      const adUiRelease = () => { state.heldAt = 0; state.reasserts = 0; log.push('ad-ui-release'); };
      const adUiHoldTick = () => {};
+     // The park attribute is one DOM write in the ad path; this world has no
+     // documentElement, and its own behaviour is proved by a dedicated arm that
+     // extracts the real pair.
+     const markAdPark = (on) => { page.park = on ? '1' : '0'; };
+     const publishAdPark = () => {};
      // The hold now names its refusals through the same per-episode channel as
      // the tick (adUiTickSkip), so the world must define it or the refusal
      // would be a ReferenceError caught by the tick's own try/catch - a green
@@ -522,8 +761,8 @@ check(
        get visibilityState() { return page.visible ? 'visible' : 'hidden'; },
        getElementById: (id) => (id === 'ko-wrap' && page.wrap !== false ? {} : null),
      };
-     ${HOLD.replace(/\badUiHeldAt\b/g, 'state.heldAt').replace(/\badUiReasserts\b/g, 'state.reasserts').replace(/\badUiHiddenLogged\b/g, 'state.hiddenLogged').replace(/\badUiOwnerLogged\b/g, 'state.ownerLogged')}
-     ${src.replace(/\badUiHeldAt\b/g, 'state.heldAt').replace(/\badUiReasserts\b/g, 'state.reasserts').replace(/\badUiTickWhy\b/g, 'state.tickWhy').replace(/\badUiHiddenLogged\b/g, 'state.hiddenLogged').replace(/\badUiOwnerLogged\b/g, 'state.ownerLogged')}`,
+     ${HOLD.replace(/\badUiHeldAt\b/g, 'state.heldAt').replace(/\badUiReasserts\b/g, 'state.reasserts').replace(/\badUiHiddenLogged\b/g, 'state.hiddenLogged').replace(/\badUiOwnerLogged\b/g, 'state.ownerLogged').replace(/\badUiFailedAt\b/g, 'state.failedAt').replace(/\badUiFailedLogged\b/g, 'state.failedLogged')}
+     ${src.replace(/\badUiHeldAt\b/g, 'state.heldAt').replace(/\badUiReasserts\b/g, 'state.reasserts').replace(/\badUiTickWhy\b/g, 'state.tickWhy').replace(/\badUiHiddenLogged\b/g, 'state.hiddenLogged').replace(/\badUiOwnerLogged\b/g, 'state.ownerLogged').replace(/\badUiFailedAt\b/g, 'state.failedAt').replace(/\badUiFailedLogged\b/g, 'state.failedLogged')}`,
   );
   // (a) the pod is detected while the tab is hidden: the hold is refused and
   //     SAID, not silent. One world, three ticks: hidden, visible, visible.
@@ -666,17 +905,22 @@ check(
     .replace(/\badUiReasserts\b/g, 'S.reasserts')
     .replace(/\badUiHiddenLogged\b/g, 'S.hiddenLogged')
     .replace(/\badUiOwnerLogged\b/g, 'S.ownerLogged')
+    .replace(/\badUiFailedAt\b/g, 'S.failedAt')
+    .replace(/\badUiFailedLogged\b/g, 'S.failedLogged')
     .replace(/\badUiTickWhy\b/g, 'S.why');
   const makeWorld = (holdSrc, holdTickSrc, tickSrc) => new Function(
     'ctx',
     `const { rec, page, video, log, overlay } = ctx;
-     const S = ctx.state || (ctx.state = { heldAt: 0, reasserts: 0, hiddenLogged: false, ownerLogged: false, why: '' });
+     const S = ctx.state || (ctx.state = { heldAt: 0, reasserts: 0, hiddenLogged: false, ownerLogged: false, why: '', failedAt: 0, failedLogged: false });
      const AD_OVERLAY_ENABLED = true;
      const AD_UI_HOLD_MAX_MS = 12000;
+     const userResumedHeld = () => false;
+     const adLayoutRelease = () => {};
      const ownerAttr = () => '';
      const overlayOwnsPlayback = () => false;
      const standbyStale = () => false;
      const stopAdOverlay = (why) => log.push('stop:' + why);
+     const endPod = () => {};
      const requestStandby = () => log.push('standby');
      const resumeNative = () => { video.paused = false; log.push('resume'); };
      const adUiDetail = () => ({ kind: 'slate' });
@@ -684,6 +928,14 @@ check(
      const mainVideo = () => video;
      const sampleVideo = () => video;
      const resumeRefusedByUser = () => !!page.parked;
+     // This world has no mounted clean frame; the shipped predicate's answer is
+     // false, so a failed hold hands the native back instead of revealing one.
+     const cleanFrameCanCover = () => false;
+     // markAdPark writes one attribute on the page the ad path owns; here the
+     // fact lands on page.park so an arm can read it. publishAdPark is the
+     // derived clear, and it is the real pair that ships (proved by its own arm).
+     const markAdPark = (on) => { page.park = on ? '1' : '0'; };
+     const publishAdPark = () => { page.park = (overlay.adActive || overlay.revealed || !!S.heldAt) ? '1' : '0'; };
      ${grab('freezeNativeForPod')}
      const recLog = (n, d) => log.push(n + (d && d.hold ? ':hold=' + JSON.stringify(d.hold) : ''));
      const adLog = (n, f) => log.push(n + ':' + ((f && (f.why || f.act || f.reason)) || ''));
@@ -798,6 +1050,112 @@ check(
     JSON.stringify(a.log),
   );
 
+  // POD E - THE HOLD'S BUDGET RUNS OUT WITH NO PICTURE. This is the freeze the
+  // owner reported on 0.8.112 (`ad-ui-hold {why:"hold-expired", heldMs:12498}`
+  // and then `hb {paused:true, ct:1023.3, rs:4}` at one position for 71 s).
+  // Three things must happen, and each of them was missing:
+  //   1. the element is handed back (a pause with no picture is a freeze),
+  //   2. the stamp is CLEARED, or every later tick returns `hold-expired` again,
+  //   3. the park is withdrawn, so content.js's stall watchdog may recover it.
+  a.ctx.page.ad = false;
+  a.overlay.adActive = false;
+  a.overlay.revealed = false;
+  a.overlay.standby = false;
+  a.w.tick(); // pod D ends; the hand-back resumes
+  a.ctx.page.ad = true;
+  a.w.tick(); // pod E takes its hold
+  const ePausedAtHold = a.video.paused;
+  // The ad is STILL on screen (`page.ad` stays true) and no clean source ever
+  // became healthy; the stamp is aged past AD_UI_HOLD_MAX_MS (12 s).
+  a.w.S.heldAt = Date.now() - 13000;
+  a.w.tick();
+  check(
+    'pod E: an expired hold hands the picture back, clears the stamp and withdraws the park',
+    ePausedAtHold === true && a.video.paused === false
+      && a.w.S.heldAt === 0
+      && a.count('ad-ui-hold:release') === 1
+      && a.count('ad-ui-hold:hold-failed') === 1
+      && a.ctx.page.park === '0',
+    JSON.stringify({ ePausedAtHold, paused: a.video.paused, heldAt: a.w.S.heldAt, park: a.ctx.page.park, failed: a.count('ad-ui-hold:hold-failed'), release: a.count('ad-ui-hold:release') }),
+  );
+  // ...and the SAME episode must not take the hold again: Twitch's own renderer
+  // resumes the element, and a hold that re-pauses it every 500 ms is a stutter
+  // on an ad the user is watching (the 12 s hold would restart, fail, restart).
+  a.video.paused = false; // the page resumed its own element after our release
+  const beforeRehold = a.count('ad-ui-hold:paused');
+  a.w.tick();
+  a.w.tick();
+  check(
+    'pod E2: the failed episode is not re-held (the picture stays his)',
+    a.video.paused === false && a.count('ad-ui-hold:paused') === beforeRehold,
+    JSON.stringify({ paused: a.video.paused, failedAt: a.w.S.failedAt, heldAt: a.w.S.heldAt, n: a.count('ad-ui-hold:paused'), beforeRehold }),
+  );
+  // POD F - the NEXT pod starts clean: the failure is per episode, not per load.
+  a.ctx.page.ad = false;
+  a.w.tick();
+  a.ctx.page.ad = true;
+  a.w.tick();
+  check(
+    'pod F: a later pod takes its hold again after the failed one (episode reset)',
+    a.video.paused === true && a.count('ad-ui-hold:paused') === beforeRehold + 1,
+    JSON.stringify(a.log),
+  );
+  a.ctx.page.ad = false;
+  a.w.tick();
+
+  // THE PARK ATTRIBUTE ITSELF. `content.js` lives in the isolated world and can
+  // only see the page through its DOM, so the ad path's own pause has to be
+  // declared there; a reader that finds nothing reads "a healthy parked player
+  // stays parked" (the 71 s). These two functions are the whole contract, run
+  // here rather than through a stub.
+  {
+    const MARK = grab('markAdPark');
+    const PUB = grab('publishAdPark');
+    const make = (pubSrc) => new Function(
+      'overlay',
+      `let adUiHeldAt = 0;
+       let adParkShown = false;
+       const document = { documentElement: { a: {}, setAttribute(k, v) { this.a[k] = v; }, getAttribute(k) { return this.a[k] === undefined ? null : this.a[k]; } } };
+       ${MARK}
+       ${pubSrc}
+       return { markAdPark, publishAdPark, doc: document, hold(v) { adUiHeldAt = v; } };`,
+    );
+    const w = make(PUB)({ adActive: false, revealed: false });
+    w.markAdPark(true);
+    const setOnPause = w.doc.documentElement.getAttribute('data-ko-adpark');
+    w.markAdPark(false);
+    const cleared = w.doc.documentElement.getAttribute('data-ko-adpark');
+    // A hold with no overlay is still a park, and the tick's derivation must say
+    // so; a pod is a park; neither is a park once the episode ends.
+    w.hold(Date.now());
+    w.publishAdPark();
+    const onHold = w.doc.documentElement.getAttribute('data-ko-adpark');
+    w.hold(0);
+    w.publishAdPark();
+    const offHold = w.doc.documentElement.getAttribute('data-ko-adpark');
+    w.publishAdPark(); // an unchanged derivation writes nothing
+    const stillOff = w.doc.documentElement.getAttribute('data-ko-adpark');
+    check(
+      'the park attribute is written before the pause and derived clear by the tick',
+      setOnPause === '1' && cleared === '0' && onHold === '1' && offHold === '0' && stillOff === '0',
+      JSON.stringify({ setOnPause, cleared, onHold, offHold, stillOff }),
+    );
+    // RED: derive it from the overlay alone and a HOLD with no frame is
+    // invisible to content.js - exactly his expired hold.
+    const redPub = PUB.replace(' || adUiHeldAt)', ')');
+    check('the park-derivation mutation applied to the shipped publisher', redPub !== PUB);
+    if (redPub !== PUB) {
+      const r2 = make(redPub)({ adActive: false, revealed: false });
+      r2.hold(Date.now());
+      r2.publishAdPark();
+      check(
+        'RED: a hold with no overlay is invisible to the page (his expired hold)',
+        r2.doc.documentElement.getAttribute('data-ko-adpark') === null,
+        String(r2.doc.documentElement.getAttribute('data-ko-adpark')),
+      );
+    }
+  }
+
   // RED: restore the shipped guard (`adActive || standby || frame`) and the
   // same pod B leaves the ad PLAYING - the pod the owner took.
   const revert = (s) => s.split('if (overlay.adActive || overlay.revealed) {').join('if (overlay.adActive || overlay.standby || overlay.frame) {');
@@ -852,6 +1210,31 @@ check(
       'RED: without the freeze a revealed pod leaves the ad playing behind it',
       f.video.paused === false,
       JSON.stringify(f.log),
+    );
+  }
+
+  // RED: THE PRE-FIX HOLD-EXPIRED LINE ITSELF. `return adUiTickSkip('hold-expired')`
+  // kept the stamp (so the tick re-judged the same expired hold forever) and
+  // resumed nothing - his 71 s at `ct:1023.3`. The mutant restores exactly that
+  // line, so the arm above would read a paused element and a set stamp.
+  const oldExpiry = (s) => {
+    const live = /if \(Date\.now\(\) - adUiHeldAt > AD_UI_HOLD_MAX_MS\) \{[\s\S]*?\n    \}\n    const v = mainVideo\(\);/;
+    if (!live.test(s)) return s;
+    return s.replace(live, "if (Date.now() - adUiHeldAt > AD_UI_HOLD_MAX_MS) return adUiTickSkip('hold-expired');\n    const v = mainVideo();");
+  };
+  const redExpiryTick = oldExpiry(HOLD_TICK);
+  check('the hold-expiry mutation applied to the shipped tick', redExpiryTick !== HOLD_TICK && /adUiTickSkip\('hold-expired'\)/.test(redExpiryTick));
+  if (redExpiryTick !== HOLD_TICK) {
+    const x = build(HOLD, redExpiryTick, tickBody);
+    x.ctx.page.ad = true;
+    x.w.tick();
+    x.w.S.heldAt = Date.now() - 13000;
+    x.w.tick();
+    x.w.tick();
+    check(
+      'RED: the pre-fix expiry leaves the element parked and keeps re-judging it (his 71 s)',
+      x.video.paused === true && x.w.S.heldAt > 0 && x.count('ad-ui-hold:release') === 0,
+      JSON.stringify({ paused: x.video.paused, heldAt: x.w.S.heldAt, log: x.log }),
     );
   }
 }
@@ -960,6 +1343,9 @@ check(
         'const document = { visibilityState: "visible" };',
         'const mainVideo = () => null;',
         'const resumeNative = () => {};',
+        'const adLayoutRelease = () => {};',
+        'const adUiHoldTarget = () => null;',
+        'const endPod = () => {};',
         FINISH,
         RELEASE,
         'return { adUiRelease, finishAdOverlay };',
@@ -999,6 +1385,9 @@ check(
         'const document = { visibilityState: "visible" };',
         'const mainVideo = () => null;',
         'const resumeNative = () => {};',
+        'const adLayoutRelease = () => {};',
+        'const adUiHoldTarget = () => null;',
+        'const endPod = () => {};',
         FINISH,
         RELEASE,
         'return { adUiRelease, finishAdOverlay };',
@@ -1071,6 +1460,7 @@ check(
           'const document = { visibilityState: "visible" };',
           'const mainVideo = () => null;',
           'const resumeNative = () => {};',
+          'const adUiHoldTarget = () => null;',
           FINISH_REAL,
           RELEASE_OLD,
           'return { adUiRelease };',
@@ -1087,7 +1477,471 @@ check(
   }
 }
 
+
+// ---- 4c. A SMALL LOGO BEFORE THE BANNER MUST NOT HIDE THE BANNER ----------
+// The shipped walk stopped at the first painted descendant that was bigger
+// than 20x20. A 40x24 logo before a 900x120 banner left `best` below the
+// half-player-width gate and the squeeze was ignored.
+function logoFirstArm(src, note) {
+  const r = squeezeRun(src, {
+    logoFirst: true, cw: 1000, ch: 751, vw: 1000, vh: 605,
+    wrapperW: 40, bw: 900, bh: 120,
+  });
+  const ok = !!r.detail && r.detail.kind === 'banner-squeeze' && r.detail.dw === 900
+    && r.holdWorthy(r.detail, r.video) === true;
+  if (note) note(JSON.stringify(r.detail));
+  return ok;
+}
+const earlyBreakSrc = SRC.replace(
+  '        for (let i = kids.length - 1; i >= 0 && stack.length < AD_SURFACE_MAX_NODES - 1; i--) {\n          if (kids[i]) stack.push(kids[i]);\n        }',
+  '        for (let i = kids.length - 1; i >= 0; i--) {\n          if (kids[i]) stack.push(kids[i]);\n        }\n        if (best.width > 20 && best.height > 20) break;',
+);
+check('the early-break mutation applied to the shipped walk', earlyBreakSrc !== SRC);
+redArm('the old first-paint break hides a banner behind a logo', earlyBreakSrc, logoFirstArm);
+check(
+  'a logo before a wide banner still yields the banner and a hold-worthy squeeze',
+  logoFirstArm(SRC),
+);
+
+// ---- 4d. A MID-POD NODE SWAP MUST NOT LEAVE THE NEW WRAPPER HIDDEN --------
+function replacedNodesArm(src, note) {
+  const r = squeezeRun(src, { replaceMidPod: true });
+  r.release();
+  const row = r.logs.find((l) => l.ev === 'ad-layout' && l.d.act === 'release');
+  const ok = !!r.detail && !!row && Number(row.d.stale) >= 1
+    && r.repWrapper.style.visibility === ''
+    && r.repVideo.style.height === '540px' && r.repVideo.style.width === '960px';
+  if (note) note(JSON.stringify({ visibility: r.repWrapper.style.visibility, row: row && row.d }));
+  return ok;
+}
+const staleBlindSrc = SRC.replace(
+  '      const detached = !s.el || s.el.isConnected === false;',
+  '      const detached = false;',
+);
+check('the stale-node mutation applied to the shipped release', staleBlindSrc !== SRC);
+redArm('the pre-fix release leaves a replaced wrapper hidden', staleBlindSrc, replacedNodesArm);
+check('a mid-pod node swap is released onto the connected wrapper', replacedNodesArm(SRC));
+
+const props = squeezeRun(SRC);
+props.release();
+const restoreRow = props.logs.find((l) => l.ev === 'ad-layout' && l.d.act === 'restore' && !l.d.skipped);
+check(
+  'layout save/restore covers height, width and max-height on all three elements',
+  !!restoreRow && ['container', 'videoRef', 'video'].every((n) =>
+    `${n}W` in restoreRow.d.before && `${n}MaxH` in restoreRow.d.before)
+    && props.container.style.width === '' && props.container.style['max-height'] === ''
+    && props.videoRef.style.width === '' && props.videoRef.style['max-height'] === ''
+    && props.video.style.width === '960px' && props.video.style['max-height'] === '540px',
+  JSON.stringify(restoreRow && restoreRow.d),
+);
+check(
+  'a missing persistent player is named and never throws',
+  missingNodeRun.logs.some((l) => l.ev === 'ad-layout' && l.d.skipped === 'missing-node'
+    && Array.isArray(l.d.missing) && l.d.missing.includes('persistent')),
+  JSON.stringify(missingNodeRun.logs),
+);
+
 // ---- anti-vacuity --------------------------------------------------------
+
+// ---- POD BOUNDARY: eight fixes, each with a pre-fix RED mutation ----------
+const podMutate = (from, to, src = SRC) => {
+  if (!src.includes(from)) throw new Error(`pod mutation target missing: ${from.slice(0, 70)}`);
+  return src.split(from).join(to);
+};
+
+// 1. The evidence predicate is the single owner of "is there an ad?".
+function evidenceArm(src) {
+  const E = grab('podEvidence', src);
+  const R = grab('podEvidenceRefuse', src);
+  const ctx = { kind: null, rows: [] };
+  const w = new Function('ctx', [
+    'const adLog = (ev, d) => ctx.rows.push({ ev, d });',
+    'const adUiDetail = () => ctx.kind ? { kind: ctx.kind, w: 1280, h: 720 } : null;',
+    'const mainVideo = () => ({ getBoundingClientRect: () => ({ width: 1280, height: 720 }) });',
+    'const adHoldWorthy = (d, v) => !!d && (d.kind === "aria" || d.kind === "slate" || d.w >= 0.5 * v.getBoundingClientRect().width);',
+    E, R,
+    'return { podEvidence, podEvidenceRefuse };',
+  ].join('\n'))(ctx);
+  const stale = w.podEvidence({ from: 'playlist', adExtinf: 16, extinf: 17, adOnly: false, hasStitched: true, at: Date.now() - 4000 });
+  w.podEvidenceRefuse('playlist', stale);
+  const allAd = w.podEvidence({ from: 'playlist', adExtinf: 3, extinf: 3, adOnly: true });
+  ctx.kind = 'slate';
+  const domAd = w.podEvidence({ from: 'playlist', adExtinf: 16, extinf: 17, adOnly: false });
+  return { ctx, stale, allAd, domAd };
+}
+check('E1: stale adExtinf alone is refused with a row; DOM and all-ad evidence pass', () => {
+  const { ctx, stale, allAd, domAd } = evidenceArm(SRC);
+  const row = ctx.rows.find((r) => r.ev === 'ad-skip');
+  return stale.worthy === false && allAd.worthy === true && domAd.worthy === true
+    && !!row && row.d.reason === 'no-ad-evidence' && row.d.adExtinf === 16
+    && row.d.adUi === null && Number.isFinite(row.d.markerAgeMs);
+});
+redArm('E1 RED: the pre-fix gate accepts a stale marker with no ad painted',
+  podMutate('worthy: !!(dom || adOnly),', 'worthy: Number(msg && msg.adExtinf) > 0,'),
+  (src) => { const { stale } = evidenceArm(src); return stale.worthy === false; });
+
+// 2. The page ceiling is a TIMER, and the worker has its own.
+function podTimerArm(src) {
+  const PM = grab('podMaxEnd', src);
+  const EM = grab('emitPodMax', src);
+  const ctx = { rows: [], ends: [], overlay: { playlistPodAt: Date.now() - 30000 }, ev: { adExtinf: 16, extinf: 17, adOnly: false, markerAgeMs: 4000 } };
+  new Function('ctx', [
+    'const overlay = ctx.overlay;',
+    'let podMaxLogged = false;',
+    'const lastPodEvidence = ctx.ev;',
+    'const adLog = (ev, d) => ctx.rows.push({ ev, d });',
+    'const endPlaylistPod = (reason, d) => ctx.ends.push({ reason, d });',
+    'const requestStandby = () => {};',
+    EM, PM,
+    'return { podMaxEnd };',
+  ].join('\n'))(ctx).podMaxEnd();
+  return ctx;
+}
+check('E2: an own AD_POD_MAX_MS timer ends the pod with a named ad-pod-max row', () => {
+  const c = podTimerArm(SRC);
+  const row = c.rows.find((r) => r.ev === 'ad-pod-max');
+  return c.ends.length === 1 && c.ends[0].reason === 'pod-max' && !!row
+    && row.d.podAgeMs >= 30000 && row.d.adExtinf === 16 && row.d.adOnly === false;
+});
+redArm('E2 RED: without the timer branch no pod end is reachable at the ceiling',
+  podMutate("    endPlaylistPod('pod-max', { podAgeMs });", '    void 0;'),
+  (src) => { const c = podTimerArm(src); return !(c.ends.length === 0); });
+
+function workerTimerArm(src) {
+  const WM = grab('workerPodMax', src);
+  const WE = grab('workerEndPod', src);
+  const ctx = { posts: [], active: true, streak: 0, startedAt: Date.now() - 61000, marker: { at: Date.now() - 1000, adExtinf: 16, extinf: 17, adOnly: false } };
+  const w = new Function('ctx', [
+    'let adBypassActive = ctx.active;',
+    'let cleanPlaylistStreak = ctx.streak;',
+    'let bypassStartedAt = ctx.startedAt;',
+    'let podMaxTimer = 123;',
+    'const AD_POD_MAX_MS = 60000;',
+    'const lastAdMarker = ctx.marker;',
+    'const lastChannel = "rodil";',
+    'const clearTimeout = () => {};',
+    'const postBypass = (m) => ctx.posts.push(m);',
+    WE, WM,
+    'return { workerPodMax, state: () => ({ active: adBypassActive, startedAt: bypassStartedAt, timer: podMaxTimer }) };',
+  ].join('\n'))(ctx);
+  w.workerPodMax();
+  return { ctx, state: w.state() };
+}
+check('E2b: the worker ceiling clears its own flags and posts an ad-end with evidence', () => {
+  const { ctx, state } = workerTimerArm(SRC);
+  const p = ctx.posts[0];
+  return ctx.posts.length === 1 && p.type === 'ad-end' && p.reason === 'pod-max'
+    && p.podAgeMs > 60000 && p.adExtinf === 16 && Number.isFinite(p.markerAgeMs)
+    && state.active === false && state.startedAt === 0 && state.timer === 0;
+});
+redArm('E2b RED: a stopped fetch left the worker pod open with no ad-end',
+  podMutate('if (!adBypassActive || !bypassStartedAt || Date.now() - bypassStartedAt <= AD_POD_MAX_MS) return;', 'if (true) return;'),
+  (src) => { const { ctx } = workerTimerArm(src); return !(ctx.posts.length === 0); });
+
+// 3. A playlist pod reaches ad-ui-release pod-end without a DOM ad signal.
+function playlistEndArm(src) {
+  const EP = grab('endPlaylistPod', src);
+  const ctx = { releases: [], ends: [] };
+  new Function('ctx', [
+    'const adUiRelease = (from, reason) => ctx.releases.push({ from, reason });',
+    'const endPod = (reason, d) => ctx.ends.push({ reason, d });',
+    EP, 'return { endPlaylistPod };',
+  ].join('\n'))(ctx).endPlaylistPod('pod-max', { podAgeMs: 59000 });
+  return ctx;
+}
+check('E3: a playlist pod reaches ad-ui-release pod-end at its ceiling', () => {
+  const c = playlistEndArm(SRC);
+  return c.releases.length === 1 && c.releases[0].from === true && c.releases[0].reason === 'pod-max'
+    && c.ends.length === 1 && c.ends[0].reason === 'pod-max';
+});
+redArm('E3 RED: pre-fix ad-ui-release was unreachable for a playlist-only pod',
+  podMutate('    adUiRelease(true, reason);', '    void 0;'),
+  (src) => { const c = playlistEndArm(src); return !(c.releases.length === 0); });
+
+function domLeaveArm(src) {
+  const PL = grab('playlistPodDomLeave', src);
+  const ctx = { calls: [], overlay: { playlistPodAt: Date.now() - 5000, adActive: true, revealed: false, handbackWait: null } };
+  new Function('ctx', [
+    'const overlay = ctx.overlay;',
+    'let playlistSawDomAd = true;',
+    'const adUiHeldAt = 0;',
+    'const endPlaylistPod = (reason, d) => ctx.calls.push({ reason, d });',
+    PL, 'return { playlistPodDomLeave };',
+  ].join('\n'))(ctx).playlistPodDomLeave();
+  return ctx;
+}
+check('E3b: a DOM ad leaving during a playlist pod is an independent end door', () => {
+  const c = domLeaveArm(SRC);
+  return c.calls.length === 1 && c.calls[0].reason === 'dom-ad-left';
+});
+redArm('E3b RED: the marker kept the pod open after the ad left',
+  podMutate('    if (!open || !playlistSawDomAd || adUiHeldAt || overlay.handbackWait) return;', '    if (true) return;'),
+  (src) => { const c = domLeaveArm(src); return !(c.calls.length === 0); });
+
+// 4. Every end clears workerRoutePodAt, not just the clean-streak one.
+function endPodArm(src) {
+  const EP = grab('endPod', src);
+  const ctx = { rows: [], releases: [], route: 12345, overlay: { playlistPodAt: 1, adActive: true, podMaxTimer: {} } };
+  const w = new Function('ctx', [
+    'let workerRoutePodAt = ctx.route;',
+    'let workerRouteClean = 2;',
+    'let playlistSawDomAd = true;',
+    'let podEnded = false;',
+    'let lastPodEvidence = null;',
+    'const overlay = ctx.overlay;',
+    'const adUiHeldAt = 0;',
+    'const adLog = (ev, d) => ctx.rows.push({ ev, d });',
+    'const clearTimeout = () => {};',
+    'const releasePodFreeze = (r) => ctx.releases.push(r);',
+    EP,
+    'return { endPod, route: () => workerRoutePodAt };',
+  ].join('\n'))(ctx);
+  w.endPod('timeout', { from: 'test' }, false);
+  return { ctx, route: w.route() };
+}
+check('E4: any pod end clears the route flag and writes one named row', () => {
+  const { ctx, route } = endPodArm(SRC);
+  const row = ctx.rows.find((r) => r.ev === 'ad-pod-end');
+  return route === 0 && ctx.rows.length === 1 && !!row && row.d.reason === 'timeout';
+});
+redArm('E4 RED: only the clean-streak end cleared the route flag',
+  podMutate('    workerRoutePodAt = 0;', '    void 0;'),
+  (src) => { const { route } = endPodArm(src); return !(route !== 0); });
+
+// 5. A playlist pod ending on a still-truthy detector releases its own freeze.
+function freezeReleaseArm(src) {
+  const R = grab('releasePodFreeze', src);
+  const ctx = { rows: [], resumes: [], video: { paused: true, isConnected: true, currentTime: 42 } };
+  new Function('ctx', [
+    'const mainVideo = () => ctx.video;',
+    'const userResumedHeld = () => false;',
+    'const resumeRefusedByUser = () => false;',
+    'const selfPausedRecently = () => true;',
+    'const AD_POD_MAX_MS = 60000;',
+    'const adLog = (ev, d) => ctx.rows.push({ ev, d });',
+    'const resumeNative = (v, tag) => ctx.resumes.push(tag);',
+    R, 'return { releasePodFreeze };',
+  ].join('\n'))(ctx).releasePodFreeze('pod-max');
+  return ctx;
+}
+check('E5: the pod releases the element it froze and names the reason', () => {
+  const c = freezeReleaseArm(SRC);
+  const row = c.rows.find((r) => r.ev === 'pod-freeze-release');
+  return c.resumes.length === 1 && c.resumes[0] === 'pod-freeze-release' && !!row
+    && row.d.released === true && row.d.reason === 'pod-max';
+});
+redArm('E5 RED: a pod ending on a still-detected ad never resumed its element',
+  podMutate("    resumeNative(v, 'pod-freeze-release');", '    void 0;'),
+  (src) => { const c = freezeReleaseArm(src); return !(c.resumes.length === 0); });
+
+// 6. A pause stamp is trusted for the hold's budget, not ten minutes.
+function pauseTrustArm(src) {
+  const fn = grab('selfPausedRecently', src);
+  const m = /const SELF_PAUSE_TRUST_MS = ([^;]+);/.exec(src);
+  if (!m) throw new Error('missing SELF_PAUSE_TRUST_MS');
+  return new Function(`const SELF_PAUSE_TRUST_MS = ${m[1]}; ${fn}; return selfPausedRecently;`)(
+    { selfPausedAt: Date.now() - 20000 }
+  );
+}
+check('E6: a pause older than the 12 s hold is not called ours', () => pauseTrustArm(SRC) === false);
+redArm('E6 RED: a 10-minute trust window reads an expired hold pause as ours',
+  podMutate('const SELF_PAUSE_TRUST_MS = 12 * 1000;', 'const SELF_PAUSE_TRUST_MS = 10 * 60 * 1000;'),
+  (src) => pauseTrustArm(src) === false);
+
+// 7. Every direct adpark writer keeps the derived cache in step.
+function adParkArm(src) {
+  const M = grab('markAdPark', src);
+  const P = grab('publishAdPark', src);
+  const ctx = { writes: [], root: { setAttribute: (k, v) => ctx.writes.push(v) } };
+  const w = new Function('ctx', [
+    'let adParkShown = false;',
+    'const document = { documentElement: ctx.root };',
+    'const overlay = { adActive: false, revealed: false };',
+    'const adUiHeldAt = 1;',
+    M, P,
+    'return { markAdPark, publishAdPark, shown: () => adParkShown };',
+  ].join('\n'))(ctx);
+  w.markAdPark(true);
+  w.publishAdPark();
+  return { ctx, shown: w.shown() };
+}
+check('E7: a direct adpark writer and the derivation never disagree', () => {
+  const { ctx, shown } = adParkArm(SRC);
+  return ctx.writes.length === 1 && ctx.writes[0] === '1' && shown === true;
+});
+redArm('E7 RED: the stale cache rewrites an attribute a direct writer set',
+  podMutate('      adParkShown = !!on;', '      void 0;'),
+  (src) => { const { ctx } = adParkArm(src); return !(ctx.writes.length === 2); });
+
+// 8. The rows the docs promise have a producer with the promised fields.
+function promisedRowsArm(src) {
+  const S = grab('emitPodStart', src);
+  const M = grab('emitPodMax', src);
+  const ctx = { rows: [] };
+  const ev = { adExtinf: 16, extinf: 17, adOnly: false, hasStitched: true, changed: true };
+  const w = new Function('ctx', [
+    'const adLog = (ev, d) => ctx.rows.push({ ev, d });',
+    'const pageChannel = () => "rodil";',
+    'let podMaxLogged = false;',
+    S, M,
+    'return { emitPodStart, emitPodMax };',
+  ].join('\n'))(ctx);
+  w.emitPodStart({ channel: 'rodil', from: 'playlist', ...ev }, ev);
+  w.emitPodMax({ podAgeMs: 59000, adExtinf: 16, extinf: 17, adOnly: false, markerAgeMs: 4000 });
+  return ctx.rows;
+}
+check('E8: ad-bypass-start and ad-pod-max carry the fields the verdict reads', () => {
+  const rows = promisedRowsArm(SRC);
+  const s = rows.find((r) => r.ev === 'ad-bypass-start');
+  const m = rows.find((r) => r.ev === 'ad-pod-max');
+  return !!s && ['channel', 'from', 'adExtinf', 'extinf', 'adOnly', 'hasStitched', 'changed']
+    .every((k) => k in s.d)
+    && !!m && ['podAgeMs', 'adExtinf', 'extinf', 'adOnly', 'markerAgeMs'].every((k) => k in m.d);
+});
+redArm('E8 RED: the pre-fix code wrote only bypass-msg and no promised row',
+  podMutate("adLog('ad-bypass-start', {", "adLog('bypass-msg', {"),
+  (src) => promisedRowsArm(src).some((r) => r.ev === 'ad-bypass-start'));
+// ---- THE SUFFIX IS A MEASUREMENT, NEVER THE DECISION (measured live 2026-11-27) ----------
+// Our own token rewrite makes Twitch serve the page's player a cloudfront `index-muted-*.m3u8`
+// whose segments carry no ",live" (KO-20261127-08). `playlistInfo()` called that whole live
+// stream `adOnly` with 1789 segments, while `stripAds()` - acting on the same bytes - refuses to
+// look for ads without Twitch's own stitched-ad marker. One question, two predicates, and the
+// suffix one false-positived 100%.
+const UNMARKED_LIVE = [
+  '#EXTM3U',
+  '#EXT-X-VERSION:3',
+  '#EXT-X-TARGETDURATION:2',
+  ...Array.from({ length: 6 }, (_, i) => `#EXTINF:2.000,\nhttps://d2vi6trrdongqn.cloudfront.net/x_kaicenat_1/index-muted-AAA/${i}.ts`),
+].join('\n');
+const MARKED_AD = [
+  '#EXTM3U',
+  '#EXT-X-VERSION:3',
+  '#EXT-X-DATERANGE:ID="twitch-stitched-ad-2001",CLASS="twitch-stitched-ad",START-DATE="2026-10-27T00:00:00.000Z",DURATION=4.000,X-TV-TWITCH-AD-URL="https://ads.example/creative/2001"',
+  '#EXTINF:2.000,\nhttps://video-edge-a.playlist.ttvnw.net/v1/segment/4200.ts',
+  '#EXTINF:2.000,\nhttps://video-edge-a.playlist.ttvnw.net/v1/segment/4201.ts',
+].join('\n');
+const MARKED_CLEAN = [
+  '#EXTM3U',
+  '#EXT-X-VERSION:3',
+  '#EXTINF:2.000,live\nhttps://video-edge-a.playlist.ttvnw.net/v1/segment/9000.ts',
+  '#EXTINF:2.000,live\nhttps://video-edge-a.playlist.ttvnw.net/v1/segment/9001.ts',
+].join('\n');
+function playlistInfoArm(src) {
+  const P = grab('playlistInfo', src);
+  const M = grabConst('TWITCH_AD_MARKER', src);
+  const info = (text) => new Function(`${M};\n${P};\nreturn playlistInfo(${JSON.stringify(text)});`)();
+  return { unmarked: info(UNMARKED_LIVE), ad: info(MARKED_AD), clean: info(MARKED_CLEAN) };
+}
+check('E9: a suffix-only playlist is unmarked, not an ad; the marker decides and the count stays raw', () => {
+  const { unmarked, ad, clean } = playlistInfoArm(SRC);
+  return unmarked.adOnly === false && unmarked.hasStitched === false
+    // The measurement is kept: 6 of 6 segments lack ",live" and the ring can still see that.
+    && unmarked.adExtinf === unmarked.extinf && unmarked.extinf === 6
+    && ad.adOnly === true && ad.hasStitched === true && ad.adExtinf === ad.extinf
+    && clean.adOnly === false && clean.adExtinf === 0 && clean.extinf === 2;
+});
+redArm('E9 RED: the pre-fix suffix-only decision calls a whole live stream an ad',
+  podMutate('adOnly: hasStitched && extinf.length > 0 && adExtinf.length === extinf.length,',
+    'adOnly: extinf.length > 0 && adExtinf.length === extinf.length,'),
+  (src) => playlistInfoArm(src).unmarked.adOnly === false);
+
+// ---- THE PLAYER'S LOADER IS NOT ALWAYS `fetch` (measured live 2026-11-27) ----------------
+// The player's worker was the patched one (stack: `new KoAdblockWorker` -> `new Wrapped` from
+// `player-core-variant-a-...`), the page video had a `MediaSourceHandle`, and 13 live minutes produced
+// zero playlists of the player's own in `stats.workerPlaylistLog`. The worker wrapped `self.fetch`
+// only; an XHR loader carried the stream, so the playlist-level defence had no transport. These arms
+// run the SHIPPED `workerMain` and drive a real XMLHttpRequest shape through it.
+function workerWorld(src) {
+  const posts = [];
+  class FakeBC {
+    constructor(name) { this.name = name; }
+    postMessage(m) { posts.push({ ch: this.name, m }); }
+    addEventListener() {}
+  }
+  class FakeXHR {
+    constructor() {
+      this._load = [];
+      this.responseType = '';
+      this.responseText = '';
+    }
+    open(method, url) { this._url = url; }
+    addEventListener(type, fn) { if (type === 'load') this._load.push(fn); }
+    send() {}
+    fire(text) { this.responseText = text; for (const f of this._load) f(); }
+  }
+  const self = {
+    fetch: async () => new Response(''),
+    XMLHttpRequest: FakeXHR,
+    addEventListener() {},
+    postMessage() {},
+    location: { href: 'https://www.twitch.tv/rodil' },
+  };
+  const fn = new Function(
+    'self', 'BroadcastChannel', 'Response', 'URL', 'TextDecoder', 'atob', 'btoa', 'performance',
+    'setTimeout', 'clearTimeout', 'fetch',
+    'const __KO_CLIENT_ID="cid",__KO_GQL_HASH="h",__KO_GQL_URL="https://gql",__KO_PLAYER_TYPE="site",' +
+      '__KO_PLATFORM="web",__KO_PAGE_ID="p1";' + grab('workerMain', src) + '\nworkerMain();',
+  );
+  fn(self, FakeBC, Response, URL, TextDecoder, atob, btoa, performance, setTimeout, clearTimeout, fetch);
+  return { self, posts, FakeXHR };
+}
+const LIVE_PLAYLIST = '#EXTM3U\n#EXTINF:2.000,live\na.ts\n#EXTINF:2.000,\nb.ts\n';
+function xhrDigestArm(src) {
+  const w = workerWorld(src);
+  const x = new w.self.XMLHttpRequest();
+  x.open('GET', 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live.m3u8?token=abc');
+  x.send();
+  x.fire(LIVE_PLAYLIST);
+  return w.posts.filter((p) => p.m.type === 'playlist');
+}
+check('the player\'s XHR playlist reaches the digest and names its transport', () => {
+  const d = xhrDigestArm(SRC);
+  return d.length === 1 && d[0].m.transport === 'xhr' && d[0].m.extinf === 2 && d[0].m.adExtinf === 1;
+});
+check('a non-playlist XHR body writes no digest', () => {
+  const w = workerWorld(SRC);
+  const x = new w.self.XMLHttpRequest();
+  x.open('GET', 'https://gql.twitch.tv/gql');
+  x.send();
+  x.fire('{"data":null}');
+  const y = new w.self.XMLHttpRequest();
+  y.open('GET', 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live.m3u8');
+  y.send();
+  y.fire('#EXTM3U\n');
+  return w.posts.filter((p) => p.m.type === 'playlist').length === 0;
+});
+function transportHitArm(src) {
+  const w = workerWorld(src);
+  const a = new w.self.XMLHttpRequest();
+  a.open('GET', 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live1.m3u8');
+  const b = new w.self.XMLHttpRequest();
+  b.open('GET', 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live2.m3u8');
+  return w.posts.filter((p) => p.m.type === 'transport').map((p) => p.m);
+}
+check('the first XHR request says which transport the player uses, once', () => {
+  const hits = transportHitArm(SRC);
+  // The page's consumer refuses any message whose `page` is not its own: a row without it is dropped
+  // on the floor, which is exactly how the first version of this transport row shipped silent.
+  return hits.length === 1 && hits[0].transport === 'xhr' && /live1\.m3u8/.test(hits[0].url) && hits[0].page === 'p1';
+});
+check('a transport hit is not a playlist digest and cannot open a pod', () => {
+  const w = workerWorld(SRC);
+  const x = new w.self.XMLHttpRequest();
+  x.open('GET', 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live.m3u8');
+  return w.posts.every((p) => p.m.type !== 'playlist');
+});
+redArm('RED: without the transport row the loader is invisible again',
+  SRC.replace("    function noteTransport(transport, url) {\n      try {\n        if (!debugChannel || transportSeen[transport]) return;", "    function noteTransport(transport, url) {\n      try {\n        return;\n        if (!debugChannel || transportSeen[transport]) return;"),
+  (src) => transportHitArm(src).length > 0);
+
+redArm('RED: without the XHR transport the player\'s playlist never reaches the digest',
+  (() => {
+    const start = SRC.indexOf('    // THE PLAYER\'S LOADER IS NOT ALWAYS `fetch`.');
+    const end = SRC.indexOf('  }\n\n  // Twitch moved its player to a SHARED worker');
+    return start > 0 && end > start ? SRC.slice(0, start) + SRC.slice(end + 4) : SRC;
+  })(),
+  (src) => xhrDigestArm(src).length > 0);
+
 const expected = [
   'a wrapper that is 0x0 with a permanent __wrapper-hidden class is still an ad when its container paints',
   'the measured real ad is hold-worthy (it covers the player)',
@@ -1099,8 +1953,8 @@ const expected = [
   'chat text mentioning anúncio is NOT an ad',
   'a bare countdown with no ad word is NOT an ad',
   'the slate/countdown kinds are hold-worthy (no size to measure)',
-  'a 160x90 banner is detected as an ad surface',
-  'a 160x90 banner is NOT worth pausing a 1236x695 player for',
+  'a bare 160x90 banner is not painted wide enough to squeeze',
+  'a bare banner on an unshrunk player is NOT worth pausing for',
   'the shipped file patches window.Worker',
   'the shipped file patches window.SharedWorker (the media fetcher)',
   'the hook logs itself, so "no worker-playlist rows" is never ambiguous',
@@ -1127,6 +1981,14 @@ const expected = [
   'pod A releases (native resumed) and its verdict rides on ad-ui-off',
   'pod B: a surviving standby/frame does NOT disarm the hold (native PAUSED)',
   'pod D: a later pod on the same shape is held and logged again (dedupe is per episode)',
+  'pod E: an expired hold hands the picture back, clears the stamp and withdraws the park',
+  'pod E2: the failed episode is not re-held (the picture stays his)',
+  'pod F: a later pod takes its hold again after the failed one (episode reset)',
+  'the hold-expiry mutation applied to the shipped tick',
+  'the park attribute is written before the pause and derived clear by the tick',
+  'the park-derivation mutation applied to the shipped publisher',
+  'RED: a hold with no overlay is invisible to the page (his expired hold)',
+  'RED: the pre-fix expiry leaves the element parked and keeps re-judging it (his 71 s)',
   'the leftover-standby mutation applied to the shipped hold',
   'the leftover-standby mutation applied to the shipped tick',
   'pod C: a painted pod freezes the native and names the reason',
@@ -1145,6 +2007,61 @@ const expected = [
   'B: ad-ui-on flap inside linger cancels finish and pod survives',
   'B: the pod-end mutation applied to the shipped file',
   'B RED: pre-fix ad-ui-off leaves playlist pod owned (no pod-end, no stopAdOverlay)',
+  'a healthy 714x325 video in a 714x402 player is NOT a squeeze',
+  'a painted wide banner is a banner squeeze with both box pairs',
+  'a wide lower third at 12% of the area is worth holding',
+  'the picture is kept full-size and the ad wrapper is hidden',
+  'ad-layout restore logs before, after and the banner',
+  'ad-layout release restores the EXACT original inline styles',
+  'ad-layout release is logged once',
+  'the permanent hidden shell is NOT an ad',
+  'a wrapper below half the player width is NOT a squeeze',
+  'a fullscreen player is never squeezed',
+  'our own clean frame is never squeezed',
+  'a full-height painted ad is a wrapper, never a layout change',
+  'a missing layout node is reported, not guessed',
+  'the painted-wrapper mutation applied to the shipped file',
+  'RED: without the painted wrapper the banner squeeze is invisible',
+  'the layout-restore mutation applied to the shipped file',
+  'RED: without the layout restore the picture stays shrunk',
+  'the width-gate mutation applied to the shipped file',
+  'RED: the old area gate refuses the wide lower third',
+  'the early-break mutation applied to the shipped walk',
+  'the old first-paint break hides a banner behind a logo',
+  'a logo before a wide banner still yields the banner and a hold-worthy squeeze',
+  'the stale-node mutation applied to the shipped release',
+  'the pre-fix release leaves a replaced wrapper hidden',
+  'a mid-pod node swap is released onto the connected wrapper',
+  'layout save/restore covers height, width and max-height on all three elements',
+  'a missing persistent player is named and never throws',
+  'E1: stale adExtinf alone is refused with a row; DOM and all-ad evidence pass',
+  'E1 RED: the pre-fix gate accepts a stale marker with no ad painted',
+  'E2: an own AD_POD_MAX_MS timer ends the pod with a named ad-pod-max row',
+  'E2 RED: without the timer branch no pod end is reachable at the ceiling',
+  'E2b: the worker ceiling clears its own flags and posts an ad-end with evidence',
+  'E2b RED: a stopped fetch left the worker pod open with no ad-end',
+  'E3: a playlist pod reaches ad-ui-release pod-end at its ceiling',
+  'E3 RED: pre-fix ad-ui-release was unreachable for a playlist-only pod',
+  'E3b: a DOM ad leaving during a playlist pod is an independent end door',
+  'E3b RED: the marker kept the pod open after the ad left',
+  'E4: any pod end clears the route flag and writes one named row',
+  'E4 RED: only the clean-streak end cleared the route flag',
+  'E5: the pod releases the element it froze and names the reason',
+  'E5 RED: a pod ending on a still-detected ad never resumed its element',
+  'E6: a pause older than the 12 s hold is not called ours',
+  'E6 RED: a 10-minute trust window reads an expired hold pause as ours',
+  'E7: a direct adpark writer and the derivation never disagree',
+  'E7 RED: the stale cache rewrites an attribute a direct writer set',
+  'E8: ad-bypass-start and ad-pod-max carry the fields the verdict reads',
+  'E8 RED: the pre-fix code wrote only bypass-msg and no promised row',
+  'E9: a suffix-only playlist is unmarked, not an ad; the marker decides and the count stays raw',
+  'E9 RED: the pre-fix suffix-only decision calls a whole live stream an ad',
+  "the player's XHR playlist reaches the digest and names its transport",
+  'a non-playlist XHR body writes no digest',
+  "RED: without the XHR transport the player's playlist never reaches the digest",
+  'the first XHR request says which transport the player uses, once',
+  'a transport hit is not a playlist digest and cannot open a pod',
+  'RED: without the transport row the loader is invisible again',
 ];
 const missing = expected.filter((l) => !arms.includes(l));
 if (missing.length) {
@@ -1157,4 +2074,4 @@ if (failures) {
   console.log(`\nRESULT FAIL ad-detect: ${failures} arm(s) failed`);
   process.exit(1);
 }
-console.log('RESULT PASS ad-detect: the DOM detector sees the ad Twitch paints, and the media worker is hooked');
+console.log(`RESULT PASS ad-detect: the DOM detector sees the ad Twitch paints, and the media worker is hooked (failed=${failures})`);

@@ -337,19 +337,43 @@ if (HLS_MODE) {
     if (TWITCH_HLS && !standbyLevelLogged) {
       const levels = (data && data.levels) || h.levels || [];
       if (levels.length) {
+        // The standby exists to be REVEALED over the native player, so its
+        // first rung must fit THAT rect. Picking the lowest bitrate rung (the
+        // pre-fix line) made the owner's 1236x695 player open at 360p and stay
+        // there until ABR climbed: `overlay-reveal {q:"360p"}` twice in one
+        // load. This is capLevelToPlayerSize's rule computed from the element
+        // itself, without waiting for a bandwidth sample: the smallest rung
+        // that covers the CSS height, or the largest rung if none does.
+        let height = 0;
+        try { height = V.getBoundingClientRect ? Math.max(0, V.getBoundingClientRect().height) : 0; } catch { /* no rect yet */ }
+        // A RECT OF ZERO IS NOT A SMALL PLAYER. A standby iframe that has not
+        // been laid out reports height 0, and `lh >= 0` is true for the LOWEST
+        // rung, so the rule above chose 360p for a 1236x695 player and stayed
+        // there until ABR climbed (the owner's `overlay-reveal {q:"360p"}`).
+        // With no usable layout the top rung is the honest pick: a clean picture
+        // that is too sharp for one instant is never a defect, and ABR steps it
+        // down from a real bandwidth sample instead of never stepping up.
+        const MIN_LAYOUT_H = 120;
+        const rectOk = height >= MIN_LAYOUT_H;
         let chosen = 0;
-        let best = Infinity;
+        let bestH = Infinity;
+        let topH = -1;
         for (let i = 0; i < levels.length; i++) {
-          const l = levels[i] || {};
-          const br = Number(l.bitrate);
-          const v = Number.isFinite(br) ? br : Infinity;
-          if (v < best) { best = v; chosen = i; }
+          const lh = Number((levels[i] || {}).height);
+          if (!Number.isFinite(lh) || lh <= 0) continue;
+          if (rectOk && lh >= height && lh < bestH) { bestH = lh; chosen = i; }
+          if (lh > topH) topH = lh;
+        }
+        if (bestH === Infinity && topH > 0) {
+          for (let i = 0; i < levels.length; i++) {
+            if (Number((levels[i] || {}).height) === topH) { chosen = i; break; }
+          }
         }
         h.startLevel = chosen;
         const l = levels[chosen] || {};
         const name = l.height ? `${l.height}p` : (l.width ? `${l.width}w` : String(chosen));
         const bitrate = Number(l.bitrate);
-        post({ t: 'ev', e: 'standby-level', d: { chosen, name, bitrate: Number.isFinite(bitrate) ? bitrate : null, count: levels.length } });
+        post({ t: 'ev', e: 'standby-level', d: { chosen, name, bitrate: Number.isFinite(bitrate) ? bitrate : null, count: levels.length, rungs: levels.map((x) => Number(x && x.height) || 0), rectH: Math.round(height), why: rectOk ? 'rect' : 'no-rect' } });
       }
       standbyLevelLogged = true;
     }
@@ -523,6 +547,21 @@ if (HLS_MODE) {
           if (V.seekable && V.seekable.length) {
             const se = V.seekable.end(V.seekable.length - 1);
             const be = V.buffered && V.buffered.length ? V.buffered.end(V.buffered.length - 1) : 0;
+            // `seekable.end` is the literal unknown sentinel 1073741824 on a
+            // native live element. Deriving `se - LIVE_TARGET_SEC` from it
+            // commanded a seek to 1073741821 and froze the picture. The only
+            // same-origin edge left is the newest buffered frame; when even
+            // that is absent, REFUSE and print the numbers that refused it.
+            const seReal = isFinite(se) && se > 0 && se < 1e6;
+            if (!seReal) {
+              if (isFinite(be) && be > V.currentTime + 0.25) {
+                V.currentTime = be;
+                beacon('seek-edge', { cmd: 'seekToLive', engine: 'hls', src: 'buffered', se: se, limit: 1e6, be: be, pos: V.currentTime });
+              } else {
+                beacon('seek-refused', { cmd: 'seekToLive', engine: 'hls', why: 'unusable-seekable-end', se: se, limit: 1e6, be: be, pos: V.currentTime });
+              }
+              break;
+            }
             // Aim at the newest frame that can PLAY, never at `seekable.end`.
             // `seekable.end` is where the playlist says live is, not data this
             // player holds: seeking there parks the picture until the next
@@ -532,6 +571,8 @@ if (HLS_MODE) {
             // buffered ahead, one sync window behind the edge is.
             const target = be > V.currentTime + 0.25 ? be : Math.max(0, se - LIVE_TARGET_SEC);
             V.currentTime = Math.min(target, Math.max(0, se - 0.2));
+          } else {
+            beacon('seek-refused', { cmd: 'seekToLive', engine: 'hls', why: 'no-seekable', pos: V.currentTime });
           }
         } catch { /* ignore */ }
         break;
@@ -837,6 +878,13 @@ window.addEventListener('message', (ev) => {
           // not move: position reached/approached the target, or a live
           // rewind raised the latency. Same-target retries are harmless.
           const beforeLat = Math.max(0, edge - cur);
+          // A user seek owns the playhead from here on. Invalidating only the
+          // retry generation was not enough: the `load`'s pendingSeek stayed
+          // armed and the NEXT 'st' heartbeat dragged the playhead back to the
+          // old load offset (the owner's "ta brigando comigo no controle do
+          // seek"). One owner, one target.
+          pendingSeek = null;
+          pendingTries = 0;
           const gen = ++seekGen;
           let tries = 0;
           const attempt = () => {
@@ -866,6 +914,8 @@ window.addEventListener('message', (ev) => {
       break;
     case 'seekToLive':
       seekGen++; // a pending ArrowLeft retry must not pull us back again
+      pendingSeek = null; // a go-live command owns the playhead, not the old load
+      pendingTries = 0;
       try {
         // The newest actually-buffered frame is the live edge. getLiveLatency()
         // lags a manual rewind by several seconds, so `pos + getLiveLatency()`
@@ -961,16 +1011,17 @@ post({ t: 'ready' });
 // single `ptr`: its bar could only be re-armed by the page's own rectangle
 // hit-test, and the frame swallows exactly those events (owner 2026-11-16:
 // "hover nao mostrava o player"). Installed once, for whichever engine loaded,
-// and it says which engine it is under so the row is not a guess.
+// with the engine/arm taken from the branch that actually ran: player.html
+// loads ivs/index.js unconditionally, so the IVS global exists in HLS mode too
+// and cannot identify the engine.
 try {
   let ptrAt = 0;
-  let engine = 'hls';
-  try { engine = window.IVSPlayerModule ? 'ivs' : 'hls'; } catch { /* unknown */ }
+  const engine = HLS_MODE ? 'hls' : 'ivs';
   const ptrTick = () => {
     const now = Date.now();
     if (now - ptrAt < 120) return;
     ptrAt = now;
-    post({ t: 'ptr', engine });
+    post({ t: 'ptr', engine, mode: BRIDGE_DIAG.mode });
   };
   for (const ev of ['pointermove', 'pointerdown']) document.addEventListener(ev, ptrTick, { capture: true, passive: true });
   document.addEventListener('pointerleave', () => { ptrAt = 0; }, { passive: true });

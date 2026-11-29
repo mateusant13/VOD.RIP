@@ -28,10 +28,27 @@
 const fs = require('fs');
 const path = require('path');
 const { makeWorld, makePage, settle, healthySt } = require('./mute-decision-test.cjs');
+const clock = require('../_tools/test-clock.cjs');
+// SINGLE FLIGHT: this suite is the box's heaviest single-file job (one `new Function`
+// compile of the 6 500-line product per arm, ~196 checks). Measured 2026-11-27: the
+// landing gate and the edit loop's deep tier spawned it at the SAME time and the pair
+// was named the top pressure (watcher DM dm-f77bd3e66a863677296f, `I:` at 419.9 % busy
+// with a 50.7 ms queue). The second copy is refused in <1 ms and names the holder;
+// one copy finishes in the same 7.5 s the pair needed, with half the work.
+// The landing gate QUEUES (KO_HEAVY_WAIT_MS set by _tools/gate/checks/suites.mjs) because
+// its run must land; the edit loop REFUSES, because a feedback loop must never block.
+const HEAVY_WAIT_MS = Number(process.env.KO_HEAVY_WAIT_MS || 0) || 0;
+const heavyLock = require('../_tools/ko-heavy-lock.cjs').singleFlight('ad-time-continuity', { waitMs: HEAVY_WAIT_MS });
+if (!heavyLock.ok) {
+  console.error(`HEAVY-LOCK refused: ad-time-continuity is already running (pid ${heavyLock.pid}, ${(heavyLock.since / 1000).toFixed(1)}s ago) - one heavy job at a time on this box`);
+  process.exit(3);
+}
+process.on('exit', () => heavyLock.release());
 
 // The checkout is CRLF; every mutation below is written LF-only, so the source
 // is normalised once here and handed to the stub DOM already normalised.
 const SOURCE = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8').replace(/\r\n/g, '\n');
+const PREWARM_ONLY = process.argv.includes('--prewarm-only');
 
 // ---- pre-fix mutations (the shipped 0.8.43 behaviour) ----------------------
 // 0. The ad path had no idea who owned playback: it covered the native (and
@@ -59,16 +76,19 @@ const PRE_FIX_HANDOFF = [[
 const PRE_FIX_SENTINEL = [[
   'if (!(isFinite(e) && e > 0 && e < EDGE_MAX_SEC)) return 0;',
   '',
+], [
+  '        overlay.userDvr = overlay.holdBehind > POD_RECOVER_MIN && overlay.holdCt > POD_RECOVER_MIN;',
+  '        overlay.userDvr = false;',
 ]];
 // 3. no continuous intent tracking: the frame is told a frozen "muted" instead
 //    of the authority's state, so an unmute never reaches the clean player.
 const PRE_FIX_INTENT = [[
-  '    const a = audioState();\n    const muted = !!(a.muted || overlay.audioRefused);',
+  '    const a = audioState();\n    const muted = !!a.muted; // THE authority, never `|| overlay.audioRefused`',
   '    const a = { volume: 1 };\n    const muted = true;',
 ]];
 // 4. resume any paused native, in any visibility.
 const PRE_FIX_RESUME = [[
-  '    if (document.visibilityState && document.visibilityState !== \'visible\') return true;\n    if (overlay.pauseBeforeAd && !overlay.coldPreroll) return true;\n',
+  '    if (document.visibilityState && document.visibilityState !== \'visible\') return true;\n    // A user pause during the pod and a player parked before it are the same\n    // refusal with one exit, so the census budget does not pay twice.\n    if (userPausedInPod || (overlay.pauseBeforeAd && !overlay.coldPreroll)) return true;\n',
   '',
 ]];
 
@@ -97,14 +117,14 @@ const PRE_FIX_NUDGE = [[
 // 8. the 4s reveal floor with no liveness exception: unreachable behind a 3s
 //    live sync, so a decoding player was judged unhealthy on every tick.
 const PRE_FIX_HEALTH = [
-  ['const HEALTH_BUFFER_SEC = 3;', 'const HEALTH_BUFFER_SEC = 4;'],
+  ['const decoding = advancing !== false && forwardOk;', 'const decoding = advancing !== false && forwardOk && buffered >= 4;'],
   ['const alive = overlay.playing && rsOk', 'const alive = false && rsOk'],
 ];
 
 // 9. the reveal re-sent the mute on every heartbeat instead of on transition.
 const PRE_FIX_MUTE_SPAM = [[
-  '    if (last && last.muted === muted && Math.abs(last.volume - volume) < 0.02) return;',
-  '    if (false) return;',
+  '    if (!(last && last.muted === muted && Math.abs(last.volume - volume) < 0.02)) {',
+  '    if (true) {',
 ]];
 
 // 10. a standby left PAUSED by a previous pod was read as a ready cover: the
@@ -129,6 +149,7 @@ const PRE_FIX_STANDBY_STALE = [[
 ]];
 
 const checks = [];
+const armLog = []; // GREEN arm labels actually printed in this run
 function check(name, fn) {
   try {
     fn();
@@ -139,8 +160,47 @@ function check(name, fn) {
     console.log(`FAIL ${name}  ${error.message}`);
   }
 }
+
+// Runs the SAME arm against a source whose fix line was restored to the
+// pre-fix behaviour. The arm MUST fail there; the failure is printed as a RED
+// line (and not counted as a suite failure) so one run shows red -> green.
+async function redArm(label, source, fn) {
+  let error = null;
+  try {
+    await fn(source);
+  } catch (e) {
+    error = e;
+  }
+  if (!error) {
+    checks.push({ name: `RED ${label} did not fail`, status: 'FAIL', detail: 'the mutation did not break the arm' });
+    console.log(`FAIL RED ${label}  the mutation did not break the arm`);
+    return;
+  }
+  console.log(`FAIL RED ${label}  ${error.message}`);
+}
+
+async function greenArm(label, fn) {
+  try {
+    await fn();
+    checks.push({ name: label, status: 'PASS' });
+    armLog.push(label);
+    console.log(`PASS ${label}`);
+  } catch (error) {
+    checks.push({ name: label, status: 'FAIL', detail: error.message });
+    console.log(`FAIL ${label}  ${error.message}`);
+  }
+}
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
+}
+// An arm can report every property in the GREEN run (each one counted as a
+// check) and still throw on the RED copy of the same source: `record` is the
+// assertion there, and `check` only in the green run.
+function strictRecord(name, cond, msg) {
+  assert(cond, msg);
+}
+function checkRecord(name, cond, msg) {
+  check(name, () => assert(cond, msg));
 }
 function mutate(pairs) {
   let src = SOURCE;
@@ -153,11 +213,14 @@ function mutate(pairs) {
 
 // Native player at a controllable position. `edge` is the live edge, so
 // `edge - ct` is the native's own latency.
-function setNative(page, { ct, edge, bufferedEnd, bufferedStart, paused = false, muted = false }) {
+function setNative(page, { ct, edge, bufferedEnd, bufferedStart, paused = false, muted = false, rs = 4 }) {
   const v = page.video;
   v.currentTime = ct;
   v.paused = paused;
-  v.readyState = 4;
+  // `rs` is a parameter because a hand-back onto an element below
+  // HAVE_FUTURE_DATA is a freeze with a delay on it (the 0.8.122 wait's whole
+  // reason), and an arm that cannot set it measures nothing.
+  v.readyState = rs;
   // The mute must arrive as a USER gesture: ko-audio.js records intent from a
   // volumechange it did not write, and setting `.muted` behind its back leaves
   // the intent untouched (the whole point of the new model).
@@ -200,7 +263,239 @@ async function pod(page, { pos = 100, lat = 3, lv, bw } = {}) {
   await settle(10);
 }
 
+// ---- 23. ONE PAGE-LOAD WARM, CONSUMED ONCE BY THE FIRST POD --------------
+// A cold hold used to force a fresh GQL mint even when the worker had already
+// resolved a clean URL (3-4 s of preroll before the picture). These arms drive
+// the page-side cache through the real bypass channel: the worker is a peer,
+// so it only answers a request the page actually posted.
+async function prewarmArms() {
+  const WARM_URL = 'https://clean.example/prewarm.m3u8';
+  const FALLBACK_URL = 'https://clean.example/fallback.m3u8';
+  function warmFrame(page) {
+    page.frameMsg({ t: 'ready' });
+    for (let i = 0; i < 3; i += 1) page.frameMsg(healthySt({ pos: 14.6, lat: 1.4, buffered: 8 }));
+  }
+
+  async function consumedPrewarmArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(260); // the 150 ms kick and the 200 ms cold retry have fired
+    const kick = page.logsOf('standby-request').filter((l) => l.d.why === 'prewarm');
+    record('the page load kicks exactly one clean-source warm', kick.length === 1,
+      `no single page-load warm was posted: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    page.bypass({ type: 'standby-start', url: WARM_URL, channel: 'rodil' });
+    await settle(20);
+    const warm = page.logsOf('standby-prewarm');
+    record('the warm resolve is one transition row with its ms',
+      warm.length === 1 && warm[0].d.ok === true && Number.isFinite(warm[0].d.ms),
+      `the resolve was silent or unnamed: ${JSON.stringify(warm)}`);
+    warmFrame(page);
+    await settle(15);
+    const api = page.stats();
+    const key = api.standbyPrewarm();
+    record('the warm is cached with the standby key and lifetime clock',
+      key.channel === 'rodil' && key.url === WARM_URL && key.at > 0 && key.pending === false,
+      `the warmed URL was not cached: ${JSON.stringify(key)}`);
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 }); // the first pod asks
+    await settle(15);
+    const used = page.logsOf('standby-prewarm-used');
+    record('the first pod consumes the warm source once',
+      used.length === 1 && Number.isFinite(used[0].d.ageMs) && used[0].d.ageMs >= 0,
+      `no single-use consumption row: ${JSON.stringify(used)}`);
+    record('the consumed key is single-use', api.standbyPrewarm().url === null,
+      `the key survived its pod: ${JSON.stringify(api.standbyPrewarm())}`);
+    record('the pod does not repeat its forced mint',
+      page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold').length === 0,
+      `the pod minted again: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    page.bypass({ type: 'ad-hold' });
+    await settle(25);
+    record('the warm source still covers the pod', page.logsOf('overlay-reveal').length === 1,
+      `the consumed source did not reveal: ${JSON.stringify(page.logsOf('overlay-reveal'))}`);
+  }
+  const RED_CONSUME = mutate([[
+    '      if (consumeStandbyPrewarm()) return;',
+    '      if (false && consumeStandbyPrewarm()) return;',
+  ]]);
+  await redArm('RED: a pre-warmed source is re-minted inside the hold', RED_CONSUME, (src) => consumedPrewarmArm(src));
+  await greenArm('a pre-warmed source is consumed by the first pod without a second mint', () => consumedPrewarmArm(SOURCE, checkRecord));
+
+  // The measured 5 ms race (KO-20261126-06): the pod's forced ask lands while
+  // the page-load warm is still in flight, so `consumeStandbyPrewarm()` sees an
+  // empty slot, mints a second clean source and throws the warm away.
+  async function parkedPrewarmArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(160); // the 150 ms warm is in flight and has not resolved
+    const pre = page.stats().standbyPrewarm();
+    record('a page-load warm is in flight when the pod asks',
+      pre.pending === true && !pre.url,
+      `the warm was not pending at the ask: ${JSON.stringify(pre)}`);
+    page.stats().adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(15);
+    const wait = page.logsOf('standby-prewarm-wait');
+    const podsAsk = page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold');
+    record('a forced ask parks on the in-flight warm instead of minting a second source',
+      wait.length === 1 && wait[0].d.ask === 'ad-ui-hold' && podsAsk.length === 0,
+      `the parked ask was silent or the pod minted anyway: ${JSON.stringify({
+        wait, asks: page.logsOf('standby-request'),
+      })}`);
+    page.bypass({ type: 'standby-start', url: WARM_URL, channel: 'rodil' });
+    await settle(20);
+    const served = page.logsOf('standby-prewarm-served');
+    const used = page.logsOf('standby-prewarm-used');
+    record('the resolve serves the parked ask in the same task it caches the source',
+      served.length === 1 && used.length === 1 && page.stats().standbyPrewarmWaiters().length === 0,
+      `the parked ask outlived its source: ${JSON.stringify({
+        served, used, parked: page.stats().standbyPrewarmWaiters(),
+      })}`);
+    page.bypass({ type: 'ad-hold' });
+    warmFrame(page);
+    await settle(25);
+    record('the served source reveals the pod that parked',
+      page.logsOf('overlay-reveal').length === 1,
+      `the parked pod never revealed: ${JSON.stringify(page.logsOf('overlay-reveal'))}`);
+  }
+  const RED_PARKED = mutate([[
+    "      if (standbyPrewarm.pending && warmAge <= STANDBY_PREWARM_PARK_MS) {\n        const ask = String(why || 'unspecified');",
+    "      if (false) {\n        const ask = String(why || 'unspecified');",
+  ]]);
+  await redArm('RED: a forced ask beside an in-flight warm mints a second source', RED_PARKED, (src) => parkedPrewarmArm(src));
+  await greenArm('a forced ask beside an in-flight warm parks and is served by the resolve', () => parkedPrewarmArm(SOURCE, checkRecord));
+
+  // The park has a ceiling: a warm that has been in flight longer than a mint
+  // would take is a failure in progress, and a pod must not wait seconds of ad
+  // for an optimisation. The pod mints its own source, exactly as before.
+  async function staleWarmArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(160);
+    // PRECONDITION, NAMED. `ageStandbyPrewarmKick` is a no-op when no warm is in
+    // flight, so an arm that skipped this measured a pod against a warm it never
+    // aged - the same class as a green that cannot fail.
+    const before = page.stats().standbyPrewarm();
+    if (!before.pending) {
+      record('a warm older than a mint never parks the pod: it mints its own source', false,
+        `no warm was in flight to age: ${JSON.stringify(before)}`);
+      return;
+    }
+    page.stats().ageStandbyPrewarmKick(3000); // in flight, but far past a mint
+    page.stats().adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    // POLL TO A DEADLINE, never a fixed margin: the pod's ask is its own task and
+    // the box decides when that task runs (measured 2026-11-26: a 15 ms margin
+    // read `asks:[]` on a loaded machine while the same arm passed quiet).
+    let podsAsk = [];
+    let wait = [];
+    for (let i = 0; i < 40 && !podsAsk.length; i += 1) {
+      await settle(25);
+      wait = page.logsOf('standby-prewarm-wait');
+      podsAsk = page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold');
+    }
+    record('a warm older than a mint never parks the pod: it mints its own source',
+      wait.length === 0 && podsAsk.length === 1 && page.stats().standbyPrewarmWaiters().length === 0,
+      `a stuck warm held the pod's only ask: ${JSON.stringify({
+        wait, asks: page.logsOf('standby-request'), parked: page.stats().standbyPrewarmWaiters(),
+        held: page.stats().adUiHeldAt(), active: page.stats().adActive(), prewarm: page.stats().standbyPrewarm(),
+        skips: page.logs().filter((l) => l.ev === 'ad-skip' || l.ev === 'ad-ui-hold').map((l) => l.ev + ':' + JSON.stringify(l.d.why || l.d.reason || l.d.act)),
+      })}`);
+  }
+  const RED_STALE_WARM = mutate([[
+    '      if (standbyPrewarm.pending && warmAge <= STANDBY_PREWARM_PARK_MS) {',
+    '      if (standbyPrewarm.pending) {',
+  ]]);
+  await redArm('RED: without the ceiling a warm stuck in flight parks a pod for its whole budget', RED_STALE_WARM, (src) => staleWarmArm(src));
+  await greenArm('a warm stuck in flight past a mint does not park the pod', () => staleWarmArm(SOURCE, checkRecord));
+
+  // The warm's own budget is the only clock: when it expires, the parked ask
+  // must be re-issued through the ordinary door instead of dying with the warm.
+  async function parkedTimeoutArm(src, record = strictRecord) {
+    const page = makePage(src);
+    page.stats().setPrewarmWaitMs(60);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(160);
+    page.stats().adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(10);
+    const wait = page.logsOf('standby-prewarm-wait');
+    record('the parked ask is a row before its warm expires',
+      wait.length === 1 && wait[0].d.ask === 'ad-ui-hold',
+      `the parked ask was silent: ${JSON.stringify(page.logsOf('standby-prewarm-wait'))}`);
+    await settle(120); // the 60 ms budget started with the 150 ms kick
+    const flush = page.logsOf('standby-prewarm-timeout-flush');
+    const podsAsk = page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold');
+    record('a warm that times out re-issues the parked ask through the ordinary door',
+      flush.length === 1 && flush[0].d.asks[0] === 'ad-ui-hold' && podsAsk.length === 1,
+      `the parked ask died with its warm: ${JSON.stringify({
+        flush, asks: page.logsOf('standby-request'), parked: page.stats().standbyPrewarmWaiters(),
+      })}`);
+  }
+  const RED_PARKED_TIMEOUT = mutate([[
+    "        const asks = standbyPrewarmWaiters.splice(0);\n        if (asks.length) {",
+    "        const asks = standbyPrewarmWaiters.splice(0);\n        if (false) {",
+  ]]);
+  await redArm('RED: without the flush a timed-out warm drops the ask that parked on it', RED_PARKED_TIMEOUT, (src) => parkedTimeoutArm(src));
+  await greenArm('a timed-out warm flushes its parked ask instead of dropping it', () => parkedTimeoutArm(SOURCE, checkRecord));
+
+  async function fallbackPrewarmArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(260);
+    // A peer's answer for another channel is a FAILED warm: it must not be
+    // cached and the pod must still ask for its own source.
+    page.bypass({ type: 'standby-start', url: WARM_URL, channel: 'other' });
+    await settle(15);
+    const failed = page.logsOf('standby-prewarm');
+    record('a failed warm is logged, never silent',
+      failed.length === 1 && failed[0].d.ok === false && failed[0].d.why === 'channel-changed',
+      `the failure had no row: ${JSON.stringify(failed)}`);
+    page.stats().adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(15);
+    const asked = page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold');
+    record('a failed warm falls back to the pod mint', asked.length === 1,
+      `the pod did not ask for a source: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    if (asked.length) page.bypass({ type: 'standby-start', url: FALLBACK_URL, channel: 'rodil' });
+    await settle(15);
+    page.bypass({ type: 'ad-hold' });
+    warmFrame(page);
+    await settle(25);
+    record('the pod still reveals without a warm source', page.logsOf('overlay-reveal').length === 1,
+      `the fallback did not reveal: ${JSON.stringify(page.logsOf('overlay-reveal'))}`);
+
+    // Expiry is the same optimisation: the key is discarded with a row and
+    // the forced ask still runs, without waiting 90 s of wall clock.
+    const stale = makePage(src);
+    setNative(stale, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await settle(260);
+    stale.bypass({ type: 'standby-start', url: WARM_URL, channel: 'rodil' });
+    await settle(15);
+    stale.stats().ageStandbyPrewarm(91000);
+    stale.stats().adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(15);
+    const expired = stale.logsOf('standby-prewarm').filter((l) => l.d.why === 'expired');
+    const busy = stale.logsOf('standby-refused').filter((l) => l.d.why === 'busy');
+    stale.bypass({ type: 'ad-hold' });
+    warmFrame(stale);
+    await settle(25);
+    record('an expired warm is named, never consumed, and the pod still reveals',
+      expired.length === 1 && expired[0].d.ok === false && busy.length === 1
+        && stale.logsOf('standby-prewarm-used').length === 0 && stale.logsOf('overlay-reveal').length === 1,
+      `expiry blocked or silenced the fallback: ${JSON.stringify({
+        rows: stale.logsOf('standby-prewarm'), refused: stale.logsOf('standby-refused'), reveal: stale.logsOf('overlay-reveal'),
+      })}`);
+  }
+  const RED_FALLBACK = mutate([[
+    "    requestStandby(0, true, 'ad-ui-hold');",
+    '    void 0; // RED: the fallback mint was removed',
+  ]]);
+  await redArm('RED: without the fallback mint the pod never reveals', RED_FALLBACK, (src) => fallbackPrewarmArm(src));
+  await greenArm('a failed pre-warm is not a precondition: the hold falls back to a mint and reveals', () => fallbackPrewarmArm(SOURCE, checkRecord));
+}
+
 async function main() {
+  if (PREWARM_ONLY) {
+    await prewarmArms();
+    const onlyFailed = checks.filter((c) => c.status === 'FAIL');
+    console.log(`RESULT ${onlyFailed.length ? 'FAIL' : 'PASS'} ad-time-continuity prewarm-only checks=${checks.length} failed=${onlyFailed.length}`);
+    process.exit(onlyFailed.length ? 1 : 0);
+  }
   // ---- 1. a hidden standby is pulled onto the live edge -------------------
   {
     const page = makeWorld();
@@ -270,7 +565,7 @@ async function main() {
     check('a silent frame is revealed at the bound, and the delay is stated', () => {
       assert(page.frame.style.opacity !== '1', 'the reveal did not wait at all');
     });
-    await new Promise((r) => setTimeout(r, 1750));
+    await settle(1750);
     check('...and the bound fires: reveal-behind is logged with the measured delay', () => {
       assert(page.frame.style.opacity === '1', 'the bound never revealed: the pod has no picture at all');
       const rec = page.logsOf('reveal-behind').pop();
@@ -294,7 +589,7 @@ async function main() {
     setNative(page, { ct: 100, edge: 1073741824, bufferedEnd: 101 });
     await pod(page);
     // the native is frozen for the pod: real time passes, currentTime does not
-    await new Promise((r) => setTimeout(r, 12200));
+    await settle(12200);
     page.bypass({ type: 'ad-end' });
     await settle(30);
     // THE CONTRACT THIS ARM NOW HOLDS IS THE OPPOSITE OF WHAT IT HELD BEFORE, and
@@ -330,7 +625,7 @@ async function main() {
     const page = makeWorld(mutated);
     setNative(page, { ct: 100, edge: 1073741824, bufferedEnd: 101 });
     await pod(page);
-    await new Promise((r) => setTimeout(r, 12200));
+    await settle(12200);
     page.bypass({ type: 'ad-end' });
     await settle(30);
     check('RED: without the runway clamp the hand-back seeks past the downloaded data', () => {
@@ -342,7 +637,7 @@ async function main() {
     const page = makeWorld();
     setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 }); // a REAL edge
     await pod(page);
-    await new Promise((r) => setTimeout(r, 2100));
+    await settle(2100);
     page.bypass({ type: 'ad-end' });
     await settle(30);
     check('a usable edge suppresses the wall-clock recovery (no double seek)', () => {
@@ -437,6 +732,578 @@ async function main() {
     });
   }
 
+  // ---- 2c. A HAND-BACK ONTO AN ELEMENT THAT CANNOT PLAY FORWARD WAITS -----
+  // Measured in the replica 2026-11-26 (dev-preroll-hold 1795677985765, 0.8.121):
+  // `ad-ui-release {act:'pod-end'}` at 14743 ms, `native-handoff {ct:0, se:16}`
+  // at 14747, `native-resume {rs:1}` x4 (15049, 15949, 17248, 18748) and the
+  // first `display-clock` LIVE at ~19 s. The clean frame was torn down while it
+  // was decoding (`cleanLat:6`) and the user watched a frozen native for ~4 s.
+  //
+  // A REVEALED live frame ADVANCES. `cleanFrameCanCover()` refuses a playhead
+  // that repeats its position across samples more than 2 s apart, so an arm that
+  // sends one sample and then waits measures that guard instead of the wait -
+  // the first version of these arms did exactly that (`covered:false` at 303 ms).
+  async function liveFrame(page, n, startPos = 100) {
+    for (let i = 0; i < n; i += 1) {
+      // 1x, not 3x: `cleanFrameAdvancing` refuses moved > expected*2 + 0.2,
+      // and a pump faster than real time silently marks the frame not-playing.
+      page.frameMsg(healthySt({ pos: startPos + i * 0.28, lat: 3 }));
+      await settle(300);
+    }
+  }
+  await greenArm('a hand-back onto a native without HAVE_FUTURE_DATA keeps the picture on screen', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    const wait = page.logsOf('handback-wait').pop();
+    assert(wait, 'the hand-back did not wait on an element at rs=1');
+    assert(wait.d.rs === 1, `rs ${JSON.stringify(wait.d.rs)}`);
+    assert(wait.d.capMs > 0, `no ceiling in the row: ${JSON.stringify(wait.d)}`);
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 0,
+      'the native was resumed while it could not play forward');
+    assert(page.logsOf('overlay-reveal').length > 0, 'the clean picture was never revealed, so there is nothing to wait on');
+    assert(page.stats().frameMounted() === true,
+      'the wait armed with the frame already torn down: the user sees the frozen element it was meant to hide');
+    assert(page.stats().handbackWait() !== null, 'the wait is not live, so the timer would never finish');
+    page.video.readyState = 4;
+    await settle(400);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready, 'no handback-ready row');
+    assert(ready.d.capped === false && ready.d.rs >= 3, `ready ${JSON.stringify(ready.d)}`);
+    assert(page.logsOf('native-resume').some((l) => l.d.tag === 'ad-end'), 'the native was never handed back');
+  });
+  // The ceiling: a native that never recovers still gets the hand-back it would
+  // have had, because a frame held forever is a worse defect than a frozen
+  // element the user can pause/unpause.
+  await greenArm('a native that never recovers is handed back at the ceiling, not held forever', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    page.bypass({ type: 'ad-end' });
+    await liveFrame(page, 11, 100); // 3.3 s of a healthy, advancing clean picture
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready, 'no handback-ready row after the ceiling');
+    assert(ready.d.capped === true, `capped=${JSON.stringify(ready.d)}`);
+    const tags = page.logsOf('native-resume').map((l) => l.d.tag + ':' + l.d.rs);
+    const tail = page.logs().slice(-14).map((l) => l.ev);
+    assert(page.logsOf('native-resume').some((l) => l.d.tag === 'ad-end'),
+      `the capped wait never handed back (resumes=${JSON.stringify(tags)} paused=${page.video.paused} revealed=${page.stats().revealed()} active=${page.stats().adActive()} tail=${JSON.stringify(tail)})`);
+  });
+  // A STARVED ELEMENT IS NOT A PARKED ONE. `pauseBeforeAd` records "the native
+  // was paused when the pod took over" and cannot tell his click from the page's
+  // own stall handling, so a live that stalls into a pod used to skip the wait
+  // and put the frozen element back (measured 2026-11-26, replica
+  // `dev-handback-wait` 1795721838098: `rs:2 paused:true` for 14 s before the pod,
+  // no `handback-wait`, `native-resume {rs:2, selfPaused:14.2}`, reload at 29 s).
+  await greenArm('a native that was already starved at take-over still gets the hand-back wait', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 31, rs: 2, paused: true });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    const wait = page.logsOf('handback-wait').pop();
+    assert(wait, `the pod end skipped the wait on a starved element paused=${page.video.paused} rs=${page.video.readyState}`
+      + ` parked=${page.stats().userParked ? page.stats().userParked() : '?'}`);
+    assert(wait.d.rs === 2, `rs ${JSON.stringify(wait.d.rs)}`);
+    assert(page.stats().frameMounted() === true,
+      'the wait armed with the frame already torn down, so the frozen element is what he sees');
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 0,
+      'the starved element was resumed before it could play forward');
+  });
+  // EVERY POD-END DOOR OWNS THE PICTURE, NOT JUST `ad-end`. Measured 2026-11-26
+  // (validation A3, re-measured at 0.8.128): a pod ended by the worker's
+  // `ad-fail` door removed a revealed, healthy frame and resumed a native at
+  // rs:1 with no `handback-wait` row at all - the 0.8.121 defect entering from a
+  // door the owner's own ring already showed (`native-handoff {podAgeMs:180008}`).
+  // `timeout` shares the arming sites (:3688, :4095, :4740) but is masked today:
+  // `AD_POD_MAX_MS = 60000` ends a tracked pod first (`ad-pod-max` ->
+  // `finishAdOverlay()` -> the `ad-end` door), so no arm can reach it without
+  // mutating a product constant; the set carries it as the net for a pod whose
+  // ad evidence never arrives, and the RED below keeps the scoping honest.
+  await greenArm('a pod ended by the ad-fail door keeps the picture while the native is starved', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-fail' });
+    await settle(60);
+    const wait = page.logsOf('handback-wait').pop();
+    const resumes = page.logsOf('native-resume').map((l) => l.d.tag + ':' + l.d.rs);
+    const waity = page.logsOf('handback-wait').map((l) => `${l.d.reason}@rs${l.d.rs}`);
+    assert(wait, `the ad-fail door handed a starved native back with no wait (resumes=${JSON.stringify(resumes)})`);
+    assert(wait.d.reason === 'ad-fail', `the wait names the wrong door: ${JSON.stringify(waity)}`);
+    assert(page.stats().frameMounted() === true, 'the frame was torn down before the native could decode');
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-fail').length === 0,
+      `the starved native was resumed by the ad-fail door the wait exists for (resumes=${JSON.stringify(resumes)})`);
+  });
+  // RED: the scoped door set restored -> the other doors reveal a frozen native.
+  const RED_AD_END_ONLY = mutate([[
+    'POD_END_REASONS.has(reason)',
+    "reason === 'ad-end'",
+  ]]);
+  await redArm('RED: scoping the hand-back wait to the ad-end door reveals a frozen native at the other doors', RED_AD_END_ONLY, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-fail' });
+    await settle(60);
+    // The CONTRACT, not the mutant: an `ad-fail` pod end with a revealed picture
+    // must arm the wait, so the mutant is the one that fails this assertion.
+    assert(page.logsOf('handback-wait').pop(),
+      'the mutant put a frozen element on screen at the ad-fail door with no wait');
+  });
+
+  const RED_PARK_SKIPS_WAIT = mutate([[
+    "      const waitRefused = (document.visibilityState && document.visibilityState !== 'visible') || !!userPausedInPod;",
+    "      const waitRefused = (document.visibilityState && document.visibilityState !== 'visible') || !!userPausedInPod || (!!overlay.pauseBeforeAd && !overlay.coldPreroll);",
+  ]]);
+  await redArm('RED: reading a pre-pod pause as a park skips the hand-back wait', RED_PARK_SKIPS_WAIT, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 31, rs: 2, paused: true });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    // The CONTRACT, not the mutant: the wait must exist for a starved element
+    // whatever parked it, so the mutant is the one that fails this.
+    const wait = page.logsOf('handback-wait').pop();
+    assert(wait, 'the mutant put a frozen element on screen at pod end with no wait');
+  });
+  // RED: the wait removed -> a frozen element is put on screen immediately.
+  const RED_NO_WAIT = mutate([[
+    '      if (wv && wrs < 3 && !waitRefused) {',
+    '      if (false) {',
+  ]]);
+  await redArm('RED: without the wait a frozen native is revealed at pod end', RED_NO_WAIT, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    // The arm asserts the CONTRACT, so the mutant breaks it: with the wait
+    // removed the pod end reveals a frozen element (`native-resume {rs:1}`) and
+    // no `handback-wait` row exists. Asserting the mutant's own behaviour here
+    // would pass on both sides and measure nothing.
+    const wait = page.logsOf('handback-wait').pop();
+    assert(wait, 'the mutant revealed a frozen native at pod end with no wait');
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 0,
+      'the mutant resumed the element while it could not play forward');
+  });
+  // A NEW POD ENDS THE WAIT. The wait deliberately keeps the OLD frame revealed,
+  // so `frame && revealed` is the normal state while it is armed and the ad-start
+  // branch used to return without mounting the new pod - or, on a source switch,
+  // let the stale poll see `!covered` and tear the REPLACEMENT frame down
+  // (~150 ms after it mounted). Found by the refutation pass on 0.8.122.
+  await greenArm('a new pod during the hand-back wait cancels it and keeps a picture up', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
+    await settle(400);
+    const cancelled = page.logsOf('handback-wait-cancelled');
+    assert(cancelled.length === 1 && cancelled[0].d.why === 'ad-start',
+      `the new pod did not cancel the wait: ${JSON.stringify(cancelled.map((l) => l.d.why))}`);
+    assert(page.logsOf('handback-ready').length === 0, 'the stale wait still ended the hand-back after the new pod');
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 0,
+      'the new pod handed the page back while it still owned the picture');
+    assert(page.stats().frameMounted() === true, 'the new pod has no frame up');
+    // The wait is not lost, it belongs to the NEXT hand-back: the pod that
+    // replaced it must be able to hand back on its own end.
+    page.bypass({ type: 'ad-end' });
+    await settle(300);
+    assert(page.logsOf('handback-wait').length === 2,
+      `the replacement pod's own pod end did not wait: waits=${page.logsOf('handback-wait').length}`);
+  });
+  // A WARM STANDBY MAY ARRIVE DURING THE WAIT. `finishAdOverlay` asks for one right
+  // after every pod end, so cancelling on a standby mount would drop the hand-back
+  // it arrived during and leave the native paused behind a muted standby.
+  await greenArm('a standby buffer arriving during the wait does not cancel it', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.stats().testStandby('https://clean.example/live.m3u8');
+    await settle(250);
+    assert(page.logsOf('handback-wait-cancelled').length === 0,
+      'a standby mount cancelled the hand-back wait');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the standby');
+    page.video.readyState = 4;
+    await settle(400);
+    assert(page.logsOf('native-resume').some((l) => l.d.tag === 'ad-end'), 'the hand-back never completed');
+  });
+  // A TRANSIENT BLIND SAMPLE IS NOT A LOST COVER: one heartbeat that repeats its
+  // position (or reports Paused) says nothing about the next 150 ms, and ending
+  // the wait on it is the frozen native this change exists to prevent.
+  // The cover it samples is a 1 Hz REPORT, so ~6 consecutive 150 ms polls re-read
+  // the same heartbeat: counting polls ended the wait at 452 ms after ONE `Paused`
+  // report, at rs=1 (measured on 0.8.123, `handback-ready {ms:452,
+  // why:'cover-lost'}`, refutation pass) - the frozen native this wait prevents.
+  await greenArm('one blind cover report does not end the hand-back wait', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.frameMsg(healthySt({ pos: 100.3, lat: 3, paused: true }));
+    await settle(1200); // longer than the report interval and than two poll ticks
+    assert(page.logsOf('handback-ready').length === 0,
+      'one blind report ended the wait and put the frozen native back on screen');
+    await liveFrame(page, 2, 100.6);
+    await settle(400);
+    assert(page.logsOf('handback-ready').length === 0, 'a recovered cover still ended the wait');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the blind report');
+  });
+  // The other direction, so the guard cannot pass by never losing a cover: a frame
+  // that reports itself blind twice, a report interval apart, IS lost.
+  await greenArm('two blind reports a report interval apart end the hand-back wait', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.frameMsg(healthySt({ pos: 100.3, lat: 3, paused: true }));
+    await settle(1100);
+    page.frameMsg(healthySt({ pos: 100.4, lat: 3, paused: true }));
+    await settle(500);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready, 'a cover that stayed blind across two reports never ended the wait');
+    assert(ready.d.why === 'cover-lost', `the wait ended as ${JSON.stringify(ready.d.why)}`);
+    assert(ready.d.ms < 3000, `the lost cover was only noticed at the ceiling: ${JSON.stringify(ready.d)}`);
+  });
+  // RED: poll counting restored -> one blind report ends the wait.
+  const RED_POLL_BLIND = mutate([
+    ["            } else if (!wait.blindAt || wait.blindStAt !== stAt) {\n", '            } else if (true) {\n'],
+    ["          const coverLost = !covered && (wait.blind || 0) >= 2\n            && Date.now() - (wait.blindAt || 0) >= HANDBACK_BLIND_MS;\n", "          const coverLost = !covered && (wait.blind || 0) >= 2;\n"],
+  ]);
+  await redArm('RED: a poll-counted blind window ends the wait on one report', RED_POLL_BLIND, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed in the mutant either, so this arm measures nothing');
+    page.frameMsg(healthySt({ pos: 100.3, lat: 3, paused: true }));
+    await settle(1200);
+    assert(page.logsOf('handback-ready').length === 0,
+      'the mutant revealed the frozen native after ONE blind report');
+  });
+  // THE USER'S OWN PLAY ENDS THE WAIT: holding our picture over a player he just
+  // took back is the 0.8.114 pause fight from the other side.
+  await greenArm('a user play during the hand-back wait ends it with its reason', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.document.fire({ type: 'keydown' });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    await settle(400);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready, 'the user play did not end the wait');
+    assert(ready.d.why === 'user-resume', `the wait ended as ${JSON.stringify(ready.d.why)}, not the user's play`);
+    assert(ready.d.capped === false, 'the wait ended as the ceiling, not the gesture');
+  });
+  // A GESTURE SOMEWHERE ELSE IS NOT A TAKEOVER. Measured on 0.8.123 (refutation
+  // pass): a click in chat 400 ms before Twitch's ad renderer called play() was
+  // read as the user's, ending the wait at 310 ms with the native at rs=1.
+  await greenArm('a click outside the player does not authorize a machine play', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    page.document.fire({ type: 'pointerdown', target: { tagName: 'DIV', closest: () => null } });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    await settle(400);
+    assert(page.logsOf('handback-ready').length === 0,
+      'a click outside the player authorized the page\'s own play and ended the wait');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the unrelated click');
+  });
+  // A play stamp left by an earlier gesture does not belong to THIS wait.
+  await greenArm('a resume from earlier in the pod does not end the hand-back wait', async () => {
+    const page = makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    page.document.fire({ type: 'keydown' });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    await settle(200);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(400);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    assert(page.logsOf('handback-ready').length === 0,
+      'a play from before the wait ended it (the stamp was not bound to this hand-back)');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the older gesture');
+  });
+  // RED: the location test removed -> a click outside the player authorizes the
+  // page's own play.
+  const RED_ANY_INPUT = mutate([[
+    '      if (!hasFreshInput() || !gestureAuthorizesPlay(t)) return typeof refuseValue === \'function\' ? refuseValue("markUserInput", "!hasFreshInput() || !gestureAuthorizesPlay(t)", undefined) : undefined; // machine play\n',
+    '      if (!hasFreshInput()) return; // machine play\n',
+  ]]);
+  await redArm('RED: without the location test any fresh input authorizes a machine play', RED_ANY_INPUT, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed in the mutant either, so this arm measures nothing');
+    page.document.fire({ type: 'pointerdown', target: { tagName: 'DIV', closest: () => null } });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    await settle(400);
+    assert(page.logsOf('handback-ready').length === 0,
+      'the mutant let a click outside the player end the hand-back wait');
+  });
+  // RED: both cancels removed -> a switch during the wait tears the replacement
+  // frame down 150 ms after it mounted.
+  const RED_NO_CANCEL = mutate([
+    ["        cancelHandbackWait('ad-start');\n", ''],
+    ["    if (!standby) cancelHandbackWait('start-overlay');\n", ''],
+  ]);
+  await redArm('RED: without the cancel a switch during the wait tears the new frame down', RED_NO_CANCEL, async (src) => {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs: 1 });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(200);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed in the mutant either, so this arm measures nothing');
+    page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil', switch: true });
+    await settle(400);
+    assert(page.logsOf('handback-wait-cancelled').length === 1,
+      'the mutant left the wait armed across a source switch');
+    assert(page.logsOf('handback-ready').length === 0,
+      'the stale wait tore down the frame the switch had just mounted');
+  });
+  async function waitArmPage(src, { rs = 1 } = {}) {
+    const page = src ? makeWorld({ adSource: src }) : makeWorld();
+    setNative(page, { ct: 30, edge: 40, bufferedEnd: 40, rs });
+    await pod(page);
+    await liveFrame(page, 2);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    assert(page.logsOf('handback-wait').length === 1, 'the wait never armed, so this arm measures nothing');
+    return page;
+  }
+  // 1. A retry belongs to the hand-back, not to the wait that is protecting it.
+  await greenArm('no native retry resumes the element behind an armed hand-back wait', async () => {
+    const page = await waitArmPage();
+    await settle(1400);
+    assert(page.stats().handbackWait() !== null, 'the wait ended before the retry window');
+    const retries = page.logsOf('native-resume').filter((l) => l.d.tag === '300ms' || l.d.tag === '1200ms');
+    assert(retries.length === 0, `a retry resumed the native behind the wait: ${JSON.stringify(retries.map((l) => l.d.tag + ':' + l.d.rs))}`);
+  });
+  const RED_RETRY_BEHIND_WAIT = mutate([
+    ["        return adLogState('handback-wait', { reason: wait.reason, rs: wrs,", "        adLogState('handback-wait', { reason: wait.reason, rs: wrs,"],
+    ["    if (!v || !v.isConnected || overlay.handbackWait) return typeof refuseValue === 'function' ? refuseValue(\"resumeNative\", \"!v || !v.isConnected || overlay.handbackWait\", undefined) : undefined;",
+      "    if (!v || !v.isConnected || overlay.handbackWait) return;"],
+    ['    if (!v || !v.isConnected || overlay.handbackWait) return;', '    if (!v || !v.isConnected) return;'],
+  ]);
+  await redArm('RED: a retry resumes the native while the wait is armed', RED_RETRY_BEHIND_WAIT, async (src) => {
+    const page = await waitArmPage(src);
+    await settle(1400);
+    const retries = page.logsOf('native-resume').filter((l) => l.d.tag === '300ms' || l.d.tag === '1200ms');
+    assert(retries.length === 0, `the mutant resumed the native behind the wait: ${JSON.stringify(retries.map((l) => l.d.tag + ':' + l.d.rs))}`);
+  });
+  // 2. One hand-back, one wait. A second DOM pod-end keeps the first one.
+  await greenArm('a second pod-end keeps the one live hand-back wait', async () => {
+    const page = await waitArmPage();
+    page.bypass({ type: 'ad-end' });
+    await settle(250);
+    assert(page.logsOf('handback-wait').length === 1, 'a second pod-end armed another wait');
+    assert(page.logsOf('handback-wait-cancelled').length === 0, 'the duplicate pod-end cancelled the live wait');
+    assert(page.logsOf('handback-wait-kept').length === 1, 'the duplicate pod-end was not reported');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the duplicate pod-end');
+  });
+  const RED_DUPLICATE_WAIT = mutate([
+    ["    if (hadWait && POD_END_REASONS.has(reason) && !opts.noWait) {\n      adLog('handback-wait-kept', { ms: Date.now() - overlay.handbackWait.at });\n      return;\n    }\n", ''],
+    ['!opts.noWait && !hadWait && POD_END_REASONS.has(reason)', '!opts.noWait && !overlay.handbackWait && POD_END_REASONS.has(reason)'],
+  ]);
+  await redArm('RED: a second pod-end cancels and re-arms the wait', RED_DUPLICATE_WAIT, async (src) => {
+    const page = await waitArmPage(src);
+    page.bypass({ type: 'ad-end' });
+    await settle(250);
+    assert(page.logsOf('handback-wait').length === 1,
+      `the mutant armed ${page.logsOf('handback-wait').length} waits for one hand-back`);
+  });
+  // 3. A new pod replaces the picture: end the wait before touching the element.
+  await greenArm('a new ad-hold cancels the hand-back wait before it pauses', async () => {
+    const page = await waitArmPage();
+    page.bypass({ type: 'ad-hold' });
+    await settle(60);
+    const cancelled = page.logsOf('handback-wait-cancelled');
+    assert(cancelled.length === 1 && cancelled[0].d.why === 'ad-hold',
+      `ad-hold did not cancel the wait: ${JSON.stringify(cancelled.map((l) => l.d.why))}`);
+    assert(page.stats().handbackWait() === null, 'the wait survived the new pod');
+  });
+  const RED_HOLD_WITHOUT_CANCEL = mutate([[
+    "        // A new pod replaces the protected picture. End the wait BEFORE this\n        // branch pauses the native or reveals a standby over it.\n        cancelHandbackWait('ad-hold');\n", '',
+  ]]);
+  await redArm('RED: ad-hold leaves the wait armed over the replacement', RED_HOLD_WITHOUT_CANCEL, async (src) => {
+    const page = await waitArmPage(src);
+    page.bypass({ type: 'ad-hold' });
+    await settle(60);
+    assert(page.logsOf('handback-wait-cancelled').length === 1,
+      'the mutant left the wait armed while a new pod took the picture');
+  });
+  // 4. A warm standby may replace the frame without being torn down by the
+  // wait it arrived during. The wait belongs to the ORIGINAL picture.
+  await greenArm('a standby replacing the protected frame survives the wait exit', async () => {
+    const page = await waitArmPage();
+    const before = page.frame;
+    page.stats().testStandbySwap('https://clean.example/next.m3u8');
+    await settle(60);
+    assert(page.frame && page.frame !== before, 'the standby never replaced the frame, so this arm measures nothing');
+    assert(page.logsOf('handback-wait-cancelled').length === 0, 'the warm standby cancelled the wait');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the replacement');
+    page.video.readyState = 4;
+    await settle(400);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready && ready.d.why === 'ready', `no ready exit after rs=4: ${JSON.stringify(ready && ready.d)}`);
+    assert(page.stats().frameMounted() === true, 'the wait tore down the standby it did not own');
+  });
+  const RED_TEARDOWN_REPLACEMENT = mutate([
+    ["    if (!opts.keepFrame) {\n      try { overlay.frame.remove(); } catch { /* ignore */ }\n    }\n", "    try { overlay.frame.remove(); } catch { /* ignore */ }\n"],
+    ['    if (!opts.keepFrame) overlay.frame = null;', '    overlay.frame = null;'],
+  ]);
+  await redArm('RED: the wait tears down the standby that replaced its frame', RED_TEARDOWN_REPLACEMENT, async (src) => {
+    const page = await waitArmPage(src);
+    page.stats().testStandbySwap('https://clean.example/next.m3u8');
+    await settle(60);
+    page.video.readyState = 4;
+    await settle(400);
+    assert(page.stats().frameMounted() === true, 'the mutant removed the replacement frame at hand-back');
+  });
+  // 5. The blind counter reads REPORTS, and a replacement frame still reports.
+  await greenArm('two blind reports still end the wait after a standby replaces the frame', async () => {
+    const page = await waitArmPage();
+    page.stats().testStandbySwap('https://clean.example/next.m3u8');
+    await settle(60);
+    page.frameMsg(healthySt({ pos: 110, lat: 3, paused: true }));
+    await settle(1100);
+    page.frameMsg(healthySt({ pos: 110.1, lat: 3, paused: true }));
+    await settle(500);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready && ready.d.why === 'cover-lost', `the lost cover was not believed: ${JSON.stringify(ready && ready.d)}`);
+    assert(ready.d.ms < 3000, `the lost cover was only noticed at the ceiling: ${JSON.stringify(ready.d)}`);
+    assert(page.stats().frameMounted() === true, 'the cover-lost exit tore down the replacement frame');
+  });
+  const RED_ZERO_ST_AT = mutate([[
+    '            const stAt = overlay.lastStAt || 0;', '            const stAt = 0;',
+  ]]);
+  await redArm('RED: a report clock stuck at zero makes cover-lost unreachable', RED_ZERO_ST_AT, async (src) => {
+    const page = await waitArmPage(src);
+    page.stats().testStandbySwap('https://clean.example/next.m3u8');
+    await settle(60);
+    page.frameMsg(healthySt({ pos: 110, lat: 3, paused: true }));
+    await settle(1100);
+    page.frameMsg(healthySt({ pos: 110.1, lat: 3, paused: true }));
+    await settle(500);
+    const ready = page.logsOf('handback-ready').pop();
+    assert(ready && ready.d.why === 'cover-lost',
+      `the mutant could only leave at the ceiling: ${JSON.stringify(ready && ready.d)}`);
+  });
+  // 6. The wait is released BEFORE a new pod's hold asks for its own freeze.
+  await greenArm('a new pod is held before the wait that would refuse its freeze is released', async () => {
+    const page = await waitArmPage();
+    page.video.paused = false;
+    page.stats().setAdUiDetailForTest(() => ({ kind: 'countdown' }));
+    page.stats().adTestClock({ clearHold: true });
+    page.stats().stopAdOverlay('switch');
+    await settle(20);
+    const logs = page.logs();
+    const iCancel = logs.findIndex((l) => l.ev === 'handback-wait-cancelled' && l.d.why === 'switch');
+    const iHold = logs.findIndex((l) => l.ev === 'ad-ui-hold' && l.d.act === 'ad-after-reveal');
+    assert(iCancel >= 0 && iHold >= 0 && iCancel < iHold,
+      `the new pod's hold ran before the release: cancel=${iCancel} hold=${iHold}`);
+  });
+  const RED_HOLD_BEFORE_CANCEL = mutate([[
+    "    cancelHandbackWait(reason);\n    const revealedAd = adUiHoldTarget();\n    if (revealedAd) holdAfterReveal(revealedAd);\n",
+    "    const revealedAd = adUiHoldTarget();\n    if (revealedAd) holdAfterReveal(revealedAd);\n    cancelHandbackWait(reason);\n",
+  ]]);
+  await redArm('RED: a new pod is held while the wait still refuses its freeze', RED_HOLD_BEFORE_CANCEL, async (src) => {
+    const page = await waitArmPage(src);
+    page.video.paused = false;
+    page.stats().setAdUiDetailForTest(() => ({ kind: 'countdown' }));
+    page.stats().adTestClock({ clearHold: true });
+    page.stats().stopAdOverlay('switch');
+    await settle(20);
+    const logs = page.logs();
+    const iCancel = logs.findIndex((l) => l.ev === 'handback-wait-cancelled' && l.d.why === 'switch');
+    const iHold = logs.findIndex((l) => l.ev === 'ad-ui-hold' && l.d.act === 'ad-after-reveal');
+    assert(iCancel >= 0 && iHold >= 0 && iCancel < iHold,
+      `the mutant held the pod before releasing the wait: cancel=${iCancel} hold=${iHold}`);
+  });
+  // 7. A hold is not a second writer on the element the wait owns.
+  await greenArm('a hold cannot pause the native while the hand-back wait owns it', async () => {
+    const page = await waitArmPage();
+    page.video.paused = false;
+    assert(page.stats().pauseNativeForHold(page.video) === false, 'pauseNativeForHold claimed a pause it did not make');
+    assert(page.video.paused === false, 'a second writer paused the native behind the wait');
+    assert(page.stats().handbackWait() !== null, 'the wait did not survive the refused pause');
+  });
+  const RED_HOLD_PAUSE = mutate([[
+    '      if (overlay.handbackWait) return false; // a live hand-back owns this element\n', '',
+  ]]);
+  await redArm('RED: a hold pauses the native behind the wait', RED_HOLD_PAUSE, async (src) => {
+    const page = await waitArmPage(src);
+    page.video.paused = false;
+    page.stats().pauseNativeForHold(page.video);
+    assert(page.video.paused === false, 'the mutant paused the element the wait needs to reach HAVE_FUTURE_DATA');
+  });
+  // 8. Nor is a second resume: ad-ui-release and the retries share the gate.
+  const SECOND_RESUME_SOURCE = mutate([[
+    '    if (overlay.adActive) return;\n    if (overlay.frame && !overlay.standby) return;\n', '',
+  ]]);
+  await greenArm('a second resume cannot hand the native back while the wait is live', async () => {
+    const page = await waitArmPage(SECOND_RESUME_SOURCE);
+    page.stats().resumeNativeIfAllowed(page.video, 'ad-ui-release', { seek: true });
+    await settle(20);
+    const rows = page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-ui-release');
+    assert(rows.length === 0, `a second writer resumed the native behind the wait: ${JSON.stringify(rows.map((l) => l.d))}`);
+  });
+  const RED_SECOND_RESUME = mutate([
+    ['    if (overlay.adActive) return;\n    if (overlay.frame && !overlay.standby) return;\n', ''],
+    ["    if (!v || !v.isConnected || overlay.handbackWait) return typeof refuseValue === 'function' ? refuseValue(\"resumeNative\", \"!v || !v.isConnected || overlay.handbackWait\", undefined) : undefined;",
+      "    if (!v || !v.isConnected || overlay.handbackWait) return;"],
+    ['    if (!v || !v.isConnected || overlay.handbackWait) return;', '    if (!v || !v.isConnected) return;'],
+  ]);
+  await redArm('RED: a second writer resumes the native behind the wait', RED_SECOND_RESUME, async (src) => {
+    const page = await waitArmPage(src);
+    page.stats().resumeNativeIfAllowed(page.video, 'ad-ui-release', { seek: true });
+    await settle(20);
+    const rows = page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-ui-release');
+    assert(rows.length === 0,
+      `the mutant handed the native back twice: ${JSON.stringify(rows.map((l) => l.d.tag + ':' + l.d.rs))}`);
+  });
+
   // ---- 3. the user's sound decision wins ----------------------------------
   {
     const page = makeWorld();
@@ -523,9 +1390,9 @@ async function main() {
     page.bypass({ type: 'ad-hold' });
     await settle(40);
     const covered = page.logsOf('cold-cover').length > 0;
-    const started = Date.now();
+    const started = clock.now();
     await settle(boundMutated ? 12600 : 9600); // past 9 s, or past 12 s for the mutant
-    return { page, covered, elapsed: Date.now() - started };
+    return { page, covered, elapsed: clock.now() - started };
   }
   {
     const { page, covered } = await coldCoverArm(SOURCE, false);
@@ -682,23 +1549,29 @@ async function main() {
     for (let i = 0; i < 3; i++) page.frameMsg(healthySt({ pos: 33, lat: 3, buffered: 8 }));
     await settle(60);
     // Exactly the reported shape: the edge is 9 s away, the buffer holds 8.6.
-    for (let i = 0; i < 3; i++) page.frameMsg(healthySt({ pos: 36, lat: 9, buffered: 8.6 }));
+    for (let i = 0; i < 3; i++) { page.frameMsg(healthySt({ pos: 36 + i * 0.4, lat: 9, buffered: 8.6 })); await settle(220); }
     await settle(10);
     const before = page.seeks().length;
     for (let i = 0; i < 4; i++) {
-      page.frameMsg(healthySt({ pos: 41 + i * 5, lat: 9, buffered: 8.6 }));
+      page.frameMsg(healthySt({ pos: 37.2 + i * 2.2, lat: 9, buffered: 8.6 }));
       await settle(2200); // past the 2 s catch-up throttle
     }
     check('a catch-up never seeks when the buffer already reaches the edge', () => {
       const rows = page.logsOf('overlay-catchup');
       assert(rows.length === 0, `catch-up fired ${rows.length}x on an edge the buffer already reaches: ${JSON.stringify(rows.map((r) => r.d))}`);
       assert(page.seeks().length === before, `the clean player was seeked ${page.seeks().length - before}x`);
+      const st = page.stats().overlayState();
+      // The decision is made from the NEWEST report, and the throttle clock
+      // proves the refusals above were the buffer rule and not the 2 s gate.
+      assert(st.lastSt && Math.abs(Number(st.lastSt.pos) - 37.2 - 3 * 2.2) < 0.01,
+        `the catch-up did not read the newest report: lastSt=${JSON.stringify(st.lastSt && st.lastSt.pos)}`);
+      assert(!st.catchupAt, 'a refused catch-up armed the throttle clock it never used');
     });
   }
   {
     // RED: drop the buffer-frontier rule and the same samples DO jump.
     const page = makeWorld({
-      adSource: mutate([['    if (overlay.revealed && !force) return false;', '    if (false) return false;']]),
+      adSource: mutate([['    if (overlay.revealed && !force) return typeof refuseValue === \'function\' ? refuseValue("catchUpClean", "overlay.revealed && !force", false) : false;', '    if (false) return false;']]),
     });
     page.bypass({ type: 'ad-hold' });
     page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
@@ -852,7 +1725,7 @@ async function main() {
     // here is long enough that the WATCHED-OFFSET landing (`behind - cleanLat`)
     // is still a forward seek, and short enough that the pod-sized escape
     // (`POD_RECOVER_MIN`) does not apply: only the readiness guard can save it.
-    await new Promise((r) => setTimeout(r, 5200));
+    await settle(5200);
     const writes = [];
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -888,7 +1761,7 @@ async function main() {
     setNative(page, { ct: 468, edge: 1073741824, bufferedEnd: 468 });
     page.video.readyState = 1;
     await pod(page);
-    await new Promise((r) => setTimeout(r, 5200));
+    await settle(5200);
     const writes = [];
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -927,7 +1800,7 @@ async function main() {
     await pod(page);
     // A pod long enough that the escape hatch WOULD fire: `behind` grows with
     // the wall clock, so the whole wait is the defect's own precondition.
-    await new Promise((r) => setTimeout(r, 16000));
+    await settle(16000);
     const writes = [];
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -969,7 +1842,7 @@ async function main() {
     setNative(page, { ct: 30.1, edge: 1073741824, bufferedEnd: 42.4 });
     page.video.readyState = 2;
     await pod(page);
-    await new Promise((r) => setTimeout(r, 16000));
+    await settle(16000);
     const writes = [];
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -1007,7 +1880,7 @@ async function main() {
     // needs a target the element can actually reach.
     setNative(page, { ct: 100, edge: 1073741824, bufferedEnd: 130 });
     await pod(page);
-    await new Promise((r) => setTimeout(r, 12200));
+    await settle(12200);
     // Count every write to the native clock from here on.
     const writes = [];
     let clock = page.video.currentTime;
@@ -1050,7 +1923,7 @@ async function main() {
     // not be what produces the second write.
     setNative(page, { ct: 100, edge: 1073741824, bufferedEnd: 130 });
     await pod(page);
-    await new Promise((r) => setTimeout(r, 12200));
+    await settle(12200);
     let writes = 0;
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -1091,6 +1964,8 @@ async function main() {
       assert(lag[0].d.sentAgeMs != null && lag[0].d.sentAgeMs < 400, `sentAgeMs=${lag[0].d.sentAgeMs}`);
       assert(page.logsOf('audio-mismatch').length === 0, 'a lagging report was logged as a real disagreement');
       assert(page.muteSent().filter((m) => m === false).length > before, 'the unmute was not re-sent');
+      assert(page.stats().overlayState().audioStaleLogged === true,
+        'the lag row was emitted without the field that keeps it to one per streak');
     });
   }
   {
@@ -1116,6 +1991,9 @@ async function main() {
       assert(mm[0].d.heldMs >= 400, `heldMs=${mm[0].d.heldMs}`);
       assert(page.logsOf('audio-stale-report').length === 1, 'the streak did not start as a lag row');
       assert(page.muteSent().filter((m) => m === false).length > before, 'the unmute was not re-sent');
+      const st = page.stats().overlayState();
+      assert(st.audioMismatchLogged === true, 'the mismatch row was not recorded as one per streak');
+      assert(st.audioDisagreeSince > 0, 'the disagreement clock the streak is measured from was never started');
     });
   }
   {
@@ -1196,54 +2074,229 @@ async function main() {
       assert(l[0].d.act === 'paused', `act=${JSON.stringify(l[0].d.act)}`);
       assert(api.adUiHeldAt() > 0, 'the hold did not record when it started');
     });
-    // 2. the page calls play() again: one pause is not enough
+    // 2. THE MACHINE play: Twitch's ad renderer calls play() with no gesture.
+    // Clear the input clock so this arm cannot inherit a pointerdown from
+    // setup and accidentally measure the USER path.
+    api.adTestClock({ clearInput: true });
     page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
     api.adUiHoldTick();
     await settle(5);
-    check('the page taking the pause back is re-asserted, not accepted', () => {
+    check('a machine play (no gesture) is re-asserted, not accepted', () => {
       assert(page.video.paused === true, 'Twitch resumed the ad and the hold gave up');
+      assert(api.userPlayAt() === 0, `a gestureless play was stamped as a user play (${api.userPlayAt()})`);
     });
-    // 3. the ad ends with no pod ever starting: the player comes back by itself
+    // 2b. THE GESTURE-BEARING COMPANION. Same play event, but a real input
+    // first: the hold releases once and the 500 ms tick never takes it back.
+    page.document.fire({ type: 'keydown' });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    api.adUiHoldTick();
+    await settle(5);
+    check('a fresh user play releases the hold and is not re-paused', () => {
+      assert(api.userPlayAt() > 0, 'the user play was not stamped');
+      assert(page.video.paused === false, 'the tick undid the user unpause');
+      assert(api.adUiHeldAt() === 0, 'the hold stamp survived the user play');
+      assert(page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'user-resume').length === 1,
+        'the user resume was not logged exactly once');
+    });
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(5);
+    check('the episode failed by the user is not re-held', () => {
+      assert(page.video.paused === false, 'the same episode took the picture back');
+    });
+    // 3. the ad ends after the user took back: nothing is left frozen.
     api.adUiRelease();
     await settle(30);
-    check('an ad with no clean source hands the player back on its own', () => {
-      assert(page.video.paused === false, 'the hold left the player frozen after the ad');
+    check('an ad the user took back stays his after it ends', () => {
+      assert(page.video.paused === false, 'the ad-end path re-paused the user picture');
       const r = page.logsOf('ad-ui-release').pop();
       assert(!!r, 'the release wrote no line');
-      assert(r.d.act === 'resume', `act=${JSON.stringify(r.d.act)}`);
-      assert(r.d.reasserts >= 1, `reasserts=${JSON.stringify(r.d.reasserts)} does not count the take-back`);
+      assert(r.d.act === 'playing', `act=${JSON.stringify(r.d.act)}`);
     });
   }
-  // A banner or a squeezeback is not a playing ad: the hold must not cost the
-  // user his picture there.
+  // ---- 4. A PAUSE IS THE USER'S ONLY WITH A REAL INPUT BESIDE IT ---------
+  // Owner ring 2026-11-26 (0.8.116, twitch.tv/buzzyi_): alt-tabbed, the page
+  // paused its OWN element inside a playlist pod (`ad-tick playing while
+  // owned=6`), the listener stamped `ad-ui-hold {act:"user-pause", ct:3.4}`
+  // with nobody at the keyboard, and `userPausedInPod` then refused every
+  // hand-back resume for the rest of the pod - `native-handoff
+  // {resume:NEVER, podAge:3m12.1}` with the picture parked. That is the report
+  // verbatim: "a live pausou enquanto eu estava alt tab".
+  {
+    const page = makeWorld();
+    const api = page.stats();
+    setNative(page, { ct: 120, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(300); // OUR take-over pause (`selfPausedAt`) must age out first
+    api.adTestClock({ clearInput: true });
+    page.video.pause();
+    page.document.fire({ type: 'pause', target: page.video });
+    await settle(10);
+    check('a machine pause inside a pod is not the user parking the picture', () => {
+      const rows = page.logsOf('ad-ui-hold');
+      const stamped = rows.filter((r) => r.d.act === 'user-pause');
+      assert(stamped.length === 0,
+        `a gestureless pause was stamped as the user's: ${JSON.stringify(stamped.map((r) => r.d))}`);
+      const refused = rows.filter((r) => r.d.act === 'pause-refused');
+      assert(refused.length === 1,
+        `the refusal was not recorded exactly once: ${JSON.stringify(rows.map((r) => r.d.act))}`);
+      assert(refused[0].d.sinceInputMs == null, `the refusal invented an input age: ${JSON.stringify(refused[0].d)}`);
+    });
+    page.bypass({ type: 'ad-end' });
+    await settle(400);
+    check('...and that pod still gives the picture back at the hand-back', () => {
+      assert(page.video.paused === false,
+        'the hand-back left the element parked after a pause nobody made');
+    });
+  }
+  {
+    // The companion: the same two events WITH a gesture are the user's, and
+    // the hand-back must then leave his picture alone.
+    const page = makeWorld();
+    const api = page.stats();
+    setNative(page, { ct: 120, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(300); // OUR take-over pause (`selfPausedAt`) must age out first
+    page.document.fire({ type: 'keydown' });
+    page.video.pause();
+    page.document.fire({ type: 'pause', target: page.video });
+    await settle(10);
+    check('a pause with a fresh input is the user\'s, and the row names the input', () => {
+      const rows = page.logsOf('ad-ui-hold').filter((r) => r.d.act === 'user-pause');
+      assert(rows.length === 1, `user-pause rows=${JSON.stringify(rows.map((r) => r.d))}`);
+      assert(typeof rows[0].d.inputAgeMs === 'number',
+        `the accepted pause did not name the input that authorized it: ${JSON.stringify(rows[0].d)}`);
+    });
+    page.bypass({ type: 'ad-end' });
+    await settle(400);
+    check('...and a player HE parked stays parked at the hand-back', () => {
+      assert(page.video.paused === true, 'the ad path restarted a player the user paused');
+    });
+  }
+  // RED: without the input clock any pause that is not ours becomes the user's,
+  // which is the measured production behaviour.
+  {
+    const blindPause = mutate([[
+      "      if (!hasFreshInput()) {\n        if (!userPauseRefusedLogged) {",
+      "      if (false) {\n        if (!userPauseRefusedLogged) {",
+    ]]);
+    const page = makeWorld({ adSource: blindPause });
+    const api = page.stats();
+    setNative(page, { ct: 120, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(300); // OUR take-over pause (`selfPausedAt`) must age out first
+    api.adTestClock({ clearInput: true });
+    page.video.pause();
+    page.document.fire({ type: 'pause', target: page.video });
+    await settle(10);
+    check('RED: without the input clock a machine pause parks the picture for the pod', () => {
+      const stamped = page.logsOf('ad-ui-hold').filter((r) => r.d.act === 'user-pause');
+      assert(stamped.length === 1,
+        `the mutant refused the pause: this arm measures nothing (${JSON.stringify(page.logsOf('ad-ui-hold').map((r) => r.d.act))})`);
+    });
+  }
+  // RED: the pre-fix play listener had no input clock, so a gesture did not
+  // release the hold and the very next tick re-paused the user's unpause.
+  {
+    const blind = mutate([[
+      "      const pod = adUiHeldAt ? 'hold' : (overlay.adActive || overlay.revealed ? 'playlist' : null);",
+      "      if (!adUiHeldAt || userResumedHeld()) return;\n      const pod = null;",
+    ]]);
+    const page = makeWorld({ adSource: blind });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    const api = page.stats();
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(5);
+    page.document.fire({ type: 'keydown' });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    api.adUiHoldTick();
+    await settle(5);
+    check('RED: without the input clock the user unpause is undone by the tick', () => {
+      assert(page.video.paused === true, 'the mutant honoured the gesture: this arm measures nothing');
+      assert(page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'user-resume').length === 0,
+        'the mutant logged a user resume');
+    });
+  }
+  // A BARE banner on an unshrunk player is the control: an ad surface, but
+  // the full-size picture must never be paused over it.
   {
     const page = makeWorld();
     setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
     const api = page.stats();
-    check('a small squeezeback does not pause the stream', () => {
-      assert(api.adHoldWorthy({ kind: 'wrapper', w: 240, h: 135 }, page.video) === false,
-        'a 240x135 squeezeback was judged a playing ad');
+    check('a bare banner on an unshrunk player does not pause the stream', () => {
+      assert(api.adHoldWorthy({ kind: 'wrapper', w: 160, h: 90 }, page.video) === false,
+        'a 160x90 bare banner was judged a playing ad');
       assert(api.adHoldWorthy({ kind: 'wrapper', w: 1280, h: 720 }, page.video) === true,
         'a full-size wrapper was not judged a playing ad');
       assert(api.adHoldWorthy({ kind: 'aria', label: 'Anúncio (0:12)' }, page.video) === true,
         'the countdown label was not judged a playing ad');
     });
-    api.adUiHold({ kind: 'wrapper', w: 240, h: 135 });
+    api.adUiHold({ kind: 'wrapper', w: 160, h: 90 });
     await settle(5);
-    check('the squeezeback hold is a no-op in effect', () => {
-      assert(page.video.paused === false, 'the squeezeback paused the picture');
+    check('the bare-banner hold is a no-op in effect', () => {
+      assert(page.video.paused === false, 'the bare banner paused the picture');
     });
   }
-  // 4. RED: without the area/label gate every wrapper is an ad.
+  // 4. RED: without the width gate any wrapper is an ad.
   {
-    const blind = mutate([["      return detail.w * detail.h >= 0.5 * r.width * r.height;", "      return true;"]]);
+    const blind = mutate([["      return detail.w >= 0.5 * r.width; // a wide lower third is a played ad", "      return true;"]]);
     const page = makeWorld({ adSource: blind });
     setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
-    page.stats().adUiHold({ kind: 'wrapper', w: 240, h: 135 });
+    page.stats().adUiHold({ kind: 'wrapper', w: 160, h: 90 });
     await settle(5);
-    check('RED: a wrapper-only gate pauses the stream on a squeezeback', () => {
+    check('RED: a wrapper-only gate pauses the stream on a bare banner', () => {
       assert(page.video.paused === true,
-        'the mutant refused the squeezeback too: this arm is not measuring the gate');
+        'the mutant refused the bare banner too: this arm is not measuring the gate');
+    });
+  }
+  // ---- 10e. A NEW AD AFTER REVEAL IS NOT A HAND-BACK --------------------
+  // The clean frame revealed; Twitch starts another pod before ad-end. The
+  // old `adActive || revealed` gate skipped it, and hand-back resumed the
+  // native straight onto the live ad.
+  {
+    const page = makeWorld();
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(40);
+    check('precondition: the pod revealed and froze the native', () => {
+      assert(page.logsOf('overlay-reveal').length === 1, 'no clean picture revealed');
+      assert(page.video.paused === true, 'the native was not frozen for the hand-back');
+    });
+    const api = page.stats();
+    api.setAdUiDetailForTest(() => ({ kind: 'wrapper', w: 1280, h: 720 }));
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('a new ad after reveal is held, never resumed onto', () => {
+      const named = page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'ad-after-reveal');
+      assert(named.length === 1, `the new ad was not named exactly once: ${JSON.stringify(page.logsOf('ad-ui-hold'))}`);
+      assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 0,
+        'the hand-back resumed the native onto the new ad');
+      assert(page.video.paused === true, 'the new ad kept playing');
+    });
+  }
+  {
+    const blind = mutate([
+      ['    if (revealedAd) holdAfterReveal(revealedAd);', '    if (false) holdAfterReveal(revealedAd);'],
+      ['    const target = adUiHoldTarget();\n    if (target) {', '    const target = null;\n    if (target) {'],
+      ['      if (v && !revealedAd) {', '      if (v) {'],
+      ['    if (overlay.adEndTries < 3 && adUiPresent()) {', '    if (false) {'],
+    ]);
+    const page = makeWorld({ adSource: blind });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(40);
+    check('RED precondition: the mutant revealed the clean picture too', () => {
+      assert(page.logsOf('overlay-reveal').length === 1, 'the mutant never revealed');
+    });
+    page.stats().setAdUiDetailForTest(() => ({ kind: 'wrapper', w: 1280, h: 720 }));
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('RED: the pre-fix hand-back resumes the native onto the live ad', () => {
+      assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length >= 1,
+        'the mutant never resumed: this arm measures nothing');
+      assert(page.video.paused === false, 'the mutant kept the native parked');
     });
   }
   // 5. THE FREEZE: our own pause must not be read as the user parking the player.
@@ -1326,11 +2379,17 @@ async function main() {
     // The cooldown's clause, exactly as shipped: refuse while a pod just ended
     // AND the page does not show a hold-worthy ad right now.
     check('the cooldown reads adHoldWorthy, not a bare adUiDetail()', () => {
-      const src = fs.readFileSync('twitch-adblock.js', 'utf8');
-      // Find the clause by its CONDITION, not by the constant: the comment
-      // above it is long enough to eat any fixed-size window.
-      const at = src.indexOf('!adHoldWorthy(adUiDetail(), mainVideo())');
-      assert(at > 0, 'the cooldown hatch is not the strong predicate in this file');
+      // Resolve from the suite's own directory: MEASURED 2026-11-26, this arm
+      // failed with `ENOENT .../kicktwitchyoutube_instagram/twitch-adblock.js`
+      // when the suite was started from the repo root, so it asserted on cwd
+      // instead of on the file it names.
+      const src = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
+      // The cooldown now reads the SAME owning predicate as both start doors:
+      // `podEvidence()` asks `adHoldWorthy()`, and the hatch reads its verdict.
+      const strong = src.indexOf('adHoldWorthy(d, mainVideo())');
+      assert(strong > 0, 'the shared evidence predicate no longer asks adHoldWorthy');
+      const at = src.lastIndexOf('!ev.worthy');
+      assert(at > strong, 'the cooldown hatch is not the strong predicate in this file');
       // ...and it must sit inside the cooldown clause, not somewhere else.
       const cool = src.lastIndexOf('AD_REOPEN_COOLDOWN_MS &&', at);
       assert(cool > 0 && at - cool < 900,
@@ -1406,7 +2465,7 @@ async function main() {
     const blind = mutate([
       ['if (b.end(i) - b.start(i) >= HEALTH_BUFFER_SEC + 0.5 && b.end(i) - ct < HEALTH_BUFFER_SEC) {',
         'if (b.end(i) - b.start(i) >= 2 && b.end(i) - ct < 0.5) {'],
-      ['if (ahead >= HEALTH_BUFFER_SEC || target === null) return false;', 'if (ahead >= 0.5 || target === null) return false;'],
+      ['      if (ahead >= HEALTH_BUFFER_SEC || target === null) return typeof refuseValue === \'function\' ? refuseValue("nudgeNativeToBuffer", "ahead >= HEALTH_BUFFER_SEC || target === null", false) : false;', 'if (ahead >= 0.5 || target === null) return false;'],
     ]);
     const page = makeWorld({ adSource: blind });
     // 1.0 s of runway: above the old 0.5 s gate and below the health gate's 3 s,
@@ -1446,7 +2505,7 @@ async function main() {
       assert(page.video.paused === true, 'the hold never paused the element: this arm measures nothing');
     });
     // Past COLD_COVER_BOUND_MS with no clean picture available.
-    await new Promise((r) => setTimeout(r, 3200));
+    await settle(3200);
     check('a hold whose pod never arrived hands the player back playing', () => {
       assert(page.video.paused === false,
         'the native was left paused with no ad and no clean player: "a live pausou e tive q despausar"');
@@ -1456,13 +2515,13 @@ async function main() {
   // RED: the pre-fix frame-less exit leaves the element paused.
   {
     const blind = mutate([
-      ["      try {\n        const nv = mainVideo();\n        if (nv && nv.isConnected && nv.paused && !resumeRefusedByUser(nv)) {\n          resumeNative(nv, 'no-frame-exit');\n          armNativeRecovery(nv, 'no-frame-exit');\n        }\n      } catch { /* ignore */ }",
+      ["      try {\n        const nv = mainVideo();\n        if (!revealedAd && nv && nv.isConnected && nv.paused && !resumeRefusedByUser(nv)) {\n          resumeNative(nv, 'no-frame-exit');\n          armNativeRecovery(nv, 'no-frame-exit');\n        }\n      } catch { /* ignore */ }",
        "      try { const nv = mainVideo(); void nv; } catch { /* ignore */ }"],
     ]);
     const page = makeWorld({ adSource: blind });
     setNative(page, { ct: 300, edge: 400, bufferedEnd: 400 });
     page.bypass({ type: 'ad-hold', channel: 'rodil' });
-    await new Promise((r) => setTimeout(r, 3200));
+    await settle(3200);
     check('RED: without the frame-less resume the held native stays paused', () => {
       assert(page.video.paused === true, 'the mutant resumed the element: this arm is not measuring the exit');
     });
@@ -1702,9 +2761,7 @@ async function main() {
   // start a pod the moment the overlay stopped reporting a picture for one tick.
   // Once the overlay has owned the page, a pod needs OWNER_CLEAR_MS of silence.
   {
-    const realNow = Date.now;
-    let skew = 0;
-    Date.now = () => realNow() + skew;
+    clock.setSkew(0);
     try {
       const page = makePage(SOURCE);
       setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
@@ -1721,14 +2778,14 @@ async function main() {
         assert(!page.frame, 'the ad path built a clean player one tick after the owner attribute blinked');
         assert(page.logsOf('ad-skip').length === 2, `after the blink: ad-skip was logged ${page.logsOf('ad-skip').length} time(s)`);
       });
-      skew += 4100; // past OWNER_CLEAR_MS: the overlay really did let go
+      clock.setSkew(4100); // past OWNER_CLEAR_MS: the overlay really did let go
       page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
       await settle(30);
       check('after the clear window the ad path protects the page again', () => {
         assert(!!page.frame, 'the ad path never resumed after the owner went away for good');
       });
     } finally {
-      Date.now = realNow;
+      clock.setSkew(0);
     }
   }
 
@@ -1820,7 +2877,7 @@ async function main() {
     // guard BEFORE the reset test, and both arms would measure nothing.
     page.video.buffered = { length: 1, start: () => 0, end: () => 12 };
     page.video.readyState = 4;
-    await new Promise((r) => setTimeout(r, 3200));
+    await settle(3200);
     const writes = [];
     let clock = page.video.currentTime;
     Object.defineProperty(page.video, 'currentTime', {
@@ -1846,8 +2903,8 @@ async function main() {
     // RED: the pre-fix arithmetic, which reads the reset as a pod-sized deficit.
     const page = makeWorld({
       adSource: mutate([[
-        '          if (advanced < -RESUME_GAP_SEC) {',
-        '          if (false) {',
+        '          } else if (advanced < -RESUME_GAP_SEC) {',
+        '          } else if (false) {',
       ]]),
     });
     setNative(page, { ct: 211.8, edge: 1073741824, bufferedEnd: 212.9 });
@@ -1858,7 +2915,7 @@ async function main() {
     // guard BEFORE the reset test, and both arms would measure nothing.
     page.video.buffered = { length: 1, start: () => 0, end: () => 12 };
     page.video.readyState = 4;
-    await new Promise((r) => setTimeout(r, 3200));
+    await settle(3200);
     page.bypass({ type: 'ad-end' });
     await settle(150);
     check('RED: without the reset guard the reload is read as a pod-sized deficit', () => {
@@ -1868,6 +2925,115 @@ async function main() {
       assert(rec.length === 1, `the mutant did not seek (${rec.length} rows), so the arm above measures nothing`);
       assert(rec[0].d.behind > 200,
         `the mutant's deficit ${rec[0].d.behind} does not describe the reload-plus-pod the defect reports`);
+    });
+  }
+
+  // ---- 11b-2. HIDDEN TAB + DVR OFFSET: never snap to the live edge --------
+  // Owner ring ms 723133: `native-resume-visible {ct:314.3, tag:"ad-end"}` ->
+  // `native-edge-unusable {from:314.3, rs:2}` ->
+  // `native-edge-recover {behind:611.7, from:314.3, to:922.9}` -> the native
+  // landed at the live edge instead of his DVR position. The hidden-tab gap
+  // was counted as element freeze, and the take-over was behind the edge.
+  function trackSeeks(page) {
+    const writes = [];
+    let ct = page.video.currentTime;
+    Object.defineProperty(page.video, 'currentTime', {
+      configurable: true,
+      get: () => ct,
+      set: (x) => { writes.push(+Number(x).toFixed(1)); ct = x; },
+    });
+    return writes;
+  }
+  {
+    const page = makeWorld();
+    setNative(page, { ct: 314.3, edge: 922.9, bufferedEnd: 922.9 });
+    await pod(page, { pos: 100, lat: 3 });
+    await settle(30);
+    const api = page.stats();
+    const clock = api.adTestClock();
+    assert(clock.userDvr === true, `the take-over offset was not classified as DVR: ${JSON.stringify(clock)}`);
+    page.document.visibilityState = 'hidden';
+    page.document.hidden = true;
+    page.document.fire({ type: 'visibilitychange' });
+    await settle(10);
+    assert(api.adTestClock().hiddenAt > 0, 'hiddenAt was not stamped on the hidden tab');
+    page.showTab();
+    await settle(5);
+    assert(api.adTestClock().hiddenGapMs > 0 && api.adTestClock().hiddenAt === 0,
+      `the hidden gap was not accounted for: ${JSON.stringify(api.adTestClock())}`);
+    // The measured 12 s gap, injected so the arm is exact and fast.
+    api.adTestClock({ hiddenGapMs: 12000 });
+    const writes = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('a hidden-tab gap never becomes a recovery seek to the live edge', () => {
+      assert(page.logsOf('native-edge-recover').length === 0,
+        `recovery fired on a hidden-tab gap: ${JSON.stringify(page.logsOf('native-edge-recover')[0] && page.logsOf('native-edge-recover')[0].d)}`);
+      assert(writes.every((w) => w < 500), `the native was snapped to live: ${JSON.stringify(writes)}`);
+      assert(page.logsOf('native-seek-declined').some((l) => l.d.why === 'hidden-tab'),
+        'the declined seek was not named in the ring');
+    });
+  }
+  {
+    const blind = mutate([
+      ['        const elapsed = overlay.holdAt\n          ? Math.max(0, (Date.now() - overlay.holdAt - hiddenMs) / 1000)\n          : 0;',
+        '        const elapsed = overlay.holdAt\n          ? Math.max(0, (Date.now() - overlay.holdAt) / 1000)\n          : 0;'],
+      ['        if (hiddenMs > 1000) {', '        if (false) {'],
+      ['        overlay.userDvr = overlay.holdBehind > POD_RECOVER_MIN && overlay.holdCt > POD_RECOVER_MIN;', '        overlay.userDvr = false;'],
+      ['        if (target > want && hiddenMs <= 1000 && !overlay.userDvr) {', '        if (target > want) {'],
+      ["          why = why ? 'edge-recover+catchup' : 'catchup';", "          why = 'edge-recover';"],
+    ]);
+    const page = makeWorld({ adSource: blind });
+    setNative(page, { ct: 314.3, edge: 922.9, bufferedEnd: 922.9 });
+    await pod(page, { pos: 100, lat: 3 });
+    await settle(30);
+    page.stats().adTestClock({ hiddenGapMs: 12000 });
+    const writes = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('RED: the pre-fix recovery snaps the DVR player to the live edge', () => {
+      const rec = page.logsOf('native-edge-recover');
+      assert(rec.length === 1, `the mutant did not recover (${rec.length} rows): this arm measures nothing`);
+      assert(rec[0].d.to > 900, `target ${rec[0].d.to} is not the live edge (922.9)`);
+      assert(writes.some((w) => w > 900), `the native did not move to the edge: ${JSON.stringify(writes)}`);
+    });
+  }
+  {
+    const page = makeWorld();
+    setNative(page, { ct: 314.3, edge: 922.9, bufferedEnd: 922.9 });
+    await pod(page, { pos: 100, lat: 3 });
+    await settle(30);
+    page.stats().adTestClock({ holdAgeMs: 12000 }); // visible pod, no hidden gap
+    const writes = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('a DVR offset is preserved as holdCt + elapsed, not the live edge', () => {
+      const rec = page.logsOf('native-edge-recover');
+      assert(rec.length === 1, `no recovery row: ${JSON.stringify(page.logsOf('native-catchup'))}`);
+      assert(rec[0].d.why === 'user-dvr', `why=${JSON.stringify(rec[0].d.why)}`);
+      assert(Math.abs(rec[0].d.to - 326.3) < 2, `to ${rec[0].d.to} is not holdCt(314.3) + elapsed(12)`);
+      assert(writes.every((w) => w < 500), `the hand-back sought to live: ${JSON.stringify(writes)}`);
+    });
+  }
+  {
+    const blind = mutate([
+      ['        overlay.userDvr = overlay.holdBehind > POD_RECOVER_MIN && overlay.holdCt > POD_RECOVER_MIN;', '        overlay.userDvr = false;'],
+      ['        if (target > want && hiddenMs <= 1000 && !overlay.userDvr) {', '        if (target > want) {'],
+      ["          why = why ? 'edge-recover+catchup' : 'catchup';", "          why = 'edge-recover';"],
+      ['        if (overlay.userDvr && hiddenMs <= 1000 && elapsed > RESUME_GAP_SEC) {', '        if (false) {'],
+    ]);
+    const page = makeWorld({ adSource: blind });
+    setNative(page, { ct: 314.3, edge: 922.9, bufferedEnd: 922.9 });
+    await pod(page, { pos: 100, lat: 3 });
+    await settle(30);
+    page.stats().adTestClock({ holdAgeMs: 12000 });
+    trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    check('RED: without the DVR guard the hand-back seeks to the live edge', () => {
+      const rec = page.logsOf('native-edge-recover');
+      assert(rec.length === 1, `the mutant did not recover (${rec.length} rows): this arm measures nothing`);
+      assert(rec[0].d.to > 900, `target ${rec[0].d.to} is not the live edge (922.9)`);
     });
   }
 
@@ -1951,13 +3117,35 @@ async function main() {
     setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
     await pod(page, { pos: 100, lat: 3 });
     // playing-not-healthy arm: unhealthy Playing report
-    page.frameMsg({ t: 'st', st: { state: 'Playing', paused: false, muted: true, rs: 4, buffered: 0.5, pos: 102, lat: 12, dur: 0, q: { name: '360p' }, lv: 0, bw: 400000 } });
+    page.frameMsg({ t: 'st', st: { state: 'Playing', paused: false, muted: true, rs: 2, buffered: 0.5, pos: 102, lat: 12, dur: 0, q: { name: '360p' }, lv: 0, bw: 400000 } });
     await settle(30);
     const pnh = page.logsOf('playing-not-healthy').pop();
     check('A: playing-not-healthy carries lv and bw from frame st payload', () => {
       assert(pnh, 'no playing-not-healthy row');
       assert(pnh.d.lv === 0, `lv ${JSON.stringify(pnh.d.lv)}`);
       assert(pnh.d.bw === 400000, `bw ${JSON.stringify(pnh.d.bw)}`);
+    });
+    check('A: playing-not-healthy NAMES the gate that refused it', () => {
+      assert(pnh.d.why === 'rs', `why ${JSON.stringify(pnh.d.why)} (rs:2 must be named 'rs')`);
+    });
+  }
+  {
+    // The replica's own refusal (dev-preroll-hold 1795677250450, 916 ms): rs=4,
+    // 2.92 s buffered, and a playhead that advanced 0.07 s in 0.74 s. The gate
+    // was RIGHT to wait; the row said `why:null`, so it could not say so.
+    const page = makeWorld();
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await pod(page, { pos: 100, lat: 3 });
+    const st = (pos) => ({ t: 'st', st: { state: 'Playing', paused: false, muted: true, rs: 4, buffered: 2.92, pos, lat: 3, dur: 0, q: { name: '720p' }, lv: 2, bw: 1400000 } });
+    page.frameMsg(st(25.01));
+    await settle(740);
+    page.frameMsg(st(25.08));
+    await settle(30);
+    const pnh = page.logsOf('playing-not-healthy').pop();
+    check('A: a frame that advanced 0.07s in 0.74s is refused as advancing, with the movement', () => {
+      assert(pnh, 'no playing-not-healthy row');
+      assert(pnh.d.why === 'advancing', `why ${JSON.stringify(pnh.d.why)}`);
+      assert(pnh.d.advanced === false && Math.abs(Number(pnh.d.moved) - 0.07) < 0.02, `moved ${JSON.stringify(pnh.d.moved)} advanced ${JSON.stringify(pnh.d.advanced)}`);
     });
   }
   {
@@ -1976,13 +3164,13 @@ async function main() {
   {
     // RED: pre-fix playing-not-healthy had no lv/bw fields
     const old = mutate([[
-      "              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos, why: posFrozen ? 'pos-frozen' : null, lv: m.st.lv == null ? null : m.st.lv, bw: m.st.bw == null ? null : m.st.bw });",
-      "              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos, why: posFrozen ? 'pos-frozen' : null });",
+      "              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos, why: refuseWhy, advanced: advancing, moved: (overlay.prevSt && typeof overlay.prevSt.pos === 'number' && typeof m.st.pos === 'number') ? +(Number(m.st.pos) - Number(overlay.prevSt.pos)).toFixed(2) : null, lv: m.st.lv == null ? null : m.st.lv, bw: m.st.bw == null ? null : m.st.bw });",
+      "              adLog('playing-not-healthy', { rs: m.st.rs, buffered: m.st.buffered, pos: m.st.pos });",
     ]]);
     const page = makeWorld({ adSource: old });
     setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
     await pod(page, { pos: 100, lat: 3 });
-    page.frameMsg({ t: 'st', st: { state: 'Playing', paused: false, muted: true, rs: 4, buffered: 0.5, pos: 102, lat: 12, dur: 0, q: { name: '360p' }, lv: 0, bw: 400000 } });
+    page.frameMsg({ t: 'st', st: { state: 'Playing', paused: false, muted: true, rs: 2, buffered: 0.5, pos: 102, lat: 12, dur: 0, q: { name: '360p' }, lv: 0, bw: 400000 } });
     await settle(30);
     const pnh = page.logsOf('playing-not-healthy').pop();
     check('A RED: pre-fix playing-not-healthy omits lv/bw', () => {
@@ -2103,8 +3291,740 @@ async function main() {
         `the mutant cleared the refusal too: ${JSON.stringify(row && row.d)}`);
     });
   }
+
+  // ---- 17. A PLAYLIST POD MUST NOT UNDO A USER RESUME --------------------
+  // `ad-hold` opens this pod with no DOM ad, so `adUiHeldAt` is never stamped.
+  // The shipped play handler returned at that guard, the freeze stamp stayed
+  // set, and the next real 500 ms tick paused the element the user resumed.
+  const playlistResumeRed = mutate([[
+    "      const pod = adUiHeldAt ? 'hold' : (overlay.adActive || overlay.revealed ? 'playlist' : null);",
+    "      if (!adUiHeldAt || userResumedHeld()) return;\n      const pod = null;",
+  ]]);
+  async function playlistResumeArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    page.bypass({ type: 'ad-hold' });
+    await settle(10);
+    assert(page.video.paused === true, 'precondition: ad-hold did not pause the native');
+    assert(page.stats().adUiHeldAt() === 0, 'precondition: a DOM hold was stamped');
+    page.document.fire({ type: 'keydown' }); // a fresh gesture, not a machine play
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video }); // the REAL play listener
+    await settle(600); // at least one real 500 ms tick body
+    assert(page.video.paused === false,
+      `the pod's next tick re-paused the user resume (paused=${page.video.paused})`);
+    const rows = page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'user-resume');
+    assert(rows.length === 1, `user-resume rows=${JSON.stringify(rows.map((r) => r.d))}`);
+    assert(rows[0].d.pod === 'playlist', `pod=${JSON.stringify(rows[0].d.pod)}`);
+  }
+  await redArm('a playlist-pod user resume is re-paused by the next tick', playlistResumeRed, playlistResumeArm);
+  await greenArm('a fresh user play releases a playlist pod and is not re-paused', () => playlistResumeArm(SOURCE));
+
+  // ---- 18. A USER PAUSE DURING THE POD SURVIVES HAND-BACK ----------------
+  // A real `pause` event (no gesture: the user used the control) after the
+  // take-over is the user's decision. The four ad-end retries must not start
+  // that element again; only a later fresh play clears the decision.
+  const userPauseRed = mutate([[
+    '    if (userPausedInPod || (overlay.pauseBeforeAd && !overlay.coldPreroll)) return true;',
+    '    if (overlay.pauseBeforeAd && !overlay.coldPreroll) return true;',
+  ]]);
+  async function userPauseArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    await settle(300); // let OUR take-over pause stamp age out
+    page.document.fire({ type: 'keydown' });
+    page.video.play();
+    page.document.fire({ type: 'play', target: page.video });
+    await settle(10);
+    page.video.pause();
+    page.document.fire({ type: 'pause', target: page.video }); // the REAL pause listener
+    await settle(10);
+    assert(page.video.paused === true, 'precondition: the user pause did not park the element');
+    const beforeEnd = page.logsOf('native-resume').length;
+    page.bypass({ type: 'ad-end' });
+    await settle(4300); // 300 / 1200 / 2500 / 4000 ms hand-back retries
+    assert(page.video.paused === true,
+      `hand-back resumed a player the user parked (paused=${page.video.paused})`);
+    assert(page.logsOf('native-resume').length === beforeEnd,
+      `a retry resumed the user-parked element: ${JSON.stringify(page.logsOf('native-resume').map((l) => l.d.tag))}`);
+  }
+  await redArm('a user pause during the pod is resumed at hand-back', userPauseRed, userPauseArm);
+  await greenArm('a user pause during the pod stays paused across all four hand-back retries', () => userPauseArm(SOURCE));
+
+  // ---- 19. native-handoff BELONGS TO A POD END ---------------------------
+  const handoffRed = mutate([
+    ['      const podEnd = !!overlay.holdAt && !overlay.nativeHandoffLogged;', '      const podEnd = !wasStandby;'],
+    [
+      '        overlay.holdAt = 0;\n        overlay.holdCt = 0;\n        overlay.nativeHandoffLogged = true;\n      }',
+      '      }',
+    ],
+  ]);
+  async function handoffArm(src) {
+    const idle = makeWorld({ adSource: src });
+    setNative(idle, { ct: 397, edge: 400, bufferedEnd: 400 });
+    for (let i = 0; i < 3; i++) {
+      // A frame without an `ad-hold` take-over: the standby-timeout / ad-only /
+      // clean-stall shape that used to print a hand-back with no pod at all.
+      idle.bypass({ type: 'ad-start', url: `https://clean.example/live${i}.m3u8`, channel: 'rodil', switch: true });
+      await settle(15);
+      idle.bypass({ type: 'ad-end' });
+      await settle(15);
+    }
+    assert(idle.logsOf('native-handoff').length === 0,
+      `no pod took over but ${idle.logsOf('native-handoff').length} hand-backs were logged`);
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await pod(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    assert(page.logsOf('native-handoff').length === 1,
+      `one real pod end logged ${page.logsOf('native-handoff').length} rows`);
+    for (let i = 0; i < 3; i++) {
+      // The real pod ended. These three teardowns have no NEW take-over, but
+      // the old `holdAt` survived when no recovery seek consumed it.
+      page.bypass({ type: 'ad-start', url: `https://clean.example/after${i}.m3u8`, channel: 'rodil', switch: true });
+      await settle(15);
+      page.bypass({ type: 'ad-end' });
+      await settle(15);
+    }
+    assert(page.logsOf('native-handoff').length === 1,
+      `stale take-over stamp logged ${page.logsOf('native-handoff').length} hand-backs`);
+  }
+
+  // ---- 11. THE WORKER'S PLAYLIST IS THE PAGE'S AD PATH ------------------
+  // The replica's patched worker saw 14 ad-bearing playlists and the ring had
+  // ZERO playlist-derived ad-hold rows: playlists are fetched inside the
+  // player worker, so the page fetch hook never saw one. Drive the real
+  // BroadcastChannel message and measure the pod it must open.
+  const WORKER_AD = {
+    type: 'playlist',
+    url: 'https://video-edge-a.playlist.ttvnw.net/v1/playlist/live.m3u8?pt=popout',
+    extinf: 7, adExtinf: 3, adOnly: true, hasStitched: true,
+    adExtinfSamples: ['#EXTINF:2.000,', '#EXTINF:2.000,', '#EXTINF:4.000,'],
+    changed: false,
+  };
+  const WORKER_CLEAN = { ...WORKER_AD, adExtinf: 0, adOnly: false, hasStitched: false, adExtinfSamples: [] };
+  async function workerRouteArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    await warmStandby(page, { pos: 100, lat: 3, buffered: 8 });
+    page.debug(WORKER_AD);
+    await settle(20);
+    assert(page.stats().adActive() === true, `the ad playlist did not open a pod: ${JSON.stringify(page.bypassPosts())}`);
+    const posts = page.bypassPosts().filter((p) => p.type === 'ad-hold');
+    assert(posts.length === 1, `expected one ad-hold post, got ${posts.length}`);
+    const p = posts[0];
+    assert(p.from === 'worker-playlist' && p.extinf === 7 && p.adExtinf === 3 && p.adOnly === true &&
+      p.hasStitched === true && p.adSec === 8,
+      `the playlist evidence did not ride the post: ${JSON.stringify(p)}`);
+    const row = page.logsOf('bypass-msg').find((l) => l.d.type === 'ad-hold' && l.d.from === 'worker-playlist');
+    assert(row && row.d.adSec === 8, `the ring row does not name the trigger: ${JSON.stringify(row && row.d)}`);
+    const wr = page.logsOf('worker-playlist').pop();
+    assert(wr && wr.d.adSec === 8, `worker-playlist row has no adSec: ${JSON.stringify(wr && wr.d)}`);
+    page.debug(WORKER_CLEAN);
+    page.debug(WORKER_CLEAN);
+    await settle(60);
+    assert(page.stats().adActive() === false, 'two clean playlists did not close the pod');
+    assert(page.logsOf('native-handoff').length === 1,
+      `the pod end wrote ${page.logsOf('native-handoff').length} hand-backs`);
+  }
+  const redWorkerRoute = mutate([[
+    "        if (playlistBypassChannel) playlistBypassChannel.postMessage({\n          type: 'ad-hold',",
+    "        if (false && playlistBypassChannel) playlistBypassChannel.postMessage({\n          type: 'ad-hold',",
+  ]]);
+  await redArm('RED: without the worker ad-hold post the ad playlist never opens a pod', redWorkerRoute, workerRouteArm);
+  await greenArm('a real worker ad playlist posts ad-hold with evidence and a clean streak hands back', () => workerRouteArm(SOURCE));
+
+  // ---- 11b. A COLD-COVER POD MUST ACCEPT ITS OWN CLEAN SOURCE -----------
+  // Replica: the worker playlist arrived BEFORE the standby URL, and the
+  // standby-start was refused by the pod it was meant to end (no frame, yet
+  // `held`), so the ad played to the end under a cover that never painted.
+  async function coldCoverStandbyArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    page.debug(WORKER_AD); // no standby exists yet
+    await settle(10);
+    assert(page.stats().adActive() === true, 'the worker playlist did not open a pod');
+    assert(page.logsOf('cold-cover').length === 1, 'no cold cover was taken');
+    page.bypass({ type: 'standby-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
+    await settle(20);
+    assert(!!page.frame, 'the active pod refused the clean source it needs to end');
+    assert(page.stats().adActive() === true, 'mounting the standby cleared the pod claim');
+    page.frameMsg({ t: 'ready' });
+    for (let i = 0; i < 3; i++) page.frameMsg(healthySt({ pos: 30, lat: 3, buffered: 8 }));
+    await settle(20);
+    assert(page.logsOf('overlay-reveal').length === 1,
+      `the pod never showed its clean picture: ${JSON.stringify(page.logsOf('overlay-reveal'))}`);
+  }
+  const redColdStandby = mutate([[
+    '        if ((overlay.held || overlay.adActive) && overlay.frame) return;',
+    '        if (overlay.held || overlay.adActive) return;',
+  ]]);
+  await redArm('RED: a held cold pod refuses the standby that would cover it', redColdStandby, coldCoverStandbyArm);
+  const redStandbyClaim = mutate([[
+    '    overlay.adActive = standby ? overlay.adActive : true;',
+    '    overlay.adActive = !standby;',
+  ]]);
+  await redArm('RED: mounting a standby clears the cold pod claim', redStandbyClaim, coldCoverStandbyArm);
+  await greenArm('a cold-cover pod mounts its clean source and reveals it', () => coldCoverStandbyArm(SOURCE));
+
+  // ---- 11b2. THE HOST REFUSAL NAMES ITSELF, ONCE ------------------------
+  // Measured live: our token rewrite puts the page's own stream on a cloudfront `index-muted` variant,
+  // which the live-media host test rejects, so the playlist pod route never runs there. The refusal is
+  // now a row (once per load, never a heartbeat) instead of silence.
+  async function hostRefusalArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    const onCloudfront = { ...WORKER_AD, url: 'https://d2vi6trrdongqn.cloudfront.net/x_kaicenat_1/index-muted-AAA.m3u8' };
+    page.debug(onCloudfront);
+    page.debug(onCloudfront);
+    page.debug(onCloudfront);
+    await settle(20);
+    const rows = page.logsOf('ad-skip').filter((l) => l.d.from === 'worker-url');
+    assert(rows.length === 1, `expected one host refusal row, got ${rows.length}`);
+    assert(rows[0].d.reason === 'no-ad-evidence' && rows[0].d.adOnly === true,
+      `the row does not name what was refused: ${JSON.stringify(rows[0].d)}`);
+    assert(page.stats().adActive() === false, 'the host refusal opened a pod');
+  }
+  const redHostSample = mutate([[
+    '      if (workerUrlRefused) return;\n      workerUrlRefused = true;\n',
+    '',
+  ]]);
+  await redArm('RED: without the once-per-load guard every playlist refresh writes a refusal', redHostSample, hostRefusalArm);
+  await greenArm('a playlist the host test rejects is refused with a row, once per load', () => hostRefusalArm(SOURCE));
+
+  // ---- 11c. THE TRANSPORT OF THE PLAYER'S OWN PLAYLIST IS EVIDENCE -------
+  // A clean playlist writes no row (a transition, not a sample), so before this
+  // row existed "no ad served" and "the player's own playlist never reached the
+  // digest" were the same ring: measured live 2026-11-27, 13 minutes with
+  // `worker-hooked=worker+worker` and nothing of the player's own in the digest.
+  // One row per transport per page load names the loader carrying the stream.
+  async function transportRowArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    const cleanOn = (transport) => page.debug({ ...WORKER_CLEAN, transport });
+    cleanOn('xhr');
+    cleanOn('xhr');
+    cleanOn('fetch');
+    await settle(20);
+    const rows = page.logsOf('worker-transport');
+    assert(rows.length === 2, `expected one row per transport, got ${rows.length}: ${JSON.stringify(rows.map((l) => l.d))}`);
+    const xhr = rows.find((l) => l.d.transport === 'xhr');
+    const fet = rows.find((l) => l.d.transport === 'fetch');
+    assert(xhr && fet, 'the rows do not name both transports');
+    assert(xhr.d.liveMedia === true && xhr.d.host === 'video-edge-a.playlist.ttvnw.net',
+      `the xhr row does not name the live host: ${JSON.stringify(xhr.d)}`);
+    assert(xhr.d.extinf === 7 && xhr.d.adExtinf === 0, `the row does not carry the first playlist: ${JSON.stringify(xhr.d)}`);
+  }
+  const redTransportSample = mutate([[
+    '          if (!stats.workerTransports[tr]) {',
+    '          if (true) {',
+  ]]);
+  await redArm('RED: without the once-per-transport guard every playlist writes a row', redTransportSample, transportRowArm);
+  await greenArm('one row per transport names the loader carrying the live stream', () => transportRowArm(SOURCE));
+
+  // ---- 12. THE TICK MUST NOT CALL ITS OWN PAUSE A NATIVE PAUSE -----------
+  // Replica ring, same millisecond: `ad-ui-hold {act:"paused"}` then
+  // `{act:"skip", why:"native-paused"}`. The DOM tick runs adUiHold() then
+  // adUiHoldTick(); the pause between them is ours.
+  async function sameTickArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    const api = page.stats();
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    await settle(5);
+    api.adUiHoldTick();
+    const rows = page.logsOf('ad-ui-hold');
+    assert(rows.some((l) => l.d.act === 'paused'), 'the hold never wrote its pause');
+    assert(!rows.some((l) => l.d.act === 'skip' && l.d.why === 'native-paused'),
+      `the tick refused the pause it had just issued: ${JSON.stringify(rows.map((l) => l.d))}`);
+    assert(page.video.paused === true, 'the hold did not keep the native frozen');
+    // The same pause is still ours a second later (a cold cover at 285 ms was
+    // re-detected at 3650 ms in the fixed replica run). Re-taking the hold must
+    // refresh the attribution, not call the frozen native a refusal.
+    api.adTestClock({ selfPauseAgeMs: 1000, clearHold: true });
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    api.adUiHoldTick();
+    assert(page.logsOf('ad-ui-hold').some((l) => l.d.act === 'already-paused'),
+      'the second hold did not see the paused element');
+    assert(!page.logsOf('ad-ui-hold').some((l) => l.d.act === 'skip' && l.d.why === 'native-paused'),
+      `an old pause of ours was called a native pause: ${JSON.stringify(page.logsOf('ad-ui-hold').map((l) => l.d))}`);
+  }
+  const redSameTick = mutate([[
+    "      if (overlay.selfPausedAt && Date.now() - overlay.selfPausedAt <= AD_UI_OWN_PAUSE_MS) {\n        adLog('ad-ui-hold', { act: 'reassert', own: 'hold', ct: +Number(v.currentTime || 0).toFixed(1) });\n        return;\n      }\n      return adUiTickSkip('native-paused');",
+    "      return adUiTickSkip('native-paused');",
+  ]]);
+  await redArm('RED: without the own-pause guard the same tick writes skip native-paused', redSameTick, sameTickArm);
+  const redColdAttribution = mutate([[
+    '      if (selfPausedRecently()) overlay.selfPausedAt = adUiHeldAt;\n',
+    '',
+  ]]);
+  await redArm('RED: an old pause of ours is re-labelled native-paused on re-take', redColdAttribution, sameTickArm);
+  await greenArm('a hold never reports its own pause as a native pause, even after a cold cover', () => sameTickArm(SOURCE));
+
+  // ---- 13. A HOLD THAT EXPIRES HANDS BACK THE PICTURE -------------------
+  // Replica: `native-resume {behind:15.6, ct:0.4}` while the mounted clean
+  // frame was healthy at pos 22.8. `behind` was computed and never used.
+  async function holdExpiryArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    await warmStandby(page, { pos: 22.8, lat: 3.1, buffered: 8 });
+    const api = page.stats();
+    api.adUiHold({ kind: 'wrapper', w: 1280, h: 720 });
+    api.adTestClock({ holdUiAgeMs: 12500 });
+    api.adUiHoldTick();
+    await settle(20);
+    assert(page.logsOf('ad-ui-hold').some((l) => l.d.act === 'handed-to-clean'),
+      `the expired hold did not hand back the clean picture: ${JSON.stringify(page.logsOf('ad-ui-hold').map((l) => l.d))}`);
+    assert(api.adActive() === true && api.revealed() === true, 'the clean frame was not raised');
+    assert(page.video.paused === true, 'the native was resumed onto the parked ad frame');
+  }
+  const redHoldExpiry = mutate([[
+    `      if (v0 && v0.isConnected && !resumeRefusedByUser(v0)) {
+        if (cleanFrameCanCover()) {
+          revealOverlay('hold-expired');
+          adLog('ad-ui-hold', { act: 'handed-to-clean', ct: ct0 });
+        } else {
+          resumeNative(v0, 'hold-expired');
+        }
+      }`,
+    "      if (v0 && v0.isConnected && v0.paused) resumeNative(v0, 'hold-expired', { seek: false });",
+  ]]);
+  await redArm('RED: the pre-fix hold expiry resumes the parked ad frame', redHoldExpiry, holdExpiryArm);
+  await greenArm('an expired hold reveals the healthy mounted clean player', () => holdExpiryArm(SOURCE));
+  // ---- 14. THE REVEAL GATE MEASURES A DECODING FRAME, NOT A BUFFER SNAPSHOT
+  // Owner ring 0.8.115: reveal 11.0 s after ad-hold, q:"360p", hold 2.86 at
+  // rs=4 with latSrc "hls". The 3 s floor called that frame unhealthy on every
+  // heartbeat although its position advanced at 1x. The replica's owner-shape
+  // arm (KO_REPLICA_NO_INFLIGHT=1) reproduced it: hold 2.85/2.02, no reveal at
+  // 4/9/13 s and the ad painted end to end. This arm feeds exactly that shape.
+  async function drainedLiveArm(src) {
+    const page = makePage(src);
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    page.bypass({ type: 'ad-hold' });
+    page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
+    await settle(20);
+    page.frameMsg({ t: 'ready' });
+    page.frameMsg(healthySt({ pos: 37.1, lat: 3.3, buffered: 2.86 }));
+    await settle(600);
+    page.frameMsg(healthySt({ pos: 37.7, lat: 3.3, buffered: 2.86 }));
+    await settle(20);
+    assert(page.logsOf('overlay-reveal').length === 1,
+      `a decoding frame at hold 2.86 was never revealed: ${JSON.stringify(page.logs().map((l) => l.ev))}`);
+    assert(page.logsOf('playing-not-healthy').length === 0
+      && page.logsOf('overlay-nudge').length === 0
+      && page.logsOf('overlay-stall-stop').length === 0,
+      `a decoding frame was treated as stalled: ${JSON.stringify(page.logsOf('playing-not-healthy').map((l) => l.d))}`);
+  }
+  const RED_DRAINED_GATE = mutate([[
+    'const decoding = advancing !== false && forwardOk;',
+    'const decoding = advancing !== false && forwardOk && buffered >= HEALTH_BUFFER_SEC;',
+  ]]);
+  await redArm('RED: the old 3 s buffer floor refuses a decoding frame at hold 2.86', RED_DRAINED_GATE, drainedLiveArm);
+  await greenArm('a decoding frame at hold 2.86 is revealed on progress, not buffer size', () => drainedLiveArm(SOURCE));
+  {
+    // FALSIFIER of "the gate was simply removed": a stalled frame must still
+    // be refused (replica row pos 15.95 twice, rs=2, 0.05 s in hand).
+    const page = makePage(SOURCE);
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    page.bypass({ type: 'ad-hold' });
+    page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
+    await settle(20);
+    page.frameMsg({ t: 'ready' });
+    page.frameMsg(healthySt({ pos: 15.95, lat: 0.57, buffered: 0.05, rs: 2 }));
+    await settle(600);
+    page.frameMsg(healthySt({ pos: 15.95, lat: 0.57, buffered: 0.05, rs: 2 }));
+    await settle(20);
+    check('a frozen rs=2 frame with 0.05 s in hand is still not revealed', () => {
+      assert(page.logsOf('overlay-reveal').length === 0, 'a stalled frame was revealed');
+      assert(page.logsOf('playing-not-healthy').length > 0, 'the stall was not logged');
+    });
+  }
+
+  // ---- 15. THE WORKER CAN RE-ASK FOR A STANDBY AT INSTALL TIME -----------
+  // The page's first cold-start posts predate the Worker hook, and
+  // BroadcastChannel does not replay. The new worker-ready handshake makes
+  // the first *effective* request happen at worker install, not at the first
+  // master fetch (owner ring: 8135 ms standby-start after 1444 ms hook).
+  async function workerReadyArm(src) {
+    const page = makePage(src);
+    await settle(20);
+    page.bypass({ type: 'worker-ready' });
+    await settle(20);
+    const rows = page.logsOf('standby-request').filter((l) => l.d && l.d.why === 'worker-ready');
+    assert(rows.length === 1,
+      `worker-ready did not produce exactly one cold request: ${JSON.stringify(rows)}`);
+    // The guard is still the old one: a held cold pod cannot be over-requested.
+    setNative(page, { ct: 397, edge: 400, bufferedEnd: 400 });
+    page.bypass({ type: 'ad-hold' });
+    await settle(20);
+    page.bypass({ type: 'worker-ready' });
+    await settle(20);
+    assert(page.logsOf('standby-request').filter((l) => l.d && l.d.why === 'worker-ready').length === 1,
+      'worker-ready bypassed the held-pod guard');
+  }
+  const RED_NO_READY = mutate([[
+    "if (msg.type === 'worker-ready') {",
+    "if (msg.type === 'worker-ready-never') {",
+  ]]);
+  await redArm('RED: without the worker-ready handshake no cold request is re-asked', RED_NO_READY, workerReadyArm);
+  await greenArm('a worker-ready message re-asks once, then respects a held pod', () => workerReadyArm(SOURCE));
+
+  // ---- 13b. A POD END OWNS THE HAND-BACK OVER A LATE HOLD EXPIRY ---------
+  // Owner ring 2026-11-25, one page load: ms 55784 `native-handoff
+  // {ct:0.5, holdCt:0.5, podAgeMs:14853, se:1073741824}` (no seek), ms 56066
+  // `ad-ui-hold {act:"release", why:"hold-expired", ct:0.5, paused:false}`,
+  // ms 56068 `native-resume {tag:"hold-expired", ct:0.5, st.who.holdAt:0}`.
+  // The pod end consumed the take-over stamp; 284 ms later the expired DOM
+  // hold resumed the same element at the parked ad position, and the native
+  // played the whole ad program from 0.5 to 49.6 s.
+  async function podEndHoldExpiryArm(src) {
+    const page = makeWorld({ adSource: src });
+    setNative(page, { ct: 0.5, edge: 1073741824, bufferedEnd: 8.1 });
+    const api = page.stats();
+    // A hold that predates the pod end and is NOT yet expired when the pod
+    // takes over (the slate hold in the ring). It survives the worker's
+    // ad-end, which does not go through `adUiRelease(true)`.
+    api.adTestClock({ holdUiAgeMs: 3000 });
+    await pod(page);
+    assert(page.logsOf('overlay-reveal').length === 1, 'precondition: the pod never revealed');
+    assert(page.logsOf('native-handoff').length === 0, 'precondition: the pod handed back before the test did');
+    // The owner had been away from the tab: the hand-back DECLINED the seek
+    // (`hiddenMs > 1000`), consumed the stamp, and left the element at ct 0.5.
+    api.adTestClock({ hiddenGapMs: 15000 });
+    page.bypass({ type: 'ad-end' });
+    await settle(60);
+    assert(page.logsOf('native-handoff').length === 1,
+      `precondition: the pod end wrote ${page.logsOf('native-handoff').length} hand-offs`);
+    assert(page.logsOf('native-resume').filter((l) => l.d.tag === 'ad-end').length === 1,
+      'precondition: the pod end did not hand the picture back');
+    assert(page.logsOf('native-seek-declined').some((l) => l.d.why === 'hidden-tab'),
+      'precondition: the pod hand-back seeked instead of declining the hidden-tab gap');
+    assert(Math.abs(page.video.currentTime - 0.5) < 0.1,
+      `precondition: the pod hand-back moved the ad element to ${page.video.currentTime}`);
+    // 284 ms later the same hold runs out of budget and the DOM tick fires.
+    await settle(284);
+    api.adTestClock({ holdUiAgeMs: 12500 });
+    api.adUiHoldTick();
+    await settle(20);
+    const late = page.logsOf('native-resume').filter((l) => l.d.tag === 'hold-expired').map((l) => ({
+      tag: l.d.tag,
+      ct: l.d.ct,
+      holdAt: l.d.st && l.d.st.who && l.d.st.who.holdAt,
+      holdCt: l.d.st && l.d.st.who && l.d.st.who.holdCt,
+    }));
+    assert(late.length === 0,
+      `the expired hold resumed the element after the pod hand-back: ${JSON.stringify(late)}`);
+    const named = page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'skip' && l.d.why === 'pod-handoff-owns');
+    assert(named.length === 1,
+      `the refusal did not name its owner: ${JSON.stringify(page.logsOf('ad-ui-hold').map((l) => l.d))}`);
+    assert(page.logsOf('overlay-reveal').length === 1,
+      'the expired hold revived the clean frame after the pod ended');
+    assert(page.logsOf('native-handoff').length === 1, 'a second hand-back was logged for one pod');
+  }
+  const redPodEndExpiry = mutate([[
+    '      if (overlay.podHandoffAt) {',
+    '      if (false && overlay.podHandoffAt) {',
+  ]]);
+  await redArm('hold expiry re-resumes the element the pod already handed back', redPodEndExpiry, podEndHoldExpiryArm);
+  await greenArm('a pod-end hand-back owns the element over a late hold expiry', () => podEndHoldExpiryArm(SOURCE));
+
+  // ---- 20. A POD OPENING MAY MINT AT ONCE --------------------------------
+  // Replica: `ad-hold` 284 ms, first clean standby URL 5163 ms. The page's own
+  // cold request arms the 4 s cooldown; the pod's first ask was then refused
+  // as `standby-refused {why:'throttle'}` instead of minting its clean source.
+  async function podStartMintArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0.4, edge: 16, bufferedEnd: 16 });
+    const api = page.stats();
+    api.requestStandby(0, true, 'visible'); // the page's own cold request
+    await settle(15);
+    const pageRows = page.logsOf('standby-request').filter((l) => l.d.why === 'visible');
+    record('a page request seeds the throttle without a bypass', pageRows.length === 1 && pageRows[0].d.bypass == null,
+      `expected one unmarked page request: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    api.requestStandby(0, true, 'ad-ui-hold'); // the pod opening
+    await settle(15);
+    const mint = page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold');
+    record('a pod opening is not throttled out of its mint', mint.length === 1 && mint[0].d.bypass === 'pod-start',
+      `the pod did not mint with a bypass row: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    record('the pod start wrote no refusal', page.logsOf('standby-refused').length === 0,
+      `a pod start was refused: ${JSON.stringify(page.logsOf('standby-refused'))}`);
+    api.requestStandby(0, true, 'ad-ui-hold'); // a second ask in the SAME pod
+    await settle(15);
+    const refused = page.logsOf('standby-refused').filter((l) => l.d.why === 'throttle');
+    record('a second bypass in the same pod is still throttled',
+      page.logsOf('standby-request').filter((l) => l.d.why === 'ad-ui-hold').length === 1
+        && refused.length === 1 && refused[0].d.ask === 'ad-ui-hold',
+      `the same pod minted twice or named no refusal: ${JSON.stringify({ req: page.logsOf('standby-request'), refused })}`);
+    api.requestStandby(0, true, 'stale-standby'); // every other caller keeps the guard
+    await settle(15);
+    record('standby-refused semantics are unchanged for other callers',
+      page.logsOf('standby-request').length === 2 && api.standbyBypass().pod !== null,
+      `a non-pod caller crossed the cooldown: ${JSON.stringify(page.logsOf('standby-request'))}`);
+    page.bypass({ type: 'ad-hold' });
+    await settle(20);
+    page.bypass({ type: 'ad-end' });
+    await settle(20);
+    record('a pod end clears the spent bypass', api.standbyBypass().pod === null,
+      `the bypass outlived its pod: ${JSON.stringify(api.standbyBypass())}`);
+    api.requestStandby(0, true, 'ad-ui-hold'); // the next pod
+    await settle(15);
+    record('the next pod gets its own bypass', page.logsOf('standby-request').filter((l) => l.d.bypass === 'pod-start').length === 2,
+      `the next pod did not mint: ${JSON.stringify(page.logsOf('standby-request'))}`);
+  }
+  const RED_POD_START = mutate([[
+    '      if (throttled && !canBypass) {',
+    '      if (throttled) {',
+  ]]);
+  await redArm('RED: a pod start is throttled out of its mint', RED_POD_START, (src) => podStartMintArm(src));
+  await greenArm('a pod start is not throttled out of its mint', () => podStartMintArm(SOURCE, checkRecord));
+
+  // ---- 21. ONE PROGRESSING SAMPLE IS A HEALTHY SAMPLE -------------------
+  // The two-sample rule was written for a 2.86 s drain, not for a frame that
+  // carries its own confirmation: a 0.5 s advance with a full landing runway
+  // does not need a second heartbeat to be believed.
+  async function progressingGateArm(src, record = strictRecord) {
+    function pod() {
+      const p = makePage(src);
+      setNative(p, { ct: 397, edge: 400, bufferedEnd: 400 });
+      p.bypass({ type: 'ad-hold' });
+      p.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: 'rodil' });
+      return p;
+    }
+    const moving = pod();
+    await settle(20);
+    moving.frameMsg({ t: 'ready' });
+    // rs=2 is NOT healthy: it drains a second later. Only the second sample
+    // is healthy, and it is the one carrying the progress evidence.
+    moving.frameMsg(healthySt({ pos: 30, lat: 3, buffered: 8, rs: 2 }));
+    await settle(20);
+    moving.frameMsg(healthySt({ pos: 30.5, lat: 3, buffered: 8, rs: 4 }));
+    await settle(20);
+    record('one progressing sample reveals on a dense heartbeat', moving.logsOf('overlay-reveal').length === 1,
+      `the progressing sample did not reveal: ${JSON.stringify(moving.logsOf('overlay-reveal'))}`);
+    record('the sample that revealed is counted as healthy',
+      moving.stats().overlayState().healthyTicks >= 1,
+      `healthyTicks=${moving.stats().overlayState().healthyTicks} after a reveal`);
+
+    const stalled = pod();
+    await settle(20);
+    stalled.frameMsg({ t: 'ready' });
+    stalled.frameMsg(healthySt({ pos: 15.95, lat: 0.57, buffered: 0.05, rs: 2 }));
+    await settle(600);
+    stalled.frameMsg(healthySt({ pos: 15.95, lat: 0.57, buffered: 0.05, rs: 2 }));
+    await settle(20);
+    record('a stalled sample still needs two dense heartbeats',
+      stalled.logsOf('overlay-reveal').length === 0 && stalled.logsOf('playing-not-healthy').length > 0,
+      `a frozen frame was revealed: ${JSON.stringify(stalled.logsOf('overlay-reveal'))}`);
+    record('a frame that never reports healthy never advances the health count',
+      stalled.stats().overlayState().healthyTicks === 0,
+      `healthyTicks=${stalled.stats().overlayState().healthyTicks} on a frame that never played`);
+
+    const sparse = pod();
+    await settle(20);
+    sparse.frameMsg({ t: 'ready' });
+    sparse.frameMsg(healthySt({ pos: 30, lat: 3, buffered: 1, rs: 2 }));
+    await settle(1600); // > 1500 ms: progress is NOT the reason this reveals
+    sparse.frameMsg(healthySt({ pos: 31.6, lat: 3, buffered: 1, rs: 4 }));
+    await settle(20);
+    record('a sparse heartbeat still reveals on one sample', sparse.logsOf('overlay-reveal').length === 1,
+      `the sparse heartbeat lost its one-sample rule: ${JSON.stringify(sparse.logsOf('overlay-reveal'))}`);
+  }
+  const RED_PROGRESS = mutate([[
+    'const need = (overlay.stGapMs || 0) > 1500 || progressed ? 1 : 2;',
+    'const need = (overlay.stGapMs || 0) > 1500 ? 1 : 2;',
+  ]]);
+  await redArm('RED: a progressing sample needs a second confirmation again', RED_PROGRESS, (src) => progressingGateArm(src));
+  await greenArm('one progressing sample reveals, a stalled one does not', () => progressingGateArm(SOURCE, checkRecord));
+
+  // ---- 22. A USABLE EDGE CAN STILL BE THE POD'S OWN EXTENT ---------------
+  // Replica dev-preroll-hold 1795665925912: ad-ui-release at 14509 ms,
+  // native-handoff ct 0 / se 14 / buf 14 / podAge 14378, then four retries
+  // `behind:27.6..33.4` with the picture inside the stitched ad at 20000 ms.
+  // The buffer grows to 36 only AFTER the hand-back, which is where the one
+  // recovery must land. The 14.3 s pod age is stamped through the existing
+  // adTestClock seam instead of waiting 14 s of wall clock in this suite.
+  async function podExtentEdgeArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0, edge: 14, bufferedEnd: 14 });
+    await pod(page, { pos: 35.6, lat: 5.9 });
+    page.stats().adTestClock({ holdAgeMs: 14300 });
+    const seeks = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(40); // hand-back sees se 14 / buf 14, still inside the ad
+    const handoff = page.logsOf('native-handoff').pop();
+    record('the hand-back reports the pod extent and the wall clock',
+      !!handoff && Math.abs(handoff.d.se - 14) < 0.1 && Math.abs(handoff.d.buf - 14) < 0.1
+        && Math.abs(handoff.d.podAgeMs - 14300) < 500,
+      `hand-back did not carry the reproduced numbers: ${JSON.stringify(handoff && handoff.d)}`);
+    // Content is appended a moment later in the run: se/buffered go 14 -> 36.
+    page.video.seekable = { length: 1, start: () => 0, end: () => 36 };
+    page.video.buffered = { length: 1, start: () => 0, end: () => 36 };
+    await settle(4400); // past all four resume retries
+    const rec = page.logsOf('native-edge-recover');
+    const evidence = JSON.stringify({
+      recover: rec.map((l) => l.d),
+      skips: page.logsOf('native-seek-skipped').map((l) => l.d),
+      seeks,
+      ct: page.video.currentTime,
+      resume: page.logsOf('native-resume').map((l) => ({ tag: l.d.tag, ct: l.d.ct, behind: l.d.behind })),
+    });
+    // The hand-back now lands at `podExtent - HEALTH_BUFFER_SEC` (11) instead of
+    // declining, so the retry measures its deficit from 11: `behind = 36 - 11 =
+    // 25`, and the landing is `11 + 25 - cleanLat`. Both numbers moved with the
+    // landing; the invariant the arm guards is unchanged - ONE wall recovery,
+    // onto content past the pod.
+    record('exactly one wall-clock recovery runs on the usable edge',
+      rec.length === 1 && rec[0].d.basis === 'wall' && rec[0].d.why === 'edge-recover-retry'
+        && Math.abs(rec[0].d.behind - 25) < 1.5 && rec[0].d.from >= 10,
+      `expected one wall recovery on se 36 from the pod-end landing: ${evidence}`);
+    record('the landing is on content inside the newly buffered range',
+      rec.length === 1 && rec[0].d.to > 14 && rec[0].d.to <= 33
+        && seeks.length === 2 && seeks[0] > 10 && seeks[0] < 14 && seeks[1] === rec[0].d.to
+        && page.video.currentTime > 14,
+      `the picture stayed in the ad media or moved more than once: ${evidence}`);
+  }
+  const RED_POD_EXTENT = mutate([
+    [
+      '        if ((se <= 0 || podExtentEdge) && overlay.holdAt) {',
+      '        if (se <= 0 && overlay.holdAt) {',
+    ],
+    [
+      '      if (!seek && se > 0 && !overlay.edgeRecovered && !overlay.timelineReset',
+      '      if (false && !seek && se > 0 && !overlay.edgeRecovered && !overlay.timelineReset',
+    ],
+  ]);
+  await redArm('RED: a usable edge at the pod extent suppresses recovery', RED_POD_EXTENT, (src) => podExtentEdgeArm(src));
+  await greenArm('a pod-extent edge recovers once onto content after the buffer grows', () => podExtentEdgeArm(SOURCE, checkRecord));
+
+  async function refusedPodExtentSeekArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0, edge: 14, bufferedEnd: 14 });
+    await pod(page, { pos: 35.6, lat: 5.9 });
+    page.stats().adTestClock({ holdAgeMs: 14300 });
+    const seeks = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(80);
+    const skips = page.logsOf('native-seek-skipped').filter((l) => l.d.why === 'inside-pod');
+    const evidence = JSON.stringify({
+      skips: page.logsOf('native-seek-skipped').map((l) => l.d),
+      seeks,
+      ct: page.video.currentTime,
+      recover: page.logsOf('native-edge-recover').map((l) => l.d),
+    });
+    record('a refused pod-extent seek names from, to, buffered and why',
+      skips.length === 1 && typeof skips[0].d.from === 'number'
+        && typeof skips[0].d.to === 'number' && typeof skips[0].d.buffered === 'number'
+        && skips[0].d.why === 'inside-pod'
+        && Math.abs(skips[0].d.from) < 0.2 && Math.abs(skips[0].d.to - 8.4) < 0.3
+        && Math.abs(skips[0].d.buffered - 14) < 0.2 && skips[0].d.rs === 4,
+      `the refusal was silent or unnamed: ${evidence}`);
+  }
+  const RED_REFUSAL = mutate([[
+    '            if (podExtentEdge && want <= se) {',
+    '            if (false && podExtentEdge && want <= se) {',
+  ]]);
+  await redArm('RED: a refused pod-extent seek is silent', RED_REFUSAL, (src) => refusedPodExtentSeekArm(src));
+  await greenArm('a refused pod-extent seek is logged with both numbers and a why', () => refusedPodExtentSeekArm(SOURCE, checkRecord));
+
+  // ---- 22b. THE REFUSAL SURVIVES THE CATCH-UP ----------------------------
+  // Measured in the replica on 0.8.118 (dev-preroll-hold 1795670018437, a PASS
+  // run): the refusal named the media (`native-seek-skipped {why:'inside-pod',
+  // to:7.3, podExtent:14}`) and the generic catch-up seeked to 7.3 anyway one
+  // line later, then the retry watcher seeked again to 11. Two seeks, both
+  // inside the pod, and the element landed 7 s of ad media back from the end of
+  // what it already held. One landing, at the end of the pod, is the only one
+  // this shape earns.
+  async function podEndLandingArm(src, record = strictRecord) {
+    const page = makePage(src);
+    setNative(page, { ct: 0, edge: 14, bufferedEnd: 14 });
+    await pod(page, { pos: 35.6, lat: 5.9 });
+    page.stats().adTestClock({ holdAgeMs: 14300 });
+    const seeks = trackSeeks(page);
+    page.bypass({ type: 'ad-end' });
+    await settle(120);
+    const rows = page.logsOf('native-catchup').filter((l) => l.d.basis === 'pod-end');
+    const evidence = JSON.stringify({
+      seeks,
+      catchup: page.logsOf('native-catchup').map((l) => l.d),
+      skips: page.logsOf('native-seek-skipped').map((l) => l.d),
+      ct: page.video.currentTime,
+    });
+    record('the pod-end hand-back seeks ONCE, to the end of the pod media it holds',
+      rows.length === 1 && Math.abs(rows[0].d.to - 11) < 0.3
+        && Math.abs(rows[0].d.podExtent - 14) < 0.2
+        && seeks.length === 1 && Math.abs(page.video.currentTime - 11) < 0.3,
+      `expected one landing at 11 with podExtent 14: ${evidence}`);
+    record('the clean offset inside the pod is not taken by the catch-up',
+      page.logsOf('native-catchup').filter((l) => l.d.basis === 'edge').length === 0,
+      `a catch-up overrode the refusal: ${evidence}`);
+  }
+  // The landing itself is what this arm proves: with `podLand = from` the
+  // hand-back is the pre-fix "no seek", which leaves the picture at the head of
+  // the pod media and is what the generic catch-up used to move to 7.3.
+  const RED_POD_END = mutate([[
+    '              const podLand = se - HEALTH_BUFFER_SEC;',
+    '              const podLand = from; // RED: pre-fix, the refusal landed nothing',
+  ]]);
+  await redArm('RED: the catch-up overrides a pod-end landing', RED_POD_END, (src) => podEndLandingArm(src));
+  await greenArm('a pod-end landing is one seek, at the end of the pod media the element holds', () => podEndLandingArm(SOURCE, checkRecord));
+
+  await prewarmArms();
+
+  // ANTI-VACUITY. Every GREEN arm above prints its own label; one deleted or
+  // skipped without its label must fail the suite, not quietly shorten it.
+  const ARMS = [
+    'a fresh user play releases a playlist pod and is not re-paused',
+    'a user pause during the pod stays paused across all four hand-back retries',
+    'a real worker ad playlist posts ad-hold with evidence and a clean streak hands back',
+    'a cold-cover pod mounts its clean source and reveals it',
+    'a hold never reports its own pause as a native pause, even after a cold cover',
+    'an expired hold reveals the healthy mounted clean player',
+    'a decoding frame at hold 2.86 is revealed on progress, not buffer size',
+    'a worker-ready message re-asks once, then respects a held pod',
+    'a pod-end hand-back owns the element over a late hold expiry',
+    'a pod start is not throttled out of its mint',
+    'one progressing sample reveals, a stalled one does not',
+    'a pod-extent edge recovers once onto content after the buffer grows',
+    'a refused pod-extent seek is logged with both numbers and a why',
+    'a pod-end landing is one seek, at the end of the pod media the element holds',
+    'a pre-warmed source is consumed by the first pod without a second mint',
+    'a forced ask beside an in-flight warm parks and is served by the resolve',
+    'a warm stuck in flight past a mint does not park the pod',
+    'a timed-out warm flushes its parked ask instead of dropping it',
+    'a failed pre-warm is not a precondition: the hold falls back to a mint and reveals',
+    'a hand-back onto a native without HAVE_FUTURE_DATA keeps the picture on screen',
+    'a native that never recovers is handed back at the ceiling, not held forever',
+    'a new pod during the hand-back wait cancels it and keeps a picture up',
+    'a user play during the hand-back wait ends it with its reason',
+    'a standby buffer arriving during the wait does not cancel it',
+    'one blind cover report does not end the hand-back wait',
+    'two blind reports a report interval apart end the hand-back wait',
+    'a click outside the player does not authorize a machine play',
+    'a resume from earlier in the pod does not end the hand-back wait',
+    'a native that was already starved at take-over still gets the hand-back wait',
+    'no native retry resumes the element behind an armed hand-back wait',
+    'a second pod-end keeps the one live hand-back wait',
+    'a new ad-hold cancels the hand-back wait before it pauses',
+    'a standby replacing the protected frame survives the wait exit',
+    'two blind reports still end the wait after a standby replaces the frame',
+    'a new pod is held before the wait that would refuse its freeze is released',
+    'a hold cannot pause the native while the hand-back wait owns it',
+    'a second resume cannot hand the native back while the wait is live',
+    'a pod ended by the ad-fail door keeps the picture while the native is starved',
+  ];
+  const printed = armLog.map((l) => String(l).trim());
+  const missing = ARMS.filter((a) => !printed.includes(a));
+  assert(missing.length === 0, `arms that never printed their PASS line: ${missing.join(', ')}`);
+  console.log(`ARMS ${ARMS.length - missing.length}/${ARMS.length} present`);
   const failed = checks.filter((c) => c.status === 'FAIL');
   console.log('');
+  // The compile cache is the suite's own cost lever (337 KB of ad path through
+  // `new Function` once per world). Hits/misses are printed so a reader can see the
+  // work is not redone, and KO_COMPILE_CACHE=0 is the BEFORE arm of that lever.
+  const cs = require('./mute-decision-test.cjs').compileStats;
+  console.log(`COMPILE cache ${process.env.KO_COMPILE_CACHE === '0' ? 'off' : 'on'} hits=${cs.hits} misses=${cs.misses}`);
   console.log(`RESULT ${failed.length ? 'FAIL' : 'PASS'} ad-time-continuity checks=${checks.length} failed=${failed.length}`);
   process.exit(failed.length ? 1 : 0);
 }

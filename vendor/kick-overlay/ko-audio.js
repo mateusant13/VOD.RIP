@@ -58,6 +58,12 @@
     kick: { muted: false, volume: 1 },
     yt: { muted: false, volume: 1 },
   };
+  // A MUTE REMEMBERS THE LEVEL IT SILENCED. `intents[surface].volume` is the
+  // audible level, never the momentary `0` a mute button writes. The level is
+  // kept separately so an unmute restores it in ONE event (and survives a
+  // reload of this tab), instead of depending on the page sending a second
+  // volumechange with the old level.
+  const levels = Object.create(null);
   // Every audio decision is reported, so the log answers the owner's questions
   // instead of the code being asked again: which surface was audible, WHAT
   // changed its state, and whether a swap carried the mute. content.js forwards
@@ -76,6 +82,7 @@
   const policy = new Set();              // surfaces silenced by browser policy
   const sent = Object.create(null);      // surface -> last state COMMANDED (echo guard)
   const writes = new WeakMap();          // Element -> { at, muted, volume }
+  const policyFrames = new Map();         // surface -> the frame a policy was tested on
   const listeners = new Set();           // intent change subscribers
   let lastApplyStamp = '';               // last reported derived state
   let requested = null;                  // the surface the page's own layers show
@@ -105,6 +112,7 @@
   };
   const isNum = (v) => typeof v === 'number' && isFinite(v);
   const clamp = (v) => Math.max(0, Math.min(1, Number(v)));
+  const levelOf = (key) => (isNum(levels[key]) && levels[key] > 0.001 ? clamp(levels[key]) : 1);
 
   // Restore this tab's own choices. Runs once, before the object is exported.
   function restoreTab() {
@@ -123,6 +131,8 @@
       const it = intents[key] || (intents[key] = { muted: false, volume: 1 });
       if (typeof v.m === 'boolean') it.muted = v.m;
       if (isNum(v.v)) it.volume = clamp(v.v);
+      if (isNum(v.v) && v.v > 0.001) levels[key] = clamp(v.v);
+      if (isNum(v.l) && v.l > 0.001) levels[key] = clamp(v.l);
     }
   }
 
@@ -131,7 +141,7 @@
     if (!store) return;
     const rec = {};
     for (const key of Object.keys(intents)) {
-      rec[key] = { m: !!intents[key].muted, v: clamp(intents[key].volume) };
+      rec[key] = { m: !!intents[key].muted, v: clamp(intents[key].volume), l: levelOf(key) };
     }
     try {
       store.setItem(TAB_KEY, JSON.stringify(rec));
@@ -462,7 +472,15 @@
   function claim(surface) {
     const next = surface || null;
     if (next === claimed) return KOAudio;
-    if (!next) releasedAt = Date.now();
+    if (!next) {
+      releasedAt = Date.now();
+      // A MACHINE policy is a verdict on the frame that was tested. It belongs
+      // to the claim that owned that frame; the hand-back drops it with the
+      // claim, so a refusal from a dead pod cannot silence the page that comes
+      // back. Without this, `overlay.audioRefused` survived as a second writer
+      // long after the frame it described was gone.
+      if (policy.has('ad')) setPolicy('ad', false, { origin: 'ad:claim-release', why: 'handback' });
+    }
     const prevClaim = claimed;
     claimed = next;
     // The claim is the single fact that decides whose sound is on screen, so it
@@ -483,11 +501,50 @@
     return KOAudio;
   }
 
-  function setPolicy(surface, on) {
+  // The bridge publishes ONLY what the authority accepted. The echo carries
+  // the author and frame that were actually taken; a refused ask logs
+  // audio-refused and emits nothing, so no attribute can claim that refusal.
+  const publishPolicy = (on, author, frame) => {
+    try {
+      if (typeof CustomEvent === 'function' && document && typeof document.dispatchEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('ko-audio-policy', {
+          detail: JSON.stringify({ on: !!on, author: String(author || ''), frame: frame ? String(frame) : '' }),
+        }));
+      }
+    } catch {
+      /* early boot: the decision is still held by the authority */
+    }
+  };
+
+  // Policy is the authority's OWN machine decision, never a second writer: a
+  // caller may only ASK for it, and the ask must name its author and the frame
+  // it tested. An unlabelled ask is refused out loud, not applied.
+  function setPolicy(surface, on, opts) {
+    const origin = String((opts && opts.origin) || 'code:UNLABELLED');
+    const why = String((opts && opts.why) || 'direct');
+    const frame = opts && opts.frame ? String(opts.frame) : null;
+    // The BRIDGE refuses an unlabelled or frame-less ask before it reaches
+    // here; a direct in-world call (popup, content script) stays valid.
     const had = policy.has(surface);
-    if (on) policy.add(surface);
-    else policy.delete(surface);
-    if (had !== !!on) apply();
+    if (on) {
+      const prev = policyFrames.get(surface) || null;
+      if (prev && prev !== frame) {
+        // The frame that was refused is not the frame on screen now.
+        report('audio-refused', { why: 'stale-frame-policy', surface, from: prev, frame, origin });
+        return KOAudio;
+      }
+      policyFrames.set(surface, frame);
+      policy.add(surface);
+      publishPolicy(true, origin, frame);
+    } else {
+      policy.delete(surface);
+      policyFrames.delete(surface);
+      publishPolicy(false, '', frame);
+    }
+    if (had !== !!on) {
+      report('audio-policy', { surface, on: !!on, why, origin, frame, visible: visibleNow() });
+      apply();
+    }
     return KOAudio;
   }
 
@@ -508,8 +565,22 @@
           ownWrite: !!opts.ev.ownWrite,
         }
       : null;
-    if (patch && typeof patch.muted === 'boolean') it.muted = patch.muted;
-    if (patch && isNum(patch.volume)) it.volume = clamp(patch.volume);
+    const patchMuted = patch && typeof patch.muted === 'boolean' ? !!patch.muted : null;
+    const wantsMute = patchMuted === null ? it.muted : patchMuted;
+    let vol = patch && isNum(patch.volume) ? clamp(patch.volume) : it.volume;
+    if (patch && isNum(patch.volume) && patch.volume <= 0.001 && patchMuted !== true) {
+      // A zero with no mute decision is not an audible level: it is a silence
+      // someone else wrote. Refuse it by name instead of persisting it.
+      report('audio-refused', { why: 'zero-volume-without-mute', surface: String(surface), origin, volume: patch.volume });
+    }
+    // The native volumechange reader already normalises its OWN patch (the
+    // level it silenced), so it is the writer of that decision here. All other
+    // callers—bar, popup, bridge—get the level rule at this arbiter.
+    const fromNativeReader = String((opts && opts.origin) || '') === 'user:pointer';
+    if (!fromNativeReader && vol <= 0.001) vol = levelOf(surfaceOf(surface));
+    if (vol > 0.001) levels[surfaceOf(surface)] = vol;
+    if (patchMuted !== null) it.muted = patchMuted;
+    it.volume = vol;
     const changed = before.muted !== it.muted || Math.abs(before.volume - it.volume) > 0.0001;
     if (changed) {
       report('audio-intent', {
@@ -567,6 +638,31 @@
   // next reader does not have to guess (owner order 2026-11-16: "TUDO ISSO
   // deveria estar nos logs").
   let lastInputTarget = null;
+  // A pointerdown ON A VOLUME CONTROL opens a drag window. `pointermove` is not
+  // in INPUT_EVENTS, so a slider drag's volumechange is older than
+  // INPUT_FRESH_MS and would be refused as the machine's. The window keeps it
+  // fresh and volume-capable until pointerup/pointercancel closes it.
+  let volumeDrag = 0;
+  // Positive evidence for the machine-window exception. `volumeCapableTarget`
+  // below is deliberately permissive (no target is not a refutation); an
+  // exception to the claim guard needs the opposite: a named control or a real
+  // volume key, never a target-less click standing in for one.
+  let lastInputCertified = false;
+  // A letter typed in chat is not a volume gesture. `m` in a text box is text,
+  // not Twitch's mute shortcut; without this check a fresh keydown certified
+  // whatever the player wrote next as the user's decision (owner report
+  // 2026-11-16: "tentei falar com um streamer e mutou sozinho").
+  function editableTarget(t) {
+    try {
+      if (!t || typeof t !== 'object') return false;
+      if (t.isContentEditable) return true;
+      if (/^(INPUT|TEXTAREA|SELECT)$/i.test(String(t.tagName || ''))) return true;
+      if (typeof t.closest === 'function' && t.closest('[contenteditable], [role="textbox"], [data-a-target="chat-input"], #chat-input')) return true;
+    } catch {
+      /* a detached stub has no ancestor chain: no positive evidence */
+    }
+    return false;
+  }
   function describeTarget(t) {
     try {
       if (!t || typeof t !== 'object') return null;
@@ -593,14 +689,84 @@
   // the rest of the tab. A MUTE is only his when the input could have changed a
   // volume: our own bar, or a control inside the player's control bar. An
   // UNMUTE stays his from any fresh input - refusing it would trap a silent tab.
+  // A LABEL CERTIFIES MUTE/UNMUTE ONLY AS A WORD. `[aria-label*="ute"]` certified
+  // any label containing those letters ("Absolute", "Route", "Computer"), so a
+  // click on an unrelated labelled button could be read as a volume gesture.
+  // CSS has no case-insensitive word boundary; the selector keeps the real
+  // controls, and this test makes the wording exact.
+  const MUTE_WORD_RE = /\b(?:un)?mut(?:e|ed|ing)\b/i;
+  function labelledMute(el) {
+    try {
+      if (!el || typeof el.getAttribute !== 'function') return null;
+      const label = el.getAttribute('aria-label');
+      return typeof label === 'string' && MUTE_WORD_RE.test(label) ? el : null;
+    } catch {
+      return null;
+    }
+  }
+  function muteLabelHit(el) {
+    try {
+      for (let e = el; e; e = e.parentElement) {
+        const hit = labelledMute(e);
+        if (hit) return hit;
+      }
+    } catch {
+      /* a detached stub has no ancestor chain */
+    }
+    return null;
+  }
   const VOLUME_CONTROL_SEL = [
     '#ko-wrap', '#ko-volwrap', '#ko-mute', '#ko-vol',
     '[data-a-target="player-volume-slider"]',
     '[data-a-target="player-mute-unmute-button"]',
     '[data-a-target*="volume"]',
     '[data-a-target*="mute"]',
-    '[aria-label*="olume"]', '[aria-label*="ute"]',
+    '[aria-label*="olume"]',
+    // YOUTUBE'S OWN PLAYER CHROME CARRIES NEITHER. Measured 2026-11-24 on the
+    // owner's tab (`youtube.com/watch?v=BuC4wthYlLU`): `.ytp-mute-button` is a
+    // 40x40 visible button with `aria-label:null` and no `data-a-target`, so
+    // every click on it fell through this selector and was refused as
+    // `audio-refused {why:"not-volume-control"}`. The refusal calls `apply()`,
+    // which re-asserts the unmuted intent — the owner's "o meu youtube ta com
+    // problema pra mutar e desmutar ... ele nao muta". The button is the user's
+    // control no matter how Twitch-shaped our selector was; match the player
+    // chrome itself, and `closest()` covers the icon inside it.
+    '.ytp-mute-button', '.ytp-volume-button', '.ytp-volume-area',
+    '.ytp-volume-panel', '.ytp-volume-slider', '.ytp-volume-slider-handle',
+    // TWITCH'S AD-UI VOLUME CONTROLS. His 0.8.113 ring refused the ad slider as
+    // `not-volume-control`: that chrome carries none of the data-a-target or
+    // aria-label shapes above. Name the CONTROL, never the whole player — a
+    // whole-player selector would make a click on the picture volume-capable
+    // (the measured 2026-11-15 defect).
+    '[role="slider"]', '[class*="volume-slider"]', '[class*="ad-volume"]',
+    '[data-purpose="volume-control"]',
   ].join(',');
+  // A wildcard selector is a HINT, not a certificate: `[aria-label*="olume"]`
+  // and `[data-a-target*="mute"]` must also name a whole volume/mute word on
+  // the element itself. Otherwise a label like "Absolute" certifies a machine
+  // mute through the adjacent substring selector while MUTE_WORD_RE above
+  // would refuse the very same word. One owning predicate for both shapes.
+  const VOLUME_NAME_RE = /\b(?:volume|volumes|(?:un)?mut(?:e|ed|ing))\b/i;
+  const WILDCARD_SELS = VOLUME_CONTROL_SEL.split(',').map((s) => s.trim()).filter((s) => s.includes('*='));
+  function wildcardHitWithoutName(el) {
+    try {
+      let matched = false;
+      for (const sel of WILDCARD_SELS) {
+        if (typeof el.matches === 'function' && el.matches(sel)) matched = true;
+      }
+      if (!matched) return false;
+      for (let e = el; e; e = e.parentElement) {
+        if (typeof e.getAttribute !== 'function') continue;
+        for (const attr of ['aria-label', 'data-a-target']) {
+          const v = e.getAttribute(attr);
+          if (typeof v === 'string' && VOLUME_NAME_RE.test(v)) return false;
+        }
+      }
+      return true;
+    } catch {
+      return false; // no positive refutation from an element we cannot read
+    }
+  }
   function volumeCapableTarget(ev) {
     try {
       const t = ev && ev.target;
@@ -608,7 +774,27 @@
       // synthesised event, an engine that omits it). Only a KNOWN target that
       // cannot change a volume refutes the mute; unknown is not a refutation.
       if (!t) return true;
-      if (t.closest && t.closest(VOLUME_CONTROL_SEL)) return true;
+      // A GENERIC SLIDER IS NOT A VOLUME CONTROL. YouTube's progress bar and
+      // every seek bar are `role="slider"` too (the owner's YouTube progress bar
+      // carries aria-label "Seek slider"), and certifying a seek click would let
+      // the mute the player writes next be recorded as his - the 2026-11-15
+      // picture-click defect in a new shape. A bare slider counts only when its
+      // own name/class, or an ancestor's, says volume.
+      const labelHit = muteLabelHit(t);
+      const hit = labelHit || (t.closest && t.closest(VOLUME_CONTROL_SEL));
+      if (hit) {
+        let named = null;
+        let generic = false;
+        try {
+          named = hit.closest && hit.closest('[class*="volume"],[aria-label*="olume"],[data-a-target*="volume"],[data-a-target*="mute"]');
+        } catch { named = null; }
+        if (!named && labelHit) named = labelHit;
+        try {
+          generic = typeof hit.matches === 'function' && hit.matches('[role="slider"]');
+        } catch { generic = false; }
+        if (wildcardHitWithoutName(hit)) return false;
+        return !generic || !!named;
+      }
       // A keyboard shortcut can change a volume, but ONLY the keys that do:
       // Twitch's player binds `m` to mute and ArrowUp/ArrowDown to volume.
       // Accepting ANY keydown made every other key the owner presses — space to
@@ -624,8 +810,10 @@
       // fresh input (see the caller), so a refused mute can never trap a silent
       // tab, and every refusal names itself in `audio-refused`.
       const kind = String((ev && ev.type) || '');
-      if (kind !== 'keydown') return false;
+      if (kind !== 'keydown' || editableTarget(ev && ev.target)) return false;
       const key = String((ev && (ev.key || ev.code)) || '');
+      // ONLY the player's own volume keys certify a mute. Everything else
+      // (space, chat text, seek arrows) is refused at the reader below.
       return key === 'm' || key === 'M' || key === 'ArrowUp' || key === 'ArrowDown';
     } catch {
       return false;
@@ -636,6 +824,14 @@
     lastInputKind = String((ev && ev.type) || '');
     lastInputVolumeCapable = volumeCapableTarget(ev);
     lastInputTarget = describeTarget(ev && ev.target);
+    // A target-less event is not positive evidence of a control, even though
+    // `volumeCapableTarget` cannot refute it. Only a named control or a real
+    // volume key may open the claim exception or a drag window.
+    lastInputCertified = !!lastInputVolumeCapable && !!(ev && ev.target);
+    if (lastInputKind === 'pointerdown' && lastInputCertified) volumeDrag = Date.now();
+  }
+  function closeDrag() {
+    volumeDrag = 0;
   }
   function installInputClock() {
     const targets = [];
@@ -645,6 +841,17 @@
       for (const type of INPUT_EVENTS) {
         try {
           target.addEventListener(type, markInput, { capture: true, passive: true });
+        } catch {
+          /* an engine without capture must not break the arbiter */
+        }
+      }
+    }
+    // A released (or cancelled) pointer ends the drag; afterwards a
+    // volumechange is the machine's again, not the user's.
+    for (const target of targets) {
+      for (const type of ['pointerup', 'pointercancel']) {
+        try {
+          target.addEventListener(type, closeDrag, { capture: true, passive: true });
         } catch {
           /* an engine without capture must not break the arbiter */
         }
@@ -724,7 +931,13 @@
       // claim silencing the page, or the player restarting. Recording it as
       // intent persisted the mute per tab and the next player inherited it —
       // the owner's "it muted by itself".
-      const fresh = Date.now() - lastInputAt <= INPUT_FRESH_MS;
+      // A drag opened by a pointerdown on a volume control keeps its events
+      // fresh and volume-capable: `pointermove` is not an INPUT_EVENT, so the
+      // moves of a slider drag never refresh `lastInputAt` and every change
+      // after INPUT_FRESH_MS was refused as `stale-input`.
+      const dragging = !!volumeDrag;
+      const fresh = dragging || Date.now() - lastInputAt <= INPUT_FRESH_MS;
+      const volumeCapable = dragging || lastInputVolumeCapable;
       if (!fresh) {
         report('audio-refused', {
           why: 'stale-input',
@@ -769,21 +982,25 @@
       // ends, Twitch re-mutes its own element, the click made the event FRESH,
       // and the mute became his intent for the rest of the session. An UNMUTE
       // is still his, so only the silencing direction is refused here.
-      // WHILE A CLAIM IS UP, EVERY MUTE IS THE MACHINE'S. The old test compared
-      // `surfaceOf(owner) !== surfaceOf(claimed)`, and the ad surface SHARES the
-      // `twitch` intent by design - so `surfaceOf('twitch') === surfaceOf('ad')`
-      // and the guard was blind for the one claim that always covers the page.
-      // Measured in the owner's own ko.adlog 2026-11-12 390919, mid-pod:
+      // WHILE A CLAIM IS UP, A MUTE IS THE MACHINE'S UNLESS A CERTIFIED GESTURE
+      // SAY OTHERWISE. The old test compared `surfaceOf(owner) !==
+      // surfaceOf(claimed)`, and the ad surface SHARES the `twitch` intent by
+      // design - so `surfaceOf('twitch') === surfaceOf('ad')` and the guard was
+      // blind for the one claim that always covers the page. Measured in the
+      // owner's own ko.adlog 2026-11-12 390919, mid-pod:
       //   audio-intent {surface:"twitch", before:{muted:false,volume:0.88},
       //                 after:{muted:true,volume:0}, silent:true}
       //   ... 38 s later: audio-claim {from:"ad", to:null} -> page comes back
       //                   muted, volume 0 ("voltou MUTADO sendo que antes eu
       //                   estava com a live DESMUTADA").
-      // The claimed surface is what silences the page's element: the user cannot
-      // even see that player while the layer covers it, so a mute there is never
-      // his. An UNMUTE is still his (0.8.54 carries it to the new surface).
+      // The claimed surface silences the page's element, so a mute with NO
+      // certified gesture is the machine's. A fresh pointerdown on a volume
+      // control (or a volume key) is the one exception: owner 2026-11-24
+      // (0.8.113) saw his own click on Twitch's mute button refused as
+      // `covered`. An UNMUTE was and remains his in both cases.
       const machineWindow = !!claimed || (releasedAt > 0 && Date.now() - releasedAt <= CLAIM_RELEASE_MS);
-      if (machineWindow && !!el.muted) {
+      const certified = fresh && (dragging || lastInputCertified);
+      if (machineWindow && !!el.muted && !certified) {
         // Say it out loud: an ACCEPTED intent beside an unlogged refusal is
         // what made the owner's own adlog look like the extension muting him
         // for no reason. This line names the claim, the surface it covers and
@@ -817,7 +1034,7 @@
       // asked, and refusing that would trap a quiet tab.
       const prevVolume = +Number(intentOf(owner).volume || 0);
       const lowering = !!el.muted || +Number(el.volume || 0) < prevVolume - 0.01;
-      if (lowering && !lastInputVolumeCapable) {
+      if (lowering && !volumeCapable) {
         report('audio-refused', {
           why: 'not-volume-control',
           dir: el.muted ? 'mute' : 'drop',
@@ -858,7 +1075,7 @@
         input: lastInputKind || null,
         inputAgeMs: lastInputAt ? Date.now() - lastInputAt : null,
         inputTarget: lastInputTarget || null,
-        volumeCapable: lastInputVolumeCapable,
+        volumeCapable,
         userActive: userActive(),
         ownWrite: false,
       };

@@ -1,6 +1,6 @@
 # Twitch adblock — investigation log (for a future zero-context session)
 
-Last updated: 2026-10-25. Chrome 155 / Edge 155, extension **0.8.35**, persistent profile
+Last updated: 2026-11-28. Chrome 155 / Edge 155, extension **0.8.140**, persistent profile
 (`C:\Users\Administrador\Desktop\Nova pasta (3)\TESTE\VOD.RIP\vendor\kick-overlay`),
 CDP port 9222 (user Chrome) and 9335 (separate Edge test harness). Channels used for repro: `twitch.tv/duda` (pre-roll appears most
 reloads), `twitch.tv/zerggyyyy` (midroll after ~3 min), `twitch.tv/vegas`
@@ -688,7 +688,7 @@ Deep DOM ad snapshot essentials: `video.src`, `currentSrc`, `aria-label`,
   proxies are worse: they see SNI/IP, are unreliable, and can change the
   account's apparent country. **Own VPS in an ad-free region is the only safe
   proxy route** (Russia/South Korea were capped at 720p as of 2025).
-- No public proxy was used. The proxy mode remains opt-in and untouched.
+- No public proxy was used. (The proxy mode itself was REMOVED on 2026-11-11 by owner order; see §1.3.)
 
 ### Implemented
 

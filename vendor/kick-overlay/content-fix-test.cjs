@@ -8,6 +8,22 @@
 const fs = require('fs');
 const assert = require('assert');
 
+// The timer-heavy arms run on the virtual clock (see _tools/test-clock.cjs):
+// content.js resolves setTimeout/setInterval/Date from the host global, so the
+// host exposes the clock and every wait ADVANCES the timeline instead of
+// sleeping on it. KO_REAL_CLOCK=1 restores the old wall-clock timeline so any
+// arm suspected of depending on virtual time is re-measured as before.
+const realSetTimeout = global.setTimeout.bind(global);
+const realSetImmediate = global.setImmediate.bind(global);
+const clock = require('../_tools/test-clock.cjs');
+global.setTimeout = clock.setTimeout;
+global.clearTimeout = clock.clearTimeout;
+global.setInterval = clock.setInterval;
+global.clearInterval = clock.clearInterval;
+global.Date = clock.Date;
+if (global.performance) global.performance.now = clock.performance.now;
+const drain = () => new Promise((resolve) => realSetImmediate(resolve));
+
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 assert.ok(manifest.host_permissions.includes('https://kick.com/*'), 'manifest permits Kick API fetches');
 const CS_ENTRY = (manifest.content_scripts || []).find((c) => (c.js || []).includes('content.js'));
@@ -175,7 +191,7 @@ const chromeStub = {
       swCalls.push(m);
       if (m && m.type === 'ko-yt-play') {
         const rr = { url: 'https://hls.example/u1' };
-        setTimeout(() => cb && cb(rr), 0);
+        realSetTimeout(() => cb && cb(rr), 0);
       } else {
         cb && cb({ ok: true });
       }
@@ -188,7 +204,7 @@ const chromeStub = {
     local: {
       // Single mutable object: tests write it to simulate another tab or the
       // popup pushing a new settings table.
-      get: (k, cb) => setTimeout(() => cb && cb(storage.ko === undefined ? {} : { [k]: storage.ko }), 0),
+      get: (k, cb) => realSetTimeout(() => cb && cb(storage.ko === undefined ? {} : { [k]: storage.ko }), 0),
       set: (o, cb) => { storage.ko = o['ko.v2']; cb && cb(); },
     },
     // FIRST-WINS: the harness loads content.js twice (main api + mountApi at
@@ -228,7 +244,7 @@ global.getComputedStyle = () => ({ height: '', maxHeight: '', position: 'static'
 // failures internally, so a rejecting stub keeps the boot probe deterministic.
 global.fetch = () => Promise.reject(new Error('stub-fetch'));
 
-const src = fs.readFileSync('content.js', 'utf8');
+const src = fs.readFileSync('content.js', 'utf8').replace(/\r\n/g, '\n'); // RED mutations are LF literals
 assert.ok(
   src.includes(`const KO_VER = '${manifest.version}'`),
   `content KO_VER is aligned with the manifest version (${manifest.version}); a half-bump would drift green`,
@@ -242,7 +258,19 @@ const fn = new Function('window', 'document', 'location', 'navigator', src + '\n
 const api = fn(global, doc, global.location, global.navigator);
 const KO = api.KO;
 
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+// One real macrotask turn: the chrome stub answers on the REAL clock (as Chrome
+// does), so the virtual advance alone cannot see its reply.
+const flushReal = async () => {
+  await new Promise((resolve) => realSetTimeout(resolve, 0));
+  await drain();
+};
+// Advance the timeline, then let the real turns and the newly-due virtual
+// timers converge. Four rounds is the depth a mint -> reply -> follow-up chain
+// needs (measured: one round left the re-mint's url unset).
+const settle = async (ms) => {
+  await clock.advance(Number(ms) || 0);  // REAL mode: this is a real sleep
+  for (let i = 0; i < 4; i += 1) { await flushReal(); clock.advance(0); }
+};
 // Every console.log is recorded: the anti-vacuity check at the end of the run
 // proves each expected arm actually executed.
 const armLog = [];
@@ -1805,9 +1833,12 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       KO.kickDvrUrl = 'https://dvr.example/a3';
       KO.activeUrl = 'https://ivs.example/live-a3';
       KO.kickDur = 0;
+      KO.kickDurClock = 'element-session-clock';
       KO.kickStep = null;
       KO.kickStreamStart = null;
       KO.kickDvrFetchedAt = 0;
+      KO.kickDvrDur = 1000; // published replay edge (replay-published-clock)
+      KO.kickDvrDurAt = Date.now();
       Object.assign(KO, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 40, ts: Date.now() } }, over || {});
       fakeFrame = { ...el('iframe'), dataset: { koToken: 'a3' }, contentWindow: { postMessage: (m) => framePosts.push(m) } };
       KO.kickFrame = fakeFrame; KO.kickWin = fakeFrame.contentWindow;
@@ -1833,9 +1864,12 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       K.kickDvrUrl = 'https://dvr.example/a3';
       K.activeUrl = 'https://ivs.example/live-a3';
       K.kickDur = 0;
+      K.kickDurClock = 'element-session-clock';
       K.kickStep = null;
       K.kickStreamStart = null;
       K.kickDvrFetchedAt = 0;
+      K.kickDvrDur = 1000; // published replay edge, so a handoff has a usable clock
+      K.kickDvrDurAt = Date.now();
       Object.assign(K, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 40, ts: Date.now() } }, over || {});
       const posts = [];
       K.kickFrame = { dataset: { koToken: 'a3red' } };
@@ -1904,7 +1938,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     assert.strictEqual(KO.kickOnDvr, true, 'A3c: the source is now the replay');
     assert.ok(KO.kickStep && KO.kickStep.onDvr === true, 'A3c: the burst continues on the replay clock, so the next press composes');
     {
-      const red = mkA3("(KO.kickDvrUrl && bcastRoom > 0 ? 'handoff-dvr' : 'blocked')", "('blocked' /* RED: no handoff */)");
+      const red = mkA3("(KO.kickDvrUrl && handoffRoom > 0 ? 'handoff-dvr' : 'blocked')", "('blocked' /* RED: no handoff */)");
       const posts = prepA3(red, { kickState: { state: 'Playing', paused: false, pos: 1000, lat: 3, dur: 0, win: 0, hold: 12, ts: Date.now() } });
       red.seekOverlayStep(-5); red.seekOverlayStep(-5); red.seekOverlayStep(-5);
       assert.strictEqual(posts.filter((m) => m.__koKick && m.__koKick.t === 'load').length, 0, 'A3c RED: without the handoff the rewind past the hold never reaches the replay');
@@ -2390,7 +2424,20 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   // symptom he reported came from the old file. One reload per version, only
   // while the tab is in the background, recorded so it cannot loop.
   {
+    // Same timing shape as P2q below: the product schedules the reload 800 ms
+    // out, so a fixed 900 ms sleep has 100 ms of margin and can assert before
+    // the timer fires on a loaded box. Poll to a deadline (and settle for the
+    // "must NOT reload" halves) instead of racing one sleep.
     const run = async () => {
+      const reloadCount = async (want) => {
+        // 80 x 50 ms = the same 4 s deadline, on whichever clock is running.
+        for (let i = 0; i < 80; i += 1) {
+          if (reloads.length === want) return reloads.length;
+          await settle(50);
+        }
+        return reloads.length;
+      };
+      const settleReloads = async () => { await settle(250); return reloads.length; };
       manifestVersion = '0.8.82'; // same as KO_VER: nothing to do
       reloads.length = 0;
       mountApi.recoverStale();
@@ -2398,15 +2445,12 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       manifestVersion = '0.9.0';
       mountDoc.hidden = false;
       mountApi.recoverStale();
-      await new Promise((r) => setTimeout(r, 900)); // the reload is scheduled, not immediate
-      assert.strictEqual(reloads.length, 0, 'a VISIBLE page was reloaded under the user');
+      assert.strictEqual(await settleReloads(), 0, 'a VISIBLE page was reloaded under the user');
       mountDoc.hidden = true;
       mountApi.recoverStale();
-      await new Promise((r) => setTimeout(r, 900));
-      assert.strictEqual(reloads.length, 1, 'a stale tab in the background did not reload once');
+      assert.strictEqual(await reloadCount(1), 1, 'a stale tab in the background did not reload once');
       mountApi.recoverStale();
-      await new Promise((r) => setTimeout(r, 900));
-      assert.strictEqual(reloads.length, 1, 'the same version reloaded twice (a loop)');
+      assert.strictEqual(await settleReloads(), 1, 'the same version reloaded twice (a loop)');
       mountDoc.hidden = false;
       manifestVersion = '0.8.82';
       console.log('P2p stale-tab: a background tab heals once per version - OK');
@@ -2422,22 +2466,34 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   // an installed 0.8.106, every heartbeat `hidden:true`. The heartbeat asks the
   // same question, and the RED removes that one call.
   {
+    // A fixed 900 ms sleep against the product's 800 ms reload delay left 100 ms
+    // of margin, and on a loaded box (gate wall 382.9 s) the timer landed after
+    // the assertion: `actual: 0, expected: 1` with the reload still pending. Poll
+    // for the count with a deadline instead of racing one sleep, so the arm still
+    // fails when nothing is ever scheduled (0 reloads after 4 s) and cannot fail
+    // for being early.
     const run = async () => {
+      const reloadCount = async (want) => {
+        // 80 x 50 ms = the same 4 s deadline, on whichever clock is running.
+        for (let i = 0; i < 80; i += 1) {
+          if (reloads.length === want) return reloads.length;
+          await settle(50);
+        }
+        return reloads.length;
+      };
+      const settleReloads = async () => { await settle(250); return reloads.length; };
       manifestVersion = '0.9.1';
       reloads.length = 0;
       mountDoc.hidden = true;
       mountApi.koHbTick(); // a tick on a tab hidden BEFORE the update landed
-      await new Promise((r) => setTimeout(r, 900));
-      assert.strictEqual(reloads.length, 1, 'a tab hidden across the update never healed: the heartbeat did not ask');
+      assert.strictEqual(await reloadCount(1), 1, 'a tab hidden across the update never healed: the heartbeat did not ask');
       mountApi.koHbTick();
       mountApi.koHbTick();
-      await new Promise((r) => setTimeout(r, 900));
-      assert.strictEqual(reloads.length, 1, 'the heartbeat reloaded the same version again (a loop)');
+      assert.strictEqual(await settleReloads(), 1, 'the heartbeat reloaded the same version again (a loop)');
       manifestVersion = '0.9.2';
       mountDoc.hidden = false;
       mountApi.koHbTick();
-      await new Promise((r) => setTimeout(r, 900));
-      assert.strictEqual(reloads.length, 1, 'a VISIBLE page was reloaded under the user by the heartbeat');
+      assert.strictEqual(await settleReloads(), 1, 'a VISIBLE page was reloaded under the user by the heartbeat');
       // RED: the same driver against a module without the heartbeat's question.
       // The mutant's own `init()` boots as well, so the BOOT call is neutralized
       // too - otherwise the mutation would be "proved" by a path the arm is not
@@ -2461,11 +2517,111 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       manifestVersion = '0.9.3';
       mountDoc.hidden = true;
       noAsk.koHbTick();
-      await new Promise((r) => setTimeout(r, 900));
+      await settle(1500); // absence: past the product's 800 ms delay with margin
       assert.strictEqual(reloads.length, before, 'the RED mutant healed the tab anyway, so the arm proves nothing');
       mountDoc.hidden = false;
       manifestVersion = '0.8.82';
       console.log('P2q stale-tab: the heartbeat heals a tab hidden across the update - OK');
+    };
+    await run();
+  }
+  // P2r: NEVER RELOAD UNDER A POD, AND SAY WHOSE RELOAD IT WAS.
+  // Owner 2026-11-24, verbatim: "as vezes a live para e a pagina recarrega
+  // sozinha ... nao sei se é necessario isso ou se da pra ter o mesmo efeito com
+  // menos INTERRUPCAO notavel pelo usuario". A reload that lands on a pod tears
+  // down the clean frame, its claim and every timer that owns it; the heartbeat
+  // re-asks in 8 s, so waiting costs nothing. And "did OUR code reload this
+  // page" was unanswerable from the ring: `pagehide`+`boot` with one version on
+  // both sides reads the same whether it was the heal, his F5 or Twitch's own
+  // player recovery - so the boot now stamps the navigation type and the marker
+  // this file writes 800 ms earlier.
+  {
+    const run = async () => {
+      const bootRows = () => swCalls.filter((m) => m && m.__koDiag && m.__koDiag.ev === 'boot-nav').map((m) => m.__koDiag.data);
+      const tabRows = () => swCalls.filter((m) => m && m.__koDiag && m.__koDiag.ev === 'stale-tab').map((m) => m.__koDiag.data);
+      // A reload timer a previous arm left in flight fires 800 ms later and
+      // lands inside THIS block under a loaded gate run (measured 2026-11-24:
+      // content-fix FAIL only inside ko-verify, green alone). Drain it before
+      // the count starts so the arm measures its own decisions; a real reload
+      // under the pod is scheduled by the call below, well after this mark.
+      await settle(1000); // drain a timer a previous arm left in flight
+      // The product schedules its reload 800 ms out; a fixed 900 ms sleep has
+      // 100 ms of margin and asserts BEFORE the timer on a loaded box, which is
+      // how this block went red inside ko-verify while green alone. Every
+      // positive count below polls to a deadline; the negative ones settle.
+      const reloadCount = async (want) => {
+        // 80 x 50 ms = the same 4 s deadline, on whichever clock is running.
+        for (let i = 0; i < 80; i += 1) {
+          if (reloads.length === want) return reloads.length;
+          await settle(50);
+        }
+        return reloads.length;
+      };
+      const settleReloads = async () => { await settle(250); return reloads.length; };
+      manifestVersion = '0.9.4';
+      mountDoc.hidden = true;
+      sessionStore.clear();
+      mountDoc.documentElement.setAttribute('data-ko-adpark', '1');
+      reloads.length = 0;
+      const mark = swCalls.length;
+      mountApi.recoverStale();
+      await settleReloads();
+      const waited = tabRows().filter((d) => d && d.act === 'wait-pod');
+      assert.strictEqual(reloads.length, 0, 'a stale tab was reloaded UNDER A POD (the interruption he asked to remove)');
+      assert.strictEqual(waited.length, 1, `the deferral was silent: ${JSON.stringify(tabRows())}`);
+      assert.strictEqual(sessionStore.has('ko.staleReload'), false, 'a deferred reload still marked itself as done');
+      // A PARK THAT OUTLIVES EVERY CEILING IS A LEAK, NOT AN AD: a marker nobody
+      // clears must not block the heal for the life of the page - 300 s is past
+      // the 180 s pod ceiling and the 12 s hold, so nothing of ours is waiting.
+      mountApi.KO.staleParkSince = Date.now() - 400000;
+      mountApi.KO.stalePark = 'wait-pod';
+      sessionStore.clear();
+      reloads.length = 0;
+      const leakMark = swCalls.length;
+      mountApi.recoverStale();
+      assert.strictEqual(await reloadCount(1), 1, 'a leaked park blocked the heal forever (the tab would run old code for the life of the page)');
+      const leakRows = swCalls.slice(leakMark).filter((m) => m && m.__koDiag && m.__koDiag.ev === 'stale-tab' && m.__koDiag.data && m.__koDiag.data.act === 'wait-pod-stale');
+      assert.strictEqual(leakRows.length, 1, `the leaked park was healed silently: ${JSON.stringify(swCalls.slice(leakMark).filter((m) => m && m.__koDiag))}`);
+      assert.strictEqual(sessionStore.get('ko.staleReload'), manifestVersion, 'the leak-healed reload was not marked as ours');
+      mountApi.KO.staleParkSince = 0;
+      mountApi.KO.stalePark = '';
+      // The same ask, once the pod is over: it heals, and the marker names it.
+      mountDoc.documentElement.setAttribute('data-ko-adpark', '0');
+      mountApi.recoverStale();
+      assert.strictEqual(await reloadCount(1), 1, 'the tab never healed after the pod ended');
+      assert.strictEqual(sessionStore.get('ko.staleReload'), manifestVersion, 'the reload was not marked as ours');
+      // A boot that follows OUR reload says so; a boot with no marker does not.
+      const KO_VER = (src.match(/const KO_VER = '([^']+)'/) || [])[1];
+      assert.ok(KO_VER, 'P2r: the script version literal is not in the source');
+      sessionStore.clear();
+      sessionStore.set('ko.staleReload', KO_VER);
+      const prov = () => new Function('window', 'document', 'location', 'navigator', src + '\n;return {bootProvenance};')(
+        global, mountDoc, global.location, global.navigator,
+      ).bootProvenance();
+      const ours = prov();
+      sessionStore.clear();
+      const theirs = prov();
+      assert.strictEqual(ours.heal, 'stale-reload', `a reload of ours was not attributed at boot: ${JSON.stringify(ours)}`);
+      assert.strictEqual(theirs.heal, null, `a navigation we did not make was claimed as ours: ${JSON.stringify(theirs)}`);
+      assert.ok(theirs.nav === null || typeof theirs.nav === 'string', `the navigation type is not a string or null: ${JSON.stringify(theirs)}`);
+      // RED: without the deferral the same ask reloads under the pod.
+      const podGuard = "  if (parked) {";
+      assert.ok(src.includes(podGuard), 'P2r RED: the pod guard is not where the arm expects it');
+      const red = new Function('window', 'document', 'location', 'navigator', src.replace(
+        podGuard,
+        '  if (false && parked) { // RED: pre-fix, the heal never asks whether a pod is up',
+      ) + '\n;return {recoverStale};')(global, mountDoc, global.location, global.navigator);
+      mountDoc.documentElement.setAttribute('data-ko-adpark', '1');
+      sessionStore.clear();
+      reloads.length = 0;
+      red.recoverStale();
+      assert.strictEqual(await reloadCount(1), 1, 'P2r RED: the pre-fix heal reloaded a page the pod owned (proves the deferral is load-bearing)');
+      mountDoc.documentElement.setAttribute('data-ko-adpark', '0');
+      mountDoc.hidden = false;
+      manifestVersion = '0.8.82';
+      sessionStore.clear();
+      void bootRows;
+      console.log('P2r stale-tab: a pod is never reloaded under, and a reload names its author - OK');
     };
     await run();
   }
@@ -2746,7 +2902,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     assert.strictEqual(loads.length, 1, `go live loads exactly once (posted ${JSON.stringify(posted.map((m) => m && m.t))})`);
     assert.strictEqual(loads[0].url, 'https://ivs.example/live-w4-FRESH', 'go live loads a FRESH mint, never the stale activeUrl');
     assert.strictEqual(loads[0].seekTo, undefined, 'go live seeks nowhere: the live url starts at the edge');
-    assert.strictEqual(K.kickState.dur, 0, 'the replay clock is not carried onto the live url');
+    assert.ok(!K.kickState || K.kickState.dur === 0, 'the replay clock is not carried onto the live url');
     console.log('W4 go live: a fresh token, one load, and no replay clock left behind - OK');
   }
 
@@ -3365,24 +3521,26 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       assert.strictEqual(mv.playCount, 0, 'N2c RED: a hidden tab still resumes nothing (the guard is the row)');
       assert.strictEqual(evOf(calls, 'native-stall-refused').length, 0, 'N2c RED: a hidden tab decides silently again (pre-fix)');
     }
-    // ...and the stamp written HIDDEN is the other entry: the tab is visible now,
-    // so the sampler runs, and the watchdog must still refuse that pause.
+    // ...and the SAME stamp with the tab BACK is no longer a refusal: the flag is
+    // cleared on the visibility edge (0.8.104), and a pause that outlives the
+    // return is exactly what parked his picture for 71 s (2026-11-19). The
+    // pre-fix line refused it while the tab was visible, which is the RED.
     reset();
     v = mkVideo();
     parkStarvedMeasured(v);
     KO.natPause.hidden = true;
     api.dispSample();
-    assert.strictEqual(v.playCount, 0, 'a pause stamped while hidden was resumed on the first visible tick');
-    cRef = refuses();
-    assert.strictEqual(cRef.length, 1, `the hidden-stamp refusal is not in the log: ${JSON.stringify(cRef)}`);
-    assert.strictEqual(cRef[0].why, 'hidden', `the hidden-stamp refusal named the wrong reason: ${JSON.stringify(cRef[0])}`);
+    assert.strictEqual(v.playCount, 1, 'a pause stamped while hidden was left parked after the tab came back');
+    assert.strictEqual(rows('native-stall').length, 1, `the recovered hidden-stamp pause was not named: ${JSON.stringify(rows('native-stall'))}`);
     {
-      const m = red("    if (p.hidden) return nativeStallRefuse('hidden', { ct, rs, buf: runway });", '    if (false) return nativeStallRefuse(\'hidden\', { ct, rs, buf: runway }); // RED');
+      const from = "    if (p.hidden && document.hidden) return nativeStallRefuse('hidden', { ct, rs, buf: runway });";
+      assert.ok(src.includes(from), 'N2c RED: the hidden-tab condition is gone from the source');
+      const m = red(from, "    if (p.hidden) return nativeStallRefuse('hidden', { ct, rs, buf: runway }); // RED: pre-fix");
       const r = prep(m, (mv, K) => {
         parkStarvedMeasured(mv, K);
         K.natPause.hidden = true;
       });
-      assert.strictEqual(r.v.playCount, 1, 'N2c RED: without the hidden check the throttle pause is resumed (pre-fix)');
+      assert.strictEqual(r.v.playCount, 0, 'N2c RED: the pre-fix line refuses the pause the tab brought back (his 71 s)');
     }
 
     // N2d: a layer owns the picture - the layer's own watchdog owns the native.
@@ -3475,6 +3633,186 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     console.log('N2 native decisions: resumed/refused rows, hidden tab, owned picture and the ceiling - OK');
   }
 
+  // ---- N3: the pause the AD PATH made is attributed, budgeted and then cured --
+  // Measured 2026-11-24 in the owner's own ring (twitch.tv/cellbit, 0.8.112):
+  // `ad-ui-hold {act:"skip", why:"hold-expired", heldMs:12498}` and then
+  // `hb {paused:true, ct:1023.3, rs:4}` at ONE position for 71 s, until the page
+  // reloaded itself. Two holes, both here: the ad path's pause looked like a page
+  // park ("a healthy parked player stays parked"), and nothing in this file could
+  // tell it apart from his own pause.
+  {
+    const mkVideo3 = (bfr) => {
+      const v = videoEl('nativeStall3');
+      v.paused = true;
+      v.readyState = 4;
+      v.currentTime = 100;
+      v.duration = Infinity;
+      v.playCount = 0;
+      v.loadCount = 0;
+      v.buffered = bfr;
+      v.play = function () { this.playCount += 1; this.paused = false; return Promise.resolve(); };
+      v.load = function () { this.loadCount += 1; this.readyState = 1; this.currentTime = 0; };
+      fakeVideos.length = 0;
+      fakeVideos.push(v);
+      return v;
+    };
+    // A parked element with plenty of media in front of it: the shape that used
+    // to be "healthy parked, leave it" no matter who parked it.
+    const roomy = () => ({ length: 1, start: () => 90, end: () => 130 });
+    // A mutated copy of the file with its own state, timers disabled: the same
+    // shape N2 uses, kept local so this section owns its own REDs.
+    const mk = (source) => {
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0;
+      try {
+        return new Function('window', 'document', 'location', 'navigator', source
+          + '\n;return {KO, dispSample, twitchVideo, installNativeStamp};')(global, doc, global.location, global.navigator);
+      } finally {
+        global.setInterval = realSetInterval;
+      }
+    };
+    let b0 = 0;
+    const rowsN3 = (ev) => swCalls.slice(b0).filter((m) => m && m.__koDiag && m.__koDiag.ev === ev).map((m) => m.__koDiag.data);
+    const parkSeed = (v, at, adpark, K = KO) => {
+      K.nat = null;
+      K.disp = { srf: 'twitch', pos: v.currentTime, movedAt: Date.now() - 12000, verdict: 'PAUSED', loggedAt: 0, last: null };
+      K.natPause = { el: v, at, ct: v.currentTime, rs: 4, hidden: false, inputAgeMs: null, input: null, ours: false, adpark };
+      K.lastInputAt = 0;
+      K.lastInputWhat = '';
+      K.ownerAttr = null;
+      K.wrap = null;
+      K.enabled = true;
+      K.player = 'twitch';
+      K.kickState = null;
+      K.twPaused.clear();
+    };
+    // (a) INSIDE the budget the park is ours and nothing is touched - a hold may
+    //     still hand the picture back, and resuming under it is the pause/resume
+    //     fight of 0.8.9x.
+    b0 = swCalls.length;
+    doc.hidden = false;
+    let v3 = mkVideo3(roomy());
+    parkSeed(v3, Date.now() - 5000, true);
+    api.dispSample();
+    assert.strictEqual(v3.playCount, 0, 'an ad park inside its budget was resumed (the hold may still hand it back)');
+    assert.strictEqual(rowsN3('native-stall').length, 0, 'an ad park inside its budget was named a stall');
+    const inRef = rowsN3('native-stall-refused');
+    assert.strictEqual(inRef.length, 1, `the in-budget park did not name itself once: ${JSON.stringify(inRef)}`);
+    assert.strictEqual(inRef[0].why, 'ad-park', `the in-budget row blamed the wrong reason: ${JSON.stringify(inRef[0])}`);
+    api.dispSample();
+    api.dispSample();
+    assert.strictEqual(rowsN3('native-stall-refused').length, 1, 'the in-budget row was written once per sample (a site that fires on unchanged state)');
+    // (b) PAST the budget it is a freeze, and the row names the author and the
+    //     number: "the ad path parked this and stopped waiting".
+    b0 = swCalls.length;
+    v3 = mkVideo3(roomy());
+    parkSeed(v3, Date.now() - 20000, true);
+    api.dispSample();
+    const bStall = rowsN3('native-stall');
+    assert.strictEqual(bStall.length, 1, `the expired ad park was not named: ${JSON.stringify(bStall)}`);
+    assert.strictEqual(bStall[0].why, 'ad-park-expired', `the row blamed the wrong cause: ${JSON.stringify(bStall[0])}`);
+    const bRes = rowsN3('native-stall-resume');
+    assert.strictEqual(bRes.length, 1, `the expired ad park was not recovered: ${JSON.stringify(bRes)}`);
+    assert.strictEqual(bRes[0].action, 'play', `the cheapest action was not used: ${JSON.stringify(bRes[0])}`);
+    assert.strictEqual(v3.playCount, 1, "his frozen picture was never resumed");
+    assert.strictEqual(v3.loadCount, 0, 'the element was reloaded instead of resumed (the preroll risk)');
+    {
+      // Pre-fix: the park was never stale, so the picture stayed frozen.
+      const gate = "    if (p.adpark && now - p.at < AD_PARK_BUDGET_MS) {";
+      assert.ok(src.includes(gate), 'N3 RED: the budget gate is gone from the source');
+      const m = mk(src.replace(
+        gate + "\n      return nativeStallRefuse('ad-park', { ct, rs, buf: runway, heldMs: Math.round(now - p.at), budgetMs: AD_PARK_BUDGET_MS });\n    }",
+        "    if (p.adpark) return nativeStallIdle(); // RED: pre-fix, any ad park is left alone",
+      ));
+      const mv = mkVideo3(roomy());
+      parkSeed(mv, Date.now() - 20000, true, m.KO);
+      fakeVideos.length = 0;
+      fakeVideos.push(mv);
+      const bb = swCalls.length;
+      m.dispSample();
+      assert.strictEqual(mv.playCount, 0, 'N3 RED: without the budget the expired park is still left alone (his 71 s)');
+      assert.strictEqual(swCalls.slice(bb).filter((x) => x && x.__koDiag && x.__koDiag.ev === 'native-stall').length, 0, 'N3 RED: the pre-fix watchdog never named the parked element');
+    }
+    // (c) THE STAMP ITSELF: the ad path declares `data-ko-adpark` before it
+    //     pauses, and the isolated world can only read it at the pause event.
+    //     Driven through the REAL listener, not a regex.
+    {
+      const v4 = mkVideo3(roomy());
+      KO.natPause = null;
+      assert.ok((docListeners.pause || []).length > 0, 'the pause stamp listener is not installed');
+      doc.documentElement.setAttribute('data-ko-adpark', '1');
+      fireDoc('pause', { type: 'pause', target: v4 });
+      const stampedAd = KO.natPause && KO.natPause.adpark === true && KO.natPause.el === v4;
+      doc.documentElement.setAttribute('data-ko-adpark', '0');
+      fireDoc('pause', { type: 'pause', target: v4 });
+      const stampedPage = KO.natPause && KO.natPause.adpark === false;
+      assert.ok(stampedAd, `a pause with the park declared was not attributed to the ad path: ${JSON.stringify(KO.natPause && KO.natPause.adpark)}`);
+      assert.ok(stampedPage, `a page pause was attributed to the ad path: ${JSON.stringify(KO.natPause && KO.natPause.adpark)}`);
+      KO.natPause = null;
+      // RED: drop the attribute read and the two pauses become indistinguishable.
+      const m = mk(src.replace(
+        "              return String((document.documentElement && document.documentElement.getAttribute('data-ko-adpark')) || '') === '1';",
+        '              return false; // RED: pre-fix, every pause is the page\'s',
+      ));
+      m.installNativeStamp(); // the mutated module's own listener; the real one is already installed
+      m.KO.natPause = null;
+      doc.documentElement.setAttribute('data-ko-adpark', '1');
+      fireDoc('pause', { type: 'pause', target: v4 });
+      assert.ok(m.KO.natPause && m.KO.natPause.el === v4, 'N3(c) RED: the mutated stamp never saw the pause');
+      assert.strictEqual(m.KO.natPause.adpark, false, 'N3(c) RED: without the read an ad park still reads as the page\'s pause');
+      doc.documentElement.setAttribute('data-ko-adpark', '0');
+      KO.natPause = null;
+    }
+    // (d) A PAUSE STAMPED WHILE THE TAB WAS HIDDEN IS NOT HIS, AND IT IS NOT
+    //     DURABLE EITHER. Measured in the owner's ring 2026-11-26 (0.8.116,
+    //     twitch.tv/buzzyi_): alt-tabbed, the page paused its own element inside
+    //     a playlist pod, the pod ended while the tab was hidden, and the element
+    //     sat at `ct 12.65, buf 17.2, paused:true` for 5m11 with ZERO
+    //     `native-stall` rows - 17.2 s of runway read as "he parked it". Nobody
+    //     did: the stamp was written in a hidden tab. The pre-fix early return
+    //     (`!starved -> idle`) is the RED below.
+    b0 = swCalls.length;
+    doc.hidden = false;
+    v3 = mkVideo3({ length: 1, start: () => 11, end: () => 29.85 }); // buf 17.2, exactly his row
+    v3.currentTime = 12.65;
+    parkSeed(v3, Date.now() - 9000, false);
+    KO.natPause.hiddenAt = Date.now() - 9000; // stamped in the hidden stretch
+    KO.natPause.hidden = false; // the visibility edge cleared the flag, not the record
+    api.dispSample();
+    const dStall = rowsN3('native-stall');
+    assert.strictEqual(dStall.length, 1, `the pause from the hidden stretch was never named: ${JSON.stringify(dStall)}`);
+    assert.strictEqual(dStall[0].why, 'hidden-pause', `the row blamed the wrong cause: ${JSON.stringify(dStall[0])}`);
+    assert.strictEqual(v3.playCount, 1, 'the picture stayed parked for the rest of the page load (his 5m11)');
+    assert.strictEqual(v3.loadCount, 0, 'the element was reloaded instead of resumed (the preroll risk)');
+    // ...and the SAME pause stamped while the tab was VISIBLE is his, and stays
+    // parked: the origin is the discriminator, not the runway.
+    b0 = swCalls.length;
+    v3 = mkVideo3({ length: 1, start: () => 11, end: () => 29.85 });
+    v3.currentTime = 12.65;
+    parkSeed(v3, Date.now() - 9000, false);
+    api.dispSample();
+    assert.strictEqual(v3.playCount, 0, 'a pause HE made with media in hand was resumed (the watchdog undid his park)');
+    assert.strictEqual(rowsN3('native-stall').length, 0, `his own park was named a stall: ${JSON.stringify(rowsN3('native-stall'))}`);
+    {
+      const gate = '    } else if (!starved && !hidPause) {';
+      assert.ok(src.includes(gate), 'N3(d) RED: the parked-player gate is gone from the source');
+      const m = mk(src.replace(gate, '    } else if (!starved) { // RED: pre-fix, any roomy park stays parked'));
+      const mv = mkVideo3({ length: 1, start: () => 11, end: () => 29.85 });
+      mv.currentTime = 12.65;
+      parkSeed(mv, Date.now() - 9000, false, m.KO);
+      m.KO.natPause.hiddenAt = Date.now() - 9000;
+      fakeVideos.length = 0;
+      fakeVideos.push(mv);
+      const bb = swCalls.length;
+      m.dispSample();
+      assert.strictEqual(mv.playCount, 0, 'N3(d) RED: without the hidden-origin gate the parked element is still left alone (his 5m11)');
+      assert.strictEqual(swCalls.slice(bb).filter((x) => x && x.__koDiag && x.__koDiag.ev === 'native-stall').length, 0,
+        'N3(d) RED: the pre-fix watchdog never named the parked element');
+    }
+    console.log('N3 ad park: attributed at the pause, budgeted, then cured - OK');
+    console.log('N3d hidden pause: a pause from the hidden stretch is cured, his visible pause is not - OK');
+  }
+
   // ---- O1: the DEATH PATH publishes the loss of the picture ----------------
   // Measured 2026-11-19 in the owner's own Chrome, twitch.tv/alanzoka (a
   // channel with NO kick counterpart, so the layer dies on the first offline
@@ -3557,6 +3895,584 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     console.log('O1 owner death: teardown publishes the loss (RED: the attribute stays kick with no wrap) - OK');
   }
 
+  // ---- S: the seekbar obeys the user, not the live edge ---------------------
+  // Owner 2026-11-24: "voltando a live pra ver o replay ... ta brigando comigo
+  // no controle do seek". These arms drive the REAL #ko-seekbar pointerup and
+  // the REAL frame `st` listener; every changed decision gets a RED mutation
+  // restoring the pre-fix line, and the same arm must then fail.
+  {
+    const mkSeek = (from, to) => {
+      if (from) assert.ok(src.includes(from), `S RED: mutation target missing: ${from.slice(0, 70)}`);
+      const code = from ? src.replace(from, to) : src;
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0;
+      try {
+        return new Function('window', 'document', 'location', 'navigator', code
+          + '\n;return {KO, mount, updateKickBar, kickSeekTo, kickBackToLive};')(
+          global, mountDoc, global.location, global.navigator,
+        );
+      } finally {
+        global.setInterval = realSetInterval;
+      }
+    };
+    const rows = (ev, from) => swCalls.slice(from)
+      .filter((m) => m && m.__koDiag && m.__koDiag.ev === ev)
+      .map((m) => m.__koDiag.data);
+    const install = (M, over) => {
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0; // mount() starts the rect loop
+      try {
+        M.mount();
+      } finally {
+        global.setInterval = realSetInterval;
+      }
+      const posts = [];
+      const K = M.KO;
+      K.player = 'kick';
+      K.enabled = true;
+      K.kickSlug = 's-channel';
+      K.activeUrl = 'https://ivs.example/live-s';
+      K.kickDvrUrl = 'https://dvr.example/s';
+      K.kickDur = over.dur || 0;
+      K.kickOnDvr = !!over.onDvr;
+      K.kickState = {
+        state: over.state || 'Playing', pos: over.pos || 0, lat: over.lat || 0,
+        dur: over.stDur || 0, win: over.win || 0, ts: Date.now(),
+      };
+      K.kickFrame = { dataset: { koToken: 's' } };
+      K._testFrame = K.kickFrame;
+      K.kickWin = { postMessage: (m) => posts.push(m) };
+      K.wrap.style.display = 'block';
+      M.updateKickBar();
+      // updateKickBar derives KO.kickDur from st.dur; pin the intended bar
+      // duration AFTER it so a stale-duration fixture stays stale.
+      K.kickDur = over.dur || 0;
+      return { K, posts, sb: K.wrap.querySelector('#ko-seekbar'), chip: K.wrap.querySelector('#ko-golive') };
+    };
+    const drag = (sb, seconds, dur) => {
+      // mountDoc's stub rect is {left:10, width:400}; bar geometry is unchanged.
+      const x = 10 + (seconds / dur) * 400;
+      sb._ev.pointerdown({ clientX: x, buttons: 1, pointerId: 1, preventDefault() {} });
+      sb._ev.pointerup({ clientX: x, buttons: 0, pointerId: 1 });
+    };
+    const sent = (posts, t) => posts.filter((m) => m && m.__koKick && m.__koKick.t === t);
+    const liveFetch = () => {
+      const calls = [];
+      const real = global.fetch;
+      global.fetch = (url) => {
+        calls.push(url);
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/fresh-s', id: 's' } }),
+        });
+      };
+      return { calls, restore: () => { global.fetch = real; } };
+    };
+    // Other module instances installed earlier in this file keep their own
+    // poll timers; count only THIS channel's mint attempts.
+    const mints = (net) => net.calls.filter((u) => u.includes('/s-channel'));
+    const relay = (K, st) => {
+      // Other installed instances share the timer loop and may tear this
+      // instance's stub frame down between awaits; re-arm the same stub.
+      if (!K.kickFrame) {
+        K.kickFrame = K._testFrame;
+        K.kickWin = K.kickFrame.contentWindow;
+      }
+      msgListeners.forEach((l) => l({
+        source: K.kickFrame.contentWindow,
+        origin: new URL(chromeStub.runtime.getURL('player.html')).origin,
+        data: { __koKick: { t: 'st', st, _koToken: 's' } },
+      }));
+    };
+
+    // S1: a drag 30 s behind the edge starts the replay; no mint / seekToLive.
+    {
+      const M = mkSeek();
+      const { K, posts, sb } = install(M, { dur: 3000, pos: 2998, lat: 2, stDur: 2998 });
+      const net = liveFetch();
+      const r0 = swCalls.length;
+      drag(sb, 2968, 3000); // exactly 30 s behind edge=2998
+      net.restore();
+      const loads = sent(posts, 'load');
+      assert.strictEqual(loads.length, 1, `S1: a 30 s bar rewind loads the replay once (got ${JSON.stringify(posts)})`);
+      assert.strictEqual(loads[0].__koKick.url, K.kickDvrUrl, 'S1: the rewind targets the replay');
+      assert.strictEqual(sent(posts, 'seekToLive').length, 0, 'S1: a deep drag never goes live');
+      assert.strictEqual(mints(net).length, 0, `S1: no live mint (got ${JSON.stringify(net.calls)})`);
+      assert.strictEqual(K.activeUrl, K.kickDvrUrl, 'S1: the single source writer records the replay it just loaded');
+      const decision = rows('seek-decision', r0);
+      assert.strictEqual(decision.length, 1, 'S1: exactly one decision row from kickSeekTo');
+      const d1 = decision[0];
+      assert.ok(d1 && d1.why === 'dvr' && d1.edge === 2998 && Math.abs(d1.t - 2968) < 1
+        && d1.lat === 2 && d1.onDvr === false, `S1: row carries its inputs (got ${JSON.stringify(d1)})`);
+      // RED: restore the old 30 s go-live threshold and its kickBackToLive
+      // body. 31 covers the float rounding of the bar's 2968/3000 fraction.
+      const red = mkSeek(
+        "  if (d.edge - d.t <= KICK_EDGE_GO_LIVE_SEC) {\n    // A release at the edge lands there and keeps playing. No mint, no reload:\n    // the live element can hold this position, and a source switch here is the\n    // fight the owner reported over his own seekbar.\n    kickSend({ t: 'seek', s: d.t });\n",
+        "  if (d.edge - d.t <= 31) {\n    kickBackToLive();\n    return;\n    kickSend({ t: 'seek', s: d.t });\n",
+      );
+      const rFix = install(red, { dur: 3000, pos: 2998, lat: 2, stDur: 2998 });
+      drag(rFix.sb, 2968, 3000);
+      await settle(40);
+      assert.strictEqual(sent(rFix.posts, 'seekToLive').length, 1, 'S1 RED: the old 30 s threshold goes live instead of rewinding');
+      assert.strictEqual(sent(rFix.posts, 'load').length, 0, 'S1 RED: the replay is never loaded under the old threshold');
+      console.log('S1 drag-deep: a 30 s bar rewind loads the replay, never go-live (RED: old threshold goes live) - OK');
+    }
+
+    // S2: a drag into the last second seeks in place; no mint and no reload.
+    {
+      const M = mkSeek();
+      const { K, posts, sb } = install(M, { dur: 3000, pos: 2999, lat: 2, stDur: 2998 });
+      const net = liveFetch();
+      const r0 = swCalls.length;
+      drag(sb, 2997.5, 3000);
+      net.restore();
+      const seeks = sent(posts, 'seek');
+      assert.strictEqual(seeks.length, 1, `S2: last-second drag sends one in-place seek (got ${JSON.stringify(posts)})`);
+      assert.ok(Math.abs(seeks[0].__koKick.s - 2997.5) < 1, 'S2: the seek keeps the dragged time');
+      assert.strictEqual(sent(posts, 'load').length, 0, 'S2: no replay reload at the edge');
+      assert.strictEqual(sent(posts, 'seekToLive').length, 0, 'S2: no go-live command at the edge');
+      assert.strictEqual(mints(net).length, 0, 'S2: no mint at the edge');
+      assert.strictEqual(K.activeUrl, 'https://ivs.example/live-s', 'S2: the live url is untouched');
+      const liveRows = rows('live_seek', r0);
+      assert.strictEqual(liveRows.length, 1, 'S2: exactly one live_seek row');
+      assert.strictEqual(liveRows[0].why, 'drag-edge', `S2: the row names the drag edge (got ${JSON.stringify(liveRows[0])})`);
+      // RED: restore the pre-fix branch body (kickBackToLive at the edge).
+      const red = mkSeek(
+        "    kickSend({ t: 'seek', s: d.t });\n    kickSeekRow('live_seek', d, intent === 'drag' ? 'drag-edge' : 'edge');\n",
+        '    kickBackToLive();\n    return;\n',
+      );
+      const rFix = install(red, { dur: 3000, pos: 2999, lat: 2, stDur: 2998 });
+      drag(rFix.sb, 2997.5, 3000);
+      await settle(40);
+      assert.strictEqual(sent(rFix.posts, 'seekToLive').length, 1, 'S2 RED: the pre-fix branch goes live instead of seeking');
+      assert.strictEqual(sent(rFix.posts, 'seek').length, 0, 'S2 RED: no in-place seek under the pre-fix branch');
+      console.log('S2 drag-edge: last-second drag seeks in place with no mint (RED: pre-fix branch goes live) - OK');
+    }
+
+    // S3: the first replay Ended at the user's offset re-loads the replay;
+    // only a bounded number of failures inside 15 s may re-load it.
+    {
+      const M = mkSeek();
+      const { K, posts } = install(M, { dur: 4000, pos: 1000, lat: 0, stDur: 4000, onDvr: true, state: 'Ended' });
+      K.kickDvrTarget = 1000;
+      K.kickDvrLoadedAt = Date.now();
+      K.kickDvrClamped = false;
+      const net = liveFetch();
+      const r0 = swCalls.length;
+      const p0 = posts.length;
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 4000 });
+      const loads = sent(posts.slice(p0), 'load');
+      assert.strictEqual(loads.length, 1, `S3: one Ended re-loads the replay once (got ${JSON.stringify(posts.slice(p0))})`);
+      assert.strictEqual(loads[0].__koKick.url, K.kickDvrUrl, 'S3: the first rescue stays on the replay');
+      assert.strictEqual(loads[0].__koKick.seekTo, 1000, 'S3: the user offset survives the rescue');
+      assert.strictEqual(mints(net).length, 0, 'S3: no mint on the first failure');
+      const rescue = rows('dvr-ended-rescue', r0);
+      assert.strictEqual(rescue.length, 1, 'S3: exactly one rescue row for the first failure');
+      assert.strictEqual(rescue[0].wentLive, false, 'S3: the row says the user stayed on the replay');
+      assert.strictEqual(rescue[0].target, 1000, 'S3: the row names the offset');
+      assert.strictEqual(rescue[0].dur, 4000, 'S3: the row names the published duration');
+      // A second failure inside the window re-loads once more at the offset;
+      // neither it nor the third failure may become an implicit live mint.
+      const p1 = posts.length;
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 4000 });
+      await settle(40);
+      assert.strictEqual(mints(net).length, 0, 'S3: a second failure inside 15 s never mints');
+      const again = sent(posts.slice(p1), 'load');
+      assert.strictEqual(again.length, 1, 'S3: the second failure re-loads the replay once');
+      assert.strictEqual(again[0].__koKick.seekTo, 1000, 'S3: the second rescue keeps the user offset');
+      const p2 = posts.length;
+      // Stale poll timers from earlier installed modules may have torn this
+      // fixture down while awaiting; restore the exact rescue state under test.
+      K.kickOnDvr = true;
+      K.kickDvrRescues = 2;
+      K.kickDvrLoadedAt = Date.now();
+      K.kickDvrTarget = 1000;
+      K.kickDvrDur = 4000;
+      K.kickDvrDurAt = Date.now();
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 4000 });
+      await settle(40);
+      assert.strictEqual(sent(posts.slice(p2), 'load').length, 0, 'S3: the third failure does not reload');
+      assert.strictEqual(mints(net).length, 0, 'S3: a third failure never mints either');
+      const refused = rows('dvr-ended-rescue').filter((r) => r.refused === 'rescue-budget');
+      assert.ok(refused.length === 1 && refused[0].rescues === 2 && refused[0].budget === 0
+        && refused[0].rescueMs === 15000 && refused[0].clock === 'replay-published-clock',
+      `S3: the refusal row prints the numbers that refused it (got ${JSON.stringify(refused)})`);
+      net.restore();
+      // RED: restore the pre-fix Ended handler (every Ended -> kickBackToLive).
+      const red = mkSeek(
+        "      kickDvrRescue('ended', m.st.dur);",
+        '      kickBackToLive(); // RED: pre-fix — every Ended goes live',
+      );
+      const rFix = install(red, { dur: 4000, pos: 1000, lat: 0, stDur: 4000, onDvr: true, state: 'Ended' });
+      rFix.K.kickDvrTarget = 1000;
+      rFix.K.kickDvrLoadedAt = Date.now();
+      const redNet = liveFetch();
+      relay(rFix.K, { state: 'Ended', pos: 1000, lat: 0, dur: 4000 });
+      await settle(40);
+      redNet.restore();
+      assert.ok(mints(redNet).length > 0, 'S3 RED: the pre-fix Ended handler mints on the first failure');
+      assert.strictEqual(sent(rFix.posts, 'load').filter((m) => m.__koKick.url === rFix.K.kickDvrUrl).length, 0, 'S3 RED: no replay re-load under the pre-fix handler');
+      console.log('S3 dvr-ended: first failure re-loads the replay at the user offset (RED: pre-fix goes live) - OK');
+    }
+
+    // S5: an Ended/error before ANY duration is published still carries the
+    // user's replay intent. Rescue at the target with no clamp (there is no
+    // edge to clamp against), spend the same bounded budget, and refuse with
+    // a row rather than mint.
+    {
+      const M = mkSeek();
+      const { K, posts } = install(M, { dur: 0, pos: 1000, lat: 0, stDur: 0, onDvr: true, state: 'Ended' });
+      K.kickDvrTarget = 1234;
+      K.kickDvrLoadedAt = Date.now();
+      K.kickDvrClamped = false;
+      const net = liveFetch();
+      const r0 = swCalls.length;
+      const p0 = posts.length;
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 0 });
+      const loads = sent(posts.slice(p0), 'load');
+      assert.strictEqual(loads.length, 1, `S5: an Ended with no duration re-loads the replay once (got ${JSON.stringify(posts.slice(p0))})`);
+      assert.strictEqual(loads[0].__koKick.url, K.kickDvrUrl, 'S5: the no-duration rescue stays on the replay');
+      assert.strictEqual(loads[0].__koKick.seekTo, 1234, 'S5: the target is honoured verbatim, with no clamp against an unknown edge');
+      assert.strictEqual(mints(net).length, 0, 'S5: no mint on the first failure with unknown duration');
+      const rescue = rows('dvr-ended-rescue', r0).filter((r) => r.want === 1234 && r.dur === 0);
+      assert.strictEqual(rescue[0].wentLive, false, 'S5: the row says the user stayed on the replay');
+      assert.strictEqual(rescue[0].dur, 0, 'S5: the row names the unknown duration as 0');
+      assert.strictEqual(rescue[0].target, 1234, 'S5: the row names the unclamped offset');
+      // The budget is honest: the third failure is refused with a row, not minted.
+      const p1 = posts.length;
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 0 });
+      await settle(40);
+      assert.strictEqual(mints(net).length, 0, 'S5: a second failure inside 15 s never mints');
+      assert.strictEqual(sent(posts.slice(p1), 'load').filter((m) => m.__koKick.url === K.kickDvrUrl).length, 1,
+        'S5: the second failure re-loads the replay at the user offset');
+      K.kickOnDvr = true;
+      K.kickDvrRescues = 2;
+      K.kickDvrLoadedAt = Date.now();
+      K.kickDvrTarget = 1234;
+      K.kickDvrDur = 0;
+      const p2 = posts.length;
+      relay(K, { state: 'Ended', pos: 1000, lat: 0, dur: 0 });
+      await settle(40);
+      assert.strictEqual(mints(net).length, 0, 'S5: a third failure never mints');
+      assert.strictEqual(sent(posts.slice(p2), 'load').length, 0, 'S5: a third failure does not reload');
+      assert.ok(rows('dvr-ended-rescue').some((r) => r.refused === 'rescue-budget' && r.target === 1234 && r.dur === 0),
+        `S5: the refusal row names the user's offset and the unknown duration (got ${JSON.stringify(rows('dvr-ended-rescue'))})`);
+      net.restore();
+      // RED: restore the pre-fix predicate. With dur === 0 it is false, so
+      // the first failure mints instead of rescuing the replay.
+      const red = mkSeek(
+        '  const inside = unknownDur || (dur > 12 && target > 0 && target < dur);',
+        '  const inside = dur > 12 && target > 0 && target < dur; // RED: unknown duration mints',
+      );
+      const rFix = install(red, { dur: 0, pos: 1000, lat: 0, stDur: 0, onDvr: true, state: 'Ended' });
+      rFix.K.kickDvrTarget = 1234;
+      rFix.K.kickDvrLoadedAt = Date.now();
+      rFix.K.kickDvrClamped = false;
+      const redNet = liveFetch();
+      relay(rFix.K, { state: 'Ended', pos: 1000, lat: 0, dur: 0 });
+      await settle(40);
+      redNet.restore();
+      assert.ok(redNet.calls.length > 0, 'S5 RED: the pre-fix predicate mints on the first unknown-duration failure');
+      assert.strictEqual(sent(rFix.posts, 'load').filter((m) => m.__koKick.url === rFix.K.kickDvrUrl).length, 0, 'S5 RED: no replay re-load under the pre-fix predicate');
+      console.log('S5 dvr-ended-no-duration: unknown duration re-loads the replay unclamped (RED: pre-fix mints) - OK');
+    }
+
+    // S4: the explicit chip still mints and names itself in the diag row.
+    {
+      const M = mkSeek();
+      const { K, posts, chip } = install(M, { dur: 4000, pos: 1000, lat: 10, stDur: 4000, onDvr: true });
+      assert.ok(chip && typeof chip._ev.click === 'function', 'S4: mount ships a clickable #ko-golive');
+      const net = liveFetch();
+      const r0 = swCalls.length;
+      chip._ev.click();
+      await settle(40);
+      net.restore();
+      const loads = sent(posts, 'load');
+      assert.strictEqual(loads.length, 1, 'S4: the chip mints exactly one live load');
+      assert.strictEqual(loads[0].__koKick.url, 'https://ivs.example/fresh-s', 'S4: the chip targets the fresh mint');
+      assert.strictEqual(K.kickOnDvr, false, 'S4: the chip leaves the replay');
+      const gl = rows('go-live', r0);
+      assert.strictEqual(gl.length, 1, 'S4: exactly one go-live row');
+      assert.strictEqual(gl[0].why, 'chip', 'S4: the row names the chip as the intent');
+      assert.ok(['target', 't', 'edge', 'max', 'lat', 'dur', 'onDvr', 'win', 'why']
+        .every((key) => Object.prototype.hasOwnProperty.call(gl[0], key)), `S4: the row carries every decision field (got ${JSON.stringify(gl[0])})`);
+      // RED: a chip that no longer calls the explicit go-live path cannot mint.
+      const red = mkSeek("    else kickBackToLive('chip');", '    else kickSeekTo(KO.kickDur);');
+      const rFix = install(red, { dur: 4000, pos: 1000, lat: 10, stDur: 4000, onDvr: true });
+      const redNet = liveFetch();
+      rFix.chip._ev.click();
+      await settle(40);
+      // Scope the RED check to THIS module's bridge posts: a late apply() from
+      // an earlier arm may still be minting on the global fetch stub.
+      assert.strictEqual(sent(rFix.posts, 'load').filter((m) => m.__koKick.url === 'https://ivs.example/fresh-s').length, 0, 'S4 RED: without the explicit call the chip cannot mint');
+      assert.strictEqual(sent(rFix.posts, 'seekToLive').length, 0, 'S4 RED: no live command without the explicit call');
+      assert.strictEqual(sent(rFix.posts, 'load').length, 0, 'S4 RED: no live load without the explicit call');
+      console.log('S4 chip-live: the explicit chip mints and names itself (RED: no explicit call, no mint) - OK');
+    }
+  }
+
+  // U2: a partial `ko.v2` write that omits `enabled` (tool / older build)
+  // must not silently disable the overlay for the rest of the page — that
+  // also makes the native-stall watchdog report idle on a frozen picture.
+  // An explicit false from the popup still applies.
+  {
+    const mkStorage = (from, to) => {
+      if (from) assert.ok(src.includes(from), `U2 RED: mutation target missing: ${from.slice(0, 70)}`);
+      const code = from ? src.replace(from, to) : src;
+      let listener = null;
+      const realAdd = chromeStub.storage.onChanged.addListener;
+      chromeStub.storage.onChanged.addListener = (l) => { listener = l; };
+      const realSetInterval = global.setInterval;
+      global.setInterval = () => 0;
+      try {
+        const M = new Function('window', 'document', 'location', 'navigator', code
+          + '\n;return {KO};')(global, mountDoc, global.location, global.navigator);
+        assert.ok(listener, 'U2: the module under test registers the storage listener');
+        return {
+          KO: M.KO,
+          fire: (newValue, oldValue) => listener({ 'ko.v2': { newValue, oldValue } }, 'local'),
+        };
+      } finally {
+        chromeStub.storage.onChanged.addListener = realAdd;
+        global.setInterval = realSetInterval;
+      }
+    };
+    const M = mkStorage();
+    M.KO.enabled = true;
+    M.fire({ player: 'kick', mappings: {} }, { enabled: true, player: 'kick', mappings: {} });
+    assert.strictEqual(M.KO.enabled, true, 'U2: a write without `enabled` keeps the overlay on');
+    M.fire({ enabled: false, player: 'kick', mappings: {} }, { enabled: true, player: 'kick', mappings: {} });
+    assert.strictEqual(M.KO.enabled, false, 'U2: an explicit false still disables the overlay');
+    // RED: restore `KO.enabled = !!s.enabled`; the same partial write flips off.
+    const red = mkStorage(
+      '  KO.enabled = s.enabled === undefined ? KO.enabled : !!s.enabled;',
+      '  KO.enabled = !!s.enabled; // RED: a partial write disables',
+    );
+    red.KO.enabled = true;
+    red.fire({ player: 'kick', mappings: {} }, { enabled: true, player: 'kick', mappings: {} });
+    assert.strictEqual(red.KO.enabled, false, 'U2 RED: restoring `!!s.enabled` disables on a partial write');
+    console.log('U2 storage partial-enable: omitted enabled keeps the current value (RED: pre-fix disables) - OK');
+  }
+
+  // ---- Numbered source-truth arms (items 2,3,5,6,7,8,9,10,11,12) ---------
+  // Items 1 and 4 are owned by bridge-handshake-test.cjs. Every arm here
+  // executes the REAL content.js and includes a RED mutation that restores
+  // the pre-fix line; the mutant must reproduce the reported defect.
+  const mkArm = (from, to) => {
+    if (from) assert.ok(src.includes(from), `FIX RED: mutation target missing: ${from.slice(0, 60)}`);
+    const code = from ? src.replace(from, to) : src;
+    const realSetInterval = global.setInterval;
+    global.setInterval = () => 0;
+    try {
+      const M = new Function('window', 'document', 'location', 'navigator', code
+        + '\n;return { KO, mount, kickSeekTo, kickSeekInputs, kickStartDvr, kickLoadReplayAt,'
+        + ' kickGoLive, kickSetSource, ensureKick, showKickLayer, kickDvrRescue,'
+        + ' rectTick, probeKickLayer, updateKickBar };')(
+        global, mountDoc, global.location, global.navigator,
+      );
+      M.mount();
+      const K = M.KO;
+      const posts = [];
+      K.player = 'kick'; K.enabled = true; K.kickSlug = 's-channel';
+      K.kickReady = true;
+      K.kickFrame = { dataset: { koToken: 'fix' }, remove() {} };
+      K.kickWin = { postMessage: (m) => posts.push(m && m.__koKick) };
+      return { M, K, posts, rows: (ev) => swCalls.filter((m) => m && m.__koDiag && m.__koDiag.ev === ev).map((m) => m.__koDiag.data) };
+    } finally {
+      global.setInterval = realSetInterval;
+    }
+  };
+
+  // 2. A drag inside a replay writes the target a later failure reloads.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.kickOnDvr = true; K.kickDvrUrl = 'https://dvr.example/fix';
+      K.kickDvrDur = 600; K.kickDvrDurAt = Date.now();
+      K.kickState = { state: 'Playing', pos: 300, lat: 0, dur: 600 };
+    };
+    const A = mkArm(); setup(A);
+    A.M.kickStartDvr(200, 'replay-published-clock');
+    assert.strictEqual(A.K.kickDvrTarget, 200, 'item 2: the drag target is recorded for the next failure');
+    assert.strictEqual(A.posts.filter((m) => m && m.t === 'seek' && m.s === 200).length, 1, 'item 2: the in-place seek is sent');
+    const red = mkArm('    KO.kickDvrTarget = at;\n', '    // RED: pre-drag target never recorded\n');
+    setup(red); red.M.kickStartDvr(200, 'replay-published-clock');
+    assert.strictEqual(red.K.kickDvrTarget, 0, 'RED item 2: without the writer the failure reloads the pre-drag position');
+    console.log('item 2 dvr target: a replay drag owns the later reload offset - OK');
+  }
+
+  // 3. A re-show never pulls a user-owned playhead to the edge.
+  {
+    const setup = (A) => {
+      A.K.wrap.style.display = 'none';
+      A.K.kickOnDvr = false;
+      A.K.kickState = { state: 'Playing', pos: 100, lat: 2, dur: 1000 };
+      A.K.kickUserSeekAt = Date.now();
+    };
+    const A = mkArm(); setup(A);
+    assert.strictEqual(A.M.showKickLayer(), false, 'item 3: the re-show refuses to seek after a user seek');
+    assert.strictEqual(A.posts.filter((m) => m && m.t === 'seekToLive').length, 0, 'item 3: no edge command on re-show');
+    const refused = A.rows('kick-reshow-refused');
+    assert.ok(refused.some((r) => r.why === 'user-seek' && r.userSeekAgeMs >= 0 && r.target >= 0), `item 3: the refusal row prints numbers (got ${JSON.stringify(refused)})`);
+    const red = mkArm('    if (wasHidden && !KO.kickOnDvr && !userOwns) {', '    if (wasHidden && !KO.kickOnDvr) {');
+    setup(red); red.M.showKickLayer();
+    assert.strictEqual(red.posts.filter((m) => m && m.t === 'seekToLive').length, 1, 'RED item 3: the pre-fix re-show drags a user seek to the edge');
+    console.log('item 3 re-show: a user seek survives every re-show - OK');
+  }
+
+  // 5/6. A subtraction may only use clocks of the same origin; refusal prints them.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.kickDur = 3600; K.kickDurClock = 'broadcast-wall-clock'; // bar max, wall-clock origin
+      K.kickStreamStart = Date.now() - 3600000;
+      K.kickState = { state: 'Playing', pos: 100, lat: 2, dur: 100 }; // session clock
+    };
+    const A = mkArm(); setup(A);
+    const d = A.M.kickSeekInputs(3000);
+    assert.strictEqual(d.usable, false, 'item 5: a wall-clock max minus an element latency is refused');
+    assert.strictEqual(d.clock, 'broadcast-wall-clock', 'item 5: the row names the rejected clock');
+    assert.strictEqual(d.posClock, 'element-session-clock', 'item 6: the row names the other clock origin');
+    const r0 = swCalls.length;
+    A.M.kickSeekTo(3000, 'drag');
+    const ref = swCalls.slice(r0).filter((m) => m && m.__koDiag && m.__koDiag.ev === 'seek-refused').map((m) => m.__koDiag.data);
+    assert.ok(ref.length === 1 && ref[0].barMax === 3600 && ref[0].sessionEdge === 102 && ref[0].barClock === 'broadcast-wall-clock'
+      && ref[0].sessionClock === 'element-session-clock', `item 6: the refusal prints both origins and the numbers (got ${JSON.stringify(ref)})`);
+    const red = mkArm("  if (clock === 'element-session-clock' && !KO.kickOnDvr) {", "  if (clock !== 'replay-published-clock') {");
+    setup(red);
+    assert.strictEqual(red.M.kickSeekInputs(3000).usable, true, 'RED item 5/6: the pre-fix branch mixes the two clocks');
+    console.log('item 5/6 clocks: mixed-origin subtraction refused with numbers - OK');
+  }
+
+  // 7. A forced reload has ONE writer for all source fields.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.activeUrl = 'https://dvr.example/fix'; K.kickDvrUrl = K.activeUrl;
+      K.kickOnDvr = true; K.kickDvrTarget = 333; K.kickDvrDur = 900;
+      K.kickDvrDurAt = Date.now(); K.kickDvrLoadedAt = 0;
+    };
+    const A = mkArm(); setup(A);
+    A.M.ensureKick(A.K.activeUrl, { force: true });
+    assert.ok(A.K.kickDvrLoadedAt > 0, 'item 7: the force path stamps the source through the single writer');
+    assert.strictEqual(A.K.kickDvrTarget, 333, 'item 7: the user offset survives the force');
+    assert.strictEqual(A.K.kickDvrDur, 900, 'item 7: the replay clock survives the force');
+    const red = mkArm('  kickSetSource(url, {\n    onDvr,\n    target: onDvr ? (seekTo || KO.kickDvrTarget) : 0,\n    dvrDur: KO.kickDvrDur,\n    dvrDurAt: KO.kickDvrDurAt,\n    clearUserSeek: !force, // a channel switch is a new source, not the user\'s seek\n  });',
+      '  KO.kickUrlT = Date.now(); // RED: a second writer stamps only the url');
+    setup(red); red.M.ensureKick(red.K.activeUrl, { force: true });
+    assert.strictEqual(red.K.kickDvrLoadedAt, 0, 'RED item 7: the old stamp leaves DVR state contradictory');
+    console.log('item 7 force: one writer owns url, clock and DVR state - OK');
+  }
+
+  // 8. Loading a replay records the loaded source in activeUrl.
+  {
+    const setup = (A) => {
+      A.K.activeUrl = 'https://ivs.example/live-fix';
+      A.K.kickDvrUrl = 'https://dvr.example/fix';
+      A.K.kickDvrDur = 600; A.K.kickDvrDurAt = Date.now();
+    };
+    const A = mkArm(); setup(A);
+    A.M.kickLoadReplayAt(400);
+    assert.strictEqual(A.K.activeUrl, A.K.kickDvrUrl, 'item 8: the replay becomes the active source');
+    const red = mkArm('  kickSetSource(KO.kickDvrUrl, {', '  if (false) kickSetSource(KO.kickDvrUrl, {');
+    setup(red); red.M.kickLoadReplayAt(400);
+    assert.strictEqual(red.K.activeUrl, 'https://ivs.example/live-fix', 'RED item 8: without the writer a live url still claims a replay');
+    console.log('item 8 replay load: activeUrl follows the source that was loaded - OK');
+  }
+
+  // 9. Going live clears the replay's clock fields in the same write.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.activeUrl = 'https://dvr.example/fix'; K.kickOnDvr = true;
+      K.kickDvrDur = 900; K.kickDvrDurAt = Date.now();
+      K.kickDvrLoadedAt = Date.now(); K.kickDvrTarget = 333;
+    };
+    const net = () => {
+      const calls = [];
+      const real = global.fetch;
+      global.fetch = (u) => { calls.push(u); return Promise.resolve({ ok: true, json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/fresh-fix', id: 'f' } }) }); };
+      return { calls, restore: () => { global.fetch = real; } };
+    };
+    const A = mkArm(); setup(A);
+    const f = net(); await A.M.kickGoLive('chip'); f.restore();
+    assert.strictEqual(A.K.activeUrl, 'https://ivs.example/fresh-fix', 'item 9: the fresh mint is the active source');
+    assert.strictEqual(A.K.kickOnDvr, false, 'item 9: the replay flags are cleared');
+    assert.strictEqual(A.K.kickDvrDur + A.K.kickDvrDurAt + A.K.kickDvrLoadedAt + A.K.kickDvrTarget, 0, 'item 9: no replay clock survives the live url');
+    const red = mkArm('    kickSetSource(k.url, { onDvr: false }); // clears DVR dur/loaded/target with the url',
+      '    KO.activeUrl = k.url; KO.kickUrlT = Date.now(); // RED: second writer leaves replay state');
+    setup(red); const rf = net(); await red.M.kickGoLive('chip'); rf.restore();
+    assert.ok(red.K.kickDvrTarget > 0 && red.K.kickDvrDur > 0, 'RED item 9: the old stamp keeps replay state on a live url');
+    console.log('item 9 go-live: mint clears replay state in one write - OK');
+  }
+
+  // 10. The frame-death watchdog honours the same 25 s loading grace.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.activeUrl = 'https://dvr.example/fix'; K.kickOnDvr = true;
+      K.kickDvrTarget = 222; K.kickUrlT = Date.now() - 1000;
+      K.lastKickSt = Date.now() - 40000;
+      K.kickState = { state: 'Playing', pos: 100, lat: 1, dur: 600 };
+      K.wrap.style.display = 'block';
+      mountDoc.hidden = false;
+    };
+    const A = mkArm(); setup(A);
+    A.M.rectTick();
+    assert.ok(A.K.kickFrame, 'item 10: a fresh load is not rebuilt');
+    assert.strictEqual(A.K.kickDvrTarget, 222, 'item 10: the user offset is untouched');
+    assert.ok(A.rows('kick-frame-rebuild').some((r) => r.why === 'loading-grace' && r.rebuilt === false && r.graceMs === 25000),
+      'item 10: the refusal row prints the grace that protected the load');
+    const red = mkArm('        if (sourceFresh) {', '        if (false) { // RED: grace ignored');
+    setup(red); red.M.rectTick();
+    assert.ok(red.rows('kick-frame-rebuild').some((r) => r.why === 'silent' && r.rebuilt === true), 'RED item 10: the old watchdog rebuilds mid-load');
+    console.log('item 10 frame watchdog: fresh load keeps its source and offset - OK');
+  }
+
+  // 11. The never-played watchdog uses ONE 25 s window, not a second 15 s one.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.activeUrl = 'https://ivs.example/fix'; K.kickEverPlayed = false;
+      K.kickState = { state: 'Idle', ct: 0 }; K.kickUrlT = Date.now() - 20000;
+    };
+    const A = mkArm(); setup(A);
+    await A.M.probeKickLayer();
+    assert.ok(A.K.kickUrlT > 0, 'item 11: a 20 s load is still inside the single grace');
+    assert.strictEqual(A.rows('kick_stall').length, 0, 'item 11: no premature teardown row');
+    const red = mkArm('    loadAgeMs > KICK_GRACE_MS', '    loadAgeMs > 15000 // RED: second loading window');
+    setup(red); await red.M.probeKickLayer();
+    assert.strictEqual(red.K.activeUrl, null, 'RED item 11: the 15 s watchdog tears the layer down');
+    console.log('item 11 load grace: one 25 s window, no second watchdog - OK');
+  }
+
+  // 12. A refused rescue prints its numbers; it never mints a live url.
+  {
+    const setup = (A) => {
+      const K = A.K;
+      K.kickOnDvr = true; K.kickDvrUrl = 'https://dvr.example/fix';
+      K.kickDvrTarget = 400; K.kickDvrDur = 1000; K.kickDvrDurAt = Date.now();
+      K.kickDvrLoadedAt = Date.now(); K.kickDvrRescues = 2;
+      K.kickState = { state: 'Ended', pos: 400, lat: 0, dur: 1000 };
+    };
+    const net = () => {
+      const calls = [];
+      const real = global.fetch;
+      global.fetch = (u) => { calls.push(u); return Promise.resolve({ ok: true, json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/fresh-fix', id: 'f' } }) }); };
+      return { calls, restore: () => { global.fetch = real; } };
+    };
+    const A = mkArm(); setup(A);
+    const f = net(); A.M.kickDvrRescue('ended', 1000); await settle(30); f.restore();
+    assert.strictEqual(A.posts.filter((m) => m && m.t === 'load').length, 0, 'item 12: a spent rescue does not reload');
+    const ref = A.rows('dvr-ended-rescue').filter((r) => r.want === 400 && r.refused === 'rescue-budget');
+    assert.ok(ref.length === 1 && ref[0].rescues === 2 && ref[0].budget === 0 && ref[0].rescueMs === 15000 && ref[0].clock === 'replay-published-clock',
+      `item 12: the refusal prints the numbers that refused it (got ${JSON.stringify(ref)})`);
+    const red = mkArm("  diag('dvr-ended-rescue', {\n    why, want:", "  kickBackToLive(); // RED: every refusal mints\n  diag('dvr-ended-rescue', {\n    why, want:");
+    setup(red); const rf = net(); red.M.kickDvrRescue('ended', 1000); await settle(30); rf.restore();
+    assert.ok(rf.calls.length > 0, 'RED item 12: the pre-fix refusal mints a live url');
+    console.log('item 12 rescue: budget refusal prints numbers, never an implicit mint - OK');
+  }
+
   // ANTI-VACUITY. Every arm above prints one "<label> - OK" line, and a suite
   // whose arms silently stopped running still exits 0 today (that is how a
   // regression gets a green receipt). The expected labels are listed HERE, in
@@ -3567,6 +4483,10 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     'U mute', 'V quality', 'X per-player', 'X2 manual sw', 'X3 stale liv', 'Z hover', 'D1', 'N1', 'N2', 'O1 owner death',
     'A3a arrow hold', 'A3b arrow burst', 'A3c arrow handoff', 'A3d arrow refusals', 'A3e arrow mirror',
     'A3f arrow coalesced report', 'A3g arrow delivery',
+    'S1 drag-deep', 'S2 drag-edge', 'S3 dvr-ended', 'S4 chip-live', 'S5 dvr-ended-no-duration', 'U2 storage partial-enable',
+    'N3 ad park', 'N3d hidden pause',
+    'item 2 dvr target', 'item 3 re-show', 'item 5/6 clocks', 'item 7 force', 'item 8 replay load',
+    'item 9 go-live', 'item 10 frame watchdog', 'item 11 load grace', 'item 12 rescue',
   ];
   const printed = armLog.map((l) => String(l).trim());
   const missing = ARMS.filter((a) => !printed.some((l) => l.startsWith(a)));
@@ -3575,3 +4495,13 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   console.log('\nALL CONTENT.JS FIX CHECKS PASSED');
   process.exit(0);
 })().catch((e) => { console.error('HARNESS FAIL:', e); process.exit(1); });
+
+// A pending await whose only resolver was a virtual timer leaves NODE with an
+// empty event loop: the process exits 0 having printed half the arms, which is
+// the silent-green class this suite exists to refuse. Name it.
+process.on('beforeExit', (code) => {
+  if (code !== 0) return;
+  const last = armLog.filter((l) => / OK$/.test(String(l).trim())).pop() || '(none)';
+  console.error(`HARNESS FAIL: the run ended before ALL CONTENT.JS FIX CHECKS PASSED (last arm: ${String(last).trim()}); an await never settled.`);
+  process.exitCode = 1;
+});

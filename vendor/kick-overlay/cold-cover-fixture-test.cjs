@@ -37,6 +37,7 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { makePage, settle, healthySt } = require('./mute-decision-test.cjs');
+const clock = require('../_tools/test-clock.cjs');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
 const FIXTURES = path.join(__dirname, 'fixtures', 'cold-preroll');
@@ -90,7 +91,7 @@ function makeTransport(base) {
     let pathname = null;
     if (url.startsWith(LIVE_HOST)) pathname = url.slice(LIVE_HOST.length);
     if (pathname && ROUTES[pathname.split('?')[0]]) {
-      const r = await fetch(base + pathname);
+      const r = await fetch(base + pathname, { signal: AbortSignal.timeout(5000) });
       const text = await r.text();
       return new Response(text, {
         status: 200,
@@ -186,12 +187,12 @@ async function main() {
   const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 
   // The worker learns the channel from the master URL, exactly as on Twitch.
-  await worker.self.fetch(`${LIVE_HOST}/channel/hls/${CHANNEL}.m3u8`);
+  await worker.self.fetch(`${LIVE_HOST}/channel/hls/${CHANNEL}.m3u8`, { signal: AbortSignal.timeout(5000) });
   await settle(30);
 
   // The cold preroll: every segment is an ad, wrapped in the stitched-ad
   // DATERANGE the extension keys on.
-  const adRes = await worker.self.fetch(`${LIVE_HOST}/v1/playlist/ad.m3u8`);
+  const adRes = await worker.self.fetch(`${LIVE_HOST}/v1/playlist/ad.m3u8`, { signal: AbortSignal.timeout(5000) });
   const adText = await adRes.text();
   await settle(80);
 
@@ -209,7 +210,7 @@ async function main() {
     assert(adDigest.hasStitched === true, `hasStitched=${adDigest.hasStitched}`);
   });
 
-  const cleanRes = await worker.self.fetch(`${LIVE_HOST}/v1/playlist/clean.m3u8`);
+  const cleanRes = await worker.self.fetch(`${LIVE_HOST}/v1/playlist/clean.m3u8`, { signal: AbortSignal.timeout(5000) });
   await cleanRes.text();
   await settle(80);
   const cleanDigest = worker.debug.filter((m) => m.type === 'playlist' && /clean\.m3u8/.test(m.url || '')).pop();
@@ -265,8 +266,26 @@ async function main() {
       // A background tab: the frame's timer is throttled to one sample every
       // 10-30s. The gate must reveal on that single healthy sample instead of
       // counting to three and letting the bound stop a healthy player.
-      await settle(1700);
-      page.frameMsg(healthySt());
+      // THE GAP IS MEASURED, NOT ASSUMED. A real throttled frame keeps DECODING
+      // between the two reports it gets: its playhead advances by the wall-clock
+      // gap, and a sample that repeats the same `pos` after >2 s is exactly what
+      // the product's pos-frozen guard refuses (`playing-not-healthy
+      // {why:'pos-frozen'}`). A fixture that hardcoded `pos: 31.7` after a
+      // `settle(1700)` therefore measured the GUARD instead of the sparse gate
+      // whenever the box stalled (measured 2026-11-24 and again 2026-11-27: the
+      // same tree printed `FAIL ... checks=18 failed=1` inside one gate run at
+      // 8 pinned cores and `PASS` 3/3 alone). The playhead now advances by the gap
+      // that actually elapsed, so an overshoot keeps the sample healthy - and the
+      // arm's verdict stops depending on the box. `sparseGapMs` lets the caller
+      // force an overshoot and require the SAME verdict.
+      // `settle()` advances the VIRTUAL clock (`_tools/test-clock.cjs`), which is also
+      // the `Date` the product runs on, so the gap a throttled frame would see is
+      // `clock.now()` - reading the real `Date.now()` here measured ~0 ms and sent
+      // `pos: 30.05`, which the product correctly refused as `why:'advancing'`.
+      const gapFrom = clock.now();
+      await settle(opts && opts.sparseGapMs ? opts.sparseGapMs : 1700);
+      const gapS = Math.max(0.05, (clock.now() - gapFrom) / 1000);
+      page.frameMsg(healthySt({ pos: Number((30 + gapS).toFixed(3)) }));
       await settle(60);
     } else {
       for (let i = 0; i < 3; i++) page.frameMsg(healthySt());
@@ -343,7 +362,9 @@ async function main() {
     const tick = SOURCE.slice(SOURCE.indexOf('function positionOverlay()'), SOURCE.indexOf('function positionOverlay()') + 200);
     assert(/syncCover\(\);/.test(tick), 'positionOverlay no longer enforces the panel state');
     assert(SOURCE.includes("for (const staleId of ['ko-adfix-badge', 'ko-adfix-cover'])"), 'a rebuild can orphan a painted panel');
-    const mutated = SOURCE.replace('  function positionOverlay() {\n    syncCover();', '  function positionOverlay() {\n    void 0;');
+    // The checkout is CRLF: match the line break explicitly so the RED arm
+    // mutates the shipped source instead of silently leaving GREEN in place.
+    const mutated = SOURCE.replace(/  function positionOverlay\(\) \{\r?\n    syncCover\(\);/, '  function positionOverlay() {\n    void 0;');
     assert(mutated !== SOURCE && !/syncCover\(\);/.test(mutated.slice(mutated.indexOf('function positionOverlay()'), mutated.indexOf('function positionOverlay()') + 200)), 'the enforcement mutation did not apply');
   });
   // The pod-end path must leave nothing painted either (it removes the node).
@@ -434,11 +455,14 @@ async function main() {
   });
 
   // The sparse arm must FAIL with the old count-based gate, or it measures
-  // nothing: put the three-tick requirement back and re-run it.
-  const counted = SOURCE.replace(
-    'const need = (overlay.stGapMs || 0) > 1500 ? 1 : 2;',
-    'const need = 3; // pre-fix: count ticks',
-  );
+  // nothing: put the three-tick requirement back and re-run it. The anchor is
+  // the whole `need = …;` line, not its old text: the gate gained a term
+  // (`|| progressed`, 0.8.117) and a literal-string anchor then silently stopped
+  // applying, which is a vacuous arm rather than a red one.
+  const needLine = 'const need = [^;\n]*;';
+  const counted = new RegExp(needLine).test(SOURCE)
+    ? SOURCE.replace(new RegExp(needLine), 'const need = 3; // pre-fix: count ticks')
+    : SOURCE;
   check('the count-based mutation applied', () => {
     assert(counted !== SOURCE, 'the tick-count mutation did not apply');
   });
@@ -447,9 +471,40 @@ async function main() {
     assert(sparseRed.revealEvents.length === 0, `the count-based gate still revealed: ${JSON.stringify(sparseRed.revealEvents)}`);
   });
 
+  // THE SAME TWO ARMS ACROSS A FORCED OVERSHOOT (KO-20261127-07). The gate's own
+  // run went red once at 8 pinned cores and green 3/3 alone on the same tree, which
+  // is an arm racing the box rather than a product verdict. A 2 600 ms gap is past
+  // the product's 2 s pos-frozen bound, so a fixture that assumed the gap would
+  // fail here; measuring it must leave both verdicts unchanged.
+  const sparseLong = await arm(SOURCE, 'sparse-long', { sparse: true, sparseGapMs: 2600 });
+  check('a 2.6 s throttled gap still reveals (the playhead advanced by the measured gap)', () => {
+    assert(
+      sparseLong.revealEvents.length >= 1,
+      `no overlay-reveal across a long throttled gap; refusals=${JSON.stringify(
+        sparseLong.events.filter((e) => /refus|not-healthy|stall/.test(e.ev)).map((e) => [e.ev, e.d]),
+      )}`,
+    );
+  });
+  const sparseRedLong = await arm(counted, 'sparse-red-long', { sparse: true, sparseGapMs: 2600 });
+  check('SPARSE-RED (pre-fix) across a long gap: a count-based gate still never reveals', () => {
+    assert(
+      sparseRedLong.revealEvents.length === 0,
+      `the count-based gate revealed across a long gap: ${JSON.stringify(sparseRedLong.revealEvents)}`,
+    );
+  });
+
   server.close();
   const failed = checks.filter((c) => c.status === 'FAIL');
   console.log('');
+// ANTI-VACUITY: a suite that silently loses an arm reads as a quieter green.
+function antiVacuity(actual, expected) {
+  if (actual !== expected) {
+    console.error(`\nANTI-VACUITY FAIL suite=cold-cover-fixture checks=${actual} expected=${expected}: an arm stopped running`);
+    process.exit(1);
+  }
+  console.log(`ANTI-VACUITY suite=cold-cover-fixture checks=${actual} expected=${expected}`);
+}
+antiVacuity(checks.length, 20);
   console.log(`RESULT ${failed.length ? 'FAIL' : 'PASS'} cold-cover-fixture checks=${checks.length} failed=${failed.length}`);
   process.exit(failed.length ? 1 : 0);
 }

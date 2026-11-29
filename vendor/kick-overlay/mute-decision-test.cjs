@@ -24,6 +24,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const clock = require('../_tools/test-clock.cjs');
 
 const AD = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
 const AUDIO = fs.readFileSync(path.join(__dirname, 'ko-audio.js'), 'utf8');
@@ -33,6 +34,46 @@ const PRE_FIX_MUTATION = [
   'muted: !!(it.muted || policy.has(surface) || visibleNow() !== surface),',
   'muted: !!(policy.has(surface) || visibleNow() !== surface),',
 ];
+
+// ---- compiled-source cache ------------------------------------------------
+// Compiling the ad path is the suite's dominant cost: 337 KB of source through
+// `new Function` once per world, and this harness builds a world per arm (134 in
+// ad-time-continuity alone, so ~536 compiles). The FACTORY is pure - it takes every
+// environment binding as an argument and closes over nothing - so compiling the
+// same source twice is pure waste, which is the owner's own rule ("do it once").
+// Measured 2026-11-27 on this box while the watcher named this suite the top
+// pressure (DM dm-0716345b35046e097d68): see the compile-cache line the suite prints.
+// Bounded at 32 sources: every distinct mutation is a distinct source, and the
+// cache must not accumulate the whole run in memory.
+const COMPILE_CACHE_MAX = 32;
+const COMPILED = new Map();
+const compileStats = { hits: 0, misses: 0 };
+// KO_COMPILE_CACHE=0 is the optimisation's own BEFORE arm (cost only, never a
+// behavioural switch): both settings must print the same verdict.
+const COMPILE_CACHE_ON = process.env.KO_COMPILE_CACHE !== '0';
+
+function compile(source, name) {
+  const key = `${name}\u0000${source}`;
+  if (COMPILE_CACHE_ON) {
+    const hit = COMPILED.get(key);
+    if (hit) {
+      compileStats.hits += 1;
+      return hit;
+    }
+  }
+  compileStats.misses += 1;
+  const factory = new Function(
+    'window', 'document', 'location', 'navigator', 'performance', 'BroadcastChannel',
+    'CustomEvent', 'MutationObserver', 'XMLHttpRequest', 'Blob', 'URL', 'btoa', 'chrome',
+    'console', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date',
+    `${source}\n//# sourceURL=${name}`,
+  );
+  if (COMPILE_CACHE_ON) {
+    if (COMPILED.size >= COMPILE_CACHE_MAX) COMPILED.delete(COMPILED.keys().next().value);
+    COMPILED.set(key, factory);
+  }
+  return factory;
+}
 
 // ---- the world ------------------------------------------------------------
 // makeWorld({ audioSource, adSource, autoLoad }) — `adSource`/`autoLoad` exist so
@@ -49,6 +90,7 @@ function makeWorld(opts, extra) {
   const adLogs = [];
   const observers = [];
   const bcInstances = [];
+  const bcSent = [];
 
   // --- event target ---------------------------------------------------------
   const makeTarget = (extra) => {
@@ -216,7 +258,7 @@ function makeWorld(opts, extra) {
         createdFrame = n;
         // Chrome: an extension frame's document loads a tick after creation.
         if (!autoLoad) return n;
-        setTimeout(() => {
+        clock.setTimeout(() => {
           for (const f of (n.listeners.load || []).slice()) {
             try {
               f();
@@ -280,8 +322,20 @@ function makeWorld(opts, extra) {
       this.onmessage = null;
       bcInstances.push(this);
     }
-    postMessage() {}
+    // Real semantics: deliver to OTHER handles on the same name, never back to
+    // the sender. The ad path's debug listener and bypass listener are reached
+    // exactly as they are in the browser - by a post on another handle.
+    postMessage(data) {
+      bcSent.push({ name: this.name, data });
+      for (const other of bcInstances) {
+        if (other !== this && other.name === this.name && other.onmessage) {
+          try { other.onmessage({ data }); } catch { /* a handler must not break the run */ }
+        }
+      }
+    }
   }
+  // The worker's own handle: the suite posts an ad-bearing playlist on it.
+  const workerDebugChannel = new BroadcastChannel('ko-adblock-debug');
   class XMLHttpRequest {
     open() {}
     send() {}
@@ -313,16 +367,12 @@ function makeWorld(opts, extra) {
   };
 
   const run = (source, name) => {
-    const factory = new Function(
-      'window', 'document', 'location', 'navigator', 'performance', 'BroadcastChannel',
-      'CustomEvent', 'MutationObserver', 'XMLHttpRequest', 'Blob', 'URL', 'btoa', 'chrome',
-      'console', 'setTimeout', 'clearTimeout',
-      `${source}\n//# sourceURL=${name}`,
-    );
+    const factory = compile(source, name);
     factory(
-      window, document, location, { userAgent: 'node' }, { now: () => Date.now() },
+      window, document, location, { userAgent: 'node' }, clock.performance,
       BroadcastChannel, CustomEvent, MutationObserver, XMLHttpRequest, class Blob {}, URLStub,
-      (s) => Buffer.from(String(s)).toString('base64'), chromeStub, console, setTimeout, clearTimeout,
+      (s) => Buffer.from(String(s)).toString('base64'), chromeStub, console,
+      clock.setTimeout, clock.clearTimeout, clock.setInterval, clock.clearInterval, clock.Date,
     );
   };
 
@@ -385,11 +435,22 @@ function makeWorld(opts, extra) {
       });
     },
     bypass(msg) {
-      const ch = bcInstances.find((c) => c.name === 'ko-adblock-bypass');
+      // The ad path now has TWO handles on this name (one listener, one
+      // poster); only the handle with a listener is the page's ad path.
+      const ch = bcInstances.filter((c) => c.name === 'ko-adblock-bypass')
+        .reverse().find((c) => typeof c.onmessage === 'function');
       // The real handler refuses a message that is not addressed to this page.
       const pageId = (window.__koTwitchAdblockStats && window.__koTwitchAdblockStats.pageId) || '';
       if (ch && ch.onmessage) ch.onmessage({ data: { page: pageId, ...msg } });
     },
+    // The worker's playlist digest, posted on the real debug channel. The
+    // page's listener is reached by BroadcastChannel delivery, not by calling
+    // its handler: this is the route the extension has to prove.
+    debug(msg) {
+      const pageId = (window.__koTwitchAdblockStats && window.__koTwitchAdblockStats.pageId) || '';
+      workerDebugChannel.postMessage({ page: pageId, ...msg });
+    },
+    bypassPosts: () => bcSent.filter((s) => s.name === 'ko-adblock-bypass').map((s) => s.data),
     stats: () => window.__koTwitchAdblockStats,
     // A USER gesture on the page's own volume control: the click (the input
     // event the arbiter times) comes first, then the element changes and the
@@ -411,6 +472,11 @@ function makeWorld(opts, extra) {
     // carried a volume, which a target-less event cannot answer.
     clickDocumentTarget(target) {
       for (const f of (document.listeners.pointerdown || []).slice()) f({ type: 'pointerdown', target });
+    },
+    // The end of a slider drag. `window.listeners` is the same registry as
+    // `document.listeners`, so this reaches the arbiter's window listener too.
+    releasePointer(type) {
+      for (const f of (document.listeners[type || 'pointerup'] || []).slice()) f({ type: type || 'pointerup' });
     },
     // A KEYSTROKE with no volume control behind it. Twitch's player writes its
     // own volume during an ad; the arbiter has to tell a real volume key from a
@@ -479,7 +545,16 @@ function makeWorld(opts, extra) {
   return api;
 }
 
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+const settle = async (ms) => {
+  await clock.advance(ms);
+  if (clock.real) return; // the real sleep already let pending work run
+  // Product callbacks schedule follow-up work in microtasks; give those tasks
+  // their turns and fire any zero-delay timer they arm before asserting.
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve();
+    clock.advance(0);
+  }
+};
 
 function healthySt(overrides) {
   return {
@@ -594,7 +669,7 @@ async function main() {
     // Past the arbiter's 700 ms own-write TTL: the claim's write is ours, and a
     // mute inside that window is discarded by the echo guard instead of being
     // measured. In the owner's own log the pod had been up for 38 s.
-    await new Promise((r) => setTimeout(r, 900));
+    await settle(900);
     page.clickDocument(); // a real click makes the event look fresh
     page.machineMutesNative(); // the page element muted by the swap itself
     check('a mute arriving while a claim covers the page is never the user choice', () => {
@@ -619,7 +694,7 @@ async function main() {
     });
     const page = makeWorld({ audioSource: blind });
     await runPod(page, { mutedBeforeAd: false });
-    await new Promise((r) => setTimeout(r, 900)); // past the own-write TTL
+    await settle(900); // past the own-write TTL
     page.clickDocument();
     page.machineMutesNative();
     check('RED: the shares-blind guard records the pod mute as intent', () => {
@@ -653,7 +728,7 @@ async function main() {
     });
     // A refused mute must SAY so. An accepted intent beside an unlogged refusal
     // is exactly what made his own log look like the extension muting him.
-    await new Promise((r) => setTimeout(r, 900)); // past the arbiter's own-write TTL
+    await settle(900); // past the arbiter's own-write TTL
     page.clickDocument();
     page.machineMutesNative();
     const refused = page.logs().filter((l) => l.ev === 'audio-refused').pop();
@@ -683,7 +758,7 @@ async function main() {
     // Past BOTH windows: the machine one (CLAIM_RELEASE_MS after the release) and
     // the gesture one (INPUT_FRESH_MS). A write inside either is correctly not
     // his, and an arm that writes there measures the guard, not the label.
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     // (a) his pointer. The write must FLIP the state, or the arbiter correctly
     //     logs nothing and the arm measures its own no-op.
     page.clickDocument();
@@ -699,7 +774,7 @@ async function main() {
         `ev.inputAgeMs=${JSON.stringify(userLine.d.ev && userLine.d.ev.inputAgeMs)} is outside INPUT_FRESH_MS`);
     });
     // (b) the machine: refused, and the refusal carries its reason.
-    await new Promise((r) => setTimeout(r, 1600));
+    await settle(1600);
     const before = page.audio.intent('twitch').muted;
     page.machineMutesNative();
     const refused = page.logs().filter((l) => l.ev === 'audio-refused').pop();
@@ -716,7 +791,7 @@ async function main() {
     const page = makeWorld();
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     page.clickDocument();
     page.machineMutesNative();
     check('a mute 3 s after the hand-back is recorded as intent', () => {
@@ -736,7 +811,7 @@ async function main() {
     const page = makeWorld();
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     // A real click on the PICTURE: a target no volume control lives in.
     page.clickDocumentTarget({ tagName: 'VIDEO' });
     page.machineMutesNative();
@@ -759,6 +834,431 @@ async function main() {
     });
   }
 
+  // ---- 2c6: YOUTUBE'S OWN MUTE BUTTON IS A VOLUME CONTROL ----------------
+  // Measured on the owner's YouTube tab 2026-11-24: `.ytp-mute-button` is a
+  // visible 40x40 button with NO aria-label and NO data-a-target, so every
+  // click on it fell through VOLUME_CONTROL_SEL, was refused as
+  // `not-volume-control`, and `apply()` re-asserted the unmuted intent — his
+  // "o meu youtube ta com problema pra mutar e desmutar ... ele nao muta".
+  // The control belongs to the user whichever player draws it.
+  {
+    const page = makeWorld({});
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const ytMute = { tagName: 'BUTTON', closest: (sel) => (String(sel).includes('.ytp-mute-button') ? {} : null) };
+    page.clickDocumentTarget(ytMute);
+    page.machineMutesNative();
+    check("a mute on YouTube's own mute button IS the user choice", () => {
+      assert(page.audio.intent('twitch').muted === true,
+        'the YouTube mute button was refused: the click did not mute');
+    });
+  }
+  {
+    const blind = AUDIO.split(".ytp-mute-button'").join(".ytp-nomatch'");
+    if (blind === AUDIO) throw new Error('the YouTube-control mutation did not apply');
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const ytMute = { tagName: 'BUTTON', closest: (sel) => (String(sel).includes('.ytp-mute-button') ? {} : null) };
+    page.clickDocumentTarget(ytMute);
+    page.machineMutesNative();
+    check('RED: without the YouTube control the click cannot mute', () => {
+      assert(page.audio.intent('twitch').muted === false,
+        'the mutant accepted the YouTube mute: the arm measures nothing');
+    });
+  }
+
+  // ---- 2c7: a CERTIFIED gesture wins inside the machine window ----------
+  // Owner 2026-11-24 (0.8.113): `audio-refused {why:"covered"}` landed on his
+  // OWN click of Twitch's mute button while the ad claim was up. The claim
+  // protects the page from the machine, not from a fresh volume-capable
+  // gesture. Both directions must go through; an uncertified mute must not.
+  {
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: false });
+    assert(page.audio.visible() === 'ad', 'precondition: the ad claim covers the page');
+    assert(page.attrMuted() === '0', 'precondition: the heard surface is audible');
+    await settle(900); // past the claim's own-write TTL
+    const muteBtn = {
+      tagName: 'BUTTON',
+      closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null),
+    };
+    page.clickDocumentTarget(muteBtn);
+    page.machineMutesNative();
+    check('a certified mute during a claim flips intent and the heard surface', () => {
+      assert(page.audio.intent('twitch').muted === true, 'a certified mute was refused as covered');
+      assert(page.audio.intent('ad').muted === true, 'the heard surface did not inherit the mute');
+      assert(page.attrMuted() === '1', `the clean player still publishes muted=${page.attrMuted()}`);
+    });
+    page.clickDocumentTarget(muteBtn);
+    page.machineSetsNative(false, 1);
+    check('the certified unmute during the same claim is accepted too', () => {
+      assert(page.audio.intent('twitch').muted === false, 'the unmute direction was refused inside the claim');
+      assert(page.attrMuted() === '0', `the clean player stayed muted=${page.attrMuted()}`);
+    });
+  }
+  {
+    // RED: restore the pre-fix guard, which refuses EVERY mute in the window.
+    const blind = AUDIO
+      .split(`if (machineWindow && !!el.muted && !certified) {`)
+      .join(`if (machineWindow && !!el.muted) {`);
+    check('mutation: the certified-gesture exception exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the machine-window guard was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: false });
+    await settle(900);
+    const muteBtn = {
+      tagName: 'BUTTON',
+      closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null),
+    };
+    page.clickDocumentTarget(muteBtn);
+    page.machineMutesNative();
+    check('RED: without the exception the certified mute stays refused', () => {
+      assert(page.audio.intent('twitch').muted === false,
+        'the mutant accepted it: this arm is not measuring the exception');
+      assert(page.attrMuted() === '0', `the mutant published muted=${page.attrMuted()}`);
+    });
+  }
+  {
+    // The control: no certified gesture (a picture click) while claimed stays
+    // refused, exactly as in the measured 2026-11-11 defect.
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: false });
+    await settle(900);
+    page.clickDocumentTarget({ tagName: 'VIDEO' }); // fresh, but not a volume control
+    page.machineMutesNative();
+    const refused = page.logs().filter((l) => l.ev === 'audio-refused').pop();
+    check('a mute with no certified gesture stays refused inside the claim', () => {
+      assert(page.audio.intent('twitch').muted === false, 'an uncertified picture click flipped intent');
+      assert(!!refused && refused.d.why === 'covered', `why=${refused && refused.d.why}`);
+    });
+  }
+  {
+    // RED for the control: take BOTH no-gesture guards out; the same picture
+    // click then mutes the tab, proving the arm measures them.
+    const blind = AUDIO
+      .split(`if (machineWindow && !!el.muted && !certified) {`)
+      .join(`if (false && machineWindow && !!el.muted && !certified) {`)
+      .split(`if (lowering && !volumeCapable) {`)
+      .join(`if (false && lowering && !volumeCapable) {`);
+    check('mutation: both no-gesture guards exist to be disarmed', () => {
+      assert(blind !== AUDIO, 'a no-gesture guard was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: false });
+    await settle(900);
+    page.clickDocumentTarget({ tagName: 'VIDEO' });
+    page.machineMutesNative();
+    check('RED: without both guards the picture click mutes the tab', () => {
+      assert(page.audio.intent('twitch').muted === true,
+        'the mutant refused it too: the arm is not measuring the guards');
+    });
+  }
+
+  // ---- 2c8: Twitch's AD-UI volume controls are volume-capable ------------
+  // The only controls added here; a whole-player selector is deliberately
+  // absent, so a click on the picture stays non-volume-capable (arm 2c2).
+  for (const sel of ['[class*="volume-slider"]', '[class*="ad-volume"]']) {
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const ctl = { tagName: 'DIV', closest: (s) => (String(s).includes(sel) ? {} : null) };
+    page.clickDocumentTarget(ctl);
+    page.machineMutesNative();
+    check(`${sel} IS a volume control`, () => {
+      assert(page.audio.intent('twitch').muted === true, `${sel} was refused as not-volume-control`);
+    });
+  }
+  {
+    // PRODUCTION SHAPE: a bare `role="slider"` with no volume name is a seek bar
+    // (YouTube's progress bar is exactly this). `matches` exists on real nodes;
+    // the other stubs omit it, so this arm is the one that exercises the
+    // tightening rather than the permissive no-`matches` fallback.
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const seekBar = {
+      tagName: 'DIV',
+      matches: (s) => String(s).includes('[role="slider"]'),
+      closest: (s) => (String(s).includes('[role="slider"]')
+        ? { matches: (x) => String(x).includes('[role="slider"]'), closest: () => null }
+        : null),
+    };
+    page.clickDocumentTarget(seekBar);
+    page.machineMutesNative();
+    check('a bare role="slider" (a seek bar) does not authorize a mute', () => {
+      assert(page.audio.intent('twitch').muted === false,
+        'a seek-bar click certified the machine mute (the 2026-11-15 defect in a new shape)');
+    });
+  }
+  {
+    const blind = AUDIO
+      .split(`    '[role="slider"]', '[class*="volume-slider"]', '[class*="ad-volume"]',`)
+      .join('');
+    check('mutation: the ad-UI selectors exist to be disarmed', () => {
+      assert(blind !== AUDIO, 'the ad-UI selector line was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const ctl = { tagName: 'DIV', closest: (s) => (String(s).includes('[class*="ad-volume"]') ? {} : null) };
+    page.clickDocumentTarget(ctl);
+    page.machineMutesNative();
+    check('RED: without the ad-UI selectors the ad click cannot mute', () => {
+      assert(page.audio.intent('twitch').muted === false,
+        'the mutant accepted the ad slider: the arm measures nothing');
+    });
+  }
+
+  // ---- 2c9: a slider drag keeps its volumechange fresh -------------------
+  // `pointermove` is not in INPUT_EVENTS, so every move after INPUT_FRESH_MS
+  // was refused as `stale-input`. The pointerdown on the slider opens the
+  // drag window; pointerup/pointercancel closes it.
+  {
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const slider = { tagName: 'DIV', closest: (sel) => (String(sel).includes('[role="slider"]') ? {} : null) };
+    page.clickDocumentTarget(slider);
+    await settle(1400); // past INPUT_FRESH_MS
+    page.machineMutesNative();
+    check('a slider drag keeps its volumechange fresh and volume-capable', () => {
+      assert(page.audio.intent('twitch').muted === true,
+        'the drag mute went stale and was refused (the measured defect)');
+    });
+    page.releasePointer(); // pointerup closes the window
+    page.machineSetsNative(false, 1);
+    check('after pointerup the same volumechange is stale again', () => {
+      assert(page.audio.intent('twitch').muted === true, 'the drag window stayed open after pointerup');
+    });
+    page.clickDocumentTarget(slider);
+    page.releasePointer('pointercancel');
+    await settle(1400);
+    page.machineSetsNative(false, 1);
+    check('after pointercancel the drag window is closed too', () => {
+      assert(page.audio.intent('twitch').muted === true, 'the drag window stayed open after pointercancel');
+    });
+  }
+  {
+    const blind = AUDIO
+      .split(`if (lastInputKind === 'pointerdown' && lastInputCertified) volumeDrag = Date.now();`)
+      .join(`/* mutant: no drag window */;`);
+    check('mutation: the drag window exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the drag-window opener was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: false });
+    page.bypass({ type: 'ad-end' });
+    await settle(2800);
+    const slider = { tagName: 'DIV', closest: (sel) => (String(sel).includes('[role="slider"]') ? {} : null) };
+    page.clickDocumentTarget(slider);
+    await settle(1400);
+    page.machineMutesNative();
+    check('RED: without the drag window the drag mute is stale', () => {
+      assert(page.audio.intent('twitch').muted === false, 'the mutant accepted it: the arm measures nothing');
+    });
+  }
+  // ---- 2c10: a fresh user UNMUTE while an ad claim covers the page -------
+  // The claim's frame is the one voice: it SHARES the twitch intent, so the
+  // unmute accepted on the covered page element is heard there. The covered
+  // element itself stays silent (one voice), and the mute-only enforcement
+  // tick must not close the frame. The refuted claim said the frame stayed
+  // muted and the page element was re-closed on the 400 ms tick.
+  {
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: true });
+    assert(page.audio.visible() === 'ad', 'precondition: the ad claim covers the page');
+    assert(page.attrMuted() === '1', 'precondition: the heard surface is muted');
+    assert(page.video.muted === true, 'precondition: the covered page element is silent');
+    await settle(900); // past the claim's own-write TTL
+    const muteBtn = {
+      tagName: 'BUTTON',
+      closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null),
+    };
+    page.clickDocumentTarget(muteBtn);
+    page.machineSetsNative(false, 1);
+    check('a fresh unmute under a claim opens the one voice at his intent', () => {
+      assert(page.audio.intent('twitch').muted === false, 'the unmute did not reach the shared intent');
+      assert(page.audio.wanted('ad').muted === false, `the claim frame wanted muted=${page.audio.wanted('ad').muted}`);
+      assert(page.attrMuted() === '0', `the claim frame publishes muted=${page.attrMuted()}`);
+      assert(page.video.muted === true, 'the covered page element was opened: a second voice');
+    });
+    check('the accepted unmute row names origin:user:pointer under the claim', () => {
+      const rows = page.logsOf('audio-intent');
+      const row = rows[rows.length - 1];
+      assert(!!row, 'no audio-intent row was written');
+      assert(row.d.origin === 'user:pointer', `origin=${JSON.stringify(row.d.origin)}`);
+      assert(row.d.after && row.d.after.muted === false, `after=${JSON.stringify(row.d && row.d.after)}`);
+      assert(row.d.visible === 'ad' && row.d.claimed === 'ad', `visible=${row.d.visible}, claimed=${row.d.claimed}`);
+    });
+    page.audio.enforceSilence();
+    await settle(450); // and the real 400 ms tick
+    check('the claim frame stays unmuted across enforceSilence', () => {
+      assert(page.video.muted === true, `the covered page element opened: muted=${page.video.muted}`);
+      assert(page.attrMuted() === '0', `the one voice was closed: muted=${page.attrMuted()}`);
+      assert(page.audio.intent('twitch').muted === false, 'the intent drifted while enforcing silence');
+    });
+  }
+  {
+    // RED: restore the visible-blind want(). The covered page element then
+    // opens too, so the one-voice arm above fails on a second audible surface.
+    const blind = AUDIO
+      .split('muted: !!(it.muted || policy.has(surface) || visibleNow() !== surface),')
+      .join('muted: !!(it.muted || policy.has(surface)),');
+    check('mutation: the visible rule exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the visible rule was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: true });
+    await settle(900);
+    const muteBtn = { tagName: 'BUTTON', closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null) };
+    page.clickDocumentTarget(muteBtn);
+    page.machineSetsNative(false, 1);
+    check('RED: a visible-blind want() opens the covered page element too', () => {
+      assert(page.video.muted === false, 'the mutant kept one voice: this arm is not measuring the visible rule');
+    });
+  }
+  {
+    // RED: restore the unlabelled intent write. The same unmute is accepted,
+    // but its row no longer names the gesture that produced it.
+    const blind = AUDIO
+      .split("origin: 'user:pointer', ev: gestureEvidence")
+      .join("origin: 'code:UNLABELLED', ev: gestureEvidence");
+    check('mutation: the gesture origin exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the gesture origin was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: true });
+    await settle(900);
+    const muteBtn = { tagName: 'BUTTON', closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null) };
+    page.clickDocumentTarget(muteBtn);
+    page.machineSetsNative(false, 1);
+    const rows = page.logsOf('audio-intent');
+    check('RED: an unlabelled unmute hides its gesture origin', () => {
+      const row = rows[rows.length - 1];
+      assert(!!row && row.d.origin !== 'user:pointer', `origin=${row && row.d.origin}: the arm measures nothing`);
+    });
+  }
+  {
+    // RED: restore the world where the claim surface had its own intent and
+    // a gesture was not carried to the visible surface. With the frame muted
+    // by hand, the user's unmute no longer reaches the one voice.
+    const blind = AUDIO
+      .split('const surfaceOf = (s) => shares[s] || s;')
+      .join('const surfaceOf = (s) => s;')
+      .split("      if (now && now !== owner) setIntent(now, patch, { silent: true, origin: 'user:pointer->visible', ev: gestureEvidence });")
+      .join('      /* pre-fix: no carry to the claimed surface */');
+    check('mutation: the shared intent and the carry exist to be disarmed', () => {
+      assert(blind !== AUDIO, 'the sharing/carry mutation did not apply');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: true });
+    page.audio.setIntent('ad', { muted: true, volume: 1 }, { persist: false, origin: 'code:test' });
+    await settle(900);
+    const muteBtn = { tagName: 'BUTTON', closest: (sel) => (String(sel).includes('[data-a-target="player-mute-unmute-button"]') ? {} : null) };
+    page.clickDocumentTarget(muteBtn);
+    page.machineSetsNative(false, 1);
+    check('RED: without sharing and carry the frame stays muted after the unmute', () => {
+      assert(page.attrMuted() === '1', `the mutant unmuted the frame: muted=${page.attrMuted()}`);
+    });
+  }
+  // A MACHINE unmute under the claim is the opposite direction: no gesture,
+  // no accepted intent. It is refused as stale input and apply() re-closes the
+  // page element; the frame stays at the intent the user left (muted).
+  {
+    const page = makeWorld();
+    await runPod(page, { mutedBeforeAd: true });
+    assert(page.attrMuted() === '1', 'precondition: the heard surface is muted');
+    await settle(1600); // past TTL and INPUT_FRESH_MS
+    const before = page.logsOf('audio-intent').length;
+    page.machineSetsNative(false, 1);
+    const refused = page.logsOf('audio-refused').pop();
+    check('a machine unmute under a claim is refused without becoming intent', () => {
+      assert(page.audio.intent('twitch').muted === true, 'a machine unmute became the user choice');
+      assert(page.attrMuted() === '1', `the claim frame opened: muted=${page.attrMuted()}`);
+      assert(page.video.muted === true, `the covered page element stayed open: muted=${page.video.muted}`);
+      assert(page.logsOf('audio-intent').length === before, 'an intent row was written for the machine unmute');
+      assert(!!refused && refused.d.why === 'stale-input', `why=${refused && refused.d.why}`);
+    });
+  }
+  {
+    // RED: restore the pre-fix world with no freshness gate. The same machine
+    // unmute is then accepted as the user's and the frame opens.
+    const blind = AUDIO.split('if (!fresh) {').join('if (false) {');
+    check('mutation: the freshness gate exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the freshness gate was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    await runPod(page, { mutedBeforeAd: true });
+    await settle(1600);
+    page.machineSetsNative(false, 1);
+    check('RED: without freshness the machine unmute becomes intent', () => {
+      assert(page.audio.intent('twitch').muted === false, 'the mutant refused it too: the arm measures nothing');
+    });
+  }
+
+  // ---- 2c11: a mute LABEL must name the control, not just contain "ute" ---
+  // `[aria-label*="ute"]` certified `Absolute`, `Route`, `Computer`: any fresh
+  // click on such a button could turn the player's next mute into the user's
+  // choice. Mute/unmute wording must match as a word, in any case, while
+  // Twitch's data-target button, YouTube's chrome and the ad slider stay real.
+  {
+    const page = makeWorld();
+    const absolute = {
+      tagName: 'BUTTON',
+      getAttribute: (k) => (k === 'aria-label' ? 'Absolute' : null),
+      closest: (sel) => (String(sel).includes('[aria-label*="ute"]') ? {} : null),
+    };
+    page.clickDocumentTarget(absolute);
+    page.machineMutesNative();
+    const refused = page.logsOf('audio-refused').pop();
+    check('a label like Absolute does not certify a volume control', () => {
+      assert(page.audio.intent('twitch').muted === false, 'a non-mute label certified the mute');
+      assert(!!refused && refused.d.why === 'not-volume-control', `why=${refused && refused.d.why}`);
+    });
+  }
+  for (const label of ['Mute', 'unmute', 'MUTE', 'Press m to mute']) {
+    const page = makeWorld();
+    const control = {
+      tagName: 'BUTTON',
+      getAttribute: (k) => (k === 'aria-label' ? label : null),
+      closest: () => null,
+    };
+    page.clickDocumentTarget(control);
+    page.machineMutesNative();
+    check(`aria-label "${label}" certifies a mute control`, () => {
+      assert(page.audio.intent('twitch').muted === true, `${label} was refused as not-volume-control`);
+    });
+  }
+  {
+    // RED: restore `[aria-label*="ute"]`. "Absolute" now matches the selector,
+    // so the same click certifies the machine mute and the arm above fails.
+    const blind = AUDIO
+      .split(`    '[aria-label*="olume"]',`)
+      .join(`    '[aria-label*="olume"]', '[aria-label*="ute"]',`);
+    check('mutation: the substring label selector exists to be disarmed', () => {
+      assert(blind !== AUDIO, 'the label selector was not found');
+    });
+    const page = makeWorld({ audioSource: blind });
+    const absolute = {
+      tagName: 'BUTTON',
+      getAttribute: (k) => (k === 'aria-label' ? 'Absolute' : null),
+      closest: (sel) => (String(sel).includes('[aria-label*="ute"]') ? {} : null),
+    };
+    page.clickDocumentTarget(absolute);
+    page.machineMutesNative();
+    check('RED: with the bare ute substring Absolute certifies the mute', () => {
+      assert(page.audio.intent('twitch').muted === true, 'the mutant refused it: the arm measures nothing');
+    });
+  }
+
   // ---- 2c5: a mute remembers the level it silenced ----------------------
   // Owner report 2026-11-16, verbatim: "o botao de mutar e desmutar funciona de
   // forma inconsistente ... normalmente vendo live mesmo". His ring (0.8.95)
@@ -773,7 +1273,7 @@ async function main() {
     const page = makeWorld({});
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     const ctl = { tagName: 'BUTTON', closest: (sel) => (/ko-mute|ko-vol|volume|mute/i.test(String(sel)) ? {} : null) };
     page.clickDocumentTarget(ctl);
     page.machineSetsNative(true, 0); // Twitch's button: muted AND volume 0
@@ -797,7 +1297,7 @@ async function main() {
     const page = makeWorld({ audioSource: blind });
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     const ctl = { tagName: 'BUTTON', closest: (sel) => (/ko-mute|ko-vol|volume|mute/i.test(String(sel)) ? {} : null) };
     page.clickDocumentTarget(ctl);
     page.machineSetsNative(true, 0);
@@ -820,7 +1320,7 @@ async function main() {
     const page = makeWorld({});
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     page.pressKey(' '); // space: pauses Twitch's player, cannot carry a volume
     page.machineDropsVolume(0.32); // the player's own ad volume
     check('a volume drop after a key that cannot change a volume is refused', () => {
@@ -833,7 +1333,7 @@ async function main() {
     const page = makeWorld({});
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     page.pressKey('ArrowDown'); // Twitch's own volume-down key
     page.machineDropsVolume(0.5);
     check('ArrowDown IS a volume key: the drop after it is the user choice', () => {
@@ -844,12 +1344,12 @@ async function main() {
   {
     // RED: the same mutation the 2c3 control uses, measured on the drop. If this
     // passes, the arm above is not measuring the guard.
-    const blind = AUDIO.split('if (lowering && !lastInputVolumeCapable) {').join('if (false && lowering && !lastInputVolumeCapable) {');
+    const blind = AUDIO.split('if (lowering && !volumeCapable) {').join('if (false && lowering && !volumeCapable) {');
     if (blind === AUDIO) throw new Error('the volume-drop mutation did not apply');
     const page = makeWorld({ audioSource: blind });
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     page.pressKey(' ');
     page.machineDropsVolume(0.32);
     check('RED: without the drop guard a space bar records the ad volume as his', () => {
@@ -860,12 +1360,12 @@ async function main() {
 
   // ---- 2c3: RED control — without the control test the click muting returns.
   {
-    const blind = AUDIO.split('if (lowering && !lastInputVolumeCapable) {').join('if (false && lowering && !lastInputVolumeCapable) {');
+    const blind = AUDIO.split('if (lowering && !volumeCapable) {').join('if (false && lowering && !volumeCapable) {');
     if (blind === AUDIO) throw new Error('the control-test mutation did not apply');
     const page = makeWorld({ audioSource: blind });
     await runPod(page, { mutedBeforeAd: false });
     page.bypass({ type: 'ad-end' });
-    await new Promise((r) => setTimeout(r, 2800));
+    await settle(2800);
     page.clickDocumentTarget({ tagName: 'VIDEO' });
     page.machineMutesNative();
     check('mutation: the control test exists to be disarmed', () => {
@@ -1040,7 +1540,9 @@ async function main() {
       assert(fixed.nativeMuted === false, `native stayed muted=${fixed.nativeMuted} after teardown`);
       assert(fixed.intent === false, 'the machine teardown wrote intent');
     });
-    const mutated = AD.replace('    audioClaim(false);\n    if (!overlay.frame) {', '    if (!overlay.frame) {');
+    // \r?\n: this checkout is CRLF; a literal '\n' between the two lines never
+    // matched and the RED arm silently measured the unmutated ad path.
+    const mutated = AD.replace(/^([ \t]*)audioClaim\(false\);\r?\n\1(if \(!overlay\.frame\) \{)/m, '$1$2');
     check('mutation: dropping the claim release on the frame-less exit is caught', () => {
       assert(mutated !== AD, 'the release site was not found');
     });
@@ -1201,6 +1703,19 @@ async function main() {
 
   const failed = checks.filter((c) => c.status === 'FAIL');
   console.log('');
+// ANTI-VACUITY: a suite that silently loses an arm reads as a quieter green.
+// The floor is the count every arm this file executes today; a deleted arm
+// (or one that stops running because an earlier await short-circuits) fails here
+// instead of printing PASS with a smaller number.
+function antiVacuity(actual, expected) {
+  if (actual !== expected) {
+    console.error(`\nANTI-VACUITY FAIL suite=mute-decision checks=${actual} expected=${expected}: an arm stopped running`);
+    process.exit(1);
+  }
+  console.log(`ANTI-VACUITY suite=mute-decision checks=${actual} expected=${expected}`);
+}
+antiVacuity(checks.length, 95);
+  console.log(`COMPILE cache ${COMPILE_CACHE_ON ? 'on' : 'off'} hits=${compileStats.hits} misses=${compileStats.misses} max=${COMPILE_CACHE_MAX}`);
   console.log(`RESULT ${failed.length ? 'FAIL' : 'PASS'} mute-decision checks=${checks.length} failed=${failed.length}`);
   process.exit(failed.length ? 1 : 0);
 }
@@ -1231,5 +1746,5 @@ if (require.main === module) {
   });
 } else {
   // makePage is the historical name used by ad-time-continuity-test.cjs.
-  module.exports = { makeWorld, makePage: makeWorld, runPod, settle, healthySt };
+  module.exports = { makeWorld, makePage: makeWorld, runPod, settle, healthySt, compileStats };
 }
