@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import shutil
 import tempfile
 import time
 import urllib.error
@@ -28,6 +29,39 @@ from hidden_exec import run as hidden_run  # noqa: E402
 
 BASE = f"http://127.0.0.1:{os.environ.get('VODRIP_PORT', '7897')}"
 SCRATCH_KEYS = ("VODRIP_ARCHIVE_DB", "VODRIP_APP_DATA", "VODRIP_DATA_DIR", "VODRIP_CACHE_DIR")
+
+SCRATCH_ROOT_ENV = "VODRIP_ANGLES_SCRATCH"
+
+
+def scratch_root() -> str:
+    """Pick an explicit scratch volume with measured room; never trust TMP alone.
+
+    MEASURED 2026-11-28: the rail's default `G:\\Temp` filled during pytest arms
+    and ENOSPC rows were judged FAIL although the product never ran. Choose the
+    roomiest directory already present; a lane can force one with the env key.
+    """
+    local = os.environ.get("LOCALAPPDATA")
+    candidates = (os.environ.get(SCRATCH_ROOT_ENV), os.environ.get("TMPDIR"),
+                  os.environ.get("TEMP"), os.environ.get("TMP"), tempfile.gettempdir(),
+                  str(Path(local) / "Temp") if local else "")
+    best, free_best, seen = "", -1, set()
+    for name in candidates:
+        if not name:
+            continue
+        path = Path(name)
+        key = str(path).lower()
+        if key in seen or not path.is_dir():
+            continue
+        seen.add(key)
+        try:
+            free = shutil.disk_usage(path).free
+        except OSError:
+            continue
+        if free > free_best:
+            free_best, best = free, str(path)
+    if not best:
+        raise RuntimeError(f"no scratch directory with free space; set {SCRATCH_ROOT_ENV}")
+    return best
 
 # angle -> (pytest file, expected `N passed`, -k selector or "")
 PYTEST_ARMS = {
@@ -264,23 +298,29 @@ CUSTOM = {
 
 
 def selfcheck() -> int:
-    assert set(PYTEST_ARMS) | set(VITEST_ARMS) | CUSTOM_ARMS == set(CUSTOM) | set(PYTEST_ARMS) | set(VITEST_ARMS)
+    assert set(PYTEST_ARMS) | set(VITEST_ARMS) | set(CUSTOM_ARMS) == set(CUSTOM) | set(PYTEST_ARMS) | set(VITEST_ARMS)
     assert len(PYTEST_ARMS) + len(VITEST_ARMS) + len(CUSTOM) == 20, "every hole needs an arm"
     assert dict_keys("  'a': 'b',\n  \"c\": \"d\",\n") == {"a", "c"}
     assert "live#1:hold" in "arms this file pushes: live#1, live#1:hold"
-    print("angles-live-preview selfcheck: ok (20 arms)")
+    root = scratch_root()
+    assert Path(root).is_dir() and shutil.disk_usage(root).free > 0, root
+    with tempfile.TemporaryDirectory(prefix="angles-scratch-arm-", dir=root) as probe:
+        assert Path(probe).is_dir() and str(probe).startswith(root), probe
+    print(f"angles-live-preview selfcheck: ok (20 arms, scratch dir={root})")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("arm", choices=sorted(set(CUSTOM) | set(PYTEST_ARMS) | set(VITEST_ARMS)))
+    ap.add_argument("arm", nargs="?", choices=sorted(set(CUSTOM) | set(PYTEST_ARMS) | set(VITEST_ARMS)))
     ap.add_argument("--wrong", action="store_true", help="run the failing sibling; must NOT print PASS")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
     if args.selfcheck:
         return selfcheck()
-    with tempfile.TemporaryDirectory(prefix="angles-live-preview-") as tmp:
+    if not args.arm:
+        ap.error("an arm is required unless --selfcheck is given")
+    with tempfile.TemporaryDirectory(prefix="angles-live-preview-", dir=scratch_root()) as tmp:
         env = os.environ.copy()
         for key in SCRATCH_KEYS:
             env[key] = str(Path(tmp) / key.lower())

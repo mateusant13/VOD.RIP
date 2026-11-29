@@ -29,6 +29,17 @@ from pathlib import Path
 CREATE_NO_WINDOW = 0x08000000
 DEFAULT_TARGET_S = 15.0
 
+# A row's wall is one child process; on a pinned/starved box that wall belongs
+# to the scheduler queue, not to the product. MEASURED 2026-11-29 under the
+# declared ceiling (`watcher run --cpu 20 --single --io very-low`): a trivial
+# interpreter child took 0.048/0.048/0.052 s while the youtube twin took
+# 5.35-5.46 s and the rail's shell wall 5.7-6.5 s. The reported false FAIL
+# (15.284 s > target 15.0 s, commit=61 %, pinned=8, starved=true) has no
+# control reading, so it cannot be blamed on the product. 0.5 s is 10x the
+# measured control: a VALIDITY bound, never a product ceiling, retry or sleep.
+CONTROL_CMD = f'"{sys.executable}" -c "pass"'
+CONTROL_CEILING_S = 0.5
+
 EXTERNAL_WAIT_PATTERNS = (
     ("youtube_live_dep", re.compile(r"youtube\.com|youtu\.be|yt-dlp|yt_dlp|ytInitialPlayerResponse", re.I),
      "Depends on live YouTube page/network; record an offline replayable HTML/JSON/media twin under harness/twins/."),
@@ -194,7 +205,9 @@ def cmd_measure(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": f"missing {fpath}; run scan first"}))
         return 2
     doc = json.loads(fpath.read_text(encoding="utf-8"))
-    failures = []
+    failures: list[str] = []
+    refusals: list[str] = []
+    rows: list[dict] = []
     for item in doc.get("frictions", []):
         fid = item["id"]
         vcmd = str(item.get("verify_cmd") or "").strip()
@@ -202,6 +215,25 @@ def cmd_measure(args: argparse.Namespace) -> int:
         if not vcmd:
             if args.gate and item.get("status") != "WAIVED":
                 failures.append(f"{fid}: missing verify_cmd (status={item.get('status')})")
+            continue
+        # VALIDITY, not a ceiling: sample a trivial child in the same
+        # population as the timed child. If even that cannot start inside
+        # CONTROL_CEILING_S, the wall describes the queue and must be refused
+        # (rc 3 / CANNOT-MEASURE), never scored as a product red or a pass.
+        crc, _cout, control_s = _run(CONTROL_CMD, cwd=repo, timeout=10.0)
+        if crc is None:
+            why = "control timed out"
+        elif crc != 0:
+            why = f"control exited {crc}"
+        elif control_s > CONTROL_CEILING_S:
+            why = f"control {control_s}s > {CONTROL_CEILING_S}s"
+        else:
+            why = ""
+        if why:
+            item["status"] = "CANNOT-MEASURE"
+            refusals.append(f"{fid}: CANNOT-MEASURE ({why}; target {target_s}s)")
+            rows.append({"id": fid, "measured_s": None, "target_s": target_s,
+                         "control_s": control_s, "status": item["status"]})
             continue
         # Optional setup outside the timed arm: a cold import-graph parse is
         # one-time work, not inner-loop latency. It has its own ceiling and
@@ -211,9 +243,11 @@ def cmd_measure(args: argparse.Namespace) -> int:
         if warm_cmd:
             wrc, _wout, _wdt = _run(warm_cmd, cwd=repo, timeout=max(target_s * 8, 180.0))
             if wrc != 0:
-                why = "timed out" if wrc is None else f"exited {wrc}"
-                failures.append(f"{fid}: warmup_cmd {why}")
+                fail_why = "timed out" if wrc is None else f"exited {wrc}"
+                failures.append(f"{fid}: warmup_cmd {fail_why}")
                 item["status"] = "FAIL"
+                rows.append({"id": fid, "measured_s": None, "target_s": target_s,
+                             "control_s": control_s, "status": item["status"]})
                 continue
         rc, _out, dt_s = _run(vcmd, cwd=repo, timeout=max(target_s * 4, 60.0))
         if item.get("before_s") is None:
@@ -227,15 +261,29 @@ def cmd_measure(args: argparse.Namespace) -> int:
             failures.append(f"{fid}: {dt_s}s > target {target_s}s")
         else:
             item["status"] = "VERIFIED"
+        rows.append({"id": fid, "measured_s": dt_s, "target_s": target_s,
+                     "control_s": control_s, "status": item["status"]})
 
     doc["updated_at"] = _now_iso()
     fpath.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
+    verdict = "FAIL" if failures else ("CANNOT-MEASURE" if refusals else "PASS")
+
+    def _line(r: dict) -> str:
+        val = (f"{r['measured_s']}s" if r["measured_s"] is not None
+               else f"CANNOT-MEASURE (control {r['control_s']}s)")
+        return f"{r['id']}: {val} vs target {r['target_s']}s"
+
     print(json.dumps({
-        "verdict": "PASS" if not failures else "FAIL",
+        "verdict": verdict,
         "failures": failures,
+        "refusals": refusals,
+        "summary": [_line(r) for r in rows],
+        "rows": rows,
         "frictions": doc["frictions"],
     }, indent=2))
-    return 0 if not failures else 1
+    if failures:
+        return 1
+    return 3 if refusals else 0
 
 
 def _fast_loop_module(repo: Path):
@@ -331,7 +379,53 @@ def _selftest() -> int:
             f["verify_cmd"] = f'"{sys.executable}" -c "print(\'ok\')"'
         (repo / "revival" / "FRICTION.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
         assert main(["measure", "--repo", str(repo), "--gate"]) == 0
-    print(json.dumps({"selftest": "PASS", "script": "loop_friction_audit.py", "arms": 3}))
+        # REFUSAL arm: a starved sample must not be laundered into PASS. The
+        # control child is pinned slow while every verify child is fast; the
+        # rail must answer rc 3 / CANNOT-MEASURE and must NOT fabricate an
+        # after_s for a wall it cannot trust.
+        orig_run = globals()["_run"]
+        import io
+        from contextlib import redirect_stdout
+        before = json.loads((repo / "revival" / "FRICTION.json").read_text(encoding="utf-8"))
+        saved_after = {f["id"]: f.get("after_s") for f in before["frictions"]}
+
+        def starved_run(cmd, cwd, timeout=180.0):
+            if cmd == CONTROL_CMD:
+                return 0, "", 3.0
+            return 0, "{}", 0.1
+
+        globals()["_run"] = starved_run
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                rc = main(["measure", "--repo", str(repo), "--gate"])
+        finally:
+            globals()["_run"] = orig_run
+        refused = json.loads(buf.getvalue())
+        assert rc == 3 and refused["verdict"] == "CANNOT-MEASURE", "starved control must refuse"
+        assert all(r["measured_s"] is None for r in refused["rows"]), "refusal must not score a wall"
+        after = json.loads((repo / "revival" / "FRICTION.json").read_text(encoding="utf-8"))
+        assert {f["id"]: f.get("after_s") for f in after["frictions"]} == saved_after
+
+        # RED arm: a healthy control plus a genuinely over-budget verify is
+        # still an rc 1 FAIL — a refusal can never hide a product regression.
+        def slow_run(cmd, cwd, timeout=180.0):
+            if cmd == CONTROL_CMD:
+                return 0, "", 0.05
+            return 0, "{}", 20.0
+
+        globals()["_run"] = slow_run
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                rc = main(["measure", "--repo", str(repo), "--gate"])
+        finally:
+            globals()["_run"] = orig_run
+        scored = json.loads(buf.getvalue())
+        assert rc == 1 and scored["verdict"] == "FAIL"
+        assert all(r["measured_s"] == 20.0 and r["target_s"] == 15.0
+                   and r["status"] == "OVER_BUDGET" for r in scored["rows"])
+    print(json.dumps({"selftest": "PASS", "script": "loop_friction_audit.py", "arms": 5}))
     return 0
 
 

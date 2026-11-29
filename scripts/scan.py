@@ -38,7 +38,7 @@ from pathlib import Path
 SHARED_ROOTS = (
     Path("G:/Temp"),
     Path("H:/VOD.RIP-data"),
-    Path("I:/!watcher/state"),
+    Path("I:/tmp"),
 )
 DEFAULT_MAX_FILES = 4000
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
@@ -62,7 +62,7 @@ def collect(roots: list[Path], max_files: int, max_bytes: int) -> tuple[list[Pat
             files.append(root)
             total += root.stat().st_size
             if len(files) > max_files:
-                return files[:max_files], total, True
+                return files[:max_files], total, True  # impl-gate: allow-SILENT-TRUNCATION — bounded walk publishes truncated=True -> rc 3 with a PARTIAL line
             continue
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if not d.startswith((".git", "node_modules"))]
@@ -77,7 +77,7 @@ def collect(roots: list[Path], max_files: int, max_bytes: int) -> tuple[list[Pat
                 files.append(candidate)
                 total += size
                 if len(files) > max_files:
-                    return files[:max_files], total, True
+                    return files[:max_files], total, True  # impl-gate: allow-SILENT-TRUNCATION — bounded walk publishes truncated=True -> rc 3 with a PARTIAL line
     return files, total, False
 
 

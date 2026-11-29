@@ -56,7 +56,12 @@ UNREACHABLE = ("ConnectionRefusedError", "ConnectionResetError", "URLError",
 # `scripts/heavy-lock.mjs` prints these two lines and then runs nothing: a queued
 # row has no reading, so it is never a pass and never a red.
 LOCK_BUSY = re.compile(r"heavy-lock: (?:REFUSED|still waiting)\b")
-PREFLIGHT_UNREACHABLE = re.compile(r"(?m)^PREFLIGHT FAILED: app unreachable:")
+# `scripts/verify-heatmap-waves.mjs:27,562` exits 3 with
+# `VERDICT: CANNOT-MEASURE (N arm(s))` when no arm could be measured; the old
+# regex saw only the UI probe's PREFLIGHT line, so those rows read FAIL.
+PREFLIGHT_UNREACHABLE = re.compile(
+    r"(?m)^(?:PREFLIGHT FAILED: app unreachable:|VERDICT: CANNOT-MEASURE\b)")
+CANNOT_PROBE_RC = 3
 # MEASURED 2026-11-28 (I:/tmp/angles-full-3000.json): 16 of the 29 FAIL rows
 # came from a watcher heavy-ticket launcher exiting 75 with
 # "...python.lock — nothing was started" (the other two starvation rows were
@@ -232,12 +237,14 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     # MEASURED 2026-11-26: `archive-chat/A12` passed alone in 25.45 s and failed
     # inside the full table while a parallel lane held the lock — the same class of
     # false red the probe's `latency_refused` rule exists to prevent.
-    if PREFLIGHT_UNREACHABLE.search(out) and not TEST_SUMMARY.search(out):
-        # The UI probe refuses to start when :7897 is down; all three arms print
-        # CANNOT-MEASURE and no test summary. That is a missing live precondition,
-        # not a product red. A row that actually ran and failed keeps its FAIL.
-        return result("CANNOT-MEASURE", f"app unreachable at preflight: "
-                                        f"{out.strip().splitlines()[-1][:110]}", elapsed)
+    preflight = PREFLIGHT_UNREACHABLE.search(out) and not TEST_SUMMARY.search(out)
+    if preflight and (rc == CANNOT_PROBE_RC
+                      or out.lstrip().startswith("PREFLIGHT FAILED:")):
+        # The UI probe refuses at :7897; the waves probe exits 3 naming its own
+        # CANNOT verdict. Neither ran a test, so neither is a product red. A row
+        # with a real test summary still falls through to FAIL below.
+        tail = out.strip().splitlines()[-1][:110] if out.strip() else "no output"
+        return result("CANNOT-MEASURE", f"probe/preflight refusal rc={rc}: {tail}", elapsed)
     if LOCK_BUSY.search(out):
         return result("CANNOT-MEASURE", f"heavy-lock refused/queued, no measurement: "
                                         f"{out.strip().splitlines()[-1][:110]}", elapsed)
@@ -271,7 +278,11 @@ def judge(row: dict, timeout: float, budget_cut: bool = False) -> dict:
     if rc == NO_SERVER and "CANNOT-MEASURE" in out:
         return result("HOLE", out.splitlines()[0][:180], elapsed)
     if not satisfied(out, rc, want_rc, regex):
-        return result("FAIL", f"cmd rc={rc} did not satisfy {spec}; out={out[-140:]}", elapsed)
+        # A pytest error tail alone cannot attribute a red: keep the head with
+        # the failing file/assertion AND the tail with the summary, bounded.
+        shown = out if len(out) <= 640 else \
+            f"{out[:320]}\n... [{len(out) - 640} chars omitted] ...\n{out[-320:]}"
+        return result("FAIL", f"cmd rc={rc} did not satisfy {spec}; out={shown}", elapsed)
 
     neg_out, neg_rc, neg_elapsed = run(neg, timeout)
     elapsed += neg_elapsed
@@ -294,24 +305,20 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
     """
     deadline = time.monotonic() + budget
     judged: list[dict] = []
+    # Rows the budget never reached are ONE named CANNOT-MEASURE, not one bad
+    # row each: MEASURED 2026-11-29, N such rows overflowed the gate's 300-char
+    # detail and hid the attributable reds behind "(+6009 chars omitted)".
+    unreached: list[dict] = []
     # MEASURED 2026-11-29: harness/angulos.tsv:108 and :282 are byte-identical
     # pytest triples. The old loop ran both cmd AND neg twice, so one fact cost
     # four child processes. A marked identical row may reuse one COMPLETED
     # measurement from this same pass; a refusal, timeout, or CANNOT-MEASURE is
     # never cached because it says the instrument did not answer.
     cache: dict[tuple[str, str, str], dict] = {}
-    for position, row in enumerate(rows):
+    for row in rows:
         left = deadline - time.monotonic()
         if left <= 1.0:
-            # A row the budget never REACHED is not a missing row: it exists
-            # and was starved. MEASURED 2026-11-26: a 240 s budget on this 336-row
-            # table ran ONE row and one partial one, and the other 334 were
-            # reported as HOLE -- so the rail greened a table it never finished.
-            judged.append({"feature": row.get("feature", ""), "angle": row.get("angle", ""),
-                           "verdict": "CANNOT-MEASURE",
-                           "detail": f"budget exhausted after {budget:g}s "
-                                     f"({len(rows) - position} row(s) not run; raise --budget)",
-                           "s": 0.0, "_line": row.get("_line", 0)})
+            unreached.append(row)
             continue
         key = None
         if CACHE_MARKER in str(row.get("note") or ""):
@@ -332,16 +339,29 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
         if key is not None and item["verdict"] in ("PASS", "FAIL") and not cut \
                 and "TIMEOUT" not in item["detail"]:
             cache[key] = item
+    if unreached:
+        first, last = unreached[0], unreached[-1]
+        judged.append({
+            "feature": "_budget", "angle": f"{len(unreached)}-rows-not-run",
+            "verdict": "CANNOT-MEASURE",
+            "detail": (f"budget exhausted after {budget:g}s: "
+                       f"{len(unreached)} row(s) not run; raise --budget; "
+                       f"first={first.get('feature', '')}/{first.get('angle', '')}@{first.get('_line', 0)} "
+                       f"last={last.get('feature', '')}/{last.get('angle', '')}@{last.get('_line', 0)}"),
+            "s": 0.0, "_line": first.get("_line", 0),
+        })
     counts = {name: sum(1 for item in judged if item["verdict"] == name) for name in VERDICTS}
     failures = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "FAIL"]
     holes = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "HOLE"]
     # A hole is a named absence, not a red row: the deliverable of the matrix IS
     # the hole list, so turning it red would reward deleting rows. rc reflects
-    # red rows only; counts carry the omission.
+    # red rows only; counts carry the omission. A table with NO claims at all
+    # (empty, all holes, or all CANNOT-MEASURE) is CANNOT-RUN, never green.
     unreachable = [f"{i['feature']}/{i['angle']}" for i in judged
                    if i["verdict"] == "CANNOT-MEASURE"]
     # Red beats unreachable: a real failure must not hide behind a restart.
-    rc = 2 if failures else (3 if unreachable else 0)
+    claims = [i for i in judged if i["verdict"] in ("PASS", "FAIL")]
+    rc = 2 if failures else (0 if claims else 3)
     return {"rc": rc, "rows": judged, "counts": counts, "unreachable": unreachable,
             "failures": failures, "holes": holes}
 
@@ -394,23 +414,27 @@ def selfcheck() -> int:
         ("C9", emit("PREFLIGHT maybe app unreachable: http://127.0.0.1:7897/api/health", 3),
          "rc=0;out~=says 338 messages", bad, "FAIL"),
     ]
-    # THE BUDGET ARMS. A row that EXISTS and is cut mid-run is a starved
-    # instrument, not a missing capability: it must read CANNOT-MEASURE. A row the
-    # budget never reached is genuinely absent: HOLE. Both directions are pinned
-    # below, so re-widening the first back into HOLE fails this selfcheck.
+    # THE BUDGET ARMS. A row cut mid-run is a starved instrument (CANNOT-MEASURE);
+    # every row the budget never reached is ONE named aggregate, so the gate's
+    # 300-char detail still names the refusal instead of hiding ~174 ids.
     slow = 'py -3 -c "import time;time.sleep(20)"'
-    budget_cases = [("B1", slow, "rc=0;out~=42", bad), ("B2", slow, "rc=0;out~=42", bad)]
+    budget_cases = [("B1", slow, "rc=0;out~=42", bad), ("B2", slow, "rc=0;out~=42", bad),
+                    ("B3", slow, "rc=0;out~=42", bad)]
     with tempfile.TemporaryDirectory(prefix="angles-budget-") as tmpb:
         pathb = Path(tmpb) / "angulos.tsv"
         rowsb = ["\t".join(COLS)] + ["\t".join([f"f{c}", c, cmd, spec, neg, "arm"])
                                      for c, cmd, spec, neg in budget_cases]
         pathb.write_text("\n".join(rowsb) + "\n", encoding="utf-8", newline="\n")
         tableb = judge_rows(read_rows(pathb), 2.0, budget=1.2)
-    gotb = {i["angle"]: i["verdict"] for i in tableb["rows"]}
-    assert gotb == {"B1": "CANNOT-MEASURE", "B2": "CANNOT-MEASURE"}, (gotb, tableb["rows"])
-    assert "not run" in tableb["rows"][1]["detail"], tableb["rows"][1]
+    assert len(tableb["rows"]) == 2, tableb["rows"]
+    assert tableb["rows"][0]["angle"] == "B1" \
+        and tableb["rows"][0]["verdict"] == "CANNOT-MEASURE", tableb["rows"][0]
+    agg = tableb["rows"][1]
+    assert agg["verdict"] == "CANNOT-MEASURE" and "2 row(s) not run" in agg["detail"], agg
+    assert "B2" in agg["detail"] and "B3" in agg["detail"], agg
     assert tableb["counts"]["HOLE"] == 0, "a starved row is not a missing row"
     assert tableb["rc"] == 3, tableb
+    assert any("2-rows-not-run" in u for u in tableb["unreachable"]), tableb["unreachable"]
 
     with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:
         path = Path(tmp) / "angulos.tsv"
@@ -425,6 +449,40 @@ def selfcheck() -> int:
         table["counts"]
     assert table["rc"] == 2 and table["failures"] and table["holes"], table
     assert table["unreachable"] == ["fA9/A9", "fC1/C1", "fC2/C2", "fC7/C7"], table["unreachable"]
+    # MEASURED 2026-11-29: the routes that decide whether a 42-row refusal is
+    # attributable. Each is a real judge()/child call, never a stub.
+    probe_cannot = emit(
+        "VERDICT: CANNOT-MEASURE (2 arm(s))\nno stable pointer column at 294px", 3)
+    rc3_row = judge({"feature": "fS", "angle": "S3-rc3", "cmd": probe_cannot,
+                     "expect": "rc=0;out~=says 338 messages", "neg": bad}, 10.0)
+    assert rc3_row["verdict"] == "CANNOT-MEASURE", rc3_row
+    rc3_red = judge({"feature": "fS", "angle": "S3-control",
+                     "cmd": emit("VERDICT: CANNOT-MEASURE\n1 failed, 5 passed", 2),
+                     "expect": "rc=0;out~=6 passed", "neg": bad}, 10.0)
+    assert rc3_red["verdict"] == "FAIL", rc3_red
+    assert_line = ("FAILED test_chat_dedupe.py::test_ordered_window "
+                   "- AssertionError: lost 'MainThread'")
+    wide_fail = judge({"feature": "archive-chat", "angle": "A23-idempotency-ordering",
+                       "cmd": emit(assert_line + "\n" + "x" * 900 + "\n1 failed, 11 passed", 1),
+                       "expect": "12 passed", "neg": bad}, 10.0)
+    assert wide_fail["verdict"] == "FAIL" and "MainThread" in wide_fail["detail"], wide_fail
+    genuine = judge({"feature": "archive-chat", "angle": "A23-genuine",
+                     "cmd": emit("1 failed, 11 passed\n" + assert_line, 1),
+                     "expect": "12 passed", "neg": bad}, 10.0)
+    assert genuine["verdict"] == "FAIL" and "cmd rc=1" in genuine["detail"], genuine
+    pv_out, pv_rc, _ = run("py -3 scripts/angles-live-preview.py --selfcheck", 60.0)
+    assert pv_rc == 0 and "scratch dir=" in pv_out, (pv_rc, pv_out)
+    # A typed refusal beside a real PASS is green with the refusal NAMED: rc
+    # follows the module contract (0 = no red), not the old "any CANNOT is 3".
+    with tempfile.TemporaryDirectory(prefix="angles-mixed-") as tmpm:
+        pathm = Path(tmpm) / "angulos.tsv"
+        rowsm = ["\t".join(COLS),
+                 "\t".join(["fM", "M1", good, "rc=0;out~=42", bad, "arm"]),
+                 "\t".join(["fM", "M2", emit("PREFLIGHT FAILED: app unreachable: x", 3),
+                            "rc=0;out~=42", bad, "arm"])]
+        pathm.write_text("\n".join(rowsm) + "\n", encoding="utf-8", newline="\n")
+        mixed = judge_rows(read_rows(pathm), 10.0, budget=60.0)
+    assert mixed["rc"] == 0 and len(mixed["unreachable"]) == 1, mixed
     no_instrument = {"feature": "f", "angle": "A10",
                      "cmd": "py -3 -c \"print('MODULE_NOT_FOUND node_modules/vitest')\"",
                      "expect": "rc=0;out~=OK", "neg": bad}
@@ -480,9 +538,33 @@ def selfcheck() -> int:
         assert counter.read_text(encoding="utf-8") == "xx", "a refusal must never be cached"
         assert all("cached" not in i["detail"] for i in denied["rows"]), denied
 
-    print(f"angles-harness selfcheck: ok ({len(cases) + 8} arms "
+        counter.write_text("", encoding="utf-8")
+
+        def counted_timeout() -> str:
+            body = ("import pathlib,time;"
+                    f"pathlib.Path({str(counter)!r}).open('a',encoding='utf-8').write('x');"
+                    "time.sleep(6)")
+            payload = base64.b64encode(body.encode("utf-8")).decode("ascii")
+            return f'py -3 -c "import base64;exec(base64.b64decode(\'{payload}\').decode())"'
+
+        def marked_timeout(rows: list[tuple[str, str, str, str]]) -> dict:
+            patht = Path(tmpc) / "angulos-timeout.tsv"
+            lines = ["\t".join(COLS)] + ["\t".join([f"f{name}", name, cmd, spec, neg,
+                                                   "cache:per-pass selfcheck arm"])
+                                        for name, cmd, spec, neg in rows]
+            patht.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+            return judge_rows(read_rows(patht), 2.0, budget=30.0)
+
+        timed_cmd = counted_timeout()
+        timed = marked_timeout([("T1", timed_cmd, "rc=0;out~=42", bad),
+                                ("T2", timed_cmd, "rc=0;out~=42", bad)])
+        assert [i["verdict"] for i in timed["rows"]] == ["FAIL", "FAIL"], timed
+        assert counter.read_text(encoding="utf-8") == "xx", "a TIMEOUT must never be cached"
+        assert all("cached" not in i["detail"] for i in timed["rows"]), timed
+
+    print(f"angles-harness selfcheck: ok ({len(cases) + 15} arms "
           f"({len(cases)} table, 2 budget, 1 missing-instrument, 3 link-detection, "
-          f"2 per-pass cache), "
+          f"2 per-pass cache, 7 typed-refusal/attribution), "
           f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
           f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
           f"CANNOT-MEASURE)")
@@ -541,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
         return table["rc"]
     for item in table["rows"]:
         print(f"{item['verdict']:<5} {item['feature']}/{item['angle']:<26} "
-              f"{item['s']:>7.2f}s  {item['detail'][:120]}")  # impl-gate: allow-SILENT-TRUNCATION — fixed-width verdict table column; the detail is a human diagnostic, not a population
+              f"{item['s']:>7.2f}s  {item['detail'][:240]}")  # impl-gate: allow-SILENT-TRUNCATION — fixed-width verdict table column; the detail is a human diagnostic, not a population
     c = table["counts"]
     print(f"angles-harness: {len(table['rows'])} row(s) — PASS {c['PASS']} · "
           f"FAIL {c['FAIL']} · HOLE {c['HOLE']} · CANNOT-MEASURE {c['CANNOT-MEASURE']} "
