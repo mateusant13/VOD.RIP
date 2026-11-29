@@ -2,6 +2,55 @@
 
 **Pinned skill version: `project-revival` v4.6.0** (`C:/Users/Administrador/.agents/skills/project-revival/SKILL.md` declares `version: "4.6.0"`, measured 2026-11-27). This repo's rail driver is `py -3 scripts/revival-gate.py` (feature map, angle matrix over `harness/angulos.tsv`, budgets, friction, codeintel balance); `scripts/suite-gate.py` remains the product suite gate.
 
+## CLI / HTTP API — the few commands that matter
+
+`scripts/vodrip-dl.py` is a thin stdlib client for the app's own download API; it does NOT
+download anything itself. The app must be running on loopback (`PORT`, default `7897`;
+`VODRIP_API` overrides the whole base URL). YouTube extraction needs the cookie bridge
+(`GET /api/session/cookies/status`), not CLI credentials — no token/auth is required on any
+download route. The script exits `0` on success, `1` when a job waited and failed, `2` on an
+API 4xx/5xx, and `3` when the API is unreachable; `--json` prints raw responses.
+
+```bash
+py -3 scripts/vodrip-dl.py info "https://www.youtube.com/watch?v=..."   # qualities/sizes
+py -3 scripts/vodrip-dl.py dl URL --quality 1080p --transcript --wait
+py -3 scripts/vodrip-dl.py dl URL --audio --codec mp3 --output talk.mp3
+py -3 scripts/vodrip-dl.py dl URL --from 90 --to 150 --no-transcript     # crop a window
+py -3 scripts/vodrip-dl.py live URL --platform twitch --title "stream" --wait
+py -3 scripts/vodrip-dl.py list            # queue + recent + completed
+py -3 scripts/vodrip-dl.py status <id>     # pause | resume | cancel | remove <id>
+```
+
+Formats come from the existing app, not from the CLI: `--quality` accepts `source` (default,
+best HLS variant), `best`, `worst`, `NNNp` (e.g. `720p`, height-capped) or any raw yt-dlp
+selector; `--audio` selects `bestaudio` and `--codec` picks `copy` (m4a, no re-encode), `aac`,
+`opus`, `mp3`, `flac`. Video muxes to mp4; `--transcript`/`--no-transcript` and `--chat` control
+the sidecars (the app setting decides when the flag is omitted). URLs containing `/clip/` go to
+the clip route; `--wait` polls the SAME job until `Completed`/`Cancelled`/`Failed`, with no
+work cap. Payload schema: `backend/models/schemas.py:25-69`; route validation:
+`backend/routers/downloads.py:132-175`; format resolution: `backend/services/ytdlp_download.py:946-1102`.
+
+Underlying HTTP API (`http://localhost:7897`):
+
+|Route|What it does|
+|---|---|
+|`GET /api/info/video?id=<url>`|title/channel/duration/`qualities`/`size_by_quality` before the download|
+|`POST /api/download/video`|VOD; JSON `{"url", "quality", "audio_only", "audio_codec", "output_file", "crop_start", "crop_end", "include_transcript", "include_chat", "title", "channel"}` → `{"download_id", "status": "started"}`|
+|`POST /api/download/clip`|same body, for clip URLs|
+|`POST /api/download/live`|`{"url", "platform": "twitch"|"kick"|"youtube", "title", "channel", "headers"}`|
+|`GET /api/download/{id}` · `GET /api/downloads`|one job / queue+recent+history|
+|`POST /api/download/{id}/pause|resume|cancel|remove`|job control|
+|`GET /api/download/{id}/stream`|SSE progress|
+
+**YouTube captions on preview videos:** the CC button in the player toggles the SAME caption
+overlay used by live transcription (`src/components/CaptionOverlay.tsx`, shared by
+`LivePlayerPopup.tsx` and `VideoCaptionOverlay.tsx`; pure timing/reveal rules in
+`src/captionCues.ts`). It reads published manual/auto caption tracks through the existing
+`GET /api/subtitles?url=…&langs=en,pt,es`
+(`backend/routers/subtitles.py:643-683`) — no ASR model, no new endpoint; the button is hidden
+when the video has no requested track. Captions are timed against the preview video clock;
+drag and font size follow the live overlay's saved preference.
+
 ## Owner order 2026-11-12 — everything from VOD.RIP launches in the BACKGROUND
 
 Verbatim: *"chega de me atrapalhar. abre qualquer coisa do vodrip em background a partir de agora"*.

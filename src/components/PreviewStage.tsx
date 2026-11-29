@@ -24,6 +24,7 @@ import type { UseInstantPreviewResult } from '../hooks/useInstantPreview';
 import type { ChatMarkers } from './ChatRangeMarkers';
 import PreviewChatPanelTime from './PreviewChatPanelTime';
 import TwitchLogoIcon from './TwitchLogoIcon';
+import VideoCaptionOverlay from './VideoCaptionOverlay';
 
 export interface PreviewChatOverlayProps {
   open: boolean;
@@ -347,6 +348,9 @@ export default function PreviewStage(props: PreviewStageProps) {
               <Loader2 size={32} className="animate-spin text-zinc-200/90" />
             </div>
           )}
+          {/* YouTube captions — same overlay/toggle as live transcription.
+              Self-gates on the YouTube platform and a published caption track. */}
+          <VideoCaptionOverlay platform={chat.platform} videoId={chat.videoId} />
         </div>
         <div
           ref={props.controlsRef}
