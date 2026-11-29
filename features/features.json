@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "cli-api-captions",
-  "git_head": "25a01d50",
-  "generated_at": "2026-11-29T23:05:40Z",
-  "total_tracked_files": 1836,
+  "git_head": "b16b542e",
+  "generated_at": "2026-11-29T23:08:06Z",
+  "total_tracked_files": 1840,
   "feature_count": 15,
   "features": [
     {
@@ -1171,6 +1171,7 @@
         "scripts/verify.ps1",
         "scripts/vitest-shared.config.mjs",
         "scripts/vod_preview_probe.py",
+        "scripts/vodrip-dl.py",
         "scripts/warm-store-ages.py",
         "scripts/warm_census.py",
         "scripts/warm_the_cold.py",
@@ -1186,8 +1187,8 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 162,
-      "recent_commit_touches": 106,
+      "file_count": 163,
+      "recent_commit_touches": 107,
       "recent_commit_subjects": [
         "proof: the buffer line now judges what the arm judges",
         "preview: the vod arm was measuring its own load",
@@ -1247,6 +1248,7 @@
         "src/archiveScope.ts",
         "src/archiveSearchUtils.test.ts",
         "src/archiveSearchUtils.ts",
+        "src/captionCues.ts",
         "src/captionsPark.test.ts",
         "src/captionsPark.ts",
         "src/channelAvatars.test.ts",
@@ -1360,14 +1362,14 @@
         "src/youtubeEmbed.test.ts",
         "src/youtubeEmbed.ts"
       ],
-      "file_count": 134,
-      "recent_commit_touches": 13,
+      "file_count": 135,
+      "recent_commit_touches": 15,
       "recent_commit_subjects": [
         "live: a frozen clock with 34 s of buffer is starved, not healthy",
         "fix(live): retry a recovery move that did not end the freeze",
         "fix(live): recover a dry playhead below the hls load frontier",
         "warm picker: the warm set was not the set a click can reach",
-        "laws: nine law rows and one probe verdict now fail on the old shape"
+        "feat: add download CLI and YouTube VOD captions toggle"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1402,6 +1404,7 @@
         "src/components/ArchiveSearchPopupAgeParked.test.tsx",
         "src/components/BotGateBanner.test.tsx",
         "src/components/BotGateBanner.tsx",
+        "src/components/CaptionOverlay.tsx",
         "src/components/CaptionsParkedNotice.test.tsx",
         "src/components/CaptionsParkedNotice.tsx",
         "src/components/ChannelAvatar.test.tsx",
@@ -1485,16 +1488,18 @@
         "src/components/TwitchClipPopup.test.tsx",
         "src/components/TwitchClipPopup.tsx",
         "src/components/TwitchLogoIcon.tsx",
+        "src/components/VideoCaptionOverlay.tsx",
         "src/components/VodHeatmap.test.tsx",
         "src/components/VodHeatmap.tsx"
       ],
-      "file_count": 92,
-      "recent_commit_touches": 45,
+      "file_count": 94,
+      "recent_commit_touches": 49,
       "recent_commit_subjects": [
         "panel: the dropped report names its stage too, not \"indispon\u00edvel\"",
         "panel: a queued delete is not a landed delete",
         "moments: a detector that raised must read as a failure, not as an empty broadcast",
         "panel: three controls sharing one attribute turned a passing gate into a strict-mode failure",
+        "feat: add download CLI and YouTube VOD captions toggle",
         "live: warm the rung the player pins, and never cut a fragment in flight",
         "fix(ui): one modal z base, enforced by a sweep instead of a 4-file list"
       ],
