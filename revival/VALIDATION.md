@@ -33,7 +33,7 @@ typed TIMEOUT on `/api/health` because `:7897` was unreachable, so no row below 
 |---|---|---|
 | the table's own honesty | `py -3 scripts/angles_gate.py` | PASS — 357 rows, pass=357, hole=0, malformed=0, capabilities=24, angles=24 |
 | the table's arms | `py -3 scripts/angles-harness.py --file harness/angulos.tsv --budget 2400 --json` | runs all 357 rows under the measured budget; a starved row is named CANNOT-MEASURE, never a green |
-| the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — harness selfcheck 21 arms (2 budget, 1 missing-instrument, 3 link-detection), 1 PASS / 7 FAIL / 4 HOLE / 3 CANNOT-MEASURE |
+| the two gates' own falsifiers | `py -3 scripts/angles_gate.py --selfcheck` / `py -3 scripts/angles-harness.py --selfcheck` | PASS — harness selfcheck 26 arms (2 budget, 1 missing-instrument, 3 link-detection, 2 per-pass cache), 1 PASS / 9 FAIL / 4 HOLE / 4 CANNOT-MEASURE |
 | metric budgets | `py -3 harness/rails/benchmark_history.py run --repo . --label gate --tier basic --gate` | basic REFUSED: typed TIMEOUT (10760.0 ms / 10974.15 ms) while `:7897` refused; `--tier subsystem --gate` PASS from the tracked twin (6 rows) |
 | feature map | `py -3 harness/rails/feature_map_sync.py --repo . --gate` | PASS (15 features) |
 | loop friction | `py -3 harness/rails/loop_friction_audit.py measure --repo . --gate` | VERIFIED — 5 rows (2026-11-28); not in the CI require-list |

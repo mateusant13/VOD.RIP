@@ -42,6 +42,11 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_TABLE = REPO / "harness" / "angulos.tsv"
 COLS = ("feature", "angle", "cmd", "expect", "neg", "note")
 VERDICTS = ("PASS", "FAIL", "HOLE", "CANNOT-MEASURE")
+# Only a row whose note carries this marker may share one completed measurement
+# with another identical row in the SAME pass. A refusal, timeout, or CANNOT-
+# MEASURE is never cached, and the test table marks state-sensitive triples as
+# non-cacheable by omission.
+CACHE_MARKER = "cache:per-pass"
 NO_SERVER = 4
 # A connection that never reached the app says nothing about the product; the same
 # contract `scripts/metric-gate.py` uses (rc 3), so the rail reads CANNOT-RUN
@@ -289,6 +294,12 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
     """
     deadline = time.monotonic() + budget
     judged: list[dict] = []
+    # MEASURED 2026-11-29: harness/angulos.tsv:108 and :282 are byte-identical
+    # pytest triples. The old loop ran both cmd AND neg twice, so one fact cost
+    # four child processes. A marked identical row may reuse one COMPLETED
+    # measurement from this same pass; a refusal, timeout, or CANNOT-MEASURE is
+    # never cached because it says the instrument did not answer.
+    cache: dict[tuple[str, str, str], dict] = {}
     for position, row in enumerate(rows):
         left = deadline - time.monotonic()
         if left <= 1.0:
@@ -302,7 +313,25 @@ def judge_rows(rows: list[dict], timeout: float, budget: float = 240.0) -> dict:
                                      f"({len(rows) - position} row(s) not run; raise --budget)",
                            "s": 0.0, "_line": row.get("_line", 0)})
             continue
-        judged.append(judge(row, min(timeout, left), budget_cut=left < timeout))
+        key = None
+        if CACHE_MARKER in str(row.get("note") or ""):
+            key = (str(row.get("cmd") or "").strip(), str(row.get("expect") or "").strip(),
+                   str(row.get("neg") or "").strip())
+            hit = cache.get(key)
+            if hit is not None:
+                reused = dict(hit)
+                reused.update(feature=row.get("feature", ""), angle=row.get("angle", ""),
+                              s=0.0, _line=row.get("_line", 0),
+                              detail=f"cached {hit['verdict']} from line {hit['_line']} "
+                                     f"({hit['s']:.2f}s); no child re-run")
+                judged.append(reused)
+                continue
+        cut = left < timeout
+        item = judge(row, min(timeout, left), budget_cut=cut)
+        judged.append(item)
+        if key is not None and item["verdict"] in ("PASS", "FAIL") and not cut \
+                and "TIMEOUT" not in item["detail"]:
+            cache[key] = item
     counts = {name: sum(1 for item in judged if item["verdict"] == name) for name in VERDICTS}
     failures = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "FAIL"]
     holes = [f"{i['feature']}/{i['angle']}" for i in judged if i["verdict"] == "HOLE"]
@@ -413,8 +442,47 @@ def selfcheck() -> int:
             globals()["REPO"] = saved_repo
     assert direct and indirect, "a failed --link must be reported for direct and indirect node rows"
     assert unrelated == "", "a row with no node instrument must not trigger a link"
-    print(f"angles-harness selfcheck: ok ({len(cases) + 6} arms "
-          f"({len(cases)} table, 2 budget, 1 missing-instrument, 3 link-detection), "
+
+    # Per-pass cache proof: one real child pair serves two marked identical rows;
+    # a heavy refusal is measured TWICE, because no instrument answered and a
+    # queue state must never be frozen into a later row's verdict.
+    with tempfile.TemporaryDirectory(prefix="angles-cache-") as tmpc:
+        counter = Path(tmpc) / "runs.txt"
+        counter.write_text("", encoding="utf-8")
+
+        def counted(text: str, code: int) -> str:
+            body = ("import pathlib,sys;"
+                    f"pathlib.Path({str(counter)!r}).open('a',encoding='utf-8').write('x');"
+                    f"sys.stdout.write({text!r});sys.exit({code})")
+            payload = base64.b64encode(body.encode("utf-8")).decode("ascii")
+            return f'py -3 -c "import base64;exec(base64.b64decode(\'{payload}\').decode())"'
+
+        def marked(rows: list[tuple[str, str, str, str]]) -> dict:
+            pathc = Path(tmpc) / "angulos-cache.tsv"
+            lines = ["\t".join(COLS)] + ["\t".join([f"f{name}", name, cmd, spec, neg,
+                                                   "cache:per-pass selfcheck arm"])
+                                        for name, cmd, spec, neg in rows]
+            pathc.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+            return judge_rows(read_rows(pathc), 10.0, budget=60.0)
+
+        dupe = marked([("D1", counted("42\n", 0), "rc=0;out~=42", counted("7\n", 7)),
+                       ("D2", counted("42\n", 0), "rc=0;out~=42", counted("7\n", 7))])
+        assert [i["verdict"] for i in dupe["rows"]] == ["PASS", "PASS"], dupe
+        assert counter.read_text(encoding="utf-8") == "xx", "one cmd+neg pair, not two"
+        assert "cached PASS from line 2" in dupe["rows"][1]["detail"], dupe["rows"][1]
+        assert dupe["rows"][1]["s"] == 0.0, dupe["rows"][1]
+
+        counter.write_text("", encoding="utf-8")
+        refused = counted(lock_ticket, LOCK_REFUSED_RC)
+        denied = marked([("R1", refused, "rc=0;out~=14 passed", bad),
+                         ("R2", refused, "rc=0;out~=14 passed", bad)])
+        assert [i["verdict"] for i in denied["rows"]] == ["CANNOT-MEASURE"] * 2, denied
+        assert counter.read_text(encoding="utf-8") == "xx", "a refusal must never be cached"
+        assert all("cached" not in i["detail"] for i in denied["rows"]), denied
+
+    print(f"angles-harness selfcheck: ok ({len(cases) + 8} arms "
+          f"({len(cases)} table, 2 budget, 1 missing-instrument, 3 link-detection, "
+          f"2 per-pass cache), "
           f"{table['counts']['PASS']} PASS / {table['counts']['FAIL']} FAIL / "
           f"{table['counts']['HOLE']} HOLE / {table['counts']['CANNOT-MEASURE']} "
           f"CANNOT-MEASURE)")

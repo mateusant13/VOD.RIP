@@ -1771,6 +1771,8 @@
       "name": "Vendor",
       "status": "active",
       "files": [
+        "vendor/_tools/ko-heavy-lock.cjs",
+        "vendor/_tools/test-clock.cjs",
         "vendor/cookie-extension/src/@types/index.d.ts",
         "vendor/cookie-extension/src/background.html",
         "vendor/cookie-extension/src/background.js",
@@ -1810,6 +1812,7 @@
         "vendor/kick-overlay/ad-detect-test.cjs",
         "vendor/kick-overlay/ad-time-continuity-test.cjs",
         "vendor/kick-overlay/adblock-bridge.js",
+        "vendor/kick-overlay/audio-authority-test.cjs",
         "vendor/kick-overlay/background.js",
         "vendor/kick-overlay/bridge-handshake-test.cjs",
         "vendor/kick-overlay/channel-switch-test.cjs",
@@ -1831,10 +1834,10 @@
         "vendor/kick-overlay/youtube-resume-test.cjs",
         "vendor/kick-overlay/yt-route-test.cjs"
       ],
-      "file_count": 59,
+      "file_count": 62,
       "recent_commit_touches": 0,
       "recent_commit_subjects": [],
-      "how_it_works": "Macro subsystem owning 59 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
+      "how_it_works": "Macro subsystem owning 62 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
       "inputs": [
         "IPC / WebSocket events"
       ],

@@ -21,7 +21,7 @@
 | `src/utils` | 2 | 0 | Caller arguments / internal API | Return values / side effects | runs, state | Macro subsystem owning 2 tracked code file(s) under `src/utils`. |
 | `state` | 3 | 0 | CLI args / stdin | Persisted files / DB state; Structured stdout / logs | runs, scripts | Macro subsystem owning 3 tracked code file(s) under `state`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each wat |
 | `tools` | 7 | 4 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 6 tracked code file(s) under `tools`; recent evolution: feat(bend): law family 21 -- the admission is the media adjac |
-| `vendor` | 59 | 0 | IPC / WebSocket events | IPC / UI state updates | backend, runs, scripts, src | Macro subsystem owning 59 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint bef |
+| `vendor` | 62 | 0 | IPC / WebSocket events | IPC / UI state updates | backend, runs, scripts, src | Macro subsystem owning 62 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint bef |
 
 ## 2. Subsystem Interconnection Graph
 
@@ -247,10 +247,10 @@ flowchart LR
 - **Key files (7):** `tools/bend_proof_ledger.py`, `tools/bend_verify.sh`, `tools/delta_minimize.py`, `tools/lowprio.py`, `tools/perf_offenders.py`, `tools/perf_probe.py`, `tools/smoke_paired.py`
 
 ### `vendor` — Vendor
-- **How it works:** Macro subsystem owning 59 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out
+- **How it works:** Macro subsystem owning 62 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out
 - **Inputs:** IPC / WebSocket events
 - **Outputs:** IPC / UI state updates
 - **Interlinks:** backend, runs, scripts, src, state
 - **Verify command:** `UNSET — bind in features/features.json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
-- **Key files (59):** `vendor/cookie-extension/src/@types/index.d.ts`, `vendor/cookie-extension/src/background.html`, `vendor/cookie-extension/src/background.js`, `vendor/cookie-extension/src/clip_assist.mjs`, `vendor/cookie-extension/src/iconfont/material-icons.css`, `vendor/cookie-extension/src/modules/cookie_bridge.mjs`, `vendor/cookie-extension/src/modules/cookie_format.mjs`, `vendor/cookie-extension/src/modules/get_all_cookies.mjs`, `vendor/cookie-extension/src/modules/save_to_file.mjs`, `vendor/cookie-extension/src/popup-options.css`, `vendor/cookie-extension/src/popup.css`, `vendor/cookie-extension/src/popup.dark.css` ...
+- **Key files (62):** `vendor/_tools/ko-heavy-lock.cjs`, `vendor/_tools/test-clock.cjs`, `vendor/cookie-extension/src/@types/index.d.ts`, `vendor/cookie-extension/src/background.html`, `vendor/cookie-extension/src/background.js`, `vendor/cookie-extension/src/clip_assist.mjs`, `vendor/cookie-extension/src/iconfont/material-icons.css`, `vendor/cookie-extension/src/modules/cookie_bridge.mjs`, `vendor/cookie-extension/src/modules/cookie_format.mjs`, `vendor/cookie-extension/src/modules/get_all_cookies.mjs`, `vendor/cookie-extension/src/modules/save_to_file.mjs`, `vendor/cookie-extension/src/popup-options.css` ...

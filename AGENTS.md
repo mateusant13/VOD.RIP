@@ -1984,7 +1984,7 @@ Follow this exact decision tree on **every** user message before touching code:
 | `src/utils` | 2 | Caller arguments / internal API -> Return values / side effects | runs, state |
 | `state` | 3 | CLI args / stdin -> Persisted files / DB state, Structured stdout / logs | runs, scripts |
 | `tools` | 7 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, runs, scripts |
-| `vendor` | 59 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, scripts |
+| `vendor` | 62 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, scripts |
 
 Full macro contracts, verify commands, and file ownership live in `features/INDEX.md` and `features/features.json` (enforced on every gate by `feature_map_sync.py --gate`).
 <!-- REVIVAL:FEATURES:END -->
