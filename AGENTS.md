@@ -41,10 +41,15 @@ Underlying HTTP API (`http://localhost:7897`):
 |`GET /api/download/{id}` · `GET /api/downloads`|one job / queue+recent+history|
 |`POST /api/download/{id}/pause|resume|cancel|remove`|job control|
 |`GET /api/download/{id}/stream`|SSE progress|
-|`GET /api/research/search?q=<q>`|hybrid transcript+chat answer: `channel`, `date_from`, `date_to`, `platform`, `limit`, `mode=hybrid|chat_only`|
+|`GET /api/research/search?q=<q>`|hybrid transcript+chat answer: `channel`, `date_from`, `date_to`, `only_platform`, `limit`, `mode=hybrid|chat_only`|
 |`GET /api/research/raw?q=<q>`|independent raw substring scan of `messages`+`transcripts`, no vectors/FTS rank|
 |`GET /api/research/eval?q=<q>`|precision/recall of `search` against `raw`, plus missed/tool-only rows|
 |`POST /api/research/index`|bounded resumable chat-vector pass (`{"channel","date_from","date_to","budget_s","max_buckets"}`)|
+|`GET /api/research/thread?q=<q>`|bounded cross-platform narrative thread: `window_sec`, `max_hops`, `only_platform`, `channel`, `use_vector`, `refresh`; no clips required|
+|`GET /api/gallery`|list of stitched gallery entries; `GET /api/gallery/{id}` one entry|
+|`GET /api/gallery/{id}/video`|Range-capable video stream for the selected gallery id|
+|`POST /api/gallery/stitch`|`{"query","days","platforms","titles","stitch"}` — thread → stitch → hourly chapters; `platforms` must be all three or exactly one; `stitch:false` is the text-only arm|
+|`GET /api/gallery/{id}/status`|stitch progress/state for one gallery id|
 
 **YouTube captions on preview videos:** the CC button in the player toggles the SAME caption
 overlay used by live transcription (`src/components/CaptionOverlay.tsx`, shared by
@@ -73,9 +78,103 @@ py -3 scripts/vodrip-research.py eval "faca amaldiçoada" --channel cellbit --si
 ```
 
 Every payload names its `archive` file. Exit codes: `0` results, `1` empty, `2` usage,
-`3` cannot measure. Heavy runs go through `watcher run --cpu 20 --single --io very-low --`
-with 2 BLAS threads and a declared wall budget; an unbuilt index degrades to lexical, never
-an exception. The sidecar is rebuildable: retire it only when no query is in flight.
+`3` cannot measure. An unbuilt index degrades to lexical, never an exception. The sidecar is
+rebuildable: retire it only when no query is in flight. Heavy runs go through
+`scripts/hidden-py.py --cpu 20` with 2 BLAS threads and a declared wall budget.
+
+### Research thread, stitch, gallery, and LFM titles (contract 2026-11-30)
+
+**Thread verb** (`backend/services/research.py::thread`, CLI `scripts/vodrip-research.py`).
+The new `thread` verb is an evidence walk, not a summary: FTS5 lexical anchors
+(`lexical_hits(q, videos, terms=False)`) expand by ±`EVENT_GAP_SEC` (1800 s) in WALL time
+(`started_at(v) + offset_sec`), reading `messages` and `transcripts` from ALL platforms.
+Nodes are `(platform, video_id, bucket_sec)` with bounded text and a `chat`/`transcript`/`clip`
+source; clips are hints, never a prerequisite. Edges join temporal adjacency (|Δwall| ≤ 300 s),
+shared rare tokens (corpus idf), and e5 cosine reusing `archive_embed`. A deterministic beam
+search decays `0.85` per hop and stops at `score < 0.05` or `max_hops=12`; no `LIKE '%…%'`.
+Caps: 40 videos per window, 200 lines per source/video, 400 nodes total. The sidecar
+`H:/VOD.RIP-data/research-index.db` holds `thread_runs` / `thread_nodes`, keyed by
+sha256(query + params + model_fp + archive size/mtime). Platform removal must be explicit
+and ledgered in `scope.excluded`.
+
+```bash
+# Pin the live archive explicitly: the resolver can drift to the C: orphan.
+export VODRIP_ARCHIVE_DB=H:/VOD.RIP-data/archive.db
+python scripts/vodrip-research.py thread "faca amaldiçoada" --days 7 --json
+# exit contract is the same as the other verbs: 0 results, 1 empty, 2 usage, 3 cannot-measure
+```
+
+The payload is `{query, threads, events, stats, scope, archive, wall_s}`; each event carries
+`{platform, video_id, start_sec, end_sec, wall_ts, source, snippet, score}`. `events` is the
+hand-off to stitching — a clip is optional evidence, never a gate.
+
+**Cross-platform VOD twins (default, 2026-11-30).** `backend/services/vod_twins.py` makes the
+default path answer from YouTube + Twitch + Kick: when an event is found on one platform, the
+same broadcast on the other platforms is injected as a `{"source": "twin", "twin_of": ...}`
+event. Matching is deterministic and bounded (≤2000 videos, one twin per other platform): it
+uses `canonical_key`/`content_sha256`, the channel family from `chat_embed._channel_key`
+(`CellbitLives` and `cellbit` are the same personality), wall-clock overlap and title tokens —
+no network, no `LIKE '%…%'`. `search`, `raw`, `eval`, `thread`, `/api/research/*`, `/api/gallery/stitch`
+and `stitch_events` all expand by default. The sole admissible filter is explicit:
+`--only-platform twitch|kick|youtube` (CLI) or `only_platform` (API). A 2-of-3 `platforms` list
+is refused with HTTP 422; it must never silently delete a platform. Every removal is ledgered in
+`scope.excluded` / `scope.twin_scope.excluded` and `twins_injected` appears in thread stats and
+stitch receipts. In a stitch, a failed or subscriber-only VOD is skipped when a twin segment is
+available instead of aborting the whole video.
+
+```bash
+py -3 scripts/vodrip-research.py thread "na praça o recibo" --days 7            # all platforms + twins
+py -3 scripts/vodrip-research.py thread "faca amaldiçoada" --only-platform twitch  # explicit filter
+```
+
+
+**Stitch** (`backend/services/stitch.py`, CLI `scripts/vodrip-stitch.py`, tests
+`backend/tests/test_stitch.py`) turns those events into `[start_sec-pad, end_sec+pad]` segments
+(pad 30 s, clamped at 0). Reuse the yt-dlp/HLS/progressive and ffmpeg infrastructure: prefer
+byte-range fetches over a full VOD download; otherwise download once, cut locally, and cache
+by `(video_id, start, end, quality)`. Concatenation uses the ffmpeg concat demuxer with
+`-c copy` when codecs match, else an explicit re-encode honestly recorded in the receipt.
+Chapters are 1 h of the STITCHED video (not wall time), each
+`{hour, start_sec, end_sec, title, thumbnail, events}`. Output:
+`H:/VOD.RIP-data/gallery/<id>/{video.mp4,chapters.json,thumbs/*.jpg}`.
+
+```bash
+python scripts/vodrip-stitch.py --help   # flags belong to the stitch lane; do not guess them
+python -m pytest backend/tests/test_stitch.py -q
+```
+
+**LFM 2.5 mini titles** (`backend/services/hour_titles.py`, downloader
+`scripts/fetch-lfm25-mini.py`, tests `backend/tests/test_hour_titles.py`). Fetch the GGUF with
+verified sha256 into `H:/VOD.RIP-models/lfm25-mini` (llama.cpp when available, else
+transformers with a thread cap); never into C:. Title i comes from hour i events plus titles
+1..i-1 at temperature 0 / fixed seed, ≤90 chars, descriptive and narratively continuous.
+An absent model is a typed CANNOT-MEASURE, never an invented title.
+
+```bash
+python scripts/fetch-lfm25-mini.py        # sha256-verified model bootstrap
+python -m pytest backend/tests/test_hour_titles.py -q
+```
+
+**Gallery API + UI.** Router `backend/routers/gallery.py` owns the five routes in the table
+above; `/video` is Range-capable and `stitch=false` on `/stitch` is the text-only arm. The UI
+(`src/components/GalleryView.tsx` plus styles) puts stitched videos on the left and the
+selected video's hour-by-hour chapters with thumbnail and title on the right; the form carries
+the explicit opt-in "costurar vídeo" vs "só texto".
+
+```bash
+curl -s 'http://localhost:7897/api/gallery'
+curl -s 'http://localhost:7897/api/gallery/<id>/status'
+curl -s -H 'Range: bytes=0-' 'http://localhost:7897/api/gallery/<id>/video' -o part.mp4
+curl -s -X POST 'http://localhost:7897/api/gallery/stitch' -H 'Content-Type: application/json' \
+  -d '{"query":"faca amaldiçoada","days":7,"platforms":["youtube","twitch","kick"],"titles":true,"stitch":true}' | python -m json.tool
+```
+
+Gallery bytes are the external `research-gallery` artifact family in `.artifacts.toml`:
+regenerate with the CLI, never delete a live gallery id without explicit opt-in. LFM weights
+live under the existing `model-weights` family at `H:/VOD.RIP-models/lfm25-mini`. Every heavy
+step above is backgrounded: 1 worker, 2 BLAS threads, 20 % CPU, VeryLow IO, bounded wall,
+through `scripts/hidden-py.py --cpu 20`.
+
 
 ## Owner order 2026-11-12 — everything from VOD.RIP launches in the BACKGROUND
 
@@ -1158,47 +1257,6 @@ With `platforms: {}` the authenticated InnerTube race still answers, but with **
 - Dev supervisor stdout/stderr logs: `tmp\vodrip-devall-api.log` and `tmp\vodrip-devall-web.log`.
 - **Which file is live, measured 2026-11-10:** `tmp\vodrip-devall-api.log` is the API's own output when the stack runs under `scripts/dev-all.mjs` (last line within seconds of now); `tmp\vodrip-devall-supervisor.log` is the supervisor; `backend\logs\worker.log` is the transcribe worker; `backend\logs\background.log` is the archive tick loop. **`backend\logs\server-<port>.log` is written ONLY when the API is started by `backend\dev_server.py`, which this stack is not** — on 2026-11-10 that directory held six such files spanning 2026-08-07..11-05 while :7897 was serving, so `server-7897.log` answered nothing about a live defect and an Aug 7 line could be read as today's. `dev_server.py` now deletes a dead port's file past 7 days at start (`_prune_dead_port_logs`); before citing any log line, check its own timestamp against now.
 
-## Rebuild do archive.db — layout MEDIDO, não preferência (2026-11-30)
-
-`H:\VOD.RIP-data\archive.db` foi apagado; restaram só `-wal` (127.596.432 B) e
-`-shm` (32.768 B). WAL sem arquivo principal NÃO reconstrói o banco — não
-tente "recuperar" dos órfãos `C:`/`G:` (decisão do dono). O caminho certo é
-`py -3 scripts/vodrip-db.py rebuild --target H:/VOD.RIP-data/archive.db`:
-cria o schema de produção (`SCHEMA` importado de `archive_db.py`) num arquivo
-fresco, instala os triggers FTS5 externos com a mesma migração do boot, e
-recusa sobrescrever um arquivo existente (saída 3, tipada).
-
-**Por que NÃO mudar o layout (medido, 20k linhas, teto 20% CPU/2 threads):**
-
-|opção|bytes|token MATCH|range|veredito|
-|---|---:|---:|---:|---|
-|`page_size=4096`, `auto_vacuum=NONE`|12.808.192|1,878 ms|4,316 ms|mantida|
-|`page_size=8192`|12.623.872 (-1,4%)|2,923 ms|6,915 ms|mais lenta|
-|`page_size=16384`|12.697.600 (-0,9%)|2,845 ms|6,153 ms|mais lenta|
-|`auto_vacuum=INCREMENTAL`|+~16 KB|pior|pior|rejeitada|
-
-`FTS5 detail=column/none` reduz o índice 54–82% mas **quebra MATCH de frase
-aspada e NEAR** — as consultas do repo dependem deles (`archive_db.py:8792,
-12519`). Compressão por linha (zlib em `words_json`/`badges`/`emotes`) é
-**expansão** medida: 500 amostras do órfão `C:` tinham `words_json='[]'`
-(1.000 B → 5.000 B zlib, razão 0,2). DuckDB/Parquet como banco principal daria
-6,3× menos bytes (784.238 vs 4.923.392) mas 43× mais lento em busca (29,37 ms
-vs 0,68 ms) e exigiria reescrever 51 chamadores de `get_conn()`. sqlite-zstd
-troca tabelas por views (quebra `sqlite3_changes()`); ATTACH/sharding recria o
-domínio de órfãos que o dono já rejeitou.
-
-**Compactação real, sem custo na busca:** `scripts/vodrip-db.py cold-export`
-exporta `messages`/`transcripts` para Parquet+zstd em
-`H:\VOD.RIP-data\cold` (6,3× menor, teto 200k linhas, leitura `mode=ro`).
-É store frio para análise/backup, NUNCA superfície SQL viva. Vetores seguem
-no sidecar `research-index.db` (Q8V1, 392 B/linha vs 1.536 B float32).
-
-**Armadilha recorrente:** `settings.data_dir` voltou a ficar vazio em
-`%APPDATA%\VOD.RIP\settings.json`, então o auto-tier escolheu `C:` de novo e o
-worker de transcrição ficou preso a `VODRIP_ARCHIVE_DB=C:\VOD.RIP-data\archive.db`
-(medido 2026-11-30). Antes de qualquer contagem, nomeie o arquivo lido; o
-`vodrip-db.py` recusa caminho fora da raiz configurada com saída 3.
-
 ## The live archive.db lives on H: (learned 2026-10-04)
 
 **As of 2026-10-19 there is exactly ONE `archive.db` on this machine: `H:\VOD.RIP-data\archive.db`.** The two orphaned predecessors this section used to document were merged and deleted (owner-approved — see "The orphans — GONE" below for the exact row counts that were carried over). Before that they were read by mistake repeatedly, and every count from either was wrong.
@@ -2086,13 +2144,13 @@ Follow this exact decision tree on **every** user message before touching code:
 
 | Feature | Files | Inputs -> Outputs | Interlinks |
 |---|---:|---|---|
-| `backend` | 817 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
+| `backend` | 826 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, IPC / UI state updates | runs, scripts, src |
 | `e2e` | 14 | Environment variables / config -> Structured stdout / logs | backend, runs, src |
 | `root-entrypoints` | 3 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, scripts |
 | `runs` | 38 | CLI args / stdin, Environment variables / config -> Persisted files / DB state, Structured stdout / logs | backend, scripts, src |
-| `scripts` | 162 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
-| `src` | 134 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
-| `src/components` | 92 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
+| `scripts` | 164 | CLI args / stdin, Environment variables / config -> HTTP / JSON responses, Persisted files / DB state | backend, runs, src |
+| `src` | 135 | IPC / WebSocket events -> IPC / UI state updates | backend, runs, src/components |
+| `src/components` | 94 | HTTP / API requests -> HTTP / JSON responses | backend, runs, src |
 | `src/hooks` | 18 | Caller arguments / internal API -> Structured stdout / logs | backend, runs, scripts |
 | `src/lib` | 13 | Caller arguments / internal API -> Return values / side effects | backend, runs, src |
 | `src/panels` | 6 | Caller arguments / internal API -> Return values / side effects | backend, runs, scripts |

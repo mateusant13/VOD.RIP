@@ -24,10 +24,12 @@ import {
   AlertCircle, RefreshCw, Plus,
   ExternalLink,
   MessageSquare,
+  Images,
 } from 'lucide-react';
 import { twitchClipDownloadRequest, clipSlugFromUrl, type TwitchClipRecord } from './twitchClip';
 import { EMPTY_CHAT_MARKERS, type ChatMarkers } from './components/ChatRangeMarkers';
 import TwitchClipPopup from './components/TwitchClipPopup';
+import GalleryView from './components/GalleryView';
 import ChannelExplorePopup, { type ExplorePopupVod } from './ChannelExplorePopup';
 import ArchiveSearchPopup from './components/ArchiveSearchPopup';
 import { buildArchiveVodUrl, formatArchiveOffset, pickLeastOpenedTarget, type ArchiveOpenTarget, type ArchiveSearchHit, type ArchiveVideoRow } from './archiveSearchUtils';
@@ -7023,8 +7025,8 @@ export default function App() {
   const visibleTabs: Tab[] = useMemo(
     () => tabsForPlugins<Tab>(
       urlPanelAside
-        ? ['channels', 'queue', 'settings']
-        : ['url', 'channels', 'queue', 'settings'],
+        ? ['channels', 'queue', 'gallery', 'settings']
+        : ['url', 'channels', 'queue', 'gallery', 'settings'],
     ),
     [urlPanelAside, channelsPluginOn],
   );
@@ -7861,7 +7863,8 @@ export default function App() {
               {tabId === 'channels' && <Users size={14} className="shrink-0" />}
               {tabId === 'queue' && <Download size={14} className="shrink-0" />}
               {tabId === 'settings' && <Settings2 size={14} className="shrink-0" />}
-              <span className="truncate">{tabId === 'url' ? t('URL') : tabId === 'channels' ? t('CHANNELS') : tabId === 'queue' ? t('HISTORY') : t('SETTINGS')}</span>
+              {tabId === 'gallery' && <Images size={14} className="shrink-0" />}
+              <span className="truncate">{tabId === 'url' ? t('URL') : tabId === 'channels' ? t('CHANNELS') : tabId === 'queue' ? t('HISTORY') : tabId === 'gallery' ? t('GALLERY') : t('SETTINGS')}</span>
             </button>
           ))}
         </div>
@@ -8006,6 +8009,8 @@ export default function App() {
             onClipChatMarkersChange={handleClipChatMarkersChange}
           />
         )}
+
+        {tab === 'gallery' && <GalleryView />}
 
         {tab === 'settings' && (
           <SettingsTab

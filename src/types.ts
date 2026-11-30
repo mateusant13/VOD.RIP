@@ -399,7 +399,7 @@ export interface PreviewSessionStatusResponse {
   kind?: string;
 }
 
-export type Tab = 'url' | 'channels' | 'queue' | 'settings';
+export type Tab = 'url' | 'channels' | 'queue' | 'gallery' | 'settings';
 
 export interface PersistedPanelLayout {
   previewPanelWidth: number;

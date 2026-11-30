@@ -1,0 +1,151 @@
+"""Section 3 contract: deterministic, context-continuous hour titles.
+
+The real generator is exercised in every test. Only the chat-completions
+transport (the same boundary as routers.ai._post_chat_completion) and the
+on-disk model-presence probe are replaced by in-memory fakes: no HTTP, no
+model bytes, no writes outside this test process. A missing model MUST raise
+the typed CANNOT-MEASURE refusal instead of inventing a title.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from services import hour_titles  # noqa: E402
+
+
+class _Response:
+    """Minimal stand-in for the httpx.Response fields the adapter reads."""
+
+    def __init__(self, content: str, status_code: int = 200):
+        self.status_code = status_code
+        self._content = content
+
+    def json(self):
+        return {"choices": [{"message": {"content": self._content}}]}
+
+
+class _FakeAdapter:
+    """Deterministic chat-completions adapter injected at the HTTP boundary."""
+
+    def __init__(self, answers: dict[int, str] | None = None):
+        self.answers = answers or {}
+        self.payloads: list[dict] = []
+        self.api_keys: list[str] = []
+
+    def __call__(self, api_key: str, payload: dict) -> _Response:
+        self.api_keys.append(api_key)
+        self.payloads.append(payload)
+        user = payload["messages"][-1]["content"]
+        hour = int(user.split("Hour ", 1)[1].splitlines()[0])
+        if hour in self.answers:
+            return _Response(self.answers[hour])
+        return _Response(f"Titulo hour {hour}: evento registrado")
+
+
+def _chapters() -> list[dict]:
+    return [
+        {"hour": 1, "events": [{"text": "chat: anunciou o ranking"}]},
+        {
+            "hour": 2,
+            "events": [
+                {"text": "chat: servidor caiu"},
+                {"snippet": "transcript: voltou depois de 5 minutos"},
+            ],
+        },
+    ]
+
+
+def _present(model_dir: Path) -> hour_titles.ModelAvailability:
+    return hour_titles.ModelAvailability(True, model_dir)
+
+
+@pytest.fixture(autouse=True)
+def _clean_title_cache():
+    hour_titles.clear_cache()
+    yield
+    hour_titles.clear_cache()
+
+
+def test_second_title_receives_first_title_and_events():
+    adapter = _FakeAdapter(
+        {
+            1: "Ranking anunciado no chat",
+            2: "Servidor caiu depois do ranking",
+        }
+    )
+    titles = hour_titles.generate_hour_titles(
+        _chapters(), adapter=adapter, availability_probe=_present, api_key="local"
+    )
+
+    assert titles == ["Ranking anunciado no chat", "Servidor caiu depois do ranking"]
+    assert all(len(title) <= hour_titles.MAX_TITLE_CHARS for title in titles)
+    first_prompt = adapter.payloads[0]["messages"][-1]["content"]
+    second_prompt = adapter.payloads[1]["messages"][-1]["content"]
+    assert "chat: anunciou o ranking" in first_prompt
+    assert "transcript: voltou depois de 5 minutos" in second_prompt
+    # Continuity is the whole point: hour 2 sees hour 1's emitted title.
+    assert titles[0] in second_prompt
+    assert "Previous titles:" in second_prompt
+    for payload in adapter.payloads:
+        assert payload["temperature"] == 0
+        assert payload["seed"] == hour_titles.SEED
+        assert payload["model"] == hour_titles.MODEL_ID
+
+
+def test_repeat_generation_is_deterministic_and_reuses_cache():
+    adapter = _FakeAdapter()
+    chapters = _chapters()
+    first = hour_titles.generate_hour_titles(
+        chapters, adapter=adapter, availability_probe=_present, api_key="local"
+    )
+    first_payloads = list(adapter.payloads)
+    second = hour_titles.generate_hour_titles(
+        chapters, adapter=adapter, availability_probe=_present, api_key="local"
+    )
+
+    assert first == second
+    assert adapter.payloads == first_payloads
+    # Same bounded prompt key -> one session per batch, no repeat model calls.
+    assert len(adapter.payloads) == 2
+
+
+def test_missing_model_refuses_with_typed_cannot_measure():
+    class _MustNotCall:
+        def __call__(self, api_key, payload):
+            raise AssertionError("adapter must not run when the GGUF is absent")
+
+    adapter = _MustNotCall()
+    missing = Path("H:/VOD.RIP-models/__hour_titles_absent__")
+    with pytest.raises(hour_titles.CannotMeasure) as caught:
+        hour_titles.generate_hour_titles(
+            _chapters(),
+            adapter=adapter,
+            model_dir=missing,
+            availability_probe=hour_titles.probe_local_model,
+        )
+
+    assert caught.value.code == "CANNOT-MEASURE"
+    assert caught.value.reason.startswith("model-not-present")
+
+
+def test_generic_or_overlong_output_is_refused_not_published():
+    generic = hour_titles.generate_hour_titles.__doc__  # keeps import honest
+    assert generic  # the generator documents the refusal contract
+
+    adapter = _FakeAdapter({1: "Hour 1"})
+    with pytest.raises(hour_titles.CannotMeasure) as caught:
+        hour_titles.generate_hour_titles(
+            [{"hour": 1, "events": [{"text": "chat: ranking"}]}],
+            adapter=adapter,
+            availability_probe=_present,
+            api_key="local",
+        )
+    assert caught.value.code == "CANNOT-MEASURE"
+    assert caught.value.reason == "generic-title"

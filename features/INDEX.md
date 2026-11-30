@@ -1,17 +1,17 @@
-# Macro Feature Architecture — SemanticSearch-20261129
+# Macro Feature Architecture — VOD.RIP
 
-> Auto-synced from Git (`99c92aef`) at `2026-11-30T00:36:21Z` by `feature_map_sync.py`.
+> Auto-synced from Git (`14e521c2`) at `2026-11-30T10:20:40Z` by `feature_map_sync.py`.
 > Refine `how_it_works`, `inputs`, `outputs`, `interlinks`, `verify_cmd`, and `metric_ids` in `features/features.json` (set `"curated": true`) — re-syncs preserve curated contracts while keeping file lists & commits live.
 
 ## 1. Macro Feature Matrix
 
 | Feature | Files | Commits | Inputs | Outputs | Interlinks | How It Works |
 |---|---:|---:|---|---|---|---|
-| `backend` | 821 | 337 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `backend` | 826 | 347 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 758 tracked code file(s) under `backend`; cross-platform VOD twins (`vod_twins.py`) expand every default research/stitch answer to YouTube + Twitch + Kick; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
 | `e2e` | 14 | 1 | Environment variables / config | Structured stdout / logs | backend, runs, src, src/panels | Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404,  |
 | `root-entrypoints` | 3 | 0 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state | backend, runs, scripts, src | Macro subsystem owning 3 tracked code file(s) under `root-entrypoints`; recent evolution: live, chat, heatmap and pipeline work in one check |
 | `runs` | 38 | 0 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, scripts, src, src/components | Macro subsystem owning 36 tracked code file(s) under `runs`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each wat |
-| `scripts` | 164 | 107 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `scripts` | 164 | 109 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
 | `src` | 135 | 15 | IPC / WebSocket events | IPC / UI state updates | backend, runs, src/components, src/hooks | Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a  |
 | `src/components` | 94 | 49 | HTTP / API requests | HTTP / JSON responses | backend, runs, src, src/hooks | Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens und |
 | `src/hooks` | 18 | 1 | Caller arguments / internal API | Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek,  |
@@ -27,7 +27,7 @@
 
 ```mermaid
 flowchart LR
-  backend["backend (821 files)"]
+  backend["backend (826 files)"]
   e2e["e2e (14 files)"]
   root_entrypoints["root-entrypoints (3 files)"]
   runs["runs (38 files)"]
@@ -121,13 +121,13 @@ flowchart LR
 ## 3. Per-Feature Contracts
 
 ### `backend` — Backend
-- **How it works:** Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
+- **How it works:** Macro subsystem owning 755 tracked code file(s) under `backend`; contract 2026-11-30 adds `backend/services/research.py::thread`, `backend/services/stitch.py`, `backend/routers/gallery.py` and `backend/services/hour_titles.py` (the latter three land at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
 - **Inputs:** CLI args / stdin, Environment variables / config, HTTP / API requests, IPC / WebSocket events
 - **Outputs:** HTTP / JSON responses, IPC / UI state updates, Persisted files / DB state, Structured stdout / logs
 - **Interlinks:** runs, scripts, src, src/hooks, src/lib, src/utils, state, vendor
-- **Verify command:** `UNSET — bind in features/features.json`
+- **Verify command:** `python scripts/vodrip-research.py thread QUERY --days 7 --json; python -m pytest backend/tests/test_stitch.py backend/tests/test_hour_titles.py -q`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
-- **Key files (821):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
+- **Key files (823):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
 
 ### `e2e` — E2E
 - **How it works:** Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects
@@ -157,11 +157,11 @@ flowchart LR
 - **Key files (38):** `runs/TC-20261109-data/clone-reset.py`, `runs/TC-20261109-data/clone-setup.py`, `runs/TC-20261109-data/head-watch.py`, `runs/TC-20261109-data/p5173-panel.js`, `runs/TC-20261109-data/p5173.html`, `runs/TC-20261109-data/pass-once.py`, `runs/TC-20261109-data/pass-twice.py`, `runs/TC-20261109-data/probe-click-lane.mjs`, `runs/TC-20261109-data/probe-warm-session-parity.py`, `runs/TC-20261109-data/probe-warm-session.py`, `runs/TC-20261109-data/time-warm-session.py`, `runs/TC-20261109-search-audit/fts_sync_proof.py` ...
 
 ### `scripts` — Scripts
-- **How it works:** Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
+- **How it works:** Macro subsystem owning 128 tracked code file(s) under `scripts`; contract 2026-11-30 adds CLI entrypoints `scripts/vodrip-research.py thread`, `scripts/vodrip-stitch.py` and `scripts/fetch-lfm25-mini.py` (the last two land at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
 - **Inputs:** CLI args / stdin, Environment variables / config, HTTP / API requests
 - **Outputs:** HTTP / JSON responses, Persisted files / DB state, Structured stdout / logs
 - **Interlinks:** backend, runs, src, src/lib, state
-- **Verify command:** `UNSET — bind in features/features.json`
+- **Verify command:** `python scripts/vodrip-research.py thread QUERY --days 7 --json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
 - **Key files (164):** `scripts/_api_latency_census.py`, `scripts/_devall_always_on_test.mjs`, `scripts/_devall_resource_bounds_test.mjs`, `scripts/_download_activity_test.mjs`, `scripts/_gate_noverdict_repro.mjs`, `scripts/_health_monitor_test.mjs`, `scripts/_npm_build.py`, `scripts/_omp-goal.ps1`, `scripts/_web_watchdog_test.mjs`, `scripts/agent-elevated-kill-broker.ps1`, `scripts/agent-kill.ps1`, `scripts/angles-harness.py` ...
 
@@ -175,11 +175,11 @@ flowchart LR
 - **Key files (135):** `src/App.channelWaveYield.test.tsx`, `src/App.chatOverlay.test.tsx`, `src/App.livePollConcurrency.test.tsx`, `src/App.resolveErrorSurface.test.tsx`, `src/App.tsx`, `src/ChannelExplorePopup.test.tsx`, `src/ChannelExplorePopup.tsx`, `src/ChannelExplorePopupLayoutLoop.test.tsx`, `src/LiveNowStrip.tsx`, `src/LocalFilePopup.test.tsx`, `src/LocalFilePopup.tsx`, `src/PanelResizeHandles.test.tsx` ...
 
 ### `src/components` — Src / Components
-- **How it works:** Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
+- **How it works:** Macro subsystem owning 91 tracked code file(s) under `src/components`; `src/components/GalleryView.tsx` will show stitched videos left and hour-by-hour chapters with thumbnail/title right, with an explicit text-only opt-in (contract 2026-11-30, lands at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall
 - **Inputs:** HTTP / API requests
 - **Outputs:** HTTP / JSON responses
 - **Interlinks:** backend, runs, src, src/hooks, src/lib, src/panels, src/utils, state, tools
-- **Verify command:** `UNSET — bind in features/features.json`
+- **Verify command:** `curl -s http://localhost:7897/api/gallery | python -m json.tool  # feed of GalleryView.tsx`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
 - **Key files (94):** `src/components/ActiveDownloadsList.test.tsx`, `src/components/ActiveDownloadsList.tsx`, `src/components/ArchiveSearchPopup.test.tsx`, `src/components/ArchiveSearchPopup.tsx`, `src/components/ArchiveSearchPopupAgeParked.test.tsx`, `src/components/BotGateBanner.test.tsx`, `src/components/BotGateBanner.tsx`, `src/components/CaptionOverlay.tsx`, `src/components/CaptionsParkedNotice.test.tsx`, `src/components/CaptionsParkedNotice.tsx`, `src/components/ChannelAvatar.test.tsx`, `src/components/ChannelAvatar.tsx` ...
 
@@ -427,3 +427,29 @@ flowchart LR
 | `angle-row-count-expectations-drifted` | Four angle rows asserted exact test counts that grew after new tests landed, so passing commands were reported | 1P / 0F | **A test-count literal is not a capability invariant; the row must fail on an actual error w** -> Measured RED exact counts (4 passed vs 5, 1/28 vs 1/29), GREEN four rows rc0, gate PASS rows=357, tamper arms  | `command-go/deepseek-v4.1-flash` / `py -3 scripts/angles_gate.py + targeted --only reruns` |
 | `angle-preflight-refusal-read-as-product-fail` | The live UI probe exits 3 with a typed preflight refusal when :7897 is down, but the angles harness treated th | 1P / 0F | **A live-surface precondition failure is not a product red; a command that actually ran must** -> Measured targeted row rc3 FAIL -> rc3 CANNOT-MEASURE, failures=[], selfcheck rc0 24 arms with control FAIL arm | `command-go/deepseek-v4.1-flash` / `py -3 scripts/angles-harness.py --selfcheck + --only ui-narrow-width/A2-known` |
 | `duplicate-identical-command-rerun-in-one-harness-pass` | Byte-identical command triples in harness/angulos.tsv are re-executed by judge_rows in the same pass, so one f | 1P / 0F | **The correct cut is at the producer of duplicate work, not at worker count or ceiling. A re** -> MEASURED 2026-11-29 under watcher run --cpu 40 --single with traffic light narrowing to 20% CPU / 2 threads /  | `deepseek-v4.1-flash` / `py -3 I:/tmp/angles_cache_red_probe.py + py -3 scripts/angles-harness.py --selfcheck + py -3 scripts/angles_gate.py` |
+
+## 5. Research Thread + Gallery contract (2026-11-30)
+
+> Curated companion to §1-§3. These are the exact contract paths. The gate compares
+> `features[].files` with `git ls-files`, so paths not yet tracked at base `14e521c2` live in
+> `features/features.json::contract_features` (and here), NOT in `features[].files`. After the
+> seat merge, re-run `python scripts/hidden-py.py --cpu 20 harness/rails/feature_map_sync.py --repo .`
+> to fold them into the generated arrays and counts.
+
+| Contract feature | Exact paths | Count | Status at base `14e521c2` | Verify command |
+|---|---|---:|---|---|
+| research.thread | `backend/services/research.py`, `scripts/vodrip-research.py` | 2 | tracked | `python scripts/vodrip-research.py thread QUERY --days 7 --json` |
+| stitch | `backend/services/stitch.py`, `scripts/vodrip-stitch.py`, `backend/tests/test_stitch.py` | 3 | pending seat merge | `python -m pytest backend/tests/test_stitch.py -q` |
+| LFM 2.5 mini titles | `backend/services/hour_titles.py`, `scripts/fetch-lfm25-mini.py`, `backend/tests/test_hour_titles.py` | 3 | pending seat merge | `python -m pytest backend/tests/test_hour_titles.py -q` |
+| VOD twins | `backend/services/vod_twins.py`, `backend/tests/test_vod_twins.py`, `backend/tests/test_vod_twins_contract.py` | 3 | pending seat merge | `python -m pytest backend/tests/test_vod_twins.py backend/tests/test_vod_twins_contract.py -q` |
+
+**Counts:** 13 contract files (2 tracked + 11 pending). Current gate population: 1850
+tracked files, 16 features. Projected after all lanes land in the seat: 1858 tracked files —
+`backend` 831 (+8), `scripts` 166 (+2), `src/components` 95 (+1). The projection is NOT a gate
+claim; only the current population is graded by `harness/rails/feature_map_sync.py --gate`.
+
+**Artifact homes:** `H:/VOD.RIP-data/gallery/<id>/` is the external `research-gallery` family
+in `.artifacts.toml` (regenerate via CLI; never delete a live gallery id without opt-in).
+LFM weights at `H:/VOD.RIP-models/lfm25-mini` are documented inside the existing
+`model-weights` family to avoid an overlapping double-count.
+

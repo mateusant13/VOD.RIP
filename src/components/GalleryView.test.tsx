@@ -1,0 +1,228 @@
+/**
+ * Gallery UI contract (local://gallery-contract.md §4), exercised through the
+ * REAL fetch envelope from GET /api/gallery, GET /api/gallery/{id},
+ * POST /api/gallery/stitch and GET /api/gallery/{id}/status.
+ *
+ * Four independent arms: selection swaps chapters (including the thumbnail),
+ * the explicit video/text opt-in changes the POST payload, the empty list has
+ * its own honest state, and a failed request is a typed GalleryApiError that
+ * renders its status code instead of a blank right pane.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import GalleryView, { GalleryApiError, toGalleryApiError } from './GalleryView';
+
+type FetchCall = { url: string; init?: RequestInit };
+
+type Stub = {
+  entries?: unknown[];
+  listStatus?: number;
+  listDetail?: string;
+  detail?: (id: string) => unknown;
+  detailStatus?: (id: string) => number;
+  postResult?: unknown;
+  postStatus?: number;
+  postDetail?: string;
+  statusResult?: (id: string) => unknown;
+};
+
+const entry = (id: string, title: string, chapter_count = 2) => ({
+  id,
+  title,
+  duration_sec: 7200,
+  chapter_count,
+  thumbnail: null,
+  video_url: null,
+});
+
+const chapter = (hour: number, title: string, thumbnail: string) => ({
+  hour,
+  start_sec: hour * 3600,
+  end_sec: (hour + 1) * 3600,
+  title,
+  thumbnail,
+  events: [],
+});
+
+const detail = (id: string, title: string, chapters: unknown[]) => ({
+  id,
+  title,
+  duration_sec: 7200,
+  has_video: true,
+  chapters,
+});
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function stubFetch(stub: Stub): FetchCall[] {
+  const calls: FetchCall[] = [];
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url === '/api/gallery') {
+      const status = stub.listStatus ?? 200;
+      return status === 200
+        ? json({ entries: stub.entries ?? [] })
+        : json({ detail: stub.listDetail ?? 'gallery unavailable' }, status);
+    }
+    if (url === '/api/gallery/stitch' && (init?.method ?? 'GET') === 'POST') {
+      const status = stub.postStatus ?? 202;
+      return status < 400
+        ? json(stub.postResult ?? { id: 'job-1', status: 'queued', status_url: '/api/gallery/job-1/status' })
+        : json({ detail: stub.postDetail ?? 'request refused' }, status);
+    }
+    const detailMatch = url.match(/^\/api\/gallery\/([^/]+)$/);
+    if (detailMatch) {
+      const id = decodeURIComponent(detailMatch[1]);
+      return json(
+        stub.detail?.(id) ?? detail(id, id, []),
+        stub.detailStatus?.(id) ?? 200,
+      );
+    }
+    const statusMatch = url.match(/^\/api\/gallery\/([^/]+)\/status$/);
+    if (statusMatch) {
+      return json(
+        stub.statusResult?.(decodeURIComponent(statusMatch[1])) ?? {
+          id: decodeURIComponent(statusMatch[1]),
+          status: 'queued',
+        },
+      );
+    }
+    return json({});
+  };
+  vi.stubGlobal('fetch', vi.fn(impl));
+  return calls;
+}
+
+function postBody(calls: FetchCall[]): Record<string, unknown> {
+  const post = calls.find((c) => c.url === '/api/gallery/stitch' && c.init?.method === 'POST');
+  expect(post).toBeTruthy();
+  return JSON.parse(String(post?.init?.body)) as Record<string, unknown>;
+}
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('GalleryView', () => {
+  it('swaps the chapter list and thumbnail when another stitched video is selected', async () => {
+    const alpha = detail('v-a', 'Alpha night', [
+      chapter(0, 'Alpha opening', '/thumbs/a0.jpg'),
+      chapter(1, 'Alpha finale', '/thumbs/a1.jpg'),
+    ]);
+    const beta = detail('v-b', 'Beta night', [chapter(2, 'Beta comeback', '/thumbs/b2.jpg')]);
+    const calls = stubFetch({
+      entries: [entry('v-a', 'Alpha night'), entry('v-b', 'Beta night')],
+      detail: (id) => (id === 'v-a' ? alpha : beta),
+    });
+
+    render(<GalleryView />);
+
+    const list = screen.getByRole('region', { name: /stitched videos/i });
+    const chapters = screen.getByRole('region', { name: /chapters/i });
+    expect(await within(list).findByRole('button', { name: /Alpha night/i })).toBeTruthy();
+    expect(await within(chapters).findByText('Alpha opening')).toBeTruthy();
+    expect(within(chapters).getByAltText('Thumbnail for hour 0').getAttribute('src')).toContain('a0.jpg');
+
+    fireEvent.click(within(list).getByRole('button', { name: /Beta night/i }));
+
+    expect(await within(chapters).findByText('Beta comeback')).toBeTruthy();
+    expect(within(chapters).queryByText('Alpha finale')).toBeNull();
+    expect(within(chapters).getByAltText('Thumbnail for hour 2').getAttribute('src')).toContain('b2.jpg');
+    expect(calls.some((c) => c.url === '/api/gallery/v-b')).toBe(true);
+  });
+
+  it('sends the explicit video/text opt-in and platform selection in the POST payload', async () => {
+    const calls = stubFetch({ entries: [] });
+    render(<GalleryView />);
+
+    fireEvent.change(screen.getByLabelText('Query'), { target: { value: 'speedrun charity' } });
+    fireEvent.click(screen.getByLabelText('Só texto'));
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+
+    await waitFor(() => expect(postBody(calls)).toBeTruthy());
+    expect(postBody(calls)).toEqual({
+      query: 'speedrun charity',
+      days: 7,
+      platforms: ['youtube', 'twitch', 'kick'],
+      titles: false,
+      stitch: false,
+    });
+
+    fireEvent.click(screen.getByLabelText('Costurar vídeo'));
+    fireEvent.change(screen.getByLabelText('Days'), { target: { value: '3' } });
+    fireEvent.click(screen.getByLabelText('YouTube'));
+    fireEvent.click(screen.getByLabelText('Twitch'));
+    fireEvent.click(screen.getByLabelText('Generate chapter titles'));
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/gallery/stitch' && c.init?.method === 'POST')).toHaveLength(2));
+    expect(postBody(calls.filter((c) => c.url === '/api/gallery/stitch' && c.init?.method === 'POST').slice(1))).toEqual({
+      query: 'speedrun charity',
+      days: 3,
+      platforms: ['kick'],
+      titles: true,
+      stitch: true,
+    });
+  });
+
+  it('shows an honest empty state when no stitched video exists', async () => {
+    stubFetch({ entries: [] });
+    render(<GalleryView />);
+    expect(await screen.findByText(/no stitched videos yet/i)).toBeTruthy();
+    expect(screen.getByRole('region', { name: /chapters/i }).textContent).toMatch(/select a video/i);
+  });
+
+  it('renders a typed API error with its status code instead of an empty pane', async () => {
+    stubFetch({ listStatus: 503, listDetail: 'gallery unavailable' });
+    render(<GalleryView />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.getAttribute('data-error-code')).toBe('503');
+    expect(alert.textContent).toContain('gallery unavailable');
+
+    const typed = await toGalleryApiError(
+      json({ detail: 'query must be non-empty' }, 422),
+      '/api/gallery/stitch',
+    );
+    expect(typed).toBeInstanceOf(GalleryApiError);
+    expect(typed.status).toBe(422);
+    expect(typed.detail).toBe('query must be non-empty');
+  });
+
+  it('shows text-only research results without claiming a video was stitched', async () => {
+    stubFetch({
+      entries: [],
+      postResult: { id: 'job-1', status: 'queued', status_url: '/api/gallery/job-1/status' },
+      statusResult: () => ({
+        id: 'job-1',
+        status: 'done',
+        text_only: true,
+        event_count: 1,
+        events: [
+          {
+            platform: 'twitch',
+            video_id: 'v1',
+            start_sec: 10,
+            end_sec: 40,
+            source: 'chat',
+            snippet: 'the final boss appears',
+          },
+        ],
+      }),
+    });
+    render(<GalleryView />);
+
+    fireEvent.change(screen.getByLabelText('Query'), { target: { value: 'final boss' } });
+    fireEvent.click(screen.getByLabelText('Só texto'));
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+
+    expect(await screen.findByText(/the final boss appears/i, {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.getByRole('region', { name: /chapters/i }).textContent).toMatch(/select a video/i);
+  });
+});

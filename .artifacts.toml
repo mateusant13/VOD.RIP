@@ -112,6 +112,16 @@ cap_gib = 3.0  # 3 GB — channel-keyed mp4 + sidecar pairs
 # retention: heavy_cache.py evicts channel-keyed pairs through its ledger; never bulk-delete.
 
 [[family]]
+name = "research-gallery"
+roots = ["H:/VOD.RIP-data/gallery"]
+producer = "backend/services/stitch.py + scripts/vodrip-stitch.py (thread events -> video.mp4 / chapters.json / thumbs)"
+kind = "external"
+cap_gib = 20.0  # 20 GiB — provisional: 10 gallery ids x ~2 GiB of range-cut segments + thumbs
+# retention: REGENERATE with `python scripts/vodrip-stitch.py` from a fresh thread run;
+# never delete a live gallery id — /api/gallery and /api/gallery/{id}/video still serve it.
+# Retirement is an explicit opt-in app action, never `--reclaim` on this family.
+
+[[family]]
 name = "archive-content"
 roots = ["H:/VOD.RIP-data/archive.db", "H:/VOD.RIP-data/archive.db-wal", "H:/VOD.RIP-data/archive.db-shm"]
 producer = "backend/services/archive_db.py"
@@ -128,15 +138,6 @@ cap_gib = 2.0  # 2 GB — 60 s chat buckets at 1536 B/vector; 12 Cellbit lives m
 # retention: fully rebuildable with `vodrip-research index`; never age-reap while a query or pass is live.
 
 [[family]]
-name = "archive-cold-export"
-roots = ["H:/VOD.RIP-data/cold"]
-producer = "scripts/vodrip-db.py cold-export"
-kind = "external"
-cap_gib = 4.0  # 4 GB — measured 6.3x smaller than live TEXT+FTS5 (784,238 B vs 4,923,392 B on 20k rows)
-# retention: fully rebuildable from the live archive with `vodrip-db.py cold-export`;
-# never age-reap while an analytics reader holds a file. Bounded at 200k rows per pass.
-
-[[family]]
 name = "derived-caches"
 roots = ["H:/VOD.RIP-data/.archive.db.embeddings.*", "H:/VOD.RIP-data/.archive.db.vocab.*", "H:/VOD.RIP-data/.archive.db.titles-fold.*"]
 producer = "backend/services/archive_db.py (embedding/vocab sidecars)"
@@ -147,10 +148,13 @@ cap_gib = 1.0  # 1 GB — derived from archive.db, but read by the live API
 [[family]]
 name = "model-weights"
 roots = ["H:/VOD.RIP-models"]
-producer = "model bootstrap in backend/services (parakeet, panns, photon, translate)"
+producer = "model bootstrap in backend/services (parakeet, panns, photon, translate); LFM 2.5 mini via scripts/fetch-lfm25-mini.py into H:/VOD.RIP-models/lfm25-mini"
 kind = "external"
-cap_gib = 10.0  # 10 GB — 8.24 GiB measured 2026-11-26; downloaded content, not build output
+cap_gib = 12.0  # 12 GB — 8.24 GiB existing weights measured 2026-11-26 + ~2 GiB LFM 2.5 mini GGUF headroom
 # retention: model versions are replaced by the bootstrap; never hand-prune weights.
+# `lfm25-mini` is a named child of this root, not a separate family: an overlapping root
+# would double-count the same bytes. Requesting LFM titles without these weights is a
+# typed CANNOT-MEASURE, never an invented title.
 
 [[family]]
 name = "asr-runtime"

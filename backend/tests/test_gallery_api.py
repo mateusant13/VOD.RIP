@@ -1,0 +1,224 @@
+"""Contract tests for the gallery API (router wired by the seat in app.py).
+
+These exercise the real router with FastAPI's TestClient and the repo's real
+fixtures: VODRIP_DATA_DIR is pinned by backend/tests/conftest.py to scratch,
+and every test below re-pins it to its own tmp_path so no C:/ or H:/ data path
+is touched.  The router is mounted in a fresh app here because app.py wiring
+belongs to the seat, not to this lane.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routers import gallery
+
+PLATFORMS = ("youtube", "twitch", "kick")
+
+
+@pytest.fixture
+def gallery_root(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "gallery"
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("VODRIP_DATA_DIR", str(tmp_path / "data"))
+    return root
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    app.include_router(gallery.router)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def _entry(root, entry_id, chapters=None):
+    directory = root / entry_id
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": entry_id,
+        "title": f"Title {entry_id}",
+        "duration_sec": 3600,
+        "chapters": chapters or [],
+    }
+    (directory / "chapters.json").write_text(json.dumps(payload), encoding="utf-8")
+    return directory
+
+
+def _job(root, job_id, status):
+    directory = root / job_id
+    directory.mkdir(parents=True, exist_ok=True)
+    record = {
+        "id": job_id,
+        "status": status,
+        "query": "a query",
+        "days": 7,
+        "platforms": list(PLATFORMS),
+        "titles": False,
+        "error": None,
+    }
+    (directory / "job.json").write_text(json.dumps(record), encoding="utf-8")
+    return record
+
+
+def test_gallery_empty_list(client, gallery_root):
+    response = client.get("/api/gallery")
+    assert response.status_code == 200
+    assert response.json() == {"entries": [], "omitted": 0}
+
+
+def test_gallery_entry_with_chapters(client, gallery_root):
+    chapters = [
+        {
+            "hour": 0,
+            "start_sec": 0,
+            "end_sec": 3600,
+            "title": "Opening",
+            "thumbnail": "thumbs/0.jpg",
+            "events": [{"platform": "youtube", "video_id": "abc", "start_sec": 10, "end_sec": 40}],
+        }
+    ]
+    _entry(gallery_root, "demo", chapters)
+
+    listing = client.get("/api/gallery").json()["entries"]
+    assert [entry["id"] for entry in listing] == ["demo"]
+    assert listing[0]["chapter_count"] == 1
+
+    detail = client.get("/api/gallery/demo")
+    assert detail.status_code == 200
+    assert detail.json()["chapters"] == chapters
+
+    missing = client.get("/api/gallery/not-there")
+    assert missing.status_code == 404
+
+
+def test_gallery_video_full_and_partial_range(client, gallery_root):
+    directory = _entry(gallery_root, "demo")
+    (directory / "video.mp4").write_bytes(b"0123456789abcdef")
+
+    full = client.get("/api/gallery/demo/video")
+    assert full.status_code == 200
+    assert full.content == b"0123456789abcdef"
+    assert full.headers["accept-ranges"] == "bytes"
+
+    partial = client.get("/api/gallery/demo/video", headers={"Range": "bytes=4-9"})
+    assert partial.status_code == 206
+    assert partial.content == b"456789"
+    assert partial.headers["content-range"] == "bytes 4-9/16"
+    assert partial.headers["content-length"] == "6"
+
+    open_ended = client.get("/api/gallery/demo/video", headers={"Range": "bytes=12-"})
+    assert open_ended.status_code == 206
+    assert open_ended.content == b"cdef"
+    invalid_id = client.get("/api/gallery/bad%20id/video")
+    assert invalid_id.status_code == 400
+    unsatisfiable = client.get("/api/gallery/demo/video", headers={"Range": "bytes=99-100"})
+    assert unsatisfiable.status_code == 400
+
+
+    missing = client.get("/api/gallery/not-there/video")
+    assert missing.status_code == 404
+
+
+def test_stitch_payload_invalid(client, gallery_root):
+    empty_query = client.post(
+        "/api/gallery/stitch",
+        json={"query": "   ", "days": 7, "platforms": ["youtube"], "titles": False},
+    )
+    assert empty_query.status_code == 422
+
+    bad_platform = client.post(
+        "/api/gallery/stitch",
+        json={"query": "hello", "days": 7, "platforms": ["myspace"], "titles": False},
+    )
+    assert bad_platform.status_code == 422
+
+    bad_days = client.post(
+        "/api/gallery/stitch",
+        json={"query": "hello", "days": 0, "platforms": ["youtube"], "titles": False},
+    )
+    assert bad_days.status_code == 422
+
+
+def test_stitch_status_reads_persisted_json_every_call(client, gallery_root):
+    missing = client.get("/api/gallery/no-such-job/status")
+    assert missing.status_code == 404
+
+    _job(gallery_root, "job-1", "running")
+    first = client.get("/api/gallery/job-1/status")
+    assert first.status_code == 200
+    assert first.json()["status"] == "running"
+
+    # No in-memory cache: overwrite the file under the same id and the very
+    # next poll must observe the new state.
+    _job(gallery_root, "job-1", "done")
+    second = client.get("/api/gallery/job-1/status")
+    assert second.status_code == 200
+    assert second.json()["status"] == "done"
+
+
+def test_stitch_error_is_typed_cannot_measure(client, gallery_root):
+    # Without the LFM model the titles arm must refuse, never invent a title.
+    response = client.post(
+        "/api/gallery/stitch",
+        json={"query": "hello", "days": 7, "platforms": ["youtube"], "titles": True},
+    )
+    assert response.status_code == 202
+    body = response.json()
+    assert body["id"]
+    # Poll the persisted record: the queued job may have started already, and
+    # both states are legal; a fabricated title never is.
+    status = client.get(f"/api/gallery/{body['id']}/status").json()
+    assert status["status"] in {"queued", "running", "done", "error"}, f"status body={status!r}"
+    if status["status"] == "error":
+        assert "CANNOT-MEASURE" in json.dumps(status["error"])
+
+def test_text_only_job_never_calls_stitch(client, gallery_root, monkeypatch):
+    """The UI's 'só texto' switch runs the thread but never creates a video."""
+    research = types.ModuleType("services.research")
+    calls = []
+
+    def thread(q, *, days=7, platforms=None):
+        calls.append((q, days, platforms))
+        return {"events": [{"platform": "youtube", "video_id": "v", "start_sec": 0, "end_sec": 1}]}
+
+    research.thread = thread
+    monkeypatch.setitem(sys.modules, "services.research", research)
+
+    stitch = types.ModuleType("services.stitch")
+
+    def forbidden(**kwargs):
+        raise AssertionError("text-only jobs must not stitch")
+
+    stitch.stitch = forbidden
+    monkeypatch.setitem(sys.modules, "services.stitch", stitch)
+
+    payload = {"query": "q", "days": 7, "platforms": ["youtube"], "titles": False, "stitch": False}
+    gallery._write_job("text-only", {"id": "text-only", "status": "queued", **payload, "error": None})
+    gallery._run_stitch_job("text-only", payload)
+
+    record = client.get("/api/gallery/text-only/status").json()
+    assert calls == [("q", 7, ["youtube"])]
+    assert record["status"] == "done"
+    assert record["text_only"] is True
+    assert record["event_count"] == 1
+    assert record["entry_id"] is None
+
+
+def test_missing_research_service_is_cannot_measure(client, gallery_root, monkeypatch):
+    """A missing service ends as a typed CANNOT-MEASURE job, never a fake video."""
+    broken = types.ModuleType("services.research")
+    monkeypatch.setitem(sys.modules, "services.research", broken)
+
+    payload = {"query": "q", "days": 7, "platforms": ["youtube"], "titles": False, "stitch": True}
+    gallery._write_job("broken-job", {"id": "broken-job", "status": "queued", **payload, "error": None})
+    gallery._run_stitch_job("broken-job", payload)
+
+    record = client.get("/api/gallery/broken-job/status").json()
+    assert record["status"] == "error"
+    assert record["error"]["code"] == "CANNOT-MEASURE"

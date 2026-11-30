@@ -27,7 +27,7 @@ def _check_date(name: str, value: Optional[str]) -> None:
 @router.get("/search")
 async def search(
     q: str = Query(..., min_length=1),
-    platform: Optional[str] = None,
+    only_platform: Optional[str] = None,
     channel: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -37,7 +37,7 @@ async def search(
     _check_date("date_from", date_from)
     _check_date("date_to", date_to)
     return await asyncio.to_thread(
-        research.research, q, platform=platform, channel=channel,
+        research.research, q, platform=only_platform, channel=channel,
         date_from=date_from, date_to=date_to, limit=limit, mode=mode,
     )
 
@@ -45,7 +45,7 @@ async def search(
 @router.get("/raw")
 async def raw(
     q: str = Query(..., min_length=1),
-    platform: Optional[str] = None,
+    only_platform: Optional[str] = None,
     channel: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -54,7 +54,7 @@ async def raw(
     _check_date("date_from", date_from)
     _check_date("date_to", date_to)
     return await asyncio.to_thread(
-        research.raw_hits, q, platform=platform, channel=channel,
+        research.raw_hits, q, platform=only_platform, channel=channel,
         date_from=date_from, date_to=date_to, limit=limit,
     )
 
@@ -62,7 +62,7 @@ async def raw(
 @router.get("/eval")
 async def evaluate(
     q: str = Query(..., min_length=1),
-    platform: Optional[str] = None,
+    only_platform: Optional[str] = None,
     channel: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -71,8 +71,29 @@ async def evaluate(
     _check_date("date_from", date_from)
     _check_date("date_to", date_to)
     return await asyncio.to_thread(
-        research.evaluate, q, platform=platform, channel=channel,
+        research.evaluate, q, platform=only_platform, channel=channel,
         date_from=date_from, date_to=date_to, limit=limit,
+    )
+
+
+@router.get("/thread")
+async def thread(
+    q: str = Query(..., min_length=1),
+    only_platform: Optional[str] = None,
+    channel: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    window_sec: float = Query(1800.0, ge=60.0, le=7200.0),
+    max_hops: int = Query(12, ge=1, le=40),
+    use_vector: bool = True,
+    refresh: bool = False,
+):
+    _check_date("date_from", date_from)
+    _check_date("date_to", date_to)
+    return await asyncio.to_thread(
+        research.thread, q, platform=only_platform, channel=channel,
+        date_from=date_from, date_to=date_to, window_sec=window_sec,
+        max_hops=max_hops, use_vector=use_vector, refresh=refresh,
     )
 
 

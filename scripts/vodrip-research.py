@@ -125,6 +125,10 @@ def _dump(payload: dict[str, Any], args: argparse.Namespace) -> None:
         print(f"scope: channel={scope.get('channel')!r} family=[{family}] "
               f"searched=[{searched}] excluded={removed or 'none'} "
               f"archive={scope.get('archive')}")
+        twin_scope = scope.get("twin_scope") or {}
+        if twin_scope:
+            print(f"twins: explicit={twin_scope.get('explicit')} "
+                  f"excluded={twin_scope.get('excluded') or 'none'}")
     if args.command == "index":
         print(
             f"{payload['status']}: videos={payload.get('videos')} "
@@ -146,6 +150,21 @@ def _dump(payload: dict[str, Any], args: argparse.Namespace) -> None:
         for h in payload["tool_only"][:10]:
             print(f"  TOOL-ONLY {h['platform']}/{h['video_id']} @{h['start_sec']:.0f}s "
                   f"[{','.join(h['signals'])}] :: {h['snippet'][:120]}")
+        return
+    if args.command == "thread":
+        stats = payload.get("stats") or {}
+        print(
+            f"{payload.get('status')} events={len(payload.get('events') or [])} "
+            f"anchors={stats.get('anchors')} nodes={stats.get('nodes')} "
+            f"walked={stats.get('walked')} clip_hints={stats.get('clip_hints')} "
+            f"cache={stats.get('cache')} twins={stats.get('twins_injected', 0)} "
+            f"wall_s={payload.get('wall_s')}"
+        )
+        for e in (payload.get("events") or [])[:8]:
+            secs = f"{int(e['start_sec']) // 60:02d}:{int(e['start_sec']) % 60:02d}"
+            print(f"  {e['platform']}/{e['video_id']} @{secs} "
+                  f"score={e['score']:.3f} sources={','.join(e['sources'])} "
+                  f"clip={e['clip']} :: {(e['snippets'] or [''])[0][:140]}")
         return
     if args.command == "raw":
         print(f"raw hits={len(payload['hits'])} terms={payload['terms']} "
@@ -180,7 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--channel", help="channel slug, e.g. cellbit / cellbitlives")
-        sp.add_argument("--platform", help="twitch / kick / youtube")
+        sp.add_argument("--only-platform", dest="only_platform",
+                        help="force ONE platform (twitch/kick/youtube); default: all + twin VODs")
         sp.add_argument("--since", help="YYYY-MM-DD inclusive (started_at)")
         sp.add_argument("--to", help="YYYY-MM-DD inclusive (started_at)")
         sp.add_argument("--json", action="store_true", help="print raw JSON")
@@ -201,6 +221,14 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--limit", type=int, default=20)
         if name == "search":
             sp.add_argument("--mode", choices=("hybrid", "chat_only"), default="hybrid")
+    th = sub.add_parser("thread", help="reconstruct a bounded narrative thread across platforms")
+    th.add_argument("query")
+    common(th)
+    th.add_argument("--days", type=float, default=7.0, help="lookback window in days")
+    th.add_argument("--window", type=float, default=1800.0, help="wall-clock seconds around each anchor")
+    th.add_argument("--hops", type=int, default=12, help="max graph hops")
+    th.add_argument("--no-vector", action="store_true", help="disable e5 edge signal")
+    th.add_argument("--refresh", action="store_true", help="ignore the sidecar cache")
     return p
 
 
@@ -212,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     from services import research
 
     filters = {
-        "platform": args.platform, "channel": args.channel,
+        "platform": getattr(args, "only_platform", None), "channel": args.channel,
         "date_from": args.since, "date_to": args.to,
     }
     if args.command == "index":
@@ -234,9 +262,20 @@ def main(argv: list[str] | None = None) -> int:
         payload = research.research(args.query, limit=args.limit, mode=args.mode, **filters)
     elif args.command == "raw":
         payload = research.raw_hits(args.query, limit=args.limit, **filters)
+    elif args.command == "thread":
+        if args.days and not filters.get("date_from"):
+            from datetime import date, timedelta
+            filters = dict(filters)
+            filters["date_from"] = (date.today() - timedelta(days=int(args.days))).isoformat()
+        payload = research.thread(
+            args.query, window_sec=args.window, max_hops=args.hops,
+            use_vector=not args.no_vector, refresh=args.refresh, **filters,
+        )
     else:
         payload = research.evaluate(args.query, limit=args.limit, **filters)
     _dump(payload, args)
+    if args.command == "thread":
+        return 0 if payload.get("events") else 1
     has = bool(payload.get("hits")) if args.command in ("search", "raw") else bool(payload.get("raw_hits"))
     return 0 if has else 1
 

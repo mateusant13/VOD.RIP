@@ -1,10 +1,49 @@
 {
   "schema": "revival.features/v1",
-  "repo": "SemanticSearch-20261129",
-  "git_head": "99c92aef",
-  "generated_at": "2026-11-30T00:36:21Z",
-  "total_tracked_files": 1847,
-  "feature_count": 15,
+  "repo": "VOD.RIP",
+  "git_head": "14e521c2",
+  "generated_at": "2026-11-30T10:20:40Z",
+  "total_tracked_files": 1850,
+  "feature_count": 16,
+  "contract_features": [
+    {
+      "id": "research-thread",
+      "status": "tracked-at-base",
+      "files": ["backend/services/research.py", "scripts/vodrip-research.py"],
+      "file_count": 2,
+      "verify_cmd": "python scripts/vodrip-research.py thread QUERY --days 7 --json"
+    },
+    {
+      "id": "stitch",
+      "status": "pending-seat-merge",
+      "files": ["backend/services/stitch.py", "scripts/vodrip-stitch.py", "backend/tests/test_stitch.py"],
+      "file_count": 3,
+      "verify_cmd": "python -m pytest backend/tests/test_stitch.py -q"
+    },
+    {
+      "id": "hour-titles-lfm25-mini",
+      "status": "pending-seat-merge",
+      "files": ["backend/services/hour_titles.py", "scripts/fetch-lfm25-mini.py", "backend/tests/test_hour_titles.py"],
+      "file_count": 3,
+      "verify_cmd": "python -m pytest backend/tests/test_hour_titles.py -q"
+    },
+    {
+      "id": "gallery-api-ui",
+      "status": "pending-seat-merge",
+      "files": ["backend/routers/gallery.py", "src/components/GalleryView.tsx"],
+      "file_count": 2,
+      "verify_cmd": "curl -s http://localhost:7897/api/gallery | python -m json.tool"
+    },
+    {
+      "id": "vod-twins",
+      "status": "pending-seat-merge",
+      "files": ["backend/services/vod_twins.py", "backend/tests/test_vod_twins.py", "backend/tests/test_vod_twins_contract.py"],
+      "file_count": 3,
+      "verify_cmd": "python -m pytest backend/tests/test_vod_twins.py backend/tests/test_vod_twins_contract.py -q"
+    }
+  ],
+  "contract_pending_file_count": 11,
+  "contract_projected_total_tracked_files": 1858,
   "features": [
     {
       "id": "backend",
@@ -171,6 +210,7 @@
         "backend/services/user_activity.py",
         "backend/services/user_events.py",
         "backend/services/vod_availability.py",
+        "backend/services/vod_twins.py",
         "backend/services/webview2_setup.py",
         "backend/services/youtube_auth.py",
         "backend/services/youtube_diag.py",
@@ -719,6 +759,8 @@
         "backend/tests/test_vod_head_segment_token.py",
         "backend/tests/test_vod_hover_warm.py",
         "backend/tests/test_vod_playback_token_budget.py",
+        "backend/tests/test_vod_twins.py",
+        "backend/tests/test_vod_twins_contract.py",
         "backend/tests/test_vod_prewarm_playlist_seed.py",
         "backend/tests/test_vod_resolve_phase_log.py",
         "backend/tests/test_vod_resolve_single_flight.py",
@@ -836,8 +878,8 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 824,
-      "recent_commit_touches": 337,
+      "file_count": 823,
+      "recent_commit_touches": 347,
       "recent_commit_subjects": [
         "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
         "moments: a detector that raised must read as a failure, not as an empty broadcast",
@@ -848,7 +890,7 @@
         "perf(scheduler): index the jobs lookup, gate the Kick re-walk, keep the DB legs off the idle path",
         "perf: cap WinGet ffmpeg discovery and scratch directory walks"
       ],
-      "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
+      "how_it_works": "Macro subsystem owning 755 tracked code file(s) under `backend`; contract 2026-11-30 adds `backend/services/research.py::thread`, `backend/services/stitch.py`, `backend/routers/gallery.py` and `backend/services/hour_titles.py` (the latter three land at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
         "CLI args / stdin",
         "Environment variables / config",
@@ -871,9 +913,9 @@
         "state",
         "vendor"
       ],
-      "verify_cmd": "",
+      "verify_cmd": "python scripts/vodrip-research.py thread QUERY --days 7 --json; python -m pytest backend/tests/test_stitch.py backend/tests/test_hour_titles.py -q",
       "metric_ids": [],
-      "curated": false
+      "curated": true
     },
     {
       "id": "e2e",
@@ -1178,8 +1220,8 @@
         "scripts/verify.ps1",
         "scripts/vitest-shared.config.mjs",
         "scripts/vod_preview_probe.py",
-        "scripts/vodrip-db.py",
         "scripts/vodrip-dl.py",
+        "scripts/vodrip-db.py",
         "scripts/vodrip-research.py",
         "scripts/warm-store-ages.py",
         "scripts/warm_census.py",
@@ -1196,8 +1238,8 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 165,
-      "recent_commit_touches": 107,
+      "file_count": 164,
+      "recent_commit_touches": 109,
       "recent_commit_subjects": [
         "proof: the buffer line now judges what the arm judges",
         "preview: the vod arm was measuring its own load",
@@ -1208,7 +1250,7 @@
         "fix(revival): type angle refusals, validate friction walls, refuse I:/tmp scans",
         "chore(fence): keep a fence inside the root, and stop trusting a stale commit intent"
       ],
-      "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
+      "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; contract 2026-11-30 adds CLI entrypoints `scripts/vodrip-research.py thread`, `scripts/vodrip-stitch.py` and `scripts/fetch-lfm25-mini.py` (the last two land at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
         "CLI args / stdin",
         "Environment variables / config",
@@ -1226,9 +1268,9 @@
         "src/lib",
         "state"
       ],
-      "verify_cmd": "",
+      "verify_cmd": "python scripts/vodrip-research.py thread QUERY --days 7 --json",
       "metric_ids": [],
-      "curated": false
+      "curated": true
     },
     {
       "id": "src",
@@ -1512,7 +1554,7 @@
         "live: warm the rung the player pins, and never cut a fragment in flight",
         "fix(ui): one modal z base, enforced by a sweep instead of a 4-file list"
       ],
-      "how_it_works": "Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
+      "how_it_works": "Macro subsystem owning 91 tracked code file(s) under `src/components`; `src/components/GalleryView.tsx` will show stitched videos left and hour-by-hour chapters with thumbnail/title right, with an explicit text-only opt-in (contract 2026-11-30, lands at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
         "HTTP / API requests"
       ],
@@ -1530,9 +1572,9 @@
         "state",
         "tools"
       ],
-      "verify_cmd": "",
+      "verify_cmd": "curl -s http://localhost:7897/api/gallery | python -m json.tool  # feed of GalleryView.tsx",
       "metric_ids": [],
-      "curated": false
+      "curated": true
     },
     {
       "id": "src/hooks",
