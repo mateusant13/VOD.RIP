@@ -128,6 +128,15 @@ cap_gib = 2.0  # 2 GB — 60 s chat buckets at 1536 B/vector; 12 Cellbit lives m
 # retention: fully rebuildable with `vodrip-research index`; never age-reap while a query or pass is live.
 
 [[family]]
+name = "archive-cold-export"
+roots = ["H:/VOD.RIP-data/cold"]
+producer = "scripts/vodrip-db.py cold-export"
+kind = "external"
+cap_gib = 4.0  # 4 GB — measured 6.3x smaller than live TEXT+FTS5 (784,238 B vs 4,923,392 B on 20k rows)
+# retention: fully rebuildable from the live archive with `vodrip-db.py cold-export`;
+# never age-reap while an analytics reader holds a file. Bounded at 200k rows per pass.
+
+[[family]]
 name = "derived-caches"
 roots = ["H:/VOD.RIP-data/.archive.db.embeddings.*", "H:/VOD.RIP-data/.archive.db.vocab.*", "H:/VOD.RIP-data/.archive.db.titles-fold.*"]
 producer = "backend/services/archive_db.py (embedding/vocab sidecars)"

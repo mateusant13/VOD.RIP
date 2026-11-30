@@ -3,7 +3,7 @@
   "repo": "SemanticSearch-20261129",
   "git_head": "99c92aef",
   "generated_at": "2026-11-30T00:36:21Z",
-  "total_tracked_files": 1845,
+  "total_tracked_files": 1847,
   "feature_count": 15,
   "features": [
     {
@@ -602,6 +602,7 @@
         "backend/tests/test_release_downloads_have_deadlines.py",
         "backend/tests/test_remote_challenge_solver.py",
         "backend/tests/test_research_chat_semantic.py",
+        "backend/tests/test_research_eval_contract.py",
         "backend/tests/test_resource_governor.py",
         "backend/tests/test_resource_id_generation_grace.py",
         "backend/tests/test_resource_map_bound.py",
@@ -722,6 +723,8 @@
         "backend/tests/test_vod_resolve_phase_log.py",
         "backend/tests/test_vod_resolve_single_flight.py",
         "backend/tests/test_vod_warm_miss_counter.py",
+        "backend/tests/test_vodrip_db_rebuild.py",
+        "backend/tests/test_vodrip_research_db_guard.py",
         "backend/tests/test_warm_batch_coalescer.py",
         "backend/tests/test_warm_batch_law.py",
         "backend/tests/test_warm_click_disk_session.py",
@@ -833,7 +836,7 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 821,
+      "file_count": 824,
       "recent_commit_touches": 337,
       "recent_commit_subjects": [
         "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
@@ -1175,6 +1178,7 @@
         "scripts/verify.ps1",
         "scripts/vitest-shared.config.mjs",
         "scripts/vod_preview_probe.py",
+        "scripts/vodrip-db.py",
         "scripts/vodrip-dl.py",
         "scripts/vodrip-research.py",
         "scripts/warm-store-ages.py",
@@ -1192,7 +1196,7 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 164,
+      "file_count": 165,
       "recent_commit_touches": 107,
       "recent_commit_subjects": [
         "proof: the buffer line now judges what the arm judges",

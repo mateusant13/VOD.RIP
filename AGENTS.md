@@ -1158,6 +1158,47 @@ With `platforms: {}` the authenticated InnerTube race still answers, but with **
 - Dev supervisor stdout/stderr logs: `tmp\vodrip-devall-api.log` and `tmp\vodrip-devall-web.log`.
 - **Which file is live, measured 2026-11-10:** `tmp\vodrip-devall-api.log` is the API's own output when the stack runs under `scripts/dev-all.mjs` (last line within seconds of now); `tmp\vodrip-devall-supervisor.log` is the supervisor; `backend\logs\worker.log` is the transcribe worker; `backend\logs\background.log` is the archive tick loop. **`backend\logs\server-<port>.log` is written ONLY when the API is started by `backend\dev_server.py`, which this stack is not** — on 2026-11-10 that directory held six such files spanning 2026-08-07..11-05 while :7897 was serving, so `server-7897.log` answered nothing about a live defect and an Aug 7 line could be read as today's. `dev_server.py` now deletes a dead port's file past 7 days at start (`_prune_dead_port_logs`); before citing any log line, check its own timestamp against now.
 
+## Rebuild do archive.db — layout MEDIDO, não preferência (2026-11-30)
+
+`H:\VOD.RIP-data\archive.db` foi apagado; restaram só `-wal` (127.596.432 B) e
+`-shm` (32.768 B). WAL sem arquivo principal NÃO reconstrói o banco — não
+tente "recuperar" dos órfãos `C:`/`G:` (decisão do dono). O caminho certo é
+`py -3 scripts/vodrip-db.py rebuild --target H:/VOD.RIP-data/archive.db`:
+cria o schema de produção (`SCHEMA` importado de `archive_db.py`) num arquivo
+fresco, instala os triggers FTS5 externos com a mesma migração do boot, e
+recusa sobrescrever um arquivo existente (saída 3, tipada).
+
+**Por que NÃO mudar o layout (medido, 20k linhas, teto 20% CPU/2 threads):**
+
+|opção|bytes|token MATCH|range|veredito|
+|---|---:|---:|---:|---|
+|`page_size=4096`, `auto_vacuum=NONE`|12.808.192|1,878 ms|4,316 ms|mantida|
+|`page_size=8192`|12.623.872 (-1,4%)|2,923 ms|6,915 ms|mais lenta|
+|`page_size=16384`|12.697.600 (-0,9%)|2,845 ms|6,153 ms|mais lenta|
+|`auto_vacuum=INCREMENTAL`|+~16 KB|pior|pior|rejeitada|
+
+`FTS5 detail=column/none` reduz o índice 54–82% mas **quebra MATCH de frase
+aspada e NEAR** — as consultas do repo dependem deles (`archive_db.py:8792,
+12519`). Compressão por linha (zlib em `words_json`/`badges`/`emotes`) é
+**expansão** medida: 500 amostras do órfão `C:` tinham `words_json='[]'`
+(1.000 B → 5.000 B zlib, razão 0,2). DuckDB/Parquet como banco principal daria
+6,3× menos bytes (784.238 vs 4.923.392) mas 43× mais lento em busca (29,37 ms
+vs 0,68 ms) e exigiria reescrever 51 chamadores de `get_conn()`. sqlite-zstd
+troca tabelas por views (quebra `sqlite3_changes()`); ATTACH/sharding recria o
+domínio de órfãos que o dono já rejeitou.
+
+**Compactação real, sem custo na busca:** `scripts/vodrip-db.py cold-export`
+exporta `messages`/`transcripts` para Parquet+zstd em
+`H:\VOD.RIP-data\cold` (6,3× menor, teto 200k linhas, leitura `mode=ro`).
+É store frio para análise/backup, NUNCA superfície SQL viva. Vetores seguem
+no sidecar `research-index.db` (Q8V1, 392 B/linha vs 1.536 B float32).
+
+**Armadilha recorrente:** `settings.data_dir` voltou a ficar vazio em
+`%APPDATA%\VOD.RIP\settings.json`, então o auto-tier escolheu `C:` de novo e o
+worker de transcrição ficou preso a `VODRIP_ARCHIVE_DB=C:\VOD.RIP-data\archive.db`
+(medido 2026-11-30). Antes de qualquer contagem, nomeie o arquivo lido; o
+`vodrip-db.py` recusa caminho fora da raiz configurada com saída 3.
+
 ## The live archive.db lives on H: (learned 2026-10-04)
 
 **As of 2026-10-19 there is exactly ONE `archive.db` on this machine: `H:\VOD.RIP-data\archive.db`.** The two orphaned predecessors this section used to document were merged and deleted (owner-approved — see "The orphans — GONE" below for the exact row counts that were carried over). Before that they were read by mistake repeatedly, and every count from either was wrong.
