@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
-  "repo": "cli-api-captions",
-  "git_head": "b16b542e",
-  "generated_at": "2026-11-29T23:08:06Z",
-  "total_tracked_files": 1840,
+  "repo": "SemanticSearch-20261129",
+  "git_head": "99c92aef",
+  "generated_at": "2026-11-30T00:36:21Z",
+  "total_tracked_files": 1845,
   "feature_count": 15,
   "features": [
     {
@@ -34,6 +34,7 @@
         "backend/routers/live.py",
         "backend/routers/preview.py",
         "backend/routers/previews.py",
+        "backend/routers/research.py",
         "backend/routers/settings.py",
         "backend/routers/subtitles.py",
         "backend/routers/system.py",
@@ -72,6 +73,7 @@
         "backend/services/channel_cache.py",
         "backend/services/channel_discovery.py",
         "backend/services/channel_language.py",
+        "backend/services/chat_embed.py",
         "backend/services/chat_emotes.py",
         "backend/services/chat_sinks/__init__.py",
         "backend/services/chat_sinks/_ws.py",
@@ -148,6 +150,7 @@
         "backend/services/queue_policy.py",
         "backend/services/rate_budget.py",
         "backend/services/raw_json.py",
+        "backend/services/research.py",
         "backend/services/resource_governor.py",
         "backend/services/rl_counter.py",
         "backend/services/search_gate.py",
@@ -598,6 +601,7 @@
         "backend/tests/test_release_api_port_snapshot.py",
         "backend/tests/test_release_downloads_have_deadlines.py",
         "backend/tests/test_remote_challenge_solver.py",
+        "backend/tests/test_research_chat_semantic.py",
         "backend/tests/test_resource_governor.py",
         "backend/tests/test_resource_id_generation_grace.py",
         "backend/tests/test_resource_map_bound.py",
@@ -829,7 +833,7 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 817,
+      "file_count": 821,
       "recent_commit_touches": 337,
       "recent_commit_subjects": [
         "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
@@ -1172,6 +1176,7 @@
         "scripts/vitest-shared.config.mjs",
         "scripts/vod_preview_probe.py",
         "scripts/vodrip-dl.py",
+        "scripts/vodrip-research.py",
         "scripts/warm-store-ages.py",
         "scripts/warm_census.py",
         "scripts/warm_the_cold.py",
@@ -1187,7 +1192,7 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 163,
+      "file_count": 164,
       "recent_commit_touches": 107,
       "recent_commit_subjects": [
         "proof: the buffer line now judges what the arm judges",

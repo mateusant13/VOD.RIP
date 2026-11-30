@@ -51,6 +51,7 @@ from routers import (
     live,
     preview,
     previews,
+    research,
     settings,
     subtitles,
     system,
@@ -2191,6 +2192,7 @@ app.include_router(disk.router)
 app.include_router(subtitles.router)
 app.include_router(twitch_clips.router)
 app.include_router(user_events.router)
+app.include_router(research.router)
 
 
 def _warm_youtube_session() -> None:

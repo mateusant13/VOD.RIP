@@ -1,17 +1,17 @@
-# Macro Feature Architecture — cli-api-captions
+# Macro Feature Architecture — SemanticSearch-20261129
 
-> Auto-synced from Git (`b16b542e`) at `2026-11-29T23:08:06Z` by `feature_map_sync.py`.
+> Auto-synced from Git (`99c92aef`) at `2026-11-30T00:36:21Z` by `feature_map_sync.py`.
 > Refine `how_it_works`, `inputs`, `outputs`, `interlinks`, `verify_cmd`, and `metric_ids` in `features/features.json` (set `"curated": true`) — re-syncs preserve curated contracts while keeping file lists & commits live.
 
 ## 1. Macro Feature Matrix
 
 | Feature | Files | Commits | Inputs | Outputs | Interlinks | How It Works |
 |---|---:|---:|---|---|---|---|
-| `backend` | 817 | 337 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `backend` | 821 | 337 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; IPC / UI state updates; Persisted files / DB state | runs, scripts, src, src/hooks | Macro subsystem owning 755 tracked code file(s) under `backend`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
 | `e2e` | 14 | 1 | Environment variables / config | Structured stdout / logs | backend, runs, src, src/panels | Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404,  |
 | `root-entrypoints` | 3 | 0 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state | backend, runs, scripts, src | Macro subsystem owning 3 tracked code file(s) under `root-entrypoints`; recent evolution: live, chat, heatmap and pipeline work in one check |
 | `runs` | 38 | 0 | CLI args / stdin; Environment variables / config | Persisted files / DB state; Structured stdout / logs | backend, scripts, src, src/components | Macro subsystem owning 36 tracked code file(s) under `runs`; recent evolution: feat(search+transcribe): fix 7 audit-proven defects, each wat |
-| `scripts` | 163 | 107 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
+| `scripts` | 164 | 107 | CLI args / stdin; Environment variables / config; HTTP / API requests | HTTP / JSON responses; Persisted files / DB state; Structured stdout / logs | backend, runs, src, src/lib | Macro subsystem owning 128 tracked code file(s) under `scripts`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s |
 | `src` | 135 | 15 | IPC / WebSocket events | IPC / UI state updates | backend, runs, src/components, src/hooks | Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a  |
 | `src/components` | 94 | 49 | HTTP / API requests | HTTP / JSON responses | backend, runs, src, src/hooks | Macro subsystem owning 91 tracked code file(s) under `src/components`; recent evolution: fix(perf,preview,ui): live starts and VOD opens und |
 | `src/hooks` | 18 | 1 | Caller arguments / internal API | Structured stdout / logs | backend, runs, scripts, src | Macro subsystem owning 18 tracked code file(s) under `src/hooks`; recent evolution: feat(live): context join cut, caption replay, DVR seek,  |
@@ -27,11 +27,11 @@
 
 ```mermaid
 flowchart LR
-  backend["backend (817 files)"]
+  backend["backend (821 files)"]
   e2e["e2e (14 files)"]
   root_entrypoints["root-entrypoints (3 files)"]
   runs["runs (38 files)"]
-  scripts["scripts (163 files)"]
+  scripts["scripts (164 files)"]
   src["src (135 files)"]
   src_components["src/components (94 files)"]
   src_hooks["src/hooks (18 files)"]
@@ -127,7 +127,7 @@ flowchart LR
 - **Interlinks:** runs, scripts, src, src/hooks, src/lib, src/utils, state, vendor
 - **Verify command:** `UNSET — bind in features/features.json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
-- **Key files (817):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
+- **Key files (821):** `backend/__init__.py`, `backend/__main_launcher__.py`, `backend/app.py`, `backend/asr_worker.py`, `backend/background_server.py`, `backend/conftest.py`, `backend/deps.py`, `backend/dev_server.py`, `backend/models/__init__.py`, `backend/models/schemas.py`, `backend/rotating_log.py`, `backend/routers/__init__.py` ...
 
 ### `e2e` — E2E
 - **How it works:** Macro subsystem owning 12 tracked code file(s) under `e2e`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects
@@ -163,7 +163,7 @@ flowchart LR
 - **Interlinks:** backend, runs, src, src/lib, state
 - **Verify command:** `UNSET — bind in features/features.json`
 - **Metric budgets:** UNSET — bind in benchmarks/budgets.json
-- **Key files (163):** `scripts/_api_latency_census.py`, `scripts/_devall_always_on_test.mjs`, `scripts/_devall_resource_bounds_test.mjs`, `scripts/_download_activity_test.mjs`, `scripts/_gate_noverdict_repro.mjs`, `scripts/_health_monitor_test.mjs`, `scripts/_npm_build.py`, `scripts/_omp-goal.ps1`, `scripts/_web_watchdog_test.mjs`, `scripts/agent-elevated-kill-broker.ps1`, `scripts/agent-kill.ps1`, `scripts/angles-harness.py` ...
+- **Key files (164):** `scripts/_api_latency_census.py`, `scripts/_devall_always_on_test.mjs`, `scripts/_devall_resource_bounds_test.mjs`, `scripts/_download_activity_test.mjs`, `scripts/_gate_noverdict_repro.mjs`, `scripts/_health_monitor_test.mjs`, `scripts/_npm_build.py`, `scripts/_omp-goal.ps1`, `scripts/_web_watchdog_test.mjs`, `scripts/agent-elevated-kill-broker.ps1`, `scripts/agent-kill.ps1`, `scripts/angles-harness.py` ...
 
 ### `src` — Src
 - **How it works:** Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall

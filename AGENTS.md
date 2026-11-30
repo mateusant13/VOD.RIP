@@ -41,6 +41,10 @@ Underlying HTTP API (`http://localhost:7897`):
 |`GET /api/download/{id}` · `GET /api/downloads`|one job / queue+recent+history|
 |`POST /api/download/{id}/pause|resume|cancel|remove`|job control|
 |`GET /api/download/{id}/stream`|SSE progress|
+|`GET /api/research/search?q=<q>`|hybrid transcript+chat answer: `channel`, `date_from`, `date_to`, `platform`, `limit`, `mode=hybrid|chat_only`|
+|`GET /api/research/raw?q=<q>`|independent raw substring scan of `messages`+`transcripts`, no vectors/FTS rank|
+|`GET /api/research/eval?q=<q>`|precision/recall of `search` against `raw`, plus missed/tool-only rows|
+|`POST /api/research/index`|bounded resumable chat-vector pass (`{"channel","date_from","date_to","budget_s","max_buckets"}`)|
 
 **YouTube captions on preview videos:** the CC button in the player toggles the SAME caption
 overlay used by live transcription (`src/components/CaptionOverlay.tsx`, shared by
@@ -50,6 +54,28 @@ overlay used by live transcription (`src/components/CaptionOverlay.tsx`, shared 
 (`backend/routers/subtitles.py:643-683`) — no ASR model, no new endpoint; the button is hidden
 when the video has no requested track. Captions are timed against the preview video clock;
 drag and font size follow the live overlay's saved preference.
+
+**Research CLI (`scripts/vodrip-research.py`)** answers "what was said in the lives?" from the
+archive; the app does not have to be running. `index` builds a bounded, resumable sidecar of
+60 s chat vectors (`H:/VOD.RIP-data/research-index.db`, override with `VODRIP_RESEARCH_INDEX_DB`);
+`search` ranks chat vectors + transcript vectors + FTS5 + joined events; `raw` re-answers the
+same query by direct substring scans of raw rows; `eval` grades `search` against `raw` at 60 s
+granularity. It exists because the cursed-knife question lives only in chat: 3 exact FTS rows in
+`messages`, 0 in `transcripts` — a transcript-only vector store cannot see the evidence.
+
+```bash
+# ALWAYS pin the archive in this checkout: the resolver can drift to the C: orphan.
+export VODRIP_ARCHIVE_DB=H:/VOD.RIP-data/archive.db
+py -3 scripts/vodrip-research.py index --channel cellbit --since 2026-11-24 --to 2026-11-29 --budget 120
+py -3 scripts/vodrip-research.py search "faca amaldiçoada" --channel cellbit --since 2026-11-24 --json
+py -3 scripts/vodrip-research.py raw "faca amaldiçoada" --channel cellbit --since 2026-11-24
+py -3 scripts/vodrip-research.py eval "faca amaldiçoada" --channel cellbit --since 2026-11-24
+```
+
+Every payload names its `archive` file. Exit codes: `0` results, `1` empty, `2` usage,
+`3` cannot measure. Heavy runs go through `watcher run --cpu 20 --single --io very-low --`
+with 2 BLAS threads and a declared wall budget; an unbuilt index degrades to lexical, never
+an exception. The sidecar is rebuildable: retire it only when no query is in flight.
 
 ## Owner order 2026-11-12 — everything from VOD.RIP launches in the BACKGROUND
 

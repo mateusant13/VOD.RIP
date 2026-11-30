@@ -120,6 +120,14 @@ cap_gib = 20.0  # 20 GB — live index; 17.78 GiB main file measured 2026-11-26
 # retention: none by this tool — content, not an artifact. Back up before ANY change.
 
 [[family]]
+name = "research-index"
+roots = ["H:/VOD.RIP-data/research-index.db", "H:/VOD.RIP-data/research-index.db-wal", "H:/VOD.RIP-data/research-index.db-shm"]
+producer = "scripts/vodrip-research.py index (backend/services/chat_embed.py)"
+kind = "external"
+cap_gib = 2.0  # 2 GB — 60 s chat buckets at 1536 B/vector; 12 Cellbit lives measured well under 10 MB
+# retention: fully rebuildable with `vodrip-research index`; never age-reap while a query or pass is live.
+
+[[family]]
 name = "derived-caches"
 roots = ["H:/VOD.RIP-data/.archive.db.embeddings.*", "H:/VOD.RIP-data/.archive.db.vocab.*", "H:/VOD.RIP-data/.archive.db.titles-fold.*"]
 producer = "backend/services/archive_db.py (embedding/vocab sidecars)"
