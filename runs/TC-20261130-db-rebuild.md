@@ -18,7 +18,7 @@ rebuild a SQLite main file; orphans are owner-decided).
 ## Research (ModernDbResearch, read-only, sources in agent://ModernDbResearch)
 51 production callers import `archive_db`; FTS5 external-content tables already
 avoid duplicate text. `detail=column/none` is 54.2%/82.0% smaller but removes
-phrase/NEAR queries the repo uses (`archive_db.py:8792,12519`). sqlite-zstd
+phrase/NEAR queries the repo uses (`backend/services/archive_db.py:8792,12519`). sqlite-zstd
 replaces tables with views and breaks `sqlite3_changes()`. DuckDB FTS has no
 `fts5vocab` equivalent. ATTACH/sharding has no compression benefit and recreates
 the orphan domain. e5 Q8V1 sidecar is 392 B/row vs 1536 B float32.
@@ -49,7 +49,7 @@ export store, never the live SQL surface.
 
 ## Verification
 - `python -m py_compile scripts/vodrip-db.py` → rc 0.
-- `hidden-py.py --cpu 20 -m pytest ...test_vodrip_db_rebuild.py -q` →
+- `python scripts/hidden-py.py --cpu 20 -m pytest backend/tests/test_vodrip_db_rebuild.py -q` →
   **5 passed, 1 warning in 3.82 s, rc 0** (20% CPU, 2 threads, VeryLow IO,
   traffic light RED at 62% commit; no retries after the final edit).
 - RED arms observed before fixes: `NOT NULL constraint failed: messages.username`
