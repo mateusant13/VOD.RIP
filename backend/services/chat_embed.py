@@ -325,6 +325,77 @@ def vector_search(
     return scored[: max(1, int(limit))]
 
 
+_CHANNEL_SUFFIXES = ("lives", "live", "tv", "official", "oficial")
+
+
+def _channel_key(value: str) -> str:
+    """Normalize a channel slug: YouTube's CellbitLives == Twitch's cellbit."""
+    key = "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+    for suffix in _CHANNEL_SUFFIXES:
+        if key.endswith(suffix) and len(key) > len(suffix):
+            return key[: -len(suffix)]
+    return key
+
+
+def channel_family(archive_path, channel: str, *, limit: int = 256) -> list[str]:
+    """Every channel slug for one personality, across ALL platforms.
+
+    A channel filter must never silently drop Twitch or Kick because the
+    YouTube slug carries a 'Lives' suffix. The family comes from the archive,
+    not a hardcoded name, and the distinct-channel read is bounded.
+    """
+    requested = _channel_key(channel)
+    if not requested:
+        return []
+    conn = sqlite3.connect(f"file:{archive_path}?mode=ro", uri=True, timeout=30.0)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT channel FROM videos WHERE channel IS NOT NULL "
+            "AND lower(channel) LIKE ? ORDER BY channel LIMIT ?",
+            (requested[:40] + "%", max(1, min(int(limit), 1000))),
+        ).fetchall()
+    finally:
+        conn.close()
+    family = sorted({str(r[0]) for r in rows if _channel_key(r[0]) == requested})
+    return family or [str(channel)]
+
+
+def channel_platform_counts(
+    archive_path,
+    *,
+    channel: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+):
+    """Rows per platform BEFORE a platform filter — the removal ledger."""
+    clauses: list[str] = []
+    args: list[Any] = []
+    family: list[str] = []
+    if channel:
+        family = channel_family(archive_path, channel)
+        ph = ",".join("?" for _ in family)
+        clauses.append(f"lower(v.channel) IN ({ph})")
+        args.extend(c.lower() for c in family)
+    if date_from:
+        clauses.append("substr(v.started_at, 1, 10) >= ?")
+        args.append(date_from)
+    if date_to:
+        clauses.append("substr(v.started_at, 1, 10) <= ?")
+        args.append(date_to)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    conn = sqlite3.connect(f"file:{archive_path}?mode=ro", uri=True, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT v.platform AS platform, COUNT(*) AS n FROM videos v" + where
+            + " GROUP BY v.platform ORDER BY v.platform",
+            args,
+        ).fetchall()
+    finally:
+        conn.close()
+    return {str(r["platform"]): int(r["n"]) for r in rows}, family
+
+
 def candidate_videos(
     archive_path: str | os.PathLike[str],
     *,
@@ -338,8 +409,10 @@ def candidate_videos(
     clauses: list[str] = []
     args: list[Any] = []
     if channel:
-        clauses.append("lower(v.channel) = lower(?)")
-        args.append(channel)
+        family = channel_family(archive_path, channel)
+        ph = ",".join("?" for _ in family)
+        clauses.append(f"lower(v.channel) IN ({ph})")
+        args.extend(c.lower() for c in family)
     if platform:
         clauses.append("lower(v.platform) = lower(?)")
         args.append(platform)
@@ -350,11 +423,24 @@ def candidate_videos(
         clauses.append("substr(v.started_at, 1, 10) <= ?")
         args.append(date_to)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    sql = (
-        "SELECT v.platform, v.video_id, v.channel, v.title, v.started_at "
-        "FROM videos v" + where + " ORDER BY v.started_at DESC LIMIT ?"
-    )
-    args.append(max(1, min(int(limit), 2000)))
+    cap = max(1, min(int(limit), 2000))
+    if platform:
+        sql = (
+            "SELECT v.platform, v.video_id, v.channel, v.title, v.started_at "
+            "FROM videos v" + where + " ORDER BY v.started_at DESC LIMIT ?"
+        )
+        args.append(cap)
+    else:
+        # A global LIMIT buries minority platforms under YouTube's larger
+        # catalogue. Cap PER platform so Twitch/Kick are always in the set.
+        sql = (
+            "SELECT platform, video_id, channel, title, started_at FROM ("
+            "SELECT v.platform, v.video_id, v.channel, v.title, v.started_at, "
+            "ROW_NUMBER() OVER (PARTITION BY v.platform "
+            "ORDER BY v.started_at DESC) AS rn FROM videos v" + where
+            + ") WHERE rn <= ? ORDER BY started_at DESC"
+        )
+        args.append(cap)
     conn = sqlite3.connect(f"file:{archive_path}?mode=ro", uri=True, timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:

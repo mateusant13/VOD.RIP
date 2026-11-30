@@ -81,6 +81,27 @@ def _keys(videos: list[dict[str, Any]]) -> set[tuple[str, str]]:
     return {(v["platform"], v["video_id"]) for v in videos}
 
 
+def _scope(videos, *, channel=None, platform=None, date_from=None, date_to=None):
+    """Name every platform searched and every platform a filter removed."""
+    counts, family = chat_embed.channel_platform_counts(
+        archive_path(), channel=channel, date_from=date_from, date_to=date_to,
+    )
+    searched = sorted({str(v["platform"]) for v in videos})
+    removed = {p: n for p, n in counts.items() if p not in searched}
+    excluded: list[dict[str, Any]] = []
+    if removed:
+        excluded.append({
+            "filter": "platform", "value": platform, "removed": removed,
+            "reason": "explicit platform filter" if platform else "candidate cap",
+        })
+    return {
+        "channel": channel, "channel_family": family, "platform": platform,
+        "date_from": date_from, "date_to": date_to,
+        "platform_counts": counts, "platforms_searched": searched,
+        "excluded": excluded, "archive": archive_path(),
+    }
+
+
 def _ro() -> sqlite3.Connection:
     conn = sqlite3.connect(f"file:{archive_path()}?mode=ro", uri=True, timeout=30.0)
     conn.row_factory = sqlite3.Row
@@ -253,7 +274,9 @@ def raw_hits(
     hits = sorted(found.values(), key=lambda h: (-h["score"], h["offset_sec"]))
     return {"query": q, "hits": hits[: max(1, limit)], "terms": terms,
             "archive": archive_path(),
-            "videos": len(videos), "wall_s": round(time.monotonic() - started, 3)}
+            "videos": len(videos), "wall_s": round(time.monotonic() - started, 3),
+            "scope": _scope(videos, channel=channel, platform=platform,
+                            date_from=date_from, date_to=date_to)}
 
 
 def _normalise(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -382,6 +405,8 @@ def research(
         "counts": {"videos": len(videos), "candidates": len(merged), "returned": len(hits)},
         "model": archive_embed.MODEL_ID,
         "wall_s": round(time.monotonic() - started, 3),
+        "scope": _scope(videos, channel=channel, platform=platform,
+                        date_from=date_from, date_to=date_to),
     }
 
 
@@ -415,4 +440,5 @@ def evaluate(q: str, **kw: Any) -> dict[str, Any]:
         "missed_by_tool": missed, "tool_only": extra,
         "tool_signals": tool["signals"], "raw_terms": raw["terms"],
         "wall_s": round(float(tool["wall_s"]) + float(raw["wall_s"]), 3),
+        "scope": tool["scope"],
     }

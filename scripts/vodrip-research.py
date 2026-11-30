@@ -117,6 +117,14 @@ def _dump(payload: dict[str, Any], args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
+    scope = payload.get("scope")
+    if scope:
+        family = ",".join(scope.get("channel_family") or []) or "-"
+        searched = ",".join(scope.get("platforms_searched") or []) or "-"
+        removed = scope.get("excluded") or []
+        print(f"scope: channel={scope.get('channel')!r} family=[{family}] "
+              f"searched=[{searched}] excluded={removed or 'none'} "
+              f"archive={scope.get('archive')}")
     if args.command == "index":
         print(
             f"{payload['status']}: videos={payload.get('videos')} "

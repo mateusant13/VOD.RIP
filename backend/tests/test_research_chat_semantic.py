@@ -191,3 +191,78 @@ def test_term_fts_recovers_raw_only_chat(archive):
 
 def test_fts_phrase_is_escaped(archive):
     assert research._fts_phrase('faca "amaldiçoada" OR lixo') == '"faca amaldiçoada OR lixo"'
+
+
+def _multi_platform_archive(tmp_path, monkeypatch):
+    """One personality, three platform slugs, one raw clue on each."""
+    db = tmp_path / "platforms.db"
+    con = sqlite3.connect(str(db))
+    con.executescript(
+        """
+        CREATE TABLE videos (
+            platform TEXT, video_id TEXT, channel TEXT, title TEXT, started_at TEXT);
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY, platform TEXT, video_id TEXT,
+            offset_sec REAL, username TEXT, text TEXT);
+        CREATE TABLE transcripts (
+            id INTEGER PRIMARY KEY, platform TEXT, video_id TEXT,
+            start_sec REAL, end_sec REAL, text TEXT, lang TEXT);
+        CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='messages', content_rowid='id');
+        CREATE VIRTUAL TABLE transcripts_fts USING fts5(text, content='transcripts', content_rowid='id');
+        CREATE TABLE transcript_embeddings (transcript_id INTEGER PRIMARY KEY, vec BLOB);
+        """
+    )
+    rows = (
+        ("youtube", "yt1", "CellbitLives"),
+        ("twitch", "tw1", "cellbit"),
+        ("kick", "kc1", "cellbit"),
+    )
+    for i, (platform, vid, channel) in enumerate(rows, 1):
+        con.execute(
+            "INSERT INTO videos VALUES (?,?,?,?,?)",
+            (platform, vid, channel, "live", "2026-11-26"),
+        )
+        con.execute(
+            "INSERT INTO messages VALUES (?,?,?,?,?,?)",
+            (i, platform, vid, 100.0, "u", "faca amaldiçoada na praça"),
+        )
+        con.execute(
+            "INSERT INTO messages_fts(rowid,text) VALUES (?,?)",
+            (i, "faca amaldiçoada na praça"),
+        )
+    con.commit()
+    con.close()
+    monkeypatch.setattr(research, "archive_path", lambda: str(db))
+    monkeypatch.setattr(chat_embed, "default_index_path", lambda: tmp_path / "idx.db")
+    monkeypatch.setattr(archive_embed, "embed_query", lambda q: _vec("faca"))
+    monkeypatch.setattr(archive_embed, "embed_texts", lambda t, p: None)
+    return db
+
+
+def test_channel_alias_family_spans_all_three_platforms(tmp_path, monkeypatch):
+    db = _multi_platform_archive(tmp_path, monkeypatch)
+    vids = chat_embed.candidate_videos(db, channel="cellbitlives", limit=1)
+    assert sorted(v["platform"] for v in vids) == ["kick", "twitch", "youtube"], (
+        "a YouTube slug must not silently drop Twitch and Kick"
+    )
+    assert chat_embed._channel_key("CellbitLives") == chat_embed._channel_key("cellbit")
+
+
+def test_explicit_platform_filter_is_reported_not_silent(tmp_path, monkeypatch):
+    _multi_platform_archive(tmp_path, monkeypatch)
+    default = research.raw_hits("faca amaldiçoada", channel="cellbitlives", limit=5)
+    assert default["scope"]["excluded"] == []
+    assert default["scope"]["platforms_searched"] == ["kick", "twitch", "youtube"]
+    restricted = research.raw_hits("faca amaldiçoada", channel="cellbitlives",
+                                   platform="youtube", limit=5)
+    removed = restricted["scope"]["excluded"][0]["removed"]
+    assert set(removed) == {"twitch", "kick"}
+    assert restricted["scope"]["excluded"][0]["reason"] == "explicit platform filter"
+
+
+def test_research_and_eval_payloads_carry_scope(tmp_path, monkeypatch):
+    _multi_platform_archive(tmp_path, monkeypatch)
+    answer = research.research("faca amaldiçoada", channel="cellbit", limit=5)
+    assert answer["scope"]["platforms_searched"] == ["kick", "twitch", "youtube"]
+    graded = research.evaluate("faca amaldiçoada", channel="cellbit", limit=5)
+    assert graded["scope"] == answer["scope"]
