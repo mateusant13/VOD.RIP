@@ -247,11 +247,23 @@ def _caption_family_pref() -> tuple[str, ...]:
         else:
             ui = getattr(s, "ui_language", "") or ""
             fam = {"pt-BR": "pt", "es": "es", "en": "en"}.get(ui, "")
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - an unreadable setting is not fatal
+        # The fallback here is the REPO ranking, so every caption track is
+        # re-ranked for a language the user never chose — silently. The
+        # operation, the exception type and the reason (never the setting
+        # value itself) go on one warning.
+        logger.warning(
+            "caption_family_pref: settings unreadable (%s); "
+            "falling back to the repo family order",
+            type(exc).__name__,
+        )
         fam = ""
     if fam:
         rest = tuple(f for f in _SUBTITLE_FAMILY_PREF if f != fam)
+        # No timer exists on this path (a dict read, microseconds) — invent nothing.
+        logger.info("caption_family_pref: leading family=%s", fam)
         return (fam, *rest)
+    logger.info("caption_family_pref: repo default family order (none preferred)")
     return _SUBTITLE_FAMILY_PREF
 
 
@@ -508,10 +520,19 @@ def _subtitle_langs_default() -> str:
 
         ui = getattr(settings_mgr.get(), "ui_language", "") or ""
         fam = {"pt-BR": "pt", "es": "es", "en": "en"}.get(ui, "")
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - an unreadable setting is not fatal
+        # Same shape as _caption_family_pref: the user's UI language is lost
+        # and every track is re-ranked for the default — silently.
+        logger.warning(
+            "subtitle_langs_default: settings unreadable (%s); "
+            "falling back to the repo default langs",
+            type(exc).__name__,
+        )
         fam = ""
     if fam:
+        logger.info("subtitle_langs_default: leading family=%s", fam)
         return ",".join([fam, *[f for f in _SUBTITLE_FAMILY_PREF if f != fam]])
+    logger.info("subtitle_langs_default: repo default langs (no UI family)")
     return _SUBTITLE_LANGS_DEFAULT
 
 

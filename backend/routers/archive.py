@@ -1253,7 +1253,17 @@ async def archive_search(
         from deps import settings_mgr  # lazy: keeps routers.archive import-light
 
         smart_enrich = bool(getattr(settings_mgr.get(), "archive_smart_enrich", True))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - unknown setting → default on
+        # The fallback is `True`, so a broken settings file does not skip
+        # enrichment, it KEEPS it: transcribe/backfill jobs the user may have
+        # turned off get enqueued anyway. A silent switch of a side effect is
+        # not a no-op, so it is a warning — with the exception TYPE and the
+        # reason, never the settings payload itself.
+        logger.warning(
+            "archive search: smart_enrich settings unreadable (%s) — defaulting "
+            "to enrich ON; enrichment side effects stay armed",
+            type(exc).__name__,
+        )
         smart_enrich = True
     if smart_enrich and q.strip():
         # Empty q = author-history mode: never let enrichment kick a
@@ -1365,9 +1375,30 @@ async def archive_search(
         # Same "answer what you can see, and say what you cannot" rule as the
         # coverage field in docs/transcript-pipeline-design.md (C-S5).
         try:
+            _t0 = time.perf_counter()
             resp["coverage"] = await asyncio.to_thread(archive_db.transcript_coverage)
-        except Exception:  # noqa: BLE001 - coverage is advisory, never fatal
+        except Exception as exc:  # noqa: BLE001 - coverage is advisory, never fatal
+            # `{}` reads as "no transcripts exist", which is the opposite of
+            # what happened. Say which is which: the operation, the exception
+            # type and the reason (the aggregate holds no user payload).
+            logger.warning(
+                "archive search: transcript_coverage failed (%s: %s); "
+                "answering coverage=empty — the archive is NOT empty",
+                type(exc).__name__, exc,
+            )
             resp["coverage"] = {}
+        else:
+            # One success line per coverage read, with the elapsed ms: the
+            # baseline a degraded answer (`coverage=empty`) can be compared to.
+            _elapsed_ms = (time.perf_counter() - _t0) * 1000.0
+            logger.info(
+                "archive search: transcript_coverage ok in %.1f ms "
+                "(%d of %d video(s) transcribed) elapsed_ms=%.1f",
+                _elapsed_ms,
+                int(resp["coverage"].get("with_transcript") or 0),
+                int(resp["coverage"].get("videos") or 0),
+                _elapsed_ms,
+            )
     if channel_hint:
         resp["channel_hint"] = channel_hint
     if username:
@@ -3869,6 +3900,7 @@ def build_context_join_segments(
 @router.post("/api/archive/context-join")
 async def archive_context_join(req: ContextJoinRequest):
     """Plan a raw context cut from the current search (no media fetched)."""
+    _t0 = time.perf_counter()
     q = (req.query or "").strip()
     if not q:
         raise HTTPException(status_code=400, detail="query is required")
@@ -3926,6 +3958,17 @@ async def archive_context_join(req: ContextJoinRequest):
         window_sec=window,
         max_sec=max_sec,
         max_segments=max_segments,
+    )
+    # One success line per plan: mode ACTUALLY used (semantic → broad is a
+    # degradation worth seeing), hit count, window/sec budget and the elapsed
+    # ms — the baseline a degraded answer (0 hits, all unplayable) is compared
+    # against. `q` itself is never logged.
+    logger.info(
+        "context-join: mode=%s requested=%s hits=%d segments=%d "
+        "skipped=%d truncated=%s window=%.0fs budget=%.0fs elapsed_ms=%.1f",
+        mode_used, mode, len(hits), len(plan["segments"]),
+        plan.get("skipped_unplayable", 0), bool(plan.get("truncated")),
+        window, max_sec, (time.perf_counter() - _t0) * 1000.0,
     )
     return {
         "query": q,
