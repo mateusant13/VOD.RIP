@@ -105,6 +105,7 @@
       "unit": "ms",
       "direction": "lower_is_better",
       "ceiling": 8000.0,
+      "contract_cap": 12000.0,
       "command": "py -3 harness/rails/benchmark_history.py probe --repo .",
       "parse_mode": "json_key",
       "parse_pattern": "stale_age_p95_ms",
