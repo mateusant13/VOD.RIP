@@ -32,8 +32,6 @@
  * Usage: node scripts/verify-click-5s.mjs [--port 7897] [--headed] [--channels 3]
  *                                         [--budget 5000]
  */
-import { chromium } from 'playwright';
-
 const argv = process.argv.slice(2);
 const argOf = (n, f) => {
   const i = argv.indexOf(`--${n}`);
@@ -55,11 +53,27 @@ const CLICKS = Number(argOf('channels', 3));
 const PARALLEL = Number(argOf('parallel', 1));
 const PLATFORM_ORDER = ['twitch', 'kick', 'youtube', 'twitch', 'kick', 'youtube'];
 const HEADED = has('headed') || process.env.VODRIP_GATE_HEADED === '1';
-// THE OWNER'S BROWSER. Owner order 2026-11-08: *"para de abrir a porra do novo
-// chrome JA QUE TU TA USANDO O MEU"* — `--cdp 9222` attaches to the window the
-// owner is already looking at instead of launching another one, and the tab it
-// opens stays open so the click happens where he can see it.
+// OPTIONAL CDP ATTACHMENT. It never changes the foreground tab by default;
+// `--headed` (or VODRIP_GATE_HEADED=1) is the explicit owner authorization for
+// visibility and focus. Without CDP, launchAppBrowser owns a headless browser.
 const CDP = argOf('cdp', process.env.VODRIP_GATE_CDP || '');
+
+if (argv.includes('--print-launch-options')) {
+  console.log(JSON.stringify({
+    launcher: 'launchAppBrowser',
+    headless: !HEADED,
+    bringToFront: HEADED,
+    activation: HEADED ? 'explicit-headed' : 'none',
+  }));
+  process.exit(0);
+}
+
+const { chromium } = await import('playwright');
+const { launchAppBrowser } = await import('./lib/launchAppBrowser.mjs');
+
+async function focusIfAuthorized(target) {
+  if (HEADED) await target.bringToFront().catch(() => {});
+}
 
 const results = [];
 const faults = [];
@@ -103,10 +117,9 @@ if (CDP) {
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP}`);
   const ctx = browser.contexts()[0];
   page = ctx.pages().find((pg) => pg.url().includes(String(PORT))) || (await ctx.newPage());
-  await page.bringToFront().catch(() => {});
+  await focusIfAuthorized(page);
 } else {
-  browser = await chromium.launch({ headless: !HEADED });
-  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  ({ browser, page } = await launchAppBrowser({ headed: HEADED, port: String(PORT) }));
 }
 console.log(`\n  budget ${BUDGET_MS} ms · ${PARALLEL > 1 ? `${PARALLEL} clicks AT ONCE` : `${CLICKS} channel click(s)`} · app ${BASE}${CDP ? ' · your browser' : HEADED ? ' · visible' : ''}`);
 
@@ -165,7 +178,7 @@ try {
 /** One arm: its own tab, its own platform row, its own click and its own budget. */
 async function parallelArm(container, target, index) {
   const tab = await container.newPage();
-  await tab.bringToFront().catch(() => {});
+  await focusIfAuthorized(tab);
   const t0 = Date.now();
   try {
     await tab.goto(BASE, { waitUntil: 'commit', timeout: 30000 });
@@ -207,10 +220,10 @@ if (PARALLEL > 1) {
   // genuinely concurrent, and it needs exactly one tab: the app's own.
   const container = CDP
     ? (await chromium.connectOverCDP(`http://127.0.0.1:${CDP}`)).contexts()[0]
-    : await (await chromium.launch({ headless: !HEADED })).newContext();
+    : (await launchAppBrowser({ headed: HEADED, port: String(PORT) })).context;
   const existing = container.pages().find((pg) => pg.url().includes(String(PORT)));
   const tab = existing || (await container.newPage());
-  await tab.bringToFront().catch(() => {});
+  await focusIfAuthorized(tab);
   const t0 = Date.now();
   await tab.goto(BASE, { waitUntil: 'commit', timeout: 30000 }).catch(() => {});
   const welcome = tab.locator('button', { hasText: 'SÓ O ESSENCIAL' });

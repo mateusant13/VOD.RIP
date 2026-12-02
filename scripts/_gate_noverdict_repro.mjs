@@ -18,7 +18,7 @@
 // (shipped file or anchor missing — i.e. the control could not be built).
 // Evidence: runs/evidence/defect15-noverdict-arms.txt (kept, overwritten per run).
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
-import { hiddenSpawnSync as spawnSync } from "./lib/hidden-exec.mjs";
+import { hiddenSpawnSync } from "./lib/hidden-exec.mjs";
 import { resolve, join } from "node:path";
 
 const gate = resolve("scripts/verify-live-preview-3s.mjs");
@@ -27,6 +27,23 @@ const deadUrl = "http://127.0.0.1:59998/";
 const anchor = "if (!e || !e.noVerdict) throw e;";
 const evidenceDir = resolve("runs/evidence");
 const evidence = join(evidenceDir, "defect15-noverdict-arms.txt");
+const launchOptions = {
+  env: { ...process.env, VODRIP_UI: deadUrl },
+  encoding: "utf8",
+  timeout: 120000,
+  windowsHide: true,
+};
+
+if (process.argv.includes("--print-launch-options")) {
+  console.log(JSON.stringify({
+    spawn: "hiddenSpawnSync",
+    windowsHide: launchOptions.windowsHide,
+    encoding: launchOptions.encoding,
+    timeout: launchOptions.timeout,
+    env: { VODRIP_UI: launchOptions.env.VODRIP_UI },
+  }));
+  process.exit(0);
+}
 
 if (!existsSync(gate)) {
   console.error(`INSTRUMENT FAILURE: ${gate} does not exist`);
@@ -43,11 +60,7 @@ if (hits !== 1) {
 writeFileSync(mutant, source.replace(anchor, "throw e; // RED ARM: pre-fix behaviour"), "utf8");
 
 function run(file) {
-  const r = spawnSync(process.execPath, [file], {
-    env: { ...process.env, VODRIP_UI: deadUrl },
-    encoding: "utf8",
-    timeout: 120000,
-  });
+  const r = hiddenSpawnSync(process.execPath, [file], launchOptions);
   const out = `${r.stdout || ""}${r.stderr || ""}`;
   return {
     file,

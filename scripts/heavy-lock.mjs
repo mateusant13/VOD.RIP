@@ -36,7 +36,7 @@
  *   the child's own exit code; 2 usage / lock dir unusable; 3 wait timed out (nothing ran);
  *   4 could not spawn the child.
  */
-import { spawn } from 'node:child_process';
+import { hiddenSpawn } from './lib/hidden-exec.mjs';
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,6 +44,19 @@ import { pathToFileURL } from 'node:url';
 
 const IS_MAIN = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 const argv = process.argv.slice(2);
+const DIRECT_LAUNCH_OPTIONS = Object.freeze({ stdio: 'inherit', windowsHide: true });
+const SHELL_LAUNCH_OPTIONS = Object.freeze({
+  ...DIRECT_LAUNCH_OPTIONS,
+  shell: process.platform === 'win32',
+});
+if (IS_MAIN && argv.includes('--print-launch-options')) {
+  console.log(JSON.stringify({
+    spawn: 'hiddenSpawn',
+    direct: DIRECT_LAUNCH_OPTIONS,
+    shellRetry: SHELL_LAUNCH_OPTIONS,
+  }));
+  process.exit(0);
+}
 let timeoutSec = 900;
 let help = false;
 const cmd = [];
@@ -159,10 +172,10 @@ const started = Date.now();
  * `node -e "…"` child arrived truncated (measured). A direct spawn keeps argv byte-exact;
  * only a command the OS cannot execute (npm/npx .cmd shims) is retried through the shell. */
 function runDirect() {
-  return spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+  return hiddenSpawn(cmd[0], cmd.slice(1), DIRECT_LAUNCH_OPTIONS);
 }
 function runViaShell() {
-  return spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', shell: process.platform === 'win32' });
+  return hiddenSpawn(cmd[0], cmd.slice(1), SHELL_LAUNCH_OPTIONS);
 }
 let child = runDirect();
 child.on('error', () => { /* handled by the ENOENT retry below */ });

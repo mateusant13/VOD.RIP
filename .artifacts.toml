@@ -167,14 +167,21 @@ cap_gib = 3.0  # 3 GB — pinned CUDA onnxruntime venv
 [[family]]
 name = "offline-twins"
 roots = ["harness/twins"]
-producer = "scripts/twins-record.py (urllib / yt-dlp against a public manifest)"
+producer = "harness/twins/replay.py record <youtube|twitch|cdp|ai> (provider JSON through the product's HTTP seams) and harness/twins/media.py record <kick|youtube-media|twitch-media> (byte-exact HLS ladder); every vodrip.twin/v1 dir's manifest.json pins its own recorder command. harness/twins/budget-subsystem.json is schema revival.budget-twin/v1, not vodrip.twin/v1, and has NO known in-repo writer: the only writer found is the self-test at harness/rails/benchmark_history.py:528-529, which emits a scratch twin into a temp dir rather than this file; it is consumed by that module's `--twin` probe (BUDGET_TWIN, line 35)."
 kind = "tracked"
-cap_gib = 0.035  # 35 MB — 3 twins x <= 8 MB (master + one media playlist + 2 segments)
-# retention: fixtures, re-recorded not grown. Re-running the recorder REPLACES a
-# twin dir; retire one by deleting its directory and its manifest rows in the same
-# commit. Bodies are content-addressed (`bodies/<sha256>.bin`), so a duplicate
-# capture costs zero bytes, and `harness/twins/** -text -diff` keeps git from
-# eol-normalising an MPEG-TS body into a fixture that fails its own sha256.
+cap_gib = 0.035  # 35 MB — 2 944 242 B (2.9 MB) measured 2026-11-30 across 30 files in 7 vodrip.twin/v1 dirs + budget-subsystem.json; cap unchanged
+# retention: fixtures, re-recorded not grown. Re-running a recorder REPLACES its
+# twin directory; retire one by deleting its directory and its manifest rows in
+# the same commit. Layout is one directory per twin
+# (harness/twins/{youtube,twitch,cdp,ai,kick,youtube-media,twitch-media}/), each
+# with manifest.json (recorded_at + byte count and sha256 per file) plus named
+# bodies — JSON captures, *.m3u8 playlists, and seg0.bin / seg1.bin media.
+# Bodies are NOT content-addressed `bodies/<sha256>.bin`; a duplicate capture
+# costs full bytes. budget-subsystem.json is a standalone recorded population
+# with no recorder: treat it as immutable, never re-record it, and retire it
+# only with the probe that consumes it. `harness/twins/** -text` in
+# .gitattributes keeps git from eol-normalising an MPEG-TS body into a fixture
+# that fails its own sha256.
 
 [[family]]
 name = "transcribe-twitch-scratch"

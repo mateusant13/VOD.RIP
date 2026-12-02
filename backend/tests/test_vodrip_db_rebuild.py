@@ -43,6 +43,33 @@ def _args(**kw):
     return argparse.Namespace(**kw)
 
 
+@pytest.mark.parametrize("which", ["wal", "shm", "both"])
+def test_rebuild_refuses_stale_wal_and_shm_sidecars(
+    scratch: Path, capsys: pytest.CaptureFixture[str], which: str
+):
+    target = scratch / f"sidecar-{which}.db"
+    wal = Path(str(target) + "-wal")
+    shm = Path(str(target) + "-shm")
+    payloads = {"wal": b"stale-wal-frames", "shm": b"sh"}
+    if which in ("wal", "both"):
+        wal.write_bytes(payloads["wal"])
+    if which in ("shm", "both"):
+        shm.write_bytes(payloads["shm"])
+    rc = cli.cmd_rebuild(
+        _args(target=str(target), allow_path="test: stale sidecars in scratch")
+    )
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert str(wal) in err and str(shm) in err
+    assert f"{wal.stat().st_size if wal.exists() else 0} bytes" in err
+    assert f"{shm.stat().st_size if shm.exists() else 0} bytes" in err
+    assert not target.exists()
+    if wal.exists():
+        assert wal.read_bytes() == payloads["wal"]
+    if shm.exists():
+        assert shm.read_bytes() == payloads["shm"]
+
+
 def test_rebuild_creates_production_schema_and_phrase_search(scratch: Path):
     target = scratch / "fresh.db"
     rc = cli.cmd_rebuild(
@@ -59,6 +86,11 @@ def test_rebuild_creates_production_schema_and_phrase_search(scratch: Path):
         }
         assert {"videos", "messages", "messages_fts", "transcripts",
                 "transcripts_fts", "archive_jobs"} <= tables
+        indexes = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        assert {"idx_transcripts_video", "idx_transcripts_lang"} <= indexes
         assert conn.execute("PRAGMA page_size").fetchone()[0] == 4096
         conn.execute(
             "INSERT INTO messages(platform,video_id,offset_sec,username,text) "
@@ -90,7 +122,27 @@ def test_rebuild_refuses_off_root_without_reason(tmp_path: Path):
     assert not target.exists()
 
 
-def test_cold_export_roundtrip_and_ceiling(scratch: Path):
+def test_cli_default_uses_live_resolver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    target = tmp_path / "archive.db"
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(target))
+    from services.archive_db import invalidate_db_path_cache
+
+    invalidate_db_path_cache()
+    try:
+        # The CLI's default no longer knows a hardcoded disk: it asks the same
+        # resolver the app boots with, in the same process, for the same file.
+        assert cli._live_db_path() == target
+        assert cli._target_path(None) == target
+        assert cli._default_cold() == tmp_path / "cold"
+        assert cli._data_roots()[-1] == tmp_path.resolve()
+    finally:
+        invalidate_db_path_cache()
+
+
+def test_cold_export_roundtrip_and_ceiling(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch
+):
+
     src = scratch / "source.db"
     conn = sqlite3.connect(str(src))
     try:
@@ -119,17 +171,47 @@ def test_cold_export_roundtrip_and_ceiling(scratch: Path):
     table = pq.read_table(str(out / "messages.parquet"))
     assert table.num_rows == 40
     assert "praça recibo" in table.column("text")[0].as_py()
+    transcripts = pq.read_table(str(out / "transcripts.parquet"))
+    assert transcripts.column_names == ["platform", "video_id", "start_sec", "text"]
+    assert transcripts.num_rows == 40
+    assert transcripts.column("start_sec")[0].as_py() == 0.0
+    assert "desenho VIP miro" in transcripts.column("text")[0].as_py()
+
     # Typed refusal before an unbounded walk: lower the declared ceiling.
-    original = cli._MAX_EXPORT_ROWS
-    cli._MAX_EXPORT_ROWS = 10
+    # Chunk=10 makes the FIRST table fit (40 rows) and the second write one
+    # partial batch before the cap trips — the refusal must delete both
+    # files this invocation created, and the partial transcripts batch must
+    # still carry the production `start_sec` label.
+    original_cap = cli._MAX_EXPORT_ROWS
+    original_chunk = cli._EXPORT_CHUNK
+    cli._MAX_EXPORT_ROWS = 50
+    cli._EXPORT_CHUNK = 10
+    seen: list = []
+    real_write = pq.ParquetWriter.write_table
+
+    def spy_write(self, table):
+        seen.append(table)
+        return real_write(self, table)
+
+    monkeypatch.setattr(pq.ParquetWriter, "write_table", spy_write)
+    small = scratch / "cold-cap"
     try:
-        small = scratch / "cold-cap"
         rc = cli.cmd_cold_export(
             _args(db=str(src), out=str(small), allow_path="test: cap arm")
         )
-        assert rc == 3
     finally:
-        cli._MAX_EXPORT_ROWS = original
+        cli._MAX_EXPORT_ROWS = original_cap
+        cli._EXPORT_CHUNK = original_chunk
+    assert rc == 3
+    assert not list(small.glob("*.parquet"))
+    partial = [t for t in seen if {"start_sec", "offset_sec"} & set(t.column_names)]
+    assert partial
+    assert any(t.column_names == ["platform", "video_id", "start_sec", "text"]
+               for t in partial)
+    assert any(
+        "start_sec" in t.column_names and t.column("start_sec")[0].as_py() == 0.0
+        for t in partial
+    )
 
 
 def test_verify_reports_typed_facts(scratch: Path):

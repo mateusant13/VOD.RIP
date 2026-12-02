@@ -1,54 +1,53 @@
-// Raw CDP over the PAGE websocket. Promoted from tmp/ on 2026-11-15: it is the
-// probe that survives a Playwright/CDP version drift (runs §101.2/§101.3).
-// Playwright's connectOverCDP stalled against Chrome 157.0.8103.79 on 1.63.0
-// (ws connects, target list never arrives) -- three attempts, 150 s each, while
-// the page endpoint answered in milliseconds. 1.65.1 connects in 334 ms, and
-// this file needs no client library at all: Node 24 ships WebSocket.
+// Raw CDP over the BROWSER websocket. Promoted from tmp/ on 2026-11-15: it is
+// the probe that survives a Playwright/CDP version drift (runs §101.2/§101.3).
+// This file needs no client library at all: Node 24 ships WebSocket.
 
-
-const list = await (await fetch('http://127.0.0.1:9222/json/list', { signal: AbortSignal.timeout(5000) })).json();
-const tab = list.find(t => (t.url || '').includes('7897'));
-if (!tab) { console.log('NO-VERDICT: no app tab'); process.exit(3); }
-console.log('SURFACE: owner tab', tab.url);
-
-// A FROZEN TAB IS NOT A SLOW CLICK. Measured 2026-11-15: the owner tab answered
-// `/json/list` instantly while `Runtime.evaluate` never replied inside 20 s, and
-// every channel fetch came back empty, so all six VOD/clip cells read
-// UNREACHABLE. `Target.activateTarget` on the tab is what unfreezes it; without
-// this line the instrument reports a machine artifact as a product gap.
-const ver = await (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(5000) })).json();
-{
-  const bw = new WebSocket(ver.webSocketDebuggerUrl);
-  await new Promise((res, rej) => { bw.addEventListener('open', res); bw.addEventListener('error', rej); });
-  await new Promise((res) => {
-    const h = (ev) => { const d = JSON.parse(ev.data); if (d.id === 1) { bw.removeEventListener('message', h); res(); } };
-    bw.addEventListener('message', h);
-    bw.send(JSON.stringify({ id: 1, method: 'Target.activateTarget', params: { targetId: tab.id } }));
-    setTimeout(res, 8000);
-  });
-  bw.close();
+const CREATE_TARGET = Object.freeze({ url: 'http://127.0.0.1:7897/', background: true });
+if (process.argv.includes('--print-launch-options')) {
+  console.log(JSON.stringify({
+    target: 'Target.createTarget',
+    ...CREATE_TARGET,
+    closesTarget: true,
+    activation: 'none',
+  }));
+  process.exit(0);
 }
 
-const ws = new WebSocket(tab.webSocketDebuggerUrl);
+// Measure in a target this script owns. Creating it in the background avoids
+// reading or changing the foreground state of any existing browser tab.
+const ver = await (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(5000) })).json();
+const ws = new WebSocket(ver.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', rej); });
 let id = 0; const pending = new Map();
 ws.addEventListener('message', (ev) => {
   const d = JSON.parse(ev.data);
-  if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
+  if (d.id && pending.has(d.id)) {
+    const request = pending.get(d.id);
+    pending.delete(d.id);
+    if (d.error) request.reject(new Error(d.error.message || JSON.stringify(d.error)));
+    else request.resolve(d.result);
+  }
 });
-const send = (method, params = {}) => new Promise((res) => {
-  const myId = ++id; pending.set(myId, res);
-  ws.send(JSON.stringify({ id: myId, method, params }));
+const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  const myId = ++id; pending.set(myId, { resolve, reject });
+  ws.send(JSON.stringify({ id: myId, method, params, ...(sessionId ? { sessionId } : {}) }));
 });
-// Evaluate in the page and return the JSON result. `awaitPromise` lets the
-// expression be an async IIFE that fetches.
-async function evalInPage(expr) {
-  const r = await send('Runtime.evaluate', {
-    expression: expr, awaitPromise: true, returnByValue: true, timeout: 60000,
-  });
-  if (r.result?.exceptionDetails) return { error: r.result.exceptionDetails.text || 'exception' };
-  return r.result?.result?.value;
-}
+
+let targetId;
+try {
+  ({ targetId } = await send('Target.createTarget', CREATE_TARGET));
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  console.log('SURFACE: background target', CREATE_TARGET.url);
+
+  // Evaluate only in the new target. `awaitPromise` lets the expression be an
+  // async IIFE that fetches.
+  async function evalInPage(expr) {
+    const r = await send('Runtime.evaluate', {
+      expression: expr, awaitPromise: true, returnByValue: true, timeout: 60000,
+    }, sessionId);
+    if (r.exceptionDetails) return { error: r.exceptionDetails.text || 'exception' };
+    return r.result?.value;
+  }
 
 const N = 5;
 const shapeExpr = (url) => `(async () => {
@@ -178,7 +177,7 @@ for (const [cell, plat, slug] of liveTargets) {
 }
 
 const pad=(v,n)=>String(v).padEnd(n);
-console.log('\n=== MATRIX, n='+N+' per cell (owner tab, raw CDP) ===');
+console.log('\n=== MATRIX, n='+N+' per cell (background tab, raw CDP) ===');
 console.log(pad('cell',15)+pad('n',4)+pad('p50',9)+pad('p95',9)+pad('max',9)+pad('min',9)+'playable  verdict');
 let fails=0, measured=0;
 for (const r of rows) {
@@ -191,5 +190,8 @@ for (const r of rows) {
               (r.bad && r.bad.length ? '   body: '+r.bad.join(' | ') : ''));
 }
 console.log(`\nMEASURED ${measured} cells | FAIL ${fails} | budget 3000 ms`);
-ws.close();
-process.exit(fails?1:0);
+process.exitCode = fails ? 1 : 0;
+} finally {
+  if (targetId) await send('Target.closeTarget', { targetId }).catch(() => {});
+  ws.close();
+}

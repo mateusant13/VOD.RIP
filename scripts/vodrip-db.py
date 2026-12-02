@@ -36,23 +36,46 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 _GIB = 1024 ** 3
-_DEFAULT_DB = "H:/VOD.RIP-data/archive.db"  # impl-gate: allow-DEFAULT-PATH-DRIFT — owner-decided canonical root; _guard() refuses off-root writes and VODRIP_DATA_DIR overrides first
-_DEFAULT_COLD = "H:/VOD.RIP-data/cold"  # impl-gate: allow-DEFAULT-PATH-DRIFT — same guarded root; cold export is rebuildable and bounded at 200k rows
+# No hardcoded H: default: the live resolver owns VODRIP_ARCHIVE_DB ->
+# VODRIP_DATA_DIR -> settings -> fastest-drive/APPDATA precedence. A machine
+# whose H: is gone still targets the archive the running app actually uses.
+
 _MAX_EXPORT_ROWS = 200_000
 _EXPORT_CHUNK = 5_000
+_EXPORT_COLUMNS = {
+    "messages": ("platform", "video_id", "offset_sec", "text"),
+    "transcripts": ("platform", "video_id", "start_sec", "text"),
+}
+
+
+def _live_db_path() -> Path:
+    """The live archive path, from the SAME resolver the app boots with."""
+    from services.archive_db import _db_path
+
+    return Path(_db_path())
+
+
+def _target_path(value: str | None) -> Path:
+    return Path(value).expanduser() if value else _live_db_path()
+
+
+def _default_cold() -> Path:
+    return _live_db_path().parent / "cold"
 
 
 def _data_roots() -> list[Path]:
-    """Configured roots only: env override first, then the documented H: root.
+    """Writable roots resolved from live config, never a stale H: path.
 
-    A machine without H: must set VODRIP_DATA_DIR explicitly; the tool never
-    guesses a "fastest disk" the way the app's auto tier does.
+    ``_db_path()`` owns VODRIP_ARCHIVE_DB -> VODRIP_DATA_DIR -> settings ->
+    fastest-drive/APPDATA precedence; its parent is the only root a rebuild
+    may target by default. An explicit VODRIP_DATA_DIR stays a root for
+    one-off exports; every other path needs --allow-path REASON.
     """
     roots: list[Path] = []
     env = os.environ.get("VODRIP_DATA_DIR")
     if env:
         roots.append(Path(env).resolve())
-    roots.append(Path(_DEFAULT_DB).parent.resolve())
+    roots.append(_live_db_path().parent.resolve())
     return roots
 
 
@@ -79,6 +102,27 @@ def _guard(path: Path, allow_path: str, *, must_exist: bool) -> str | None:
     return None
 
 
+def _sidecar_reason(target: Path) -> str | None:
+    """Refuse a fresh main file beside stale SQLite WAL/SHM sidecars.
+
+    Opening a new archive next to a killed writer's -wal/-shm would attach
+    its frames to unrelated rows (or let SQLite replay them over the new
+    file). Both paths and their sizes are named so the operator can move
+    them aside deliberately; --allow-path does not bypass this guard.
+    """
+    wal = Path(str(target) + "-wal")
+    shm = Path(str(target) + "-shm")
+    if not wal.exists() and not shm.exists():
+        return None
+    wal_size = wal.stat().st_size if wal.exists() else 0
+    shm_size = shm.stat().st_size if shm.exists() else 0
+    return (
+        f"stale SQLite sidecars beside '{target.resolve()}': "
+        f"'{wal}' ({wal_size} bytes), '{shm}' ({shm_size} bytes); "
+        "refusing to open a fresh main file beside them — move them aside explicitly"
+    )
+
+
 def _connect(path: Path) -> sqlite3.Connection:
     """Apply the SAME per-connection pragmas as services.archive_db._open_conn.
 
@@ -86,7 +130,7 @@ def _connect(path: Path) -> sqlite3.Connection:
     the tables/triggers the 51 callers expect; duplicating the DDL here would
     drift the moment a migration lands.
     """
-    from services.archive_db import SCHEMA, _migrate_fts_contentless
+    from services.archive_db import SCHEMA, _ensure_lang_column, _migrate_fts_contentless
 
     conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -101,13 +145,25 @@ def _connect(path: Path) -> sqlite3.Connection:
     # boot calls. Without them a fresh DB accepts writes but never indexes
     # them — the selfcheck below would return 0 phrase hits.
     _migrate_fts_contentless(conn)
+
+    # Live boot creates idx_transcripts_lang in _ensure_lang_column (SCHEMA
+    # omits it so legacy tables without `lang` survive executescript). Phrase
+    # search filters transcripts.lang, so a rebuilt archive needs the same
+    # index as the 51 production callers.
+    _ensure_lang_column(conn)
+
     conn.commit()
     return conn
 
 
 def cmd_rebuild(args: argparse.Namespace) -> int:
-    target = Path(args.target).expanduser()
+    target = _target_path(args.target)
+    sidecar = _sidecar_reason(target)
+    if sidecar:
+        print(f"VODRIP-DB REFUSED: {sidecar}", file=sys.stderr)
+        return 3
     reason = _guard(target, args.allow_path or "", must_exist=False)
+
     if reason:
         print(f"VODRIP-DB REFUSED: {reason}", file=sys.stderr)
         return 3
@@ -127,6 +183,19 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
         if missing:
             print(f"VODRIP-DB FAIL: missing tables {missing}", file=sys.stderr)
             return 4
+        indexes = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        missing_idx = sorted({"idx_transcripts_video", "idx_transcripts_lang"} - indexes)
+        if missing_idx:
+            print(f"VODRIP-DB FAIL: missing indexes {missing_idx}", file=sys.stderr)
+            return 4
+        lang_cols = {r[1] for r in conn.execute("PRAGMA table_info(transcripts)")}
+        if "lang" not in lang_cols:
+            print("VODRIP-DB FAIL: transcripts.lang missing", file=sys.stderr)
+            return 4
+
         # Prove external-content FTS5 still answers a quoted-phrase MATCH on
         # this fresh file, then remove the selfcheck row. No live data touched.
         conn.execute(
@@ -173,7 +242,7 @@ def _rows(conn: sqlite3.Connection, table: str) -> Iterator[tuple[Any, ...]]:
 
 
 def cmd_cold_export(args: argparse.Namespace) -> int:
-    src = Path(args.db).expanduser()
+    src = _target_path(args.db)
     reason = _guard(src, args.allow_path or "", must_exist=True)
     if reason:
         print(f"VODRIP-DB REFUSED: {reason}", file=sys.stderr)
@@ -184,7 +253,8 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
     except ImportError as exc:
         print(f"VODRIP-DB CANNOT-MEASURE: pyarrow absent ({exc})", file=sys.stderr)
         return 3
-    dest_root = Path(args.out).expanduser()
+    dest_root = _default_cold() if not args.out else Path(args.out).expanduser()
+
     if not args.allow_path.strip() and not any(
         dest_root.resolve().is_relative_to(root) for root in _data_roots()
     ):
@@ -197,29 +267,48 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
     dest_root.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     total = 0
-    written = 0
+    created: list[Path] = []
+    active_writer: Any = None
+
+    def drop_partial() -> None:
+        nonlocal active_writer
+        if active_writer is not None:
+            try:
+                active_writer.close()
+            except Exception:  # noqa: BLE001 - cleanup must not mask the refusal
+                pass
+            active_writer = None
+        for path in created:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     try:
         for table in ("messages", "transcripts"):
             writer: Any = None
             batch: list[tuple[Any, ...]] = []
 
             def flush(rows: list[tuple[Any, ...]]) -> None:
-                nonlocal writer
+                nonlocal writer, active_writer
                 if not rows:
                     return
                 arr = pa.Table.from_pylist(
                     [
-                        dict(zip(("platform", "video_id", "offset_sec", "text"), r))
+                        dict(zip(_EXPORT_COLUMNS[table], r))
                         for r in rows
                     ]
                 )
                 if writer is None:
+                    path = dest_root / f"{table}.parquet"
                     writer = pq.ParquetWriter(
-                        str(dest_root / f"{table}.parquet"),
+                        str(path),
                         arr.schema,
                         compression="zstd",
                         compression_level=3,
                     )
+                    created.append(path)
+                    active_writer = writer
                 writer.write_table(arr)
 
             for row in _rows(conn, table):
@@ -237,12 +326,17 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
                 total = _MAX_EXPORT_ROWS + 1
             if writer is not None:
                 writer.close()
+                active_writer = None
+    except Exception:
+        drop_partial()
+        raise
     finally:
         conn.close()
     if total > _MAX_EXPORT_ROWS:
+        drop_partial()
         print(
             f"VODRIP-DB REFUSED: source exceeds declared {_MAX_EXPORT_ROWS} row "
-            f"ceiling; partial cold export at {dest_root}",
+            f"ceiling; removed partial cold export at {dest_root}",
             file=sys.stderr,
         )
         return 3
@@ -252,7 +346,7 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    src = Path(args.db).expanduser()
+    src = _target_path(args.db)
     reason = _guard(src, args.allow_path or "", must_exist=True)
     if reason:
         print(f"VODRIP-DB REFUSED: {reason}", file=sys.stderr)
@@ -280,15 +374,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--allow-path", default="", help="reason for a one-off off-root path")
     sub = p.add_subparsers(dest="verb", required=True)
     r = sub.add_parser("rebuild")
-    r.add_argument("--target", default=_DEFAULT_DB)
+    r.add_argument("--target", default=None, help="defaults to live archive_db._db_path()")
     r.set_defaults(fn=cmd_rebuild)
     c = sub.add_parser("cold-export")
-    c.add_argument("--db", default=_DEFAULT_DB)
-    c.add_argument("--out", default=_DEFAULT_COLD)
+    c.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
+    c.add_argument("--out", default=None, help="defaults to <live data dir>/cold")
+
     c.set_defaults(fn=cmd_cold_export)
     v = sub.add_parser("verify")
-    v.add_argument("--db", default=_DEFAULT_DB)
-    v.set_defaults(fn=cmd_verify)
+    v.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
     args = p.parse_args(argv)
     return args.fn(args)
 
