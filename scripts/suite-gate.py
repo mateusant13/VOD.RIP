@@ -104,6 +104,38 @@ SLICES = {
     # `routers/disk.py` and NO slice matched its arms - the same gap this
     # slice was created for, one surface over.
     "settings": ["test_settings*.py", "test_*settings*.py", "test_disk*.py"],
+    # The gallery surface: `routers/gallery.py` + `services/stitch.py` +
+    # `services/hour_titles.py` + `services/research.py`. One router, one
+    # stitched-VOD pipeline, and the two generators that feed its chapters.
+    # Added 2026-11-30 because an entire lane of work (the stitch engine, the
+    # hour-title generator, the thread reconstruction) landed with NO slice
+    # naming any of its seven test files - measured as 10 uncovered files
+    # against this registry, which is the same silent-gap defect the
+    # chat/live/jobs slices were created for.
+    # `test_gallery*.py` is the router's own family (the file is named for the
+    # router, not for a keyword in it). `test_hour_titles*.py` is the hour-title
+    # generator's family; it is NOT `test_*titles*.py`, which also drags the
+    # archive/subtitle title siblings (test_original_titles.py,
+    # test_search_titles_remote.py) into a slice for a different surface.
+    # `test_cookie_bridge*.py` (not the whole `test_cookie*.py` family) is the
+    # bridge's origin contract: `test_cookie_extension_install.py` is
+    # `routers/cookie_bridge.py`'s install flow, and `test_*stall*.py` in "jobs"
+    # already matched it ACCIDENTALLY ("install" contains "stall") - the
+    # registry must not rely on a substring accident as the only thing that
+    # names a file.
+    "gallery": [
+        "test_gallery*.py", "test_stitch*.py",
+        "test_hour_titles*.py", "test_research*.py",
+        "test_*twin*.py", "test_thread_eval*.py", "test_revival*.py",
+        "test_vodrip*.py", "test_silent_*.py", "test_cookie_bridge*.py",
+        # The extension install/contract files live on the same router
+        # (`routers/cookie_bridge.py`), so they belong here and not to a
+        # substring accident in "jobs".
+        "test_cookie_extension*.py",
+        # The typed-refusal seam shared by every surface above: a
+        # CANNOT-MEASURE that must not be dressed up as a pass.
+        "test_*false_green*.py",
+    ],
     # The chat/dedupe surface: what a stutter episode on this lane actually
     # edits (sinks, the watchdog, the dedupe key, the ingest path). Added
     # 2026-11-19 after SIX accepted fixes on it were re-checked with hand-typed
