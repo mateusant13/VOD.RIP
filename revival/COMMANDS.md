@@ -28,7 +28,7 @@ matters: one heavy command at a time fleet-wide — a chained `a; b` is ONE acqu
 - `fast_test`: `node scripts/heavy-lock.mjs --timeout 900 -- py -3 -m pytest backend/tests/<file>.py -q` — one FILE, not a suite; the lock prints `queued behind pid N` / `released after Ns`, and `backend/conftest.py` refuses a second concurrent pytest session on this box.
 - `frontend_test`: `node scripts/heavy-lock.mjs --timeout 1800 -- npx vitest run <file>` and `-- npx tsc --noEmit`.
 - `build`: `node scripts/heavy-lock.mjs --timeout 1800 -- npm run build-copy` — ~59 s (10-16 s of it is esbuild + copies).
-- `offline_twin`: `# OPEN — harness/twins/ is empty; smallest first twin is the bundle twin (hash src/ -> reuse the recorded dist/ instead of a 59 s rebuild).`
+- `offline_twin`: `py -3 harness/twins/replay.py verify all` — PASS 3.03-4.07 s (historical 2026-11-26 record named in `revival/GOAL.json:23`, not re-run in this lane). `harness/twins/` is NOT empty: it carries `replay.py`, `media.py` and `budget-subsystem.json`; the smallest first twin (bundle twin — hash `src/` -> reuse the recorded `dist/` instead of a 59 s rebuild) is still unbuilt.
 
 ## Real journeys (owner surface, not a synthetic guest)
 

@@ -25,7 +25,7 @@
     {
       "id": "ACC-03",
       "text": "Macro feature map synced in features/INDEX.md + AGENTS.md Universal Workflow, linked into project gate",
-      "receipt": "feature_map_sync.py --repo . -> SYNCED 15 features; --gate -> PASS (1.1-16 s). AGENTS.md carries the Universal Problem-Handling Workflow + Macro Feature Map between the REVIVAL markers (2033 lines) counted by `wc -l AGENTS.md` in this lane tree on 2026-11-28. scripts/verify.ps1 STEP 1 runs scripts/revival-gate.py, which calls feature_map_sync.py --gate: before this, rg feature_map_sync|metric-gate|budget-probe|revival-gate over verify.ps1 returned 0 lines, so the gate wiring is new and measurable."
+      "receipt": "feature_map_sync.py --repo . -> SYNCED 15 features; --gate -> PASS (1.1-16 s). AGENTS.md carries the Universal Problem-Handling Workflow + Macro Feature Map between the REVIVAL markers (2207 lines) counted by `wc -l AGENTS.md` in this lane tree on 2026-11-30. scripts/verify.ps1 STEP 1 runs scripts/revival-gate.py, which calls feature_map_sync.py --gate: before this, rg feature_map_sync|metric-gate|budget-probe|revival-gate over verify.ps1 returned 0 lines, so the gate wiring is new and measurable."
     },
     {
       "id": "ACC-04",

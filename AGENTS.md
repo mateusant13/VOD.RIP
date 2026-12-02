@@ -1,6 +1,6 @@
 # VOD.RIP-remake — Agent Instructions
 
-**Pinned skill version: `project-revival` v4.6.0** (`C:/Users/Administrador/.agents/skills/project-revival/SKILL.md` declares `version: "4.6.0"`, measured 2026-11-27). This repo's rail driver is `py -3 scripts/revival-gate.py` (feature map, angle matrix over `harness/angulos.tsv`, budgets, friction, codeintel balance); `scripts/suite-gate.py` remains the product suite gate.
+**Pinned skill version: `project-revival` v4.8.0** (`C:/Users/Administrador/.agents/skills/project-revival/SKILL.md` declares `version: "4.8.0"`, measured 2026-11-30). This repo's rail driver is `py -3 scripts/revival-gate.py` (feature map, angle matrix over `harness/angulos.tsv`, budgets, friction, codeintel balance); `scripts/suite-gate.py` remains the product suite gate.
 
 ## CLI / HTTP API — the few commands that matter
 
@@ -218,7 +218,7 @@ Rules that follow, and that outrank any "fast enough" judgement:
 5. **Batch tool calls and children.** K spawns of a one-shot process is a creation storm by construction;
    loop inside one process, or ask the index once.
 6. **Never move stored data off I:** — the I: cost is reads/writes, so delete, batch, cache or make the I/O
-   async. Relocating a store is forbidden even when it looks like the fix.
+   async. Relocating a store is forbidden even when it looks like the fix. **SUPERSEDED for the live DB only (2026-11-30):** the live store is `H:\VOD.RIP-data\archive.db`, picked by `fastest_disk()` (`backend/services/disk_hygiene.py:501-504`, `backend/services/disk_detect.py:133`); `backend/services/archive_db.py:450,936` moves the DB via `_migrate_db_to_data_dir()`. Generated work still stays off C:; this exception covers the live DB only.
 7. **Rerunning unchanged work is prohibited**: a retry replays the first attempt's completed steps, and a tool
    that recomputes from zero after an unrelated edit is defective, not slow.
 8. **A measurement is a heavy step too, on the measuring side.** Measured 2026-11-27: an 8-rail
@@ -782,7 +782,7 @@ product the owner runs.
 
 ## Browser: agent-browser default.
 ## Herdr panes (mandatory)
-Cap: one visible pane per canonical project across workspaces/worktrees. Create via `python I:/!manager/tools/herdr-visible-pane-budget.py workspace --cwd <root> --label <id>` only; unknown/already-present projects refuse. Reuse main pane; extra workers headless; no raw create/focus/move/close.
+Cap: one visible pane per canonical project across workspaces/worktrees. Create via `python I:/!watcher/tools/herdr-visible-pane-budget.py workspace --cwd <root> --label <id>` only; unknown/already-present projects refuse. Reuse main pane; extra workers headless; no raw create/focus/move/close.
 
 ## Mandatory task-resolver and model routing
 Use `.agents/skills/task-resolver/SKILL.md` for every non-trivial software task. At invocation, classify acceptance rows as mechanical or judgment-based and immediately implement/wire any missing task-relevant deterministic gate before dependent product edits. Follow `.agents/skills/task-resolver/references/model-routing.md`; model quota never idles or blocks a lane.
