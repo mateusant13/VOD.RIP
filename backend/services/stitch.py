@@ -405,6 +405,60 @@ def stitch_events(
     cache_hits = 0
     conn = _connect_cache(Path(cache_db) if cache_db else root / "stitch-cache.sqlite3")
     skipped: set[int] = set()
+    twin_fallbacks: list[dict] = []
+
+    def _twin_alternates(segment: dict) -> list[dict]:
+        """Bounded alternates: one twin per platform, only the requested scope."""
+        seen_platforms: set[str] = set()
+        alternates: list[dict] = []
+        for event in events:
+            if event.get("twin_of") != f"{segment['platform']}/{segment['video_id']}":
+                continue
+            platform = str(event.get("platform") or "")
+            if only_platform and platform != only_platform:
+                continue
+            if platform in seen_platforms:
+                continue
+            seen_platforms.add(platform)
+            alternates.append(event)
+        return alternates
+
+    def _adopt_twin(segment: dict, idx: int, cause: str) -> bool:
+        """Drop the walled window when a twin exists; it keeps its own segment."""
+        alternates = _twin_alternates(segment)
+        if not alternates:
+            return False
+        skipped.add(idx)
+        twin_fallbacks.append({
+            "failed": f"{segment['platform']}/{segment['video_id']}",
+            "window": [float(segment["start"]), float(segment["end"])],
+            "adopted": [f"{e.get('platform')}/{e.get('video_id')}" for e in alternates],
+            "events": len(list(events)),
+            "cause": cause,
+        })
+        return True
+
+    def _skip_failed(segment: dict, idx: int, cause: str) -> bool:
+        """True when this failure can be dropped without aborting the stitch.
+
+        A window is droppable when it adopted a twin, when a twin was already
+        adopted for another window, or when the failing window IS a twin. Only
+        a lone non-twin wall keeps its original typed error.
+        """
+        if _adopt_twin(segment, idx, cause):
+            return True
+        if skipped or str(segment.get("source") or "") == "twin":
+            skipped.add(idx)
+            twin_fallbacks.append({
+                "failed": f"{segment['platform']}/{segment['video_id']}",
+                "window": [float(segment["start"]), float(segment["end"])],
+                "adopted": [],
+                "events": len(list(events)),
+                "cause": cause,
+            })
+            return True
+        return False
+
     try:
         for idx, segment in enumerate(segments):
             if idx in skipped:
@@ -423,24 +477,26 @@ def stitch_events(
                     str(destination),
                     quality,
                 )
-            except StitchError:
+            except StitchError as exc:
+                # Every failure mode consults the twin, not only a bare raise:
+                # a typed NoMediaError is exactly the subscriber wall the twin
+                # is meant to survive.
+                cause = "NoMediaError" if isinstance(exc, NoMediaError) else "MediaFetchError"
+                if _skip_failed(segment, idx, cause):
+                    continue
                 raise
             except Exception as exc:
                 # A subscriber-only VOD must not abort the stitch while the
                 # same live exists on another platform: skip this window and
                 # keep the twin segment already present in the event list.
-                alternates = [
-                    e for e in events
-                    if e.get("twin_of") == f"{segment['platform']}/{segment['video_id']}"
-                    and (not only_platform or e.get("platform") == only_platform)
-                ]
-                if alternates:
-                    skipped.add(idx)
+                if _skip_failed(segment, idx, "MediaFetchError"):
                     continue
                 raise MediaFetchError(
                     f"media fetch failed for {segment['platform']}/{segment['video_id']}: {exc}"
                 ) from exc
             if not produced or not Path(produced).is_file():
+                if _skip_failed(segment, idx, "NoMediaError"):
+                    continue
                 raise NoMediaError(
                     f"no playable media for {segment['platform']}/{segment['video_id']} "
                     f"[{segment['start']:.1f},{segment['end']:.1f}]",
@@ -502,6 +558,7 @@ def stitch_events(
         "chapters": chapters,
         "total_sec": total_sec,
         "codec_mode": codec_mode,
+        "twin_fallbacks": twin_fallbacks,
         "stats": {
             "events": len(list(events)),
             "segments": len(segments),
@@ -509,6 +566,8 @@ def stitch_events(
             "chapters": len(chapters),
             "clip_hints": sum(1 for s in segments if s["clip_hint"]),
             "twins_injected": twin_stats.get("twins_injected", 0),
+            "twin_substitutions": sum(1 for f in twin_fallbacks if f["adopted"]),
+            "skipped_windows": len(skipped),
             "codec_probe": codec_probe,
         },
     }
