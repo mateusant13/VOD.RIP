@@ -9,7 +9,7 @@ verbatim. Without it the thread must be produced by ``services.research.thread``
 when that verb is not present in the tree the CLI refuses with rc 3 instead of
 inventing a different event shape.
 
-Exit codes: 0 stitched · 1 no media/empty · 2 bad input · 3 typed refusal.
+Exit codes: 0 stitched · 1 no media/empty · 2 bad input · 3 typed refusal · 4 internal type error.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ for _var in (
     os.environ.setdefault(_var, "2")
 
 import argparse
+from datetime import date, timedelta
 import json
 import sys
 from pathlib import Path
@@ -60,12 +61,19 @@ def _thread_events(query: str, days: int, platforms: str) -> list[dict]:
             "services.research.thread is not available in this tree; pass --events FILE",
             code_detail="thread_unavailable",
         )
+    platforms = [p.strip().lower() for p in platforms.split(",") if p.strip()]
+    unique = list(dict.fromkeys(platforms))
+    today = date.today()
     payload = thread(
-        query,
-        days=days,
-        platforms=[p.strip() for p in platforms.split(",") if p.strip()],
+        q=query,
+        platform=unique[0] if len(unique) == 1 else None,
+        date_from=(today - timedelta(days=days)).isoformat(),
+        date_to=today.isoformat(),
     )
-    return list(payload.get("events") or [])
+    if len(unique) == 1:
+        return list(payload.get("events") or [])
+    wanted = set(unique)
+    return [e for e in payload.get("events") or [] if str(e.get("platform") or "").lower() in wanted]
 
 
 def _dump(receipt: dict[str, Any], args: argparse.Namespace) -> None:
@@ -111,7 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     except stitch.StitchError as exc:
         print(f"REFUSED {exc.details.get('code_detail', exc.code)}: {exc}", file=sys.stderr)
         return 3
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except TypeError as exc:
+        print(f"INTERNAL TYPE ERROR: {exc}", file=sys.stderr)
+        return 4
+    except (OSError, ValueError, KeyError) as exc:
         print(f"BAD INPUT: {exc}", file=sys.stderr)
         return 2
     _dump(receipt, args)
