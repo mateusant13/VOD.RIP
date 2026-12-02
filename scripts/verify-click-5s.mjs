@@ -30,8 +30,10 @@
  * fault (app unreachable, no channel rendered, clicked nothing) · 4 no browser.
  *
  * Usage: node scripts/verify-click-5s.mjs [--port 7897] [--headed] [--channels 3]
- *                                         [--budget 5000]
+ *                                         [--budget 5000] [--print-launch-options]
  */
+import { chromium } from 'playwright';
+
 const argv = process.argv.slice(2);
 const argOf = (n, f) => {
   const i = argv.indexOf(`--${n}`);
@@ -53,26 +55,22 @@ const CLICKS = Number(argOf('channels', 3));
 const PARALLEL = Number(argOf('parallel', 1));
 const PLATFORM_ORDER = ['twitch', 'kick', 'youtube', 'twitch', 'kick', 'youtube'];
 const HEADED = has('headed') || process.env.VODRIP_GATE_HEADED === '1';
-// OPTIONAL CDP ATTACHMENT. It never changes the foreground tab by default;
-// `--headed` (or VODRIP_GATE_HEADED=1) is the explicit owner authorization for
-// visibility and focus. Without CDP, launchAppBrowser owns a headless browser.
+// THE OWNER'S BROWSER. Owner order 2026-11-08: *"para de abrir a porra do novo
+// chrome JA QUE TU TA USANDO O MEU"* — `--cdp 9222` attaches to the window the
+// owner is already looking at instead of launching another one. Attaching never
+// ACTIVATES a tab: focus is taken only by an explicit --headed run.
 const CDP = argOf('cdp', process.env.VODRIP_GATE_CDP || '');
-
-if (argv.includes('--print-launch-options')) {
+// Selfcheck BEFORE any browser is launched: the default must take no focus.
+if (has('print-launch-options')) {
   console.log(JSON.stringify({
-    launcher: 'launchAppBrowser',
+    script: 'verify-click-5s.mjs',
+    browser: CDP ? 'owner-cdp' : 'playwright',
     headless: !HEADED,
+    cdp: Boolean(CDP),
     bringToFront: HEADED,
-    activation: HEADED ? 'explicit-headed' : 'none',
+    activation: HEADED ? 'owner-authorized (--headed)' : 'none',
   }));
   process.exit(0);
-}
-
-const { chromium } = await import('playwright');
-const { launchAppBrowser } = await import('./lib/launchAppBrowser.mjs');
-
-async function focusIfAuthorized(target) {
-  if (HEADED) await target.bringToFront().catch(() => {});
 }
 
 const results = [];
@@ -117,9 +115,11 @@ if (CDP) {
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP}`);
   const ctx = browser.contexts()[0];
   page = ctx.pages().find((pg) => pg.url().includes(String(PORT))) || (await ctx.newPage());
-  await focusIfAuthorized(page);
+  // Focus is stolen only on an explicit --headed run; a CDP attach never activates.
+  if (HEADED) await page.bringToFront().catch(() => {});
 } else {
-  ({ browser, page } = await launchAppBrowser({ headed: HEADED, port: String(PORT) }));
+  browser = await chromium.launch({ headless: !HEADED });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 }
 console.log(`\n  budget ${BUDGET_MS} ms · ${PARALLEL > 1 ? `${PARALLEL} clicks AT ONCE` : `${CLICKS} channel click(s)`} · app ${BASE}${CDP ? ' · your browser' : HEADED ? ' · visible' : ''}`);
 
@@ -178,7 +178,7 @@ try {
 /** One arm: its own tab, its own platform row, its own click and its own budget. */
 async function parallelArm(container, target, index) {
   const tab = await container.newPage();
-  await focusIfAuthorized(tab);
+  if (HEADED) await tab.bringToFront().catch(() => {});
   const t0 = Date.now();
   try {
     await tab.goto(BASE, { waitUntil: 'commit', timeout: 30000 });
@@ -220,10 +220,10 @@ if (PARALLEL > 1) {
   // genuinely concurrent, and it needs exactly one tab: the app's own.
   const container = CDP
     ? (await chromium.connectOverCDP(`http://127.0.0.1:${CDP}`)).contexts()[0]
-    : (await launchAppBrowser({ headed: HEADED, port: String(PORT) })).context;
+    : await (await chromium.launch({ headless: !HEADED })).newContext();
   const existing = container.pages().find((pg) => pg.url().includes(String(PORT)));
   const tab = existing || (await container.newPage());
-  await focusIfAuthorized(tab);
+  if (HEADED) await tab.bringToFront().catch(() => {});
   const t0 = Date.now();
   await tab.goto(BASE, { waitUntil: 'commit', timeout: 30000 }).catch(() => {});
   const welcome = tab.locator('button', { hasText: 'SÓ O ESSENCIAL' });

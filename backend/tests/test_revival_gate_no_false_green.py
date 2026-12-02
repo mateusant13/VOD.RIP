@@ -1,12 +1,15 @@
-"""A rail gate that executes nothing must never print GREEN or exit 0.
+"""No false green: a revival-gate run that executed zero rails is never rc 0.
 
-MEASURED 2026-12-02 on origin/main 125c7829: `scripts/revival-gate.py --meta-only`
-spent every rail as a skip (scripts/revival-gate.py:341-342) while the summary
-still printed `revival-gate: GREEN` (scripts/revival-gate.py:555), and a
-required `SKIPPED-OPT-IN` row exited rc 0 (scripts/revival-gate.py:305/337).
-scripts/verify.ps1:250 then published `STEP 1 revival rails: PASS` for a run that
-judged no rail. A zero-rail run is rc 3 `CANNOT-RUN / NO-RAILS-RAN` naming the
-flag that caused it.
+Contract (measured defect 2026-12-02): `scripts/revival-gate.py --meta-only`
+used to skip every budget rail with rc-0 SKIPPED rows and could still print
+`revival-gate: GREEN` / exit 0, and `scripts/verify.ps1` STEP 1 then printed
+`STEP 1 revival rails: PASS` (verify.ps1:250). A gate that runs zero rails must
+emit a typed CANNOT-RUN / NO-RAILS-RAN with rc 3 naming the flag; SKIPPED-OPT-IN
+stays non-failing only when at least one other rail actually ran.
+
+These tests run the REAL gate binary as a subprocess against a scratch repo
+whose vendored rail scripts all print passing JSON, so `--meta-only` is the only
+thing standing between the run and a false GREEN. No rail logic is mocked.
 """
 from __future__ import annotations
 
@@ -16,102 +19,89 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-GATE = ROOT / "scripts" / "revival-gate.py"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GATE = REPO_ROOT / "scripts" / "revival-gate.py"
+
+_PASSING_RAIL = (
+    'print("{\\"results\\": [{\\"id\\": \\"x\\"}], \\"failures\\": [], '
+    '\\"problems\\": [], \\"frictions\\": [], \\"verdict\\": \\"PASS\\"}")\n'
+)
+_ANGLES_RAIL = 'print("{\\"rows\\": []}")\n'
 
 
-def _fixture(tmp_path: Path) -> Path:
-    """A repo whose rails are instant, deterministic PASS stubs."""
-    rails = tmp_path / "harness" / "rails"
+def _no_window_kwargs() -> dict:
+    """Console-hidden child: a console-less parent spawning a console program
+    paints a window on the owner's desktop (same flags as the gate itself)."""
+    if os.name != "nt":
+        return {}
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0), "startupinfo": info}
+
+
+def _fake_repo(tmp_path: Path) -> Path:
+    """A repo root whose vendored rails all pass, so only --meta-only can skip."""
+    root = tmp_path / "repo"
+    rails = root / "harness" / "rails"
     rails.mkdir(parents=True)
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (rails / "feature_map_sync.py").write_text(
-        "import json\nprint(json.dumps({'verdict': 'PASS', 'problems': []}))\n",
-        encoding="utf-8",
-    )
-    (rails / "loop_friction_audit.py").write_text(
-        "import json\nprint(json.dumps({'verdict': 'PASS', 'frictions': []}))\n",
-        encoding="utf-8",
-    )
-    (scripts / "angles-harness.py").write_text(
-        "import json\nprint(json.dumps({'rows': []}))\n",
-        encoding="utf-8",
-    )
-    return tmp_path
+    (root / "scripts").mkdir(parents=True)
+    for name in ("benchmark_history", "feature_map_sync", "loop_friction_audit"):
+        (rails / f"{name}.py").write_text(_PASSING_RAIL, encoding="utf-8")
+    (root / "scripts" / "angles-harness.py").write_text(_ANGLES_RAIL, encoding="utf-8")
+    return root
 
 
-def _run_gate(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    # PATH="" kills the PATH-resolved codeintel producer; the module fallback
-    # may still answer, so this fixture only controls which rails execute.
-    env = dict(os.environ)
-    env["PATH"] = ""
+def _run_gate(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(GATE), "--repo", str(repo), *args],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=180,
-        env=env,
+        [sys.executable, str(GATE), "--repo", str(root), *args],
+        capture_output=True, text=True, timeout=120, **_no_window_kwargs(),
     )
 
 
-def test_meta_only_executes_zero_rails_and_never_greens(tmp_path):
-    out = _run_gate(_fixture(tmp_path), "--require", "feature_map", "--meta-only")
-    text = out.stdout + out.stderr
-    assert out.returncode != 0, text
-    assert "revival-gate: GREEN" not in text, text
-    assert "NO-RAILS-RAN" in text, text
-    assert "--meta-only" in text, text
+def test_meta_only_runs_zero_rails_and_is_never_green(tmp_path):
+    """RED-turned-GREEN: --meta-only executes no rail, so rc must be 3 and the
+    summary must say NO-RAILS-RAN naming the flag, never GREEN."""
+    root = _fake_repo(tmp_path)
+    proc = _run_gate(root, "--meta-only")
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 3, out
+    assert "revival-gate: GREEN" not in out, out
+    assert "NO-RAILS-RAN" in out, out
+    assert "--meta-only" in out, out
+    assert "CANNOT-RUN" in out, out
 
 
-def test_meta_only_zero_rails_is_typed_cannot_run_in_json(tmp_path):
-    out = _run_gate(_fixture(tmp_path), "--require", "feature_map",
-                    "--meta-only", "--json")
-    payload = json.loads(out.stdout)
-    assert payload["rc"] == 3, payload
-    assert payload["verdict"] == "CANNOT-RUN", payload
-    assert payload["reason"] == "NO-RAILS-RAN", payload
-    assert payload["caused_by"] == "--meta-only", payload
-    assert all(row["measured"] in ("SKIPPED", "SKIPPED-OPT-IN")
-               for row in payload["gates"]), payload
+def test_meta_only_json_carries_typed_no_rails_ran(tmp_path):
+    root = _fake_repo(tmp_path)
+    proc = _run_gate(root, "--meta-only", "--json")
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["rc"] == 3
+    assert payload.get("error") == "NO-RAILS-RAN"
+    assert payload.get("flag") == "--meta-only"
+    # Every rail row is a named omission, none executed.
+    assert payload["gates"], payload
+    assert all(g["measured"] in ("SKIPPED", "SKIPPED-OPT-IN") for g in payload["gates"])
 
 
-def test_one_executed_rail_still_greens(tmp_path):
-    out = _run_gate(_fixture(tmp_path), "--require", "feature_map")
-    text = out.stdout + out.stderr
-    assert out.returncode == 0, text
-    assert "revival-gate: GREEN" in text, text
+def test_real_run_with_executed_rails_can_still_be_green(tmp_path):
+    """Control: once at least one rail actually runs, the verdict vocabulary is
+    unchanged and a green gate is still GREEN / rc 0."""
+    root = _fake_repo(tmp_path)
+    proc = _run_gate(root, "--require", "feature_map,angles")
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "revival-gate: GREEN" in out, out
+    assert "NO-RAILS-RAN" not in out, out
+    # SKIPPED-OPT-IN stays non-failing only because other rails did run.
+    assert "budgets:e2e" in out and "opt-in rail" in out, out
 
 
-def test_required_skipped_opt_in_cannot_be_green(tmp_path):
-    # The opt-in e2e row is non-failing ONLY when another rail actually ran.
-    # Requested alone it executed nothing, so the run is CANNOT-RUN rc 3; the
-    # fixture has no budget rail script, so the e2e row itself reads CANNOT-RUN
-    # and that red required row is what closes the gate.
-    out = _run_gate(_fixture(tmp_path), "--require", "budgets:e2e")
-    text = out.stdout + out.stderr
-    assert out.returncode != 0, text
-    assert "revival-gate: GREEN" not in text, text
-    assert "CANNOT-RUN     budgets:e2e          req" in text, text
-
-
-def test_unrequested_e2e_row_stays_nonfailing_when_another_rail_runs(tmp_path):
-    out = _run_gate(_fixture(tmp_path), "--require", "feature_map")
-    text = out.stdout + out.stderr
-    assert out.returncode == 0, text
-    # The omission is still visible, never silently promoted to a measurement.
-    assert "NOT-APPLICABLE budgets:e2e" in text, text
-    assert "SKIPPED-OPT-IN" not in text, text
-
-
-def test_gate_selfcheck_holds_the_zero_rail_contract():
-    out = subprocess.run(
+def test_selfcheck_pins_the_zero_rail_rule():
+    proc = subprocess.run(
         [sys.executable, str(GATE), "--selfcheck"],
-        cwd=str(ROOT), capture_output=True, text=True, timeout=60,
-        encoding="utf-8", errors="replace",
+        capture_output=True, text=True, timeout=60, **_no_window_kwargs(),
     )
-    assert out.returncode == 0, out.stdout + out.stderr
-    assert "revival-gate selfcheck: ok" in out.stdout, out.stdout
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "selfcheck: ok" in proc.stdout

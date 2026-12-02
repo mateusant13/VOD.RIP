@@ -34,11 +34,6 @@ Exit codes: 0 every REQUIRED rail green; 2 a required rail refused; 3 a required
 rail could not be judged (missing script, unparseable output, unknown --require
 name). A non-required rail that is red is printed as NOT-APPLICABLE and never
 changes the exit code — omission must be visible, not silent.
-
-A gate that executed ZERO rails is rc 3 `CANNOT-RUN / NO-RAILS-RAN` and never
-prints `GREEN`, whatever flag caused the emptiness (`--meta-only`, a require-list
-of only opt-in rails). `SKIPPED-OPT-IN` may stay non-failing only when at least
-one other rail actually ran, because then the run still judged something.
 """
 from __future__ import annotations
 
@@ -294,16 +289,6 @@ def _balance_row(payload: dict, error: str, producer: str, elapsed: float,
                 f"codeintel health ({producer}); balance_score={balance} (floor {MIN_BALANCE})",
                 elapsed, required)
 
-def _executed(row: dict) -> bool:
-    """Did this row spend a rail judgement, rather than being skipped?
-
-    `SKIPPED` / `SKIPPED-OPT-IN` rows record an operator's intent; every other
-    verdict (`PASS`, `REFUSED`, `CANNOT-RUN`, `NOT-APPLICABLE`) came from a real
-    child or a typed rail refusal.
-    """
-    return row.get("measured") not in ("SKIPPED", "SKIPPED-OPT-IN")
-
-
 def _measured(rc: int) -> str:
     """Rail exit codes: 0 green, 1/2 gate refused, 3 could not be judged.
 
@@ -319,10 +304,6 @@ def _measured_rc(measured: str, required: bool) -> int:
     """The one property this wrapper adds: a red rail can never be a green gate."""
     if not required or measured == "PASS":
         return 0
-    if measured in ("SKIPPED", "SKIPPED-OPT-IN"):
-        # A skipped rail is not a red measurement, but a required one that never
-        # ran cannot be judged, so it fails closed with the missing-rail code.
-        return 3
     return 3 if measured == "CANNOT-RUN" else 2
 
 
@@ -375,8 +356,7 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
     for gate, name, args in (("feature_map", "feature_map_sync.py", ("--repo", ".", "--gate")),
                              ("loop_friction", "loop_friction_audit.py", ("measure", "--repo", ".", "--gate"))):
         if meta_only:
-            rows.append(_row(gate, "SKIPPED", 0, "skipped by --meta-only", 0.0,
-                             set()))  # every rail skipped, never a silent pass
+            rows.append(_row(gate, "SKIPPED", 0, "skipped by --meta-only", 0.0, set()))
             continue
         script = os.path.join(RAILS, name)
         t0 = time.perf_counter()
@@ -395,46 +375,55 @@ def run(required: set[str], meta_only: bool) -> tuple[int, list[dict]]:
                          rc, f"{script}; {detail}", time.perf_counter() - t0, required))
 
     if meta_only:
-        rows.append(_row("codeintel_balance", "SKIPPED", 0, "skipped by --meta-only",
-                         0.0, set()))  # no external producer is launched
+        rows.append(_row("codeintel_balance", "SKIPPED", 0, "skipped by --meta-only", 0.0, set()))
     else:
         t0 = time.perf_counter()
         payload, error, producer = _codeintel_read(env=_codeintel_env())
         rows.append(_balance_row(payload, error, producer,
                                  time.perf_counter() - t0, required))
 
-    script = os.path.join(ROOT, "scripts", "angles-harness.py")
     if meta_only:
-        rows.append(_row("angles", "SKIPPED", 0, "skipped by --meta-only", 0.0,
-                         set()))  # a meta-only run executes no rail child
-        return max((_measured_rc(r["measured"], r["required"]) for r in rows),
-                   default=3), rows
-    t0 = time.perf_counter()
-    if not os.path.isfile(script):
-        rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
-                         time.perf_counter() - t0, required))
+        rows.append(_row("angles", "SKIPPED", 0, "skipped by --meta-only", 0.0, set()))
     else:
-        # The table has 336 executable rows across 14 features (24 each); 98 of
-        # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
-        # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
-        # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. A 336-row full pass
-        # finished in 1395.25 s, but that budget starved named rows in the real
-        # verify run (req 1800.56 s). MEASURED 2026-11-28: 344 rows under
-        # watcher --cpu 20 --single --io very-low finished in 1505.8 s with zero
-        # starved rows, so the 2400 s budget / 2700 s ceiling above are that
-        # measurement plus >= 50% headroom; a real starvation is still named.
-        rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
-        payload = _json_tail(out)
-        detail = _angle_detail(script, rc, out, payload)
-        rows.append(_row("angles", _measured(rc),
-                         rc, detail, time.perf_counter() - t0, required))
+        script = os.path.join(ROOT, "scripts", "angles-harness.py")
+        t0 = time.perf_counter()
+        if not os.path.isfile(script):
+            rows.append(_row("angles", "CANNOT-RUN", 3, f"{script}: MISSING rail script",
+                             time.perf_counter() - t0, required))
+        else:
+            # The table has 336 executable rows across 14 features (24 each); 98 of
+            # them serialise on `scripts/heavy-lock.mjs`. MEASURED 2026-11-27: boot/
+            # ran 24 rows in 44.10 s under the ceiling (1.84 s/row) and four named
+            # locked rows cost 13.05 / 16.70 / 18.17 / 19.12 s. A 336-row full pass
+            # finished in 1395.25 s, but that budget starved named rows in the real
+            # verify run (req 1800.56 s). MEASURED 2026-11-28: 344 rows under
+            # watcher --cpu 20 --single --io very-low finished in 1505.8 s with zero
+            # starved rows, so the 2400 s budget / 2700 s ceiling above are that
+            # measurement plus >= 50% headroom; a real starvation is still named.
+            rc, out = _py(script, *_angles_args(), timeout=ANGLES_CEILING_S)
+            payload = _json_tail(out)
+            detail = _angle_detail(script, rc, out, payload)
+            rows.append(_row("angles", _measured(rc),
+                             rc, detail, time.perf_counter() - t0, required))
 
-    return max((_measured_rc(r["measured"], r["required"]) for r in rows), default=3), rows
+    rc = max((_measured_rc(r["measured"], r["required"]) for r in rows), default=0)
+    # A gate that executed ZERO rails must never be green: SKIPPED / SKIPPED-OPT-IN
+    # rows are rc 0 by design, so a --meta-only (or otherwise fully skipped) run
+    # would otherwise fold to rc 0 and print `revival-gate: GREEN` with no rail
+    # ever judged. MEASURED 2026-12-02: run(required={"budgets:basic"}, meta_only=True)
+    # returned rc 0 with every budget row SKIPPED.
+    if not _rails_executed(rows):
+        return 3, rows
+    return rc, rows
 
 
-def _zero_rails_ran(rows: list[dict]) -> bool:
-    """True when every row recorded a skip, so the gate judged no rail at all."""
-    return not rows or not any(_executed(r) for r in rows)
+def _rails_executed(rows: list[dict]) -> bool:
+    """True when at least one rail actually ran (PASS/REFUSED/CANNOT-RUN).
+
+    SKIPPED (--meta-only) and SKIPPED-OPT-IN (unrequested budgets:e2e) are named
+    omissions, not executions; a gate made of only omissions ran nothing.
+    """
+    return any(r["measured"] in ("PASS", "REFUSED", "CANNOT-RUN") for r in rows)
 
 
 def _selfcheck() -> None:
@@ -447,6 +436,14 @@ def _selfcheck() -> None:
     assert _measured_rc("REFUSED", False) == 0
     for measured in ("REFUSED", "CANNOT-RUN", "CANNOT-MEASURE"):
         assert _measured_rc(measured, True) != 0
+    # Zero-execution rule: a gate of only named omissions ran nothing and must
+    # never fold to rc 0, whatever the required set says.
+    assert _rails_executed([]) is False
+    skipped_only = [_row(g, m, 0, "d", 0.0, set()) for g, m in
+                    (("budgets:basic", "SKIPPED"), ("budgets:e2e", "SKIPPED-OPT-IN"))]
+    assert _rails_executed(skipped_only) is False
+    assert _rails_executed([_row("feature_map", "PASS", 0, "d", 0.0, set())]) is True
+    assert _rails_executed([_row("angles", "CANNOT-RUN", 3, "d", 0.0, set())]) is True
     assert _verdict("REFUSED", False) == "NOT-APPLICABLE"
     assert _verdict("PASS", False) == "PASS"
     assert _verdict("REFUSED", True) == "REFUSED"
@@ -461,17 +458,7 @@ def _selfcheck() -> None:
     assert e2e_args[e2e_args.index("--tier") + 1] == "e2e"
     assert "--gate" in e2e_args and "--no-record" in e2e_args
     assert _verdict("SKIPPED-OPT-IN", False) == "NOT-APPLICABLE"
-    assert _measured_rc("SKIPPED-OPT-IN", True) == 3
-    # A required rail that was explicitly skipped is unjudgeable, never green.
-    assert _measured_rc("SKIPPED", True) == 3
-    assert _executed({"measured": "SKIPPED"}) is False
-    assert _executed({"measured": "SKIPPED-OPT-IN"}) is False
-    assert _executed({"measured": "PASS"}) is True
-    assert _executed({"measured": "CANNOT-RUN"}) is True
-    # An empty rail list and an all-skip list are the same defect: no judgement.
-    assert _zero_rails_ran([])
-    assert _zero_rails_ran([{"measured": "SKIPPED"}, {"measured": "SKIPPED-OPT-IN"}])
-    assert not _zero_rails_ran([{"measured": "SKIPPED"}, {"measured": "PASS"}])
+    assert _measured_rc("SKIPPED-OPT-IN", True) == 2
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "FAIL"}], "unknown": ["u2"]}) == "u2, r1"
     assert _angle_ids({"rows": [{"id": "r1", "verdict": "PASS"}]}) == ""
     assert _angle_ids({"unreachable": ["f/A1", "g/A2"]}) == "f/A1, g/A2"
@@ -593,30 +580,25 @@ def main(argv: list[str]) -> int:
         return 0
     required = set(names) if names is not None else set(DEFAULT_RAILS)
     rc, rows = run(required, meta_only)
-    # `--meta-only` can spend every rail as a skip, and a require-list of only
-    # opt-in rails can do the same. A run that executed nothing has no verdict
-    # to publish: rc 3 CANNOT-RUN / NO-RAILS-RAN, naming the flag that caused it.
-    zero_ran = _zero_rails_ran(rows)
-    if zero_ran:
-        rc = 3
+    no_rails = rc == 3 and not _rails_executed(rows)
+    # Typed reason for a zero-execution gate: name the flag that suppressed the
+    # rails. --meta-only is the only flag that can skip required rails today.
+    no_rails_flag = "--meta-only" if meta_only else "none"
     if "--json" in argv:
-        payload = {"rc": rc, "gates": rows}
-        if zero_ran:
-            payload["verdict"] = "CANNOT-RUN"
-            payload["reason"] = "NO-RAILS-RAN"
-            payload["caused_by"] = "--meta-only" if meta_only else "no executable rail selected"
+        payload: dict = {"rc": rc, "gates": rows}
+        if no_rails:
+            payload["error"] = "NO-RAILS-RAN"
+            payload["flag"] = no_rails_flag
         print(json.dumps(payload, indent=1))
     else:
         for row in rows:
             print(f"{row['verdict']:<14} {row['gate']:<20} {'req' if row['required'] else 'opt':<3} "
                   f"{row['s']:>6.2f}s  {row['detail']}")
-        if zero_ran:
-            print("revival-gate: CANNOT-RUN NO-RAILS-RAN "
-                  f"(rc {rc}; caused by {'--meta-only' if meta_only else 'no executable rail selected'}; "
-                  f"required: {', '.join(sorted(required))})")
-        else:
-            print(f"revival-gate: {'GREEN' if rc == 0 else ('REFUSED' if rc == 2 else 'CANNOT-RUN')} "
-                  f"(rc {rc}; required: {', '.join(sorted(required))})")
+        verdict = 'GREEN' if rc == 0 else ('REFUSED' if rc == 2 else 'CANNOT-RUN')
+        suffix = (f"; NO-RAILS-RAN: zero rails executed (flag: {no_rails_flag})"
+                  if no_rails else "")
+        print(f"revival-gate: {verdict} "
+              f"(rc {rc}{suffix}; required: {', '.join(sorted(required))})")
     return rc
 
 

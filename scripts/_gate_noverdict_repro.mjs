@@ -27,20 +27,22 @@ const deadUrl = "http://127.0.0.1:59998/";
 const anchor = "if (!e || !e.noVerdict) throw e;";
 const evidenceDir = resolve("runs/evidence");
 const evidence = join(evidenceDir, "defect15-noverdict-arms.txt");
-const launchOptions = {
-  env: { ...process.env, VODRIP_UI: deadUrl },
-  encoding: "utf8",
-  timeout: 120000,
-  windowsHide: true,
-};
-
+/* The child goes through the ONE hidden launcher (windowsHide: true): measured
+ * 2026-11-07, a console program spawned with windowsHide unset flashed a window on
+ * the owner's desktop. The selfcheck answers BEFORE the gate-file checks below, so it
+ * needs nothing from the repo and takes no lock, and it prints the env AS KEYS ONLY —
+ * printing the inherited environment would leak credential values. */
+function spawnOptions() {
+  return { env: { ...process.env, VODRIP_UI: deadUrl }, encoding: "utf8", timeout: 120000, windowsHide: true };
+}
 if (process.argv.includes("--print-launch-options")) {
+  const { env, ...shown } = spawnOptions();
   console.log(JSON.stringify({
+    script: "_gate_noverdict_repro.mjs",
     spawn: "hiddenSpawnSync",
-    windowsHide: launchOptions.windowsHide,
-    encoding: launchOptions.encoding,
-    timeout: launchOptions.timeout,
-    env: { VODRIP_UI: launchOptions.env.VODRIP_UI },
+    executable: process.execPath,
+    ...shown,
+    env: { VODRIP_UI: env.VODRIP_UI },
   }));
   process.exit(0);
 }
@@ -60,7 +62,7 @@ if (hits !== 1) {
 writeFileSync(mutant, source.replace(anchor, "throw e; // RED ARM: pre-fix behaviour"), "utf8");
 
 function run(file) {
-  const r = hiddenSpawnSync(process.execPath, [file], launchOptions);
+  const r = hiddenSpawnSync(process.execPath, [file], spawnOptions());
   const out = `${r.stdout || ""}${r.stderr || ""}`;
   return {
     file,

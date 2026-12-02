@@ -1,53 +1,101 @@
-// Raw CDP over the BROWSER websocket. Promoted from tmp/ on 2026-11-15: it is
-// the probe that survives a Playwright/CDP version drift (runs §101.2/§101.3).
-// This file needs no client library at all: Node 24 ships WebSocket.
+// Raw CDP over the PAGE websocket. Promoted from tmp/ on 2026-11-15: it is the
+// probe that survives a Playwright/CDP version drift (runs §101.2/§101.3).
+// Playwright's connectOverCDP stalled against Chrome 157.0.8103.79 on 1.63.0
+// (ws connects, target list never arrives) -- three attempts, 150 s each, while
+// the page endpoint answered in milliseconds. 1.65.1 connects in 334 ms, and
+// this file needs no client library at all: Node 24 ships WebSocket.
 
-const CREATE_TARGET = Object.freeze({ url: 'http://127.0.0.1:7897/', background: true });
+
+const APP_URL = process.env.VODRIP_PROBE_URL || 'http://127.0.0.1:7897/';
+const CDP_PORT = Number(process.env.VODRIP_CDP_PORT || 9222);
+
 if (process.argv.includes('--print-launch-options')) {
   console.log(JSON.stringify({
+    script: 'probe-preview-matrix.mjs',
+    surface: 'background-tab',
     target: 'Target.createTarget',
-    ...CREATE_TARGET,
-    closesTarget: true,
+    background: true,
     activation: 'none',
+    closesTarget: true,
+    appUrl: APP_URL,
   }));
   process.exit(0);
 }
 
-// Measure in a target this script owns. Creating it in the background avoids
-// reading or changing the foreground state of any existing browser tab.
-const ver = await (await fetch('http://127.0.0.1:9222/json/version', { signal: AbortSignal.timeout(5000) })).json();
-const ws = new WebSocket(ver.webSocketDebuggerUrl);
+// OWNER ORDER 2026-11-08: "agora tu vai parar de testar o vodrip NA MINHA CARA. tu
+// vai testar ele EM BACKGROUND SEM EU VER." The old probe took the owner's own
+// :7897 tab and activated it, which steals focus from whatever he is doing. This
+// one creates its OWN target in the same browser with `background: true` (never
+// activated, never focused), measures inside it, and closes it at the end -- the
+// owner's tabs are never selected and never touched.
+const ver = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`, { signal: AbortSignal.timeout(5000) })).json();
+const bw = new WebSocket(ver.webSocketDebuggerUrl);
+await new Promise((res, rej) => { bw.addEventListener('open', res); bw.addEventListener('error', rej); });
+let bId = 0; const bPending = new Map();
+bw.addEventListener('message', (ev) => {
+  const d = JSON.parse(ev.data);
+  if (d.id && bPending.has(d.id)) { bPending.get(d.id)(d); bPending.delete(d.id); }
+});
+const bsend = (method, params = {}, timeoutMs = 10000) => new Promise((res) => {
+  const myId = ++bId;
+  const done = (d) => { if (bPending.delete(myId)) res(d); };
+  bPending.set(myId, done);
+  bw.send(JSON.stringify({ id: myId, method, params }));
+  setTimeout(() => done({}), timeoutMs);
+});
+
+const created = await bsend('Target.createTarget', { url: APP_URL, background: true });
+const targetId = created?.result?.targetId;
+if (!targetId) { console.log('NO-VERDICT: could not create a background tab'); bw.close(); process.exit(3); }
+
+async function closeBackgroundTab() {
+  try { await bsend('Target.closeTarget', { targetId }, 5000); } catch {}
+  bw.close();
+}
+
+// The fresh target starts on about:blank; wait until it is on the app origin so the
+// relative /api fetches below hit the app, not an error page.
+const appOrigin = new URL(APP_URL).origin;
+let tab = null;
+const targetDeadline = Date.now() + 15000;
+while (Date.now() < targetDeadline) {
+  const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(5000) })).json().catch(() => []);
+  tab = list.find(t => t.id === targetId);
+  if (tab && (tab.url || '').startsWith(appOrigin)) break;
+  await new Promise((r) => setTimeout(r, 100));
+}
+if (!tab || !(tab.url || '').startsWith(appOrigin)) {
+  console.log('NO-VERDICT: background tab did not load the app');
+  await closeBackgroundTab();
+  process.exit(3);
+}
+console.log('SURFACE: background tab (never activated)', tab.url);
+
+let ws = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', rej); });
 let id = 0; const pending = new Map();
 ws.addEventListener('message', (ev) => {
   const d = JSON.parse(ev.data);
-  if (d.id && pending.has(d.id)) {
-    const request = pending.get(d.id);
-    pending.delete(d.id);
-    if (d.error) request.reject(new Error(d.error.message || JSON.stringify(d.error)));
-    else request.resolve(d.result);
-  }
+  if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
 });
-const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-  const myId = ++id; pending.set(myId, { resolve, reject });
-  ws.send(JSON.stringify({ id: myId, method, params, ...(sessionId ? { sessionId } : {}) }));
+const send = (method, params = {}) => new Promise((res) => {
+  const myId = ++id; pending.set(myId, res);
+  ws.send(JSON.stringify({ id: myId, method, params }));
 });
+// Evaluate in the page and return the JSON result. `awaitPromise` lets the
+// expression be an async IIFE that fetches.
+async function evalInPage(expr) {
+  const r = await send('Runtime.evaluate', {
+    expression: expr, awaitPromise: true, returnByValue: true, timeout: 60000,
+  });
+  if (r.result?.exceptionDetails) return { error: r.result.exceptionDetails.text || 'exception' };
+  return r.result?.result?.value;
+}
 
-let targetId;
+// The background tab is ours and is ALWAYS closed, pass or fail: an abandoned tab
+// is exactly the "a monte de aba" the owner complained about.
+let exitCode = 0;
 try {
-  ({ targetId } = await send('Target.createTarget', CREATE_TARGET));
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  console.log('SURFACE: background target', CREATE_TARGET.url);
-
-  // Evaluate only in the new target. `awaitPromise` lets the expression be an
-  // async IIFE that fetches.
-  async function evalInPage(expr) {
-    const r = await send('Runtime.evaluate', {
-      expression: expr, awaitPromise: true, returnByValue: true, timeout: 60000,
-    }, sessionId);
-    if (r.exceptionDetails) return { error: r.exceptionDetails.text || 'exception' };
-    return r.result?.value;
-  }
 
 const N = 5;
 const shapeExpr = (url) => `(async () => {
@@ -177,7 +225,7 @@ for (const [cell, plat, slug] of liveTargets) {
 }
 
 const pad=(v,n)=>String(v).padEnd(n);
-console.log('\n=== MATRIX, n='+N+' per cell (background tab, raw CDP) ===');
+console.log('\n=== MATRIX, n='+N+' per cell (owner tab, raw CDP) ===');
 console.log(pad('cell',15)+pad('n',4)+pad('p50',9)+pad('p95',9)+pad('max',9)+pad('min',9)+'playable  verdict');
 let fails=0, measured=0;
 for (const r of rows) {
@@ -190,8 +238,10 @@ for (const r of rows) {
               (r.bad && r.bad.length ? '   body: '+r.bad.join(' | ') : ''));
 }
 console.log(`\nMEASURED ${measured} cells | FAIL ${fails} | budget 3000 ms`);
-process.exitCode = fails ? 1 : 0;
+ws.close();
+exitCode = fails ? 1 : 0;
 } finally {
-  if (targetId) await send('Target.closeTarget', { targetId }).catch(() => {});
-  ws.close();
+  try { ws.close(); } catch {}
+  await closeBackgroundTab();
 }
+process.exit(exitCode);

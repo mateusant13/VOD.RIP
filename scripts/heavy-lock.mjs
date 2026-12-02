@@ -44,28 +44,35 @@ import { pathToFileURL } from 'node:url';
 
 const IS_MAIN = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 const argv = process.argv.slice(2);
-const DIRECT_LAUNCH_OPTIONS = Object.freeze({ stdio: 'inherit', windowsHide: true });
-const SHELL_LAUNCH_OPTIONS = Object.freeze({
-  ...DIRECT_LAUNCH_OPTIONS,
-  shell: process.platform === 'win32',
-});
-if (IS_MAIN && argv.includes('--print-launch-options')) {
-  console.log(JSON.stringify({
-    spawn: 'hiddenSpawn',
-    direct: DIRECT_LAUNCH_OPTIONS,
-    shellRetry: SHELL_LAUNCH_OPTIONS,
-  }));
-  process.exit(0);
-}
 let timeoutSec = 900;
 let help = false;
+let printLaunchOptions = false;
 const cmd = [];
 for (let i = 0; i < argv.length; i += 1) {
   const a = argv[i];
   if (a === '--') { cmd.push(...argv.slice(i + 1)); break; }
   if (a === '--timeout') { timeoutSec = Number(argv[++i]); continue; }
+  if (a === '--print-launch-options') { printLaunchOptions = true; continue; }
   if (a === '--help' || a === '-h') help = true;
   cmd.push(a);
+}
+/* The child's console is PRIVATE (windowsHide: true): measured 2026-11-07, a console
+ * program spawned by a pythonw host with windowsHide unset flashed a
+ * Xaml_WindowedPopupClass window on the owner's desktop for 4 s. stdio is still
+ * 'inherit' — the flags must not change WHAT the child prints, only whether a window
+ * exists. The options are functions so `--print-launch-options` reports the SAME
+ * object the spawn call uses, not a copy that can drift. */
+function childOptions() { return { stdio: 'inherit', windowsHide: true }; }
+function shellChildOptions() { return { ...childOptions(), shell: process.platform === 'win32' }; }
+// Selfcheck BEFORE the lock is taken: it must answer with no side effects.
+if (IS_MAIN && printLaunchOptions) {
+  console.log(JSON.stringify({
+    script: 'heavy-lock.mjs',
+    spawn: 'hiddenSpawn',
+    direct: childOptions(),
+    shellRetry: shellChildOptions(),
+  }));
+  process.exit(0);
 }
 // THESE TWO REFUSALS BELONG TO THE CLI, NOT TO THE MODULE. Measured 2026-11-27 by the freeze lane:
 // `import('./heavy-lock.mjs')` from the live arm exited 2 with `no command after --`, because the guard
@@ -73,7 +80,7 @@ for (let i = 0; i < argv.length; i += 1) {
 // the arms I had "proven" were the ones that exit before reaching the import. A guard at import time is
 // a guard against every caller.
 if (IS_MAIN && help) {
-  console.log('usage: node scripts/heavy-lock.mjs [--timeout SEC] -- <command...>');
+  console.log('usage: node scripts/heavy-lock.mjs [--timeout SEC] [--print-launch-options] -- <command...>');
   process.exit(0);
 }
 if (IS_MAIN && !cmd.length) { console.error('heavy-lock: no command after --'); process.exit(2); }
@@ -172,10 +179,10 @@ const started = Date.now();
  * `node -e "…"` child arrived truncated (measured). A direct spawn keeps argv byte-exact;
  * only a command the OS cannot execute (npm/npx .cmd shims) is retried through the shell. */
 function runDirect() {
-  return hiddenSpawn(cmd[0], cmd.slice(1), DIRECT_LAUNCH_OPTIONS);
+  return hiddenSpawn(cmd[0], cmd.slice(1), childOptions());
 }
 function runViaShell() {
-  return hiddenSpawn(cmd[0], cmd.slice(1), SHELL_LAUNCH_OPTIONS);
+  return hiddenSpawn(cmd[0], cmd.slice(1), shellChildOptions());
 }
 let child = runDirect();
 child.on('error', () => { /* handled by the ENOENT retry below */ });
