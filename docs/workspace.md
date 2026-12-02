@@ -46,7 +46,20 @@ at once:
    nowhere else. Measured: **18 of 53**.
 3. **Do not touch** - `<<JUNCTION` (removal can follow the link into the shared
    `node_modules`) or `<<DIR-GONE` (git still lists it, the directory is gone).
-   Measured: **11 junctions**.
+   The 2026-10-05 run reported **11 junctions** here.
+
+> **CORRECTED 2026-12-02 - do not read those three figures as today's counts.**
+> They are the 2026-10-05 run, and `34 + 18 = 52` of the 53 it probed, so one
+> worktree was not classified by that run; this lane cannot re-derive which, so
+> that residual is **CANNOT-MEASURE**, not a hidden third category. The junction
+> figure is the drift: `docs/worktree-topology.md` records **10** lanes refused
+> because of a junction (its `REFUSED-junction` column) and **42** lanes in total,
+> so 10 / 11 / 42 are three different populations and must not be averaged. The
+> newest junction tally is **25 total = 16 off-root + 9 on-root**, measured
+> 2026-12-02 in the DRIFT clause of `scripts/worktree-roots.tsv`; this lane took no
+> reparse-point reading of its own, so any further junction claim is
+> **CANNOT-MEASURE**. Strays, same clause: **61** worktrees live outside
+> `I:/vod-rip-wt` (of 234 registered), against the unchanged owner ceiling of 10.
 
 The number that changed a decision on that run: three lanes were listed in the
 ownership manifest at paths that **no longer exist**, because another lane was
@@ -173,6 +186,18 @@ time window, and the median / 95th percentile / worst, plus how many failed.
 
 Who is currently editing what. Read from `docs/lane-ownership.tsv`.
 
+**Paths corrected 2026-12-02.** Six auto-registered rows still pointed at the
+`I:/TEMP` path their lane had already been moved out of; each was set to the
+`new_path` its own row in `docs/wt-migration-ledger.tsv` records:
+`wt-archivescratch`, `wt-ejscore`, `wt-refcheck`, `wt-scratch-class` (all
+`unsure/`) and `wt-audiofmt2`, `wt-ejs` (both `wip/`). The other seven `I:/TEMP`
+rows - `wt-clip-editor`, `wt-flake-hunt`, `wt-obsv`, `wt-prod-polish`,
+`wt-rateui`, `wt-sbfix-review`, `wt-shorts-boundary` - were **left alone**: they
+have no ledger move row, so their `I:/TEMP` path is the correct one, not drift.
+Whether those directories still exist on disk was not re-walked here
+(**CANNOT-MEASURE** in this lane); the correction follows the ledger, which is
+the file that records the moves.
+
 * `QUIET` means a lane has gone away without tidying up: its worktree is gone,
   its branch is gone, or it was dispatched a long time ago with no commits
   since. A quiet lane is a stale claim on files.
@@ -187,6 +212,16 @@ Who is currently editing what. Read from `docs/lane-ownership.tsv`.
   overlap. Two writers on one file has already destroyed work in this repo, so
   the `add` command **refuses** to create an overlapping lane in the first
   place, and this section catches any that got in another way.
+
+  **The refusal is an `add`-time check only, and this manifest proves it.** The
+  auto-registered rows above are written by the measurement snapshot, not by
+  `add`, so they were never overlap-checked on the way in. The committed manifest
+  currently contains such a collision: `wt-sbfix-review` (row 12) and `wt-sbfix`
+  (row 19) both list `src/App.tsx`. That is a *recorded* collision, not evidence
+  that the refusal is broken - `scripts/lane-ownership.ps1 add` still exits 2 on
+  an overlapping `-Owns`. Do not "fix" it by editing either lane's `owns` list:
+  those fields are the record of what that lane touched, and rewriting them would
+  erase the evidence. Release the stale lane instead.
 
 **Important:** git is the authority on what has been *merged*. This file is the
 authority on who is *editing what*. They are different questions and neither
@@ -248,8 +283,14 @@ Before an agent starts editing files, record what it owns:
 
 ```powershell
 .\scripts\lane-ownership.ps1 add -Lane my-lane -Scope 'what I am building' `
-  -Owns 'src/thing.ts,docs/thing.md' -Branch agent/my-lane -Worktree I:\TEMP\wt-my-lane
+  -Owns 'src/thing.ts,docs/thing.md' -Branch agent/my-lane -Worktree I:\vod-rip-wt\wip\my-lane
 ```
+
+The worktree belongs under `I:\vod-rip-wt\`, the only root this project declares
+(`scripts/worktree-roots.tsv`). This example used to read `I:\TEMP\wt-my-lane`;
+`I:\TEMP` is a **superseded** root, so following it would have created a stray on
+purpose. `I:\TEMP` paths still in the manifest are lanes that were never moved,
+not a place to put new ones.
 
 If that overlaps another live lane, it **refuses** and prints the conflict.
 That refusal is the point.

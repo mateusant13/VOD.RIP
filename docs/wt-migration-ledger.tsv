@@ -6,7 +6,19 @@
 # To undo the whole migration:  scripts/wt-restore.sh --all
 #
 # lane<TAB>original_path<TAB>state<TAB>new_path<TAB>sha<TAB>moved_utc
-wt-ytgate	I:/TEMP/wt-ytgate	done	I:/vod-rip-wt/done/wt-ytgate	dbc6513527fb44386408b7877b2dd28df8a5f462	2026-10-05T06:34:49Z
+#
+# CORRECTED 2026-12-02: a duplicate wt-ytgate move row used to sit at this line. It was
+# field-identical (lane/original_path/state/new_path/sha) to the row at :36 and differed
+# only in moved_utc (2026-10-05T06:34:49Z vs :36's 2026-10-05T09:55:32Z). One lane = one
+# move, so the out-of-sequence copy was removed; :36 is kept because it sits in the
+# chronological order of the surrounding rows. No worktree, branch or file was touched.
+#
+# ROW ACCOUNTING (re-counted from this file on 2026-12-02, was "currently 34 rows" in
+# docs/worktree-topology.md): 43 data rows after the dedup = 32 lanes of the 2026-10-05
+# migration + 1 selftest leftover (below, excluded from any migrate count) + 10 later
+# same-day appends (wt-archivescratch, wt-audiofmt2, wt-dw, wt-ejs, wt-ejscore, wt-nmdev,
+# wt-nmguard, wt-nmwire, wt-refcheck, wt-scratch-class) that are NOT in the topology
+# inventory's 42-lane table. So "34" counted neither the later appends nor the duplicate.
 wbudget	I:/TEMP/wbudget	unsure	I:/vod-rip-wt/unsure/wbudget	cc8cc0e77fee38641595851344337b552cb9adaf	2026-10-05T09:41:11Z
 wt-asrsup	I:/TEMP/wt-asrsup	done	I:/vod-rip-wt/done/wt-asrsup	834d4abd8d00640dcb24598702a5a2eac11b2e11	2026-10-05T09:41:46Z
 wt-bind	I:/TEMP/wt-bind	done	I:/vod-rip-wt/done/wt-bind	ae2aba31c8195824fcb961638020b1a6516497dc	2026-10-05T09:42:01Z
