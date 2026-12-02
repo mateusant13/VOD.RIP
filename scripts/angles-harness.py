@@ -80,6 +80,78 @@ TEST_SUMMARY = re.compile(r"\b\d+\s+(?:passed|failed|skipped|deselected)\b")
 class BadExpect(ValueError):
     """An expect string this runner cannot judge — never silently a pass."""
 
+SCRATCH_ROOT_ENV = "VODRIP_ANGLES_SCRATCH"
+# Owner order 2026-11-30: generated scratch must not land on C:. The preferred
+# off-C volumes, in order; TEMP/TMP/gettempdir are NEVER candidates (on this box
+# they resolve to C:), so they are deliberately absent from this list.
+OFF_C_DRIVES = ("H", "G")
+
+
+class CannotMeasure(RuntimeError):
+    """Typed CANNOT-MEASURE refusal: no writable off-C scratch root, nothing ran."""
+
+    verdict = "CANNOT-MEASURE"
+
+
+def _scratch_drive(path) -> str:
+    """Drive letter of `path` (upper-case, no colon), or '' when it has none."""
+    return os.path.splitdrive(str(path))[0].rstrip(":").upper()
+
+
+def _is_off_c(path) -> bool:
+    """True when `path` sits on a volume other than C:."""
+    if os.name != "nt":
+        return True  # POSIX has no fixed C: volume
+    drive = _scratch_drive(path)
+    return bool(drive) and drive != "C"
+
+
+def _writable_root(root: Path) -> bool:
+    """Probe `root` by creating and removing a real scratch dir under it."""
+    try:
+        probe = tempfile.mkdtemp(prefix=".angles-scratch-probe-", dir=str(root))
+    except OSError:
+        return False
+    shutil.rmtree(probe, ignore_errors=True)
+    return True
+
+
+def angles_scratch_root(environ=None, drives=None) -> Path:
+    """One bounded scratch root guaranteed OFF C:, or a typed `CannotMeasure`.
+
+    An explicit `VODRIP_ANGLES_SCRATCH` on an off-C volume wins; otherwise the
+    first writable H:/G: root wins. TEMP/TMP/gettempdir are never candidates. If
+    no off-C writable root exists, refuse -- never silently fall back to C:.
+    """
+    env = os.environ if environ is None else environ
+    ordered: list[str] = []
+    explicit = str(env.get(SCRATCH_ROOT_ENV, "") or "").strip()
+    if explicit:
+        ordered.append(explicit)
+    for letter in (OFF_C_DRIVES if drives is None else drives):
+        letter = str(letter).rstrip(":")
+        if letter:
+            ordered.append(f"{letter}:\\")
+    seen: set[str] = set()
+    for name in ordered:
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        root = Path(name)
+        if not _is_off_c(root):
+            if explicit and name == explicit:
+                raise CannotMeasure(
+                    f"{SCRATCH_ROOT_ENV}={explicit!r} is on C:; owner order 2026-11-30 "
+                    f"forbids generated scratch on C: -- point it at an H:/G: directory")
+            continue
+        if not root.is_dir():
+            continue
+        if _writable_root(root):
+            return root
+    raise CannotMeasure(
+        f"no writable off-C scratch root (tried: {', '.join(ordered) or 'nothing'}); "
+        f"set {SCRATCH_ROOT_ENV} to an H:/G: directory")
+
 
 def ensure_node_modules(rows: list[dict]) -> str:
     """One junction for the whole rail; a lane worktree has no install of its own.
@@ -181,7 +253,7 @@ def run(command: str, timeout: float) -> tuple[str, int, float]:
     timeout would not be a timeout at all (measured: a 20 s budget ran past 120 s).
     """
     started = time.monotonic()
-    tmp = tempfile.mkdtemp(prefix="angles-run-")
+    tmp = tempfile.mkdtemp(prefix="angles-run-", dir=str(angles_scratch_root()))
     try:
         out_path, err_path = os.path.join(tmp, "out"), os.path.join(tmp, "err")
         try:
@@ -420,7 +492,8 @@ def selfcheck() -> int:
     slow = 'py -3 -c "import time;time.sleep(20)"'
     budget_cases = [("B1", slow, "rc=0;out~=42", bad), ("B2", slow, "rc=0;out~=42", bad),
                     ("B3", slow, "rc=0;out~=42", bad)]
-    with tempfile.TemporaryDirectory(prefix="angles-budget-") as tmpb:
+    with tempfile.TemporaryDirectory(prefix="angles-budget-",
+                                     dir=str(angles_scratch_root())) as tmpb:
         pathb = Path(tmpb) / "angulos.tsv"
         rowsb = ["\t".join(COLS)] + ["\t".join([f"f{c}", c, cmd, spec, neg, "arm"])
                                      for c, cmd, spec, neg in budget_cases]
@@ -436,7 +509,8 @@ def selfcheck() -> int:
     assert tableb["rc"] == 3, tableb
     assert any("2-rows-not-run" in u for u in tableb["unreachable"]), tableb["unreachable"]
 
-    with tempfile.TemporaryDirectory(prefix="angles-harness-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="angles-harness-",
+                                     dir=str(angles_scratch_root())) as tmp:
         path = Path(tmp) / "angulos.tsv"
         rows = ["\t".join(COLS)] + ["\t".join([f"f{code}", code, cmd, spec, neg, "arm"])
                                    for code, cmd, spec, neg, _ in cases]
@@ -474,7 +548,8 @@ def selfcheck() -> int:
     assert pv_rc == 0 and "scratch dir=" in pv_out, (pv_rc, pv_out)
     # A typed refusal beside a real PASS is green with the refusal NAMED: rc
     # follows the module contract (0 = no red), not the old "any CANNOT is 3".
-    with tempfile.TemporaryDirectory(prefix="angles-mixed-") as tmpm:
+    with tempfile.TemporaryDirectory(prefix="angles-mixed-",
+                                     dir=str(angles_scratch_root())) as tmpm:
         pathm = Path(tmpm) / "angulos.tsv"
         rowsm = ["\t".join(COLS),
                  "\t".join(["fM", "M1", good, "rc=0;out~=42", bad, "arm"]),
@@ -489,7 +564,8 @@ def selfcheck() -> int:
     assert judge(no_instrument, 10.0)["verdict"] == "CANNOT-MEASURE", \
         "a missing node instrument is not a product failure"
     saved_repo = REPO
-    with tempfile.TemporaryDirectory(prefix="angles-link-") as tmpl:
+    with tempfile.TemporaryDirectory(prefix="angles-link-",
+                                     dir=str(angles_scratch_root())) as tmpl:
         globals()["REPO"] = Path(tmpl)
         try:
             direct = ensure_node_modules([{"cmd": "node node_modules/vitest/vitest.mjs"}])
@@ -504,7 +580,8 @@ def selfcheck() -> int:
     # Per-pass cache proof: one real child pair serves two marked identical rows;
     # a heavy refusal is measured TWICE, because no instrument answered and a
     # queue state must never be frozen into a later row's verdict.
-    with tempfile.TemporaryDirectory(prefix="angles-cache-") as tmpc:
+    with tempfile.TemporaryDirectory(prefix="angles-cache-",
+                                     dir=str(angles_scratch_root())) as tmpc:
         counter = Path(tmpc) / "runs.txt"
         counter.write_text("", encoding="utf-8")
 
