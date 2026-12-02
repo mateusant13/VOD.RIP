@@ -27,6 +27,16 @@ import sqlite3
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from archive_schema_guard import (  # noqa: E402
+    REQUIRED_TABLES,
+    is_wal_or_shm_path,
+    missing_required_tables,
+    sidecar_bytes,
+    strip_sidecar_suffix as _strip_sidecar,
+    tables_present,
+)
+
 DB = os.environ.get("VODRIP_ARCHIVE_DB") or os.path.join(
     os.environ.get("VODRIP_DATA_DIR") or r"H:/VOD.RIP-data", "archive.db"
 )
@@ -127,6 +137,29 @@ def _print_queue(data: dict) -> None:
           f"oldest {data['transcribe_oldest_queued']}")
 
 
+def _refuse(kind: str, detail: str) -> int:
+    """One typed refusal shape for every arm: rc 4, CANNOT-MEASURE, the reason.
+
+    rc 4 is this tool's existing "cannot answer" code (the missing-path arm has
+    used it since the file was written), so a wrong schema, a sidecar path and an
+    absent file all answer the same way the caller already handles.
+    """
+    print(f"archive census: CANNOT-MEASURE - {kind}: {detail}", file=sys.stderr)
+    return 4
+
+
+def _schema_refusal(conn: sqlite3.Connection, path: str) -> str:
+    """The sentence a wrong-schema DB gets, naming what that file really is."""
+    missing = ", ".join(missing_required_tables(conn, REQUIRED_TABLES))
+    have = ", ".join(tables_present(conn)) or "(no tables)"
+    return (
+        f"{path} is not an archive.db: it has no {missing}. "
+        f"Tables it does have: {have}. "
+        f"This census reads {', '.join(REQUIRED_TABLES)}; "
+        "point --db at an archive.db (or set VODRIP_ARCHIVE_DB)."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("section", nargs="?", default="all", choices=["all", "transcripts", "queue"])
@@ -137,12 +170,33 @@ def main(argv: list[str] | None = None) -> int:
     if not os.path.exists(args.db):
         print(f"archive census: no DB at {args.db}", file=sys.stderr)
         return 4
+    if is_wal_or_shm_path(args.db):
+        # A -wal/-shm is a SIDECAR of a main file, not a database. Opening one
+        # either fails with "file is not a database" or reads the sidecar's own
+        # bytes as a census. Both are a wrong answer, so it refuses with the
+        # sidecar's real size and the main file's state instead.
+        sc = sidecar_bytes(args.db)
+        main_missing = not os.path.exists(_strip_sidecar(args.db))
+        return _refuse(
+            "sidecar path, not a database",
+            f"{args.db} is a SQLite sidecar. "
+            + (
+                f"Its main file {_strip_sidecar(args.db)} does not exist; "
+                + f"{sc} byte(s) of sidecar remain."
+                if main_missing
+                else f"Point --db at {_strip_sidecar(args.db)}."
+            ),
+        )
     # No module-level rebinding: every helper takes the connection, and the
     # path was already resolved above from VODRIP_ARCHIVE_DB / VODRIP_DATA_DIR.
 
     t0 = time.monotonic()
     conn = _connect(args.db)
     try:
+        missing = missing_required_tables(conn, REQUIRED_TABLES)
+        if missing:
+            # Typed refusal, never a raw OperationalError out of transcripts().
+            return _refuse("not an archive.db", _schema_refusal(conn, args.db))
         out = {}
         if args.section in ("all", "transcripts"):
             out["transcripts"] = transcripts(conn)
@@ -151,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         conn.close()
     out["wall_s"] = round(time.monotonic() - t0, 2)
-    out["db_bytes"] = os.path.getsize(DB)
+    out["db_bytes"] = os.path.getsize(args.db)
 
     if args.json:
         print(json.dumps(out, indent=1, sort_keys=True))

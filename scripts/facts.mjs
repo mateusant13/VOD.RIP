@@ -18,6 +18,7 @@
  */
 import { readFileSync, statSync, existsSync } from "node:fs";
 import { hiddenExecFileSync } from "./lib/hidden-exec.mjs";
+import { archiveRows, liveArchiveRow, summariseArchiveRows } from "./lib/archive-candidates.mjs";
 
 const asJson = process.argv.includes("--json");
 const API = process.env.VODRIP_API || "http://127.0.0.1:7897";
@@ -84,24 +85,28 @@ try {
   fact("api.settings_bytes", null, "GET /api/settings", `unreachable: ${String(e.message || e).slice(0, 60)}`);
 }
 
-// --- 4. the archive: which file is live, by size and mtime (never by name) --
-const candidates = [
-  "H:\\VOD.RIP-data\\archive.db",
-  `${process.env.APPDATA || ""}\\VOD.RIP\\archive.db`,
-  "G:\\VOD.RIP-data\\archive.db",
-];
-const found = [];
-for (const p of candidates) {
-  if (p && existsSync(p)) {
-    const s = statSync(p);
-    found.push({ path: p, mb: +(s.size / 1048576).toFixed(1), mtime: s.mtime.toISOString() });
+// --- 4. the archive: ONE row per candidate, status live/orphan/missing/sidecar-only --
+// Resolution order, never mtime: sorting by mtime is what renamed an orphaned
+// predecessor as the archive while the real live file's state never appeared.
+{
+  const rows = archiveRows(process.env, { existsSync, statSync });
+  const live = liveArchiveRow(rows);
+  const detail = summariseArchiveRows(rows);
+  // `live` is the row whose status is "live", so the branch is on the STATUS, not
+  // on its size: a 4 KiB stub archive rounds to 0.0 MB, and `if (live.mb)` would
+  // report a real file as unavailable.
+  if (live) {
+    fact("archive.db", `${live.mb} MB`, `stat(${live.path})`, detail);
+  } else {
+    // A sidecar-only candidate is a REAL state (the main file is gone): the bytes
+    // still on disk name what the file carried, not a file that can be opened.
+    const sidecarOnly = rows.filter((r) => r.status === "sidecar-only");
+    fact("archive.db", "unavailable",
+      "stat() of every candidate (see note)",
+      sidecarOnly.length
+        ? `no archive.db main file exists; ${sidecarOnly.length} candidate(s) have -wal/-shm only; ${detail}`
+        : `no candidate exists on this box; ${detail}`);
   }
-}
-if (found.length) {
-  found.sort((a, b) => (a.mtime < b.mtime ? 1 : -1));
-  fact("archive.db", `${found[0].mb} MB`, `stat(${found[0].path})`, `newest of ${found.length} candidate file(s); mtime ${found[0].mtime}`);
-} else {
-  fact("archive.db", null, "stat() of the known candidates", "no candidate exists on this box");
 }
 
 // --- 5. the last cold-click measurement, with its own provenance -----------
