@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from datetime import date, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -183,8 +184,9 @@ def test_text_only_job_never_calls_stitch(client, gallery_root, monkeypatch):
     research = types.ModuleType("services.research")
     calls = []
 
-    def thread(q, *, days=7, platforms=None):
-        calls.append((q, days, platforms))
+    def thread(q, *, platform=None, date_from=None, date_to=None, **extra):
+        calls.append({"q": q, "platform": platform,
+                      "date_from": date_from, "date_to": date_to})
         return {"events": [{"platform": "youtube", "video_id": "v", "start_sec": 0, "end_sec": 1}]}
 
     research.thread = thread
@@ -203,11 +205,116 @@ def test_text_only_job_never_calls_stitch(client, gallery_root, monkeypatch):
     gallery._run_stitch_job("text-only", payload)
 
     record = client.get("/api/gallery/text-only/status").json()
-    assert calls == [("q", 7, ["youtube"])]
+    # thread's real signature is (q, *, platform, channel, date_from, ...):
+    # the request's days/platforms MUST reach it as an explicit window and
+    # platform, not as dropped kwargs the callee never declared.
+    assert len(calls) == 1, calls
+    assert calls[0]["q"] == "q"
+    assert calls[0]["platform"] == "youtube"
+    assert calls[0]["date_from"] == (
+        date.today() - timedelta(days=7)).isoformat()
+    assert calls[0]["date_to"] == date.today().isoformat()
     assert record["status"] == "done"
     assert record["text_only"] is True
     assert record["event_count"] == 1
     assert record["entry_id"] is None
+
+
+def test_thread_events_scope_maps_window_and_filters_results(client, gallery_root, monkeypatch):
+    """days -> date_from/date_to and the requested platform set are enforced.
+
+    The bug: gallery passed query/days/platforms into research.thread, whose
+    signature has none of those, so the filter was silently dropped and the
+    user's scope was ignored (widened to every platform in the index).
+    """
+    research = types.ModuleType("services.research")
+    seen: list = []
+
+    def thread(q, *, platform=None, date_from=None, date_to=None, **extra):
+        seen.append({"q": q, "platform": platform,
+                     "date_from": date_from, "date_to": date_to, "extra": extra})
+        return {"events": [
+            {"platform": "kick", "video_id": "k1"},
+            {"platform": "gate", "video_id": "g1"},
+        ]}
+
+    research.thread = thread
+    monkeypatch.setitem(sys.modules, "services.research", research)
+
+    single = gallery._thread_events(
+        {"query": "faca", "days": 3, "platforms": ["kick"], "stitch": False, "titles": False}
+    )
+    assert [e["video_id"] for e in single] == ["k1"]
+    assert seen[-1]["q"] == "faca"
+    assert seen[-1]["platform"] == "kick"
+    assert seen[-1]["date_from"] == (date.today() - timedelta(days=3)).isoformat()
+
+    # All three platforms: thread returns every platform, so the requested set
+    # is enforced AFTER the call, and no undeclared kwarg is forwarded.
+    seen.clear()
+    events = gallery._thread_events(
+        {"query": "faca", "days": 3,
+         "platforms": ["youtube", "twitch", "kick"],
+         "stitch": False, "titles": False}
+    )
+    assert [e["video_id"] for e in events] == ["k1"]
+    assert seen[-1]["platform"] is None
+    assert seen[-1]["extra"] == {}
+
+
+def test_stitch_job_writes_into_the_env_scoped_gallery_root(client, gallery_root, monkeypatch):
+    """The video must land beside the chapters, not in the hardcoded H:/ default.
+
+    The bug: gallery passed out_dir/gallery_root to stitch_events, which
+    declares only out_root/gallery_id, so both were dropped and the video was
+    written to DEFAULT_GALLERY_ROOT (H:/VOD.RIP-data/gallery) while the status
+    poll read VODRIP_DATA_DIR/gallery -> a 404 on the served Range bytes.
+    """
+    seen: list = []
+
+    def fake_stitch(**kwargs):
+        seen.append(kwargs)
+        return {"id": "entry-1"}
+
+    monkeypatch.setattr(gallery, "_resolve", lambda *a, **k: fake_stitch)
+
+    payload = {"query": "q", "days": 7, "platforms": ["youtube"], "titles": False, "stitch": True}
+    gallery._write_job("real-job", {"id": "real-job", "status": "queued", **payload, "error": None})
+    gallery._run_stitch_job("real-job", payload)
+
+    assert seen, "stitch was never called"
+    call = seen[-1]
+    assert call["out_root"] == str(gallery_root())
+    assert call["gallery_id"] == "real-job"
+    record = client.get("/api/gallery/real-job/status").json()
+    assert record["status"] == "done"
+    assert record["entry_id"] == "entry-1"
+
+
+def test_thread_events_reads_both_singular_and_plural_event_shapes(client, gallery_root, monkeypatch):
+    """A producer emitting sources/snippets must not lose the evidence.
+
+    research.thread emits plural `sources`/`snippets`; twins and legacy rows
+    carry the singular `source`/`snippet`. The router only counted `source`
+    == "twin", so a plural-only producer reported 0 twins.
+    """
+    research = types.ModuleType("services.research")
+    research.thread = lambda q, **kw: {"events": [
+        {"platform": "kick", "video_id": "k1", "sources": ["chat", "twin"]},
+        {"platform": "kick", "video_id": "k2", "source": "twin"},
+        {"platform": "kick", "video_id": "k3", "snippets": ["faca"]},
+    ]}
+    monkeypatch.setitem(sys.modules, "services.research", research)
+
+    events = gallery._thread_events(
+        {"query": "q", "days": 7, "platforms": ["kick"], "stitch": False, "titles": False}
+    )
+    assert len(events) == 3
+    twins = sum(
+        1 for e in events
+        if e.get("source") == "twin" or "twin" in (e.get("sources") or [])
+    )
+    assert twins == 2, events
 
 
 def test_missing_research_service_is_cannot_measure(client, gallery_root, monkeypatch):

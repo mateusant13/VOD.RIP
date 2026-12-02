@@ -34,8 +34,11 @@ export interface GalleryEvent {
   start_sec?: number;
   end_sec?: number;
   wall_ts?: string;
+  /** research.thread emits the plural lists; the singular fields are legacy. */
   source?: string;
   snippet?: string;
+  sources?: string[];
+  snippets?: string[];
   score?: number;
 }
 
@@ -70,6 +73,8 @@ export interface GalleryStatus {
   event_count?: number;
   events_omitted?: number;
   entry_id?: string;
+  /** A text-only job ends with the research events in the status record. */
+  events?: GalleryEvent[];
   error?: { code: string; message: string } | null;
   query?: string;
   days?: number;
@@ -122,6 +127,20 @@ function thumbSrc(path: string | null | undefined): string | null {
   return /^https?:\/\//i.test(resolved)
     ? resolved
     : `/api/local/media?path=${encodeURIComponent(resolved)}`;
+}
+
+/** research.thread emits plural `sources`/`snippets`; the twin and legacy rows
+ *  carry the singular spellings. Reading only one shape dropped evidence. */
+function eventSource(event: GalleryEvent): string {
+  if (event.source) return event.source;
+  const list = Array.isArray(event.sources) ? event.sources : [];
+  return list.filter(Boolean).join(' + ') || 'thread';
+}
+
+function eventSnippet(event: GalleryEvent): string {
+  if (event.snippet) return event.snippet;
+  const list = Array.isArray(event.snippets) ? event.snippets : [];
+  return list.filter(Boolean).join(' ').trim();
 }
 
 function clock(sec: number): string {
@@ -314,6 +333,9 @@ export default function GalleryView() {
   const selected = entries?.find((row) => row.id === selectedId) ?? null;
   const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
   const events = job?.status === 'done' && job.text_only && Array.isArray(job.events) ? job.events : [];
+  /* Only the server's own route for this entry: has_video is true but the
+      listing omitted video_url (older manifest) must not guess a 404 src. */
+  const videoSrc = selected?.video_url ?? null;
 
   return (
     <section className="gv-root" aria-label="Gallery">
@@ -423,8 +445,8 @@ export default function GalleryView() {
         <ul className="gv-events" aria-label="Research events">
           {events.slice(0, 50).map((item, index) => (
             <li key={`${item.platform ?? ''}:${item.video_id ?? ''}:${item.start_sec ?? 0}:${index}`}>
-              <span className="gv-event-source">{item.source ?? 'thread'}</span>
-              <span>{item.snippet ?? ''}</span>
+              <span className="gv-event-source">{eventSource(item)}</span>
+              <span>{eventSnippet(item)}</span>
             </li>
           ))}
         </ul>
@@ -464,6 +486,18 @@ export default function GalleryView() {
           </h2>
           {!selectedId ? <p className="gv-muted">Select a video to see its hour-by-hour chapters.</p> : null}
           {selectedId && detailLoading ? <p className="gv-muted">Loading chapters…</p> : null}
+          {selected && detail?.has_video && videoSrc ? (
+            <video
+              className="gv-video"
+              data-testid="gallery-video"
+              src={videoSrc}
+              controls
+              preload="metadata"
+            />
+          ) : null}
+          {selected && detail?.has_video && !videoSrc ? (
+            <p className="gv-muted">This entry has a video file the list did not reference; open /api/gallery/{selected.id}/video.</p>
+          ) : null}
           {selectedId && detail && chapters.length === 0 ? (
             <p className="gv-muted">This entry has no chapters yet.</p>
           ) : null}

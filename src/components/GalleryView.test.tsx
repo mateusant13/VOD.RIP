@@ -137,6 +137,32 @@ describe('GalleryView', () => {
     expect(calls.some((c) => c.url === '/api/gallery/v-b')).toBe(true);
   });
 
+  it('renders the selected entry as a real video using the API video endpoint', async () => {
+    stubFetch({
+      entries: [{
+        ...entry('v-vid', 'Video night'),
+        video_url: '/api/gallery/v-vid/video',
+      }],
+    });
+    render(<GalleryView />);
+
+    const chapters = screen.getByRole('region', { name: /chapters/i });
+    const video = await within(chapters).findByTestId('gallery-video');
+    expect(video.tagName).toBe('VIDEO');
+    expect(video.getAttribute('src')).toBe('/api/gallery/v-vid/video');
+    expect(video.hasAttribute('controls')).toBe(true);
+    expect(video.getAttribute('preload')).toBe('metadata');
+  });
+
+  it('keeps a text-only entry text-only, with no video element', async () => {
+    stubFetch({ entries: [entry('v-text', 'Text night')] });
+    render(<GalleryView />);
+
+    const chapters = screen.getByRole('region', { name: /chapters/i });
+    expect(await within(chapters).findByText('Text night')).toBeTruthy();
+    expect(chapters.querySelector('video')).toBeNull();
+  });
+
   it('sends the explicit video/text opt-in and platform selection in the POST payload', async () => {
     const calls = stubFetch({ entries: [] });
     render(<GalleryView />);

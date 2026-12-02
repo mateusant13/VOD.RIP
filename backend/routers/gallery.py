@@ -8,16 +8,17 @@ job.  Job state is ALWAYS read from that file on each status poll — no
 process-global cache and no reinterpreting a failed stitch as an empty list.
 
 Integration contract for the seat (this router does not import app.py):
-  * services.research.thread(query, days=..., platforms=...) -> {"events": [...]}
-  * services.stitch.stitch(events=..., query=..., days=..., platforms=...,
-    titles=..., out_dir=<gallery root>) -> {"id": ..., ...}, writing
-    <gallery root>/<id>/{video.mp4,chapters.json,thumbs/*.jpg}
+  * services.research.thread(q, *, platform=..., date_from=..., date_to=...)
+    -> {"events": [...]}; there is no `days`/`platforms` parameter, so the
+    requested window/platforms are mapped onto those names and enforced here.
+  * services.stitch.stitch_events(events=..., out_root=<gallery root>,
+    gallery_id=..., only_platform=..., titles=...) -> {"id": ..., ...},
+    writing <gallery root>/<id>/{video.mp4,chapters.json,thumbs/*.jpg}
 
-    are requested).  Absent model / service => typed CANNOT-MEASURE, never a
-    fabricated title.
-The flexible argument filtering below lets either lane name those parameters
- differently; required parameters that are never supplied fail as
-CANNOT-MEASURE instead of silently producing a partial video.
+  Either lane may name a parameter differently; the flexible argument
+ filtering below keeps those renames from dropping a value.  A required
+parameter that is never supplied fails as CANNOT-MEASURE instead of silently
+producing a partial video.
 """
 from __future__ import annotations
 import hashlib
@@ -277,25 +278,49 @@ def _titles_ready() -> bool:
 
 def _thread_events(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     thread = _resolve("services.research", ("thread",))
-    platforms = list(payload["platforms"])
+    platforms = [item for item in payload.get("platforms") or [] if item]
     # Default = ALL platforms + every twin VOD. One explicit platform is the
     # only admissible filter; partial lists are rejected at the API boundary.
     only_platform = platforms[0] if len(platforms) == 1 else None
+    # research.thread's real signature is
+    # (q, *, platform, channel, date_from, date_to, window_sec, max_hops,
+    #  use_vector, refresh): it has no `days`/`query`/`platforms` parameter, so
+    # a kwargs name it does not declare is dropped by _call_supported and the
+    # user's window is silently ignored. Map the request onto those names.
+    days = payload.get("days")
     try:
-        from datetime import date, timedelta
+        days_int = int(days)
+    except (TypeError, ValueError):
+        days_int = 0
+    date_from: Optional[str] = None
+    date_to = datetime.now(timezone.utc).date().isoformat()
+    if days_int > 0:
+        try:
+            from datetime import timedelta
 
-        start = (date.today() - timedelta(days=int(payload["days"]))).isoformat()
-    except (TypeError, ValueError, OSError):
-        start = ""
+            date_from = (
+                datetime.now(timezone.utc).date() - timedelta(days=days_int)
+            ).isoformat()
+        except (TypeError, ValueError, OSError):
+            date_from = ""
     result = _call_supported(thread, {
-        "query": payload["query"], "q": payload["query"],
-        "platform": only_platform, "platforms": platforms,
-        "date_from": start, "days": payload["days"],
+        "q": payload["query"],
+        "query": payload["query"],
+        "platform": only_platform,
+        "platforms": platforms,
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": days,
     })
     events = result.get("events") if isinstance(result, dict) else result
     if not isinstance(events, list):
         raise CannotMeasure("research.thread returned no event list")
-    return events
+    if only_platform:
+        return [e for e in events if e.get("platform") == only_platform]
+    # thread() has no `platforms` list parameter: it returns every platform it
+    # found, so the requested set is enforced here or a list is silently widened.
+    wanted = set(platforms) or set(ALLOWED_PLATFORMS)
+    return [e for e in events if e.get("platform") in wanted]
 
 
 def _run_stitch_job(job_id: str, payload: Dict[str, Any]) -> None:
@@ -304,7 +329,12 @@ def _run_stitch_job(job_id: str, payload: Dict[str, Any]) -> None:
         if payload["stitch"] and payload["titles"] and not _titles_ready():
             raise CannotMeasure("LFM 2.5 mini model unavailable — refusing to invent chapter titles")
         events = _thread_events(payload)
-        twins_injected = sum(1 for e in events if e.get("source") == "twin")
+        # research.thread emits plural `sources`; twins/legacy rows carry the
+        # singular `source`. Reading only one shape under-reported twins.
+        twins_injected = sum(
+            1 for e in events
+            if e.get("source") == "twin" or "twin" in (e.get("sources") or [])
+        )
         kept_events = events[:50]
         events_omitted = len(events) - len(kept_events)
         if not payload["stitch"]:
@@ -320,6 +350,11 @@ def _run_stitch_job(job_id: str, payload: Dict[str, Any]) -> None:
             )
             return
         stitch = _resolve("services.stitch", ("stitch", "run", "stitch_events"))
+        # services.stitch.stitch_events declares out_root/gallery_id, NOT
+        # out_dir/gallery_root: a dropped kwarg here wrote the video to the
+        # H:/VOD.RIP-data/gallery default while chapters were polled under
+        # VODRIP_DATA_DIR. Pass the names the callee actually declares.
+        gallery_id = job_id
         result = _call_supported(
             stitch,
             {
@@ -329,9 +364,12 @@ def _run_stitch_job(job_id: str, payload: Dict[str, Any]) -> None:
                 "platforms": list(payload["platforms"]),
                 "only_platform": payload.get("only_platform"),
                 "titles": payload["titles"],
-                "out_dir": str(gallery_root()),
+                "out_root": str(gallery_root()),
+                "gallery_id": gallery_id,
                 "gallery_root": str(gallery_root()),
-                "entry_id": job_id,
+                "out_dir": str(gallery_root()),
+                "entry_id": gallery_id,
+                "id": gallery_id,
             },
         )
         entry_id = job_id
