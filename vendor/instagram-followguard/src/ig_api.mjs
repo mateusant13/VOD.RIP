@@ -192,15 +192,19 @@ export async function apiFetch(path, session, { signal } = {}) {
     throw new IgApiError('network', 'Falha de rede ao falar com o Instagram.');
   }
   let body = null;
+  // Terminal HTTP statuses MUST be classified before the empty-body fallback.
+  // IG answers 429 with no body; the old order turned that into 'network',
+  // which fed transientRetry's 30-240s ladder for ~11 min while the panel
+  // stayed at "preparando: 0 / 0". A gate is not a network blip.
+  if (status === 429) throw new IgApiError('rate-limited', 'Instagram limitou as requisições (429).');
+  if (status === 401) throw new IgApiError('not-logged-in', 'Sessão do Instagram expirou. Faça login e tente de novo.');
+  if (status === 403) throw new IgApiError('checkpoint', 'Instagram pediu verificação (403).');
   if (!text) throw new IgApiError('network', 'Falha de rede ao falar com o Instagram.');
   try {
     body = JSON.parse(text);
   } catch {
     body = null; // non-JSON (login wall / challenge / gate HTML)
   }
-  if (status === 429) throw new IgApiError('rate-limited', 'Instagram limitou as requisições (429).');
-  if (status === 401) throw new IgApiError('not-logged-in', 'Sessão do Instagram expirou. Faça login e tente de novo.');
-  if (status === 403) throw new IgApiError('checkpoint', 'Instagram pediu verificação (403).');
   if (status < 200 || status >= 300) {
     // 4xx/5xx with an actionable fail body beats the generic HTTP message.
     // The gate family (rate limit / feedback_required) must classify the

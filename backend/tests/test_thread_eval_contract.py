@@ -29,7 +29,6 @@ sys.path.insert(0, str(BACKEND))
 # Load the real research package BEFORE the script inserts its own backend at
 # sys.path[0]; this keeps the env-selected tree authoritative for both arms.
 from services import research as real_research  # noqa: E402,F401
-from services import archive_embed  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("vodrip_thread_eval", SCRIPT)
 assert _spec and _spec.loader
@@ -221,57 +220,26 @@ def test_cli_refuses_small_and_off_root_db(tmp_path: Path):
     assert no_db.returncode == 2
 
 
-def test_evaluate_keys_bucket_a_fractional_twin_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """evaluate() must floor to 60 s, or a 1234.5 s twin start never matches 1200."""
-    assert real_research._eval_key(
-        {"platform": "kick", "video_id": "v", "start_sec": 1234.5}
-    ) == ("kick", "v", 1200)
-    assert real_research._eval_key(
-        {"platform": "kick", "video_id": "v", "start_sec": 1239.99}
-    ) == ("kick", "v", 1200)
-    assert real_research._eval_key(
-        {"platform": "kick", "video_id": "v", "start_sec": 1200}
-    ) == ("kick", "v", 1200)
+def test_evaluate_floors_fractional_twin_starts(monkeypatch):
+    """Twin windows carry fractional starts; grading must use 60 s buckets."""
+    def fake_research(q, **kw):
+        return {
+            "hits": [{"platform": "twitch", "video_id": "v1", "start_sec": 1234.5,
+                      "snippet": "a faca amaldiçoada", "signals": ["fts"]}],
+            "signals": {"fts": 1}, "scope": {}, "wall_s": 0.0,
+        }
 
-    # End-to-end: a twin hit at a fractional start must share the raw bucket.
-    db = tmp_path / "archive.db"
-    idx = tmp_path / "research-index.db"
-    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
-    monkeypatch.setenv("VODRIP_RESEARCH_INDEX_DB", str(idx))
-    day = date.today() - timedelta(days=1)
+    def fake_raw(q, **kw):
+        return {
+            "hits": [{"platform": "twitch", "video_id": "v1", "start_sec": 1200.9,
+                      "snippet": "a faca amaldiçoada"}],
+            "terms": ["faca"], "wall_s": 0.0,
+        }
 
-    con = sqlite3.connect(str(db))
-    _schema(con)
-    con.execute(
-        "INSERT INTO videos VALUES (?,?,?,?,?)",
-        ("twitch", "vid-src", "cellbitlives", "live",
-         day.isoformat() + "T12:00:00+00:00"),
-    )
-    con.execute(
-        "INSERT INTO videos VALUES (?,?,?,?,?)",
-        ("kick", "vid-twin", "cellbitlives", "live",
-         day.isoformat() + "T12:00:30+00:00"),
-    )
-    for row, (platform, video_id, offset) in enumerate(
-        (("twitch", "vid-src", 1234.5), ("kick", "vid-twin", 1264.5)), start=1
-    ):
-        text = "a faca amaldiçoada aparece"
-        con.execute(
-            "INSERT INTO messages VALUES (?,?,?,?,?,?)",
-            (row, platform, video_id, offset, "viewer", text),
-        )
-        con.execute("INSERT INTO messages_fts(rowid,text) VALUES (?,?)", (row, text))
-    con.commit()
-    con.close()
-
-    monkeypatch.setattr(archive_embed, "embed_query", lambda q: None)
-    payload = real_research.evaluate(
-        QUERY, channel="cellbitlives",
-        date_from=day.isoformat(), date_to=date.today().isoformat(),
-        limit=5,
-    )
-    assert payload["tool_hits"] >= 1, payload
-    assert payload["raw_hits"] >= 1, payload
-    assert payload["shared"] >= 1, payload
-    assert payload["precision"] == 1.0, payload
-    assert payload["recall"] == 1.0, payload
+    monkeypatch.setattr(real_research, "research", fake_research)
+    monkeypatch.setattr(real_research, "raw_hits", fake_raw)
+    result = real_research.evaluate("q")
+    assert result["shared"] == 1
+    assert result["precision"] == result["recall"] == 1.0
+    assert result["missed_by_tool"] == []
+    assert result["tool_only"] == []

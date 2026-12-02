@@ -422,10 +422,10 @@ def research(
 
 
 def _eval_key(hit: dict[str, Any]) -> tuple[str, str, int]:
-    """Floor-to-60s bucket identity; twin hits emit fractional starts."""
+    """60 s bucket key shared by both grading arms; twin starts are fractional."""
     return (
-        str(hit["platform"]), str(hit["video_id"]),
-        int(float(hit.get("start_sec") or 0.0) // 60) * 60,
+        hit["platform"], hit["video_id"],
+        math.floor(float(hit["start_sec"] or 0.0) / 60) * 60,
     )
 
 
@@ -439,7 +439,7 @@ def evaluate(q: str, **kw: Any) -> dict[str, Any]:
     precision = round(len(both) / len(tk), 4) if tk else 0.0
     recall = round(len(both) / len(rk), 4) if rk else 0.0
     f1 = round(2 * precision * recall / (precision + recall), 4) if (precision + recall) else 0.0
-    positions = {k: i + 1 for i, h in enumerate(tool["hits"]) for k in [_eval_key(h)]}
+    positions = {_eval_key(h): i + 1 for i, h in enumerate(tool["hits"])}
     missed = [
         {k: h[k] for k in ("platform", "video_id", "start_sec", "snippet")}
         | {"tool_rank": positions.get(_eval_key(h))}
@@ -518,14 +518,16 @@ def _thread_cache_key(
         "q": q, "platform": platform, "channel": channel,
         "date_from": date_from, "date_to": date_to,
         "window": window_sec, "hops": max_hops, "vector": bool(use_vector),
-        "adjacency": THREAD_ADJACENCY_SEC,
-        "decay": THREAD_DECAY,
-        "min_score": THREAD_MIN_SCORE,
-        "max_videos": THREAD_MAX_VIDEOS,
-        "max_rows": THREAD_MAX_ROWS,
-        "max_nodes": THREAD_MAX_NODES,
-        "event_gap": EVENT_GAP_SEC,
         "archive": archive_path(), "algorithm": 4, "twins": True,
+        "graph": {
+            "adjacency_sec": THREAD_ADJACENCY_SEC,
+            "decay": THREAD_DECAY,
+            "min_score": THREAD_MIN_SCORE,
+            "max_videos": THREAD_MAX_VIDEOS,
+            "max_rows": THREAD_MAX_ROWS,
+            "max_nodes": THREAD_MAX_NODES,
+            "event_gap_sec": EVENT_GAP_SEC,
+        },
     }
     try:
         st = os.stat(archive_path())
@@ -583,7 +585,10 @@ def _node_vectors(nodes: list[dict[str, Any]]) -> Optional[object]:
     )
 
 
-def _walk(nodes: list[dict[str, Any]], anchors: list[int], max_hops: int, use_vector: bool = True) -> tuple[list[int], dict[int, float]]:
+def _walk(
+    nodes: list[dict[str, Any]], anchors: list[int], max_hops: int,
+    use_vector: bool = True,
+) -> tuple[list[int], dict[int, float]]:
     """Deterministic beam walk; edges are time adjacency + rare token + e5 cosine."""
     import heapq
     import numpy as np
@@ -699,18 +704,17 @@ def thread(
             h["score"] *= 0.5
         anchors = term_anchors[:20]
     if not anchors:
-        twins = vod_twins.expand_events(
-            [], videos, only_platform=platform
-        )
+        empty = vod_twins.expand_events([], videos, only_platform=platform)
         twin_scope = dict(scope)
-        twin_scope["twin_scope"] = twins["scope"]
+        twin_scope["twin_scope"] = empty["scope"]
         payload = {
             "status": "NO-THREAD", "query": q, "threads": [], "events": [],
-            "cache": "MISS", "twins": twins["stats"],
+            "cache": "MISS",
+            "twins": empty["stats"],
             "stats": {"anchors": 0, "nodes": 0, "windows": 0, "clip_hints": 0,
-                      "walked": 0, "twins_injected": twins["stats"]["twins_injected"],
-                      "omitted_events": 0,
-                      "omitted_nodes": 0, "cache": "MISS"},
+                      "omitted_nodes": 0,
+                      "twins_injected": empty["stats"]["twins_injected"],
+                      "cache": "MISS"},
             "scope": twin_scope, "archive": archive_path(),
             "wall_s": round(time.monotonic() - started, 3),
         }
@@ -796,7 +800,7 @@ def thread(
 
     node_list = list(nodes.values())
     anchors_idx = [i for i, n in enumerate(node_list) if n["anchor"]]
-    walk, scores = _walk(node_list, anchors_idx, hops, use_vector)
+    walk, scores = _walk(node_list, anchors_idx, hops, use_vector=use_vector)
     threads = [[
         {"platform": node_list[i]["platform"], "video_id": node_list[i]["video_id"],
          "start_sec": node_list[i]["start_sec"], "end_sec": node_list[i]["end_sec"]}

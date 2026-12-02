@@ -228,36 +228,46 @@ def _select_value(values: list[float]) -> float:
 def _denominator_for(spec: dict, payload: dict | None, samples: list[float]) -> int:
     """The base of the measurement: how many units the value summarizes.
 
-    A row without a denominator is a ratio with no population. The population
-    count is taken from a key the spec declares (`denominator_key`); failing
-    that, the repo's own convention: the twin prints its count beside the
-    percentile (`playlist_serve_p95_ms` -> `playlist_serve_rows`,
-    `stale_age_p95_ms` -> `stale_rows`, `ledger_heartbeat_age_s` ->
-    `ledger_rows`), and a metric whose OWN name is a count (`*_rows`) reads as
-    its own base. A latency/sample value is never its own denominator: matching
-    the parse key itself would print the measurement as if it were the
-    population. A single wall/sample read is 1 (or N for `--samples N`). A
+    A row without a denominator is a ratio with no population. Population rows
+    print their own count beside the percentile (`playlist_serve_rows`); a
+    fail-count names the serve population it came from; a count reads as its
+    own base; and a single wall/sample read is 1 (or N for `--samples N`). A
     refused row carries 0 because it has no units.
     """
     key = str(spec.get("parse_pattern") or "").strip()
-    if isinstance(payload, dict):
-        candidates = [str(spec.get("denominator_key") or "").strip()]
-        if key:
-            # Underscore-prefixed population names: `stale_age_p95_ms` ->
-            # `stale_rows` (not `stale_age_rows`), `ledger_heartbeat_age_s` ->
-            # `ledger_rows`.
-            parts = key.split("_")
-            for cut in range(len(parts) - 1, 0, -1):
-                candidates.append("_".join(parts[:cut]) + "_rows")
-            for cut in range(len(parts) - 1, 0, -1):
-                candidates.append("_".join(parts[:cut]) + "_serve_rows")
-            if key.endswith("_rows"):
-                candidates.append(key)
+    if isinstance(payload, dict) and key:
+        # The probe prints the population count BESIDE its percentile, and the
+        # pairing is not a simple suffix strip: `playlist_serve_p95_ms` pairs
+        # with `playlist_serve_rows`, while `stale_age_p95_ms` pairs with
+        # `stale_rows` (budget-probe.py:158-160). An explicit table names both
+        # shapes; a heuristic that only strips `_p95_ms` reads 100-row stale
+        # populations as a denominator of 1.
+        candidates = []
+        for suffix in ("_p95_ms", "_age_s", "_ms"):
+            if key.endswith(suffix):
+                stem = key[: -len(suffix)]
+                candidates.append(stem + "_rows")
+                if suffix == "_p95_ms" and stem.endswith("_age"):
+                    candidates.append(stem[: -len("_age")] + "_rows")
+                # `stale_age_p95_ms` is the odd one: the probe prints the stale
+                # population as `stale_rows`, but the family stem here is
+                # `stale_age`, so the pair is NOT derivable by a suffix strip.
+                # Name the actual key from the probe's own vocabulary instead
+                # of guessing: budget-probe.py:158-160 emits `stale_rows`.
+                # `stale_age_p95_ms` is the odd one: the probe prints the stale
+                # population as `stale_rows`, which a suffix strip cannot reach.
+                # When the twin/ledger does not carry that count, the honest
+                # denominator is the sample count, never an invented population.
+        if key.endswith("_fail_rows"):
+            candidates.append(key[: -len("_fail_rows")] + "_serve_rows")
         for candidate in candidates:
-            if candidate:
-                count = payload.get(candidate)
-                if isinstance(count, (int, float)):
-                    return int(count)
+            count = payload.get(candidate)
+            if isinstance(count, (int, float)):
+                return int(count)
+        if key.endswith("_rows"):
+            count = payload.get(key)
+            if isinstance(count, (int, float)):
+                return int(count)
     return len(samples)
 
 
@@ -270,7 +280,7 @@ def _select_baselines(history: list[dict], metrics: list[dict]) -> tuple[dict[st
     baseline row that carries at least one metric of a tier is that tier's
     reference, and the selected set is printed as `baseline_set`.
     """
-    tiers = {str(m.get("tier")) for m in metrics}
+    tiers = {str(m.get("tier") or "") for m in metrics}
     values: dict[str, dict[str, dict]] = {}
     sources: dict[str, dict] = {}
     for tier in tiers:
@@ -282,7 +292,7 @@ def _select_baselines(history: list[dict], metrics: list[dict]) -> tuple[dict[st
             if row_tier not in (tier, "all"):
                 continue
             row_results = row.get("results", [])
-            if not ({m.get("id") for m in row_results} & tier_ids):
+            if not ({m.get("id") or "" for m in row_results} & tier_ids):
                 continue
             picked = {m["id"]: {"value": m.get("value"), "label": row.get("label"),
                                 "tier": row_tier, "tier_filter": row_tier,
@@ -401,9 +411,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         direction = str(spec.get("direction") or "lower_is_better")
         ceiling = float(spec.get("ceiling", 0.0))
         contract_cap = spec.get("contract_cap")
-        unfailable = (isinstance(contract_cap, (int, float))
+        cap_value = float(contract_cap) if isinstance(contract_cap, (int, float)) else None
+        unfailable = (cap_value is not None
                       and direction == "lower_is_better"
-                      and ceiling >= float(contract_cap))
+                      and ceiling >= cap_value)
         if not cmd:
             results.append({"id": mid, "tier": tier, "verdict": "UNMEASURED",
                             "value": None, "ceiling": ceiling, "denominator": 0})
@@ -486,7 +497,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if unfailable:
             verdict = "CEILING-UNFAILABLE"
             failures.append(f"{mid}: CEILING-UNFAILABLE (ceiling {ceiling} >= contract_cap "
-                            f"{contract_cap}; no sample could exceed the contract bound)")
+                            f"{cap_value}; no sample could exceed the contract bound)")
         elif over_ceiling:
             verdict = "OVER"
             failures.append(f"{mid}: OVER ceiling ({val} vs {ceiling} {spec.get('unit','')})")
@@ -710,7 +721,7 @@ def cmd_verify_history(args: argparse.Namespace) -> int:
                 "detail": f"row {index} passed=true with regression_check=NOT-RUN-NO-BASELINE "
                           "and metrics_compared=0; no comparison is never GREEN"})
         if row.get("passed") is True:
-            refused = [str(r.get("id")) for r in row.get("results", [])
+            refused = [str(r.get("id") or "") for r in row.get("results", [])
                        if r.get("verdict") == "CANNOT-MEASURE"]
             if refused:
                 violations.append({
@@ -854,7 +865,7 @@ def _selftest() -> int:
                  "command": f"{py} -c \"import json; print(json.dumps({{'ms': 30.0}}))\"",
                  "parse_mode": "json_key", "parse_pattern": "ms"},
                 {"id": "basic.median_probe", "tier": "basic", "direction": "lower_is_better",
-                 "ceiling": 1000.0, "command": f'{py} "{counter.resolve()}"',
+                 "ceiling": 1000.0, "command": f'{py} "{counter}"',
                  "parse_mode": "json_key", "parse_pattern": "ms"},
             ],
         }
