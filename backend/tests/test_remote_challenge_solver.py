@@ -53,7 +53,14 @@ def solver_off(monkeypatch):
 
 @pytest.fixture()
 def solver_default(monkeypatch):
-    """Unset = ON since 2026-10-31 (see the knob's docstring for the measurement)."""
+    """Unset = ON since 2026-10-31 (see the knob's docstring for the measurement).
+
+    The measured decision (AGENTS.md, "The knob"): with the solver OFF the CDN
+    refuses both yt-dlp's muxed 360p URL and the anonymized InnerTube tier, so
+    every preview click fell to the window-HLS remux (18.3 s to canplay on a
+    98%-CPU box vs a 2 131 ms card arm with the solver ON). Deleting the env
+    var is therefore NOT a revert - the OFF arm is `=0` (or false/no/off).
+    """
     monkeypatch.delenv(ENV, raising=False)
     monkeypatch.setattr(ytdlp_guard, "_EJS_STATE_REPORTED", False, raising=False)
     return True
@@ -66,6 +73,43 @@ def test_enabled_grant_lands_in_sanitize_opts(solver_on):
     out = sanitize_ytdlp_opts({"extractor_args": {"youtube": {"fetch_pot": ["auto"]}}})
     assert "ejs:github" in out["remote_components"]
     assert out["remote_components"] == list(EJS_REMOTE_SOLVER_COMPONENTS)
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "expected"),
+    [("solver_on", True), ("solver_default", True), ("solver_off", False)],
+    ids=["explicit-on", "unset-is-on", "explicit-off"],
+)
+def test_both_arms_of_the_knob_land_in_sanitize_opts(request, fixture_name, expected):
+    """THE SEAM SEES BOTH ARMS OF THE KNOB, explicitly.
+
+    The earlier seam test only proved the enabled arm. That left the disable arm
+    dependent on other tests, and the arm that matters for security ("can the
+    operator actually turn it off?") was never asserted at the decision point.
+
+    It also pins the default the code actually implements, not the one the
+    stale comment claimed: `unset` is ON (the 2026-10-31 measured decision) and
+    only `=0`/false/no/off reverts. Both arms are asserted here because the
+    grant is a security decision in EITHER direction - silently granting remote
+    code execution and silently blocking it are both silent regressions.
+
+    The fixture is resolved through `request.getfixturevalue` so the arm is
+    actually established (setenv/delenv + the once-flags reset) - naming it in
+    the parametrize table alone would leave the OFF arm running against a
+    process env the test never set, which is exactly how a "both arms" test
+    ends up asserting ON three times.
+    """
+    request.getfixturevalue(fixture_name)
+    assert execute_remote_challenge_solver() is expected, fixture_name
+    out = sanitize_ytdlp_opts({})
+    if expected:
+        assert out["remote_components"] == list(
+            EJS_REMOTE_SOLVER_COMPONENTS
+        ), fixture_name
+    else:
+        # The knob is OFF, so the seam must EMPTY the key rather than inherit
+        # it - a caller's own value must not survive into the effective opts.
+        assert out["remote_components"] == [], fixture_name
 
 
 def test_enabled_grant_survives_a_caller_that_omits_everything(solver_on):
@@ -143,9 +187,19 @@ def test_channel_seam_gets_the_grant_too(solver_on):
 # --- the grant is revocable --------------------------------------------------
 
 def test_unset_means_the_grant_is_on(solver_default):
-    """Unset = ON: without the solver, yt-dlp's muxed URL carries no solved
-    ``n=`` and the CDN refuses it (measured 2026-10-31 on dQw4w9WgXcQ), which
-    drops every click onto the window-HLS remux. ``=0`` is the revert."""
+    """Unset = ON (measured decision, 2026-10-31), NOT deny-by-default.
+
+    Without the solver, yt-dlp's muxed 360p URL carries no solved ``n=`` and
+    the CDN answers 403 on it AND on the anonymized InnerTube tier, so every
+    preview click dropped to the window-HLS remux: measured 18.3 s to canplay
+    on a 98%-CPU box, against a 2 131 ms card arm with the solver ON. That
+    measurement is why the default is ON - AGENTS.md records the decision and
+    names it, and the knob's own docstring repeats it.
+
+    The revert is ``=0``/false/no/off, and unsetting is NOT one any more: this
+    test is what makes an accidental flip back to ``default=False`` fail
+    instead of silently costing previews a remux per click.
+    """
     assert execute_remote_challenge_solver() is True
     assert sanitize_ytdlp_opts({})["remote_components"] == list(
         EJS_REMOTE_SOLVER_COMPONENTS
@@ -157,7 +211,9 @@ def test_turning_it_off_restores_the_previous_behaviour(solver_off):
 
     Set to 0/false/no/off => the key is explicitly emptied, so the previous
     safe-but-blocked behaviour (no remote fetch, challenge unsolved) returns
-    rather than depending on a caller's opts.
+    rather than depending on a caller's opts. This is the only OFF arm: unset
+    stays ON (see test_unset_means_the_grant_is_on), so an operator who
+    deletes the variable has NOT reverted anything.
     """
     for raw in ("0", "false", "no", "off", "OFF", " False "):
         import os

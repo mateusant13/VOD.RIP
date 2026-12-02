@@ -1,4 +1,9 @@
-"""Single gate for all yt-dlp — blocks getpot_wpc (Chrome); allows bgutil PO plugin."""
+"""Single gate for all yt-dlp — blocks getpot_wpc (Chrome); allows bgutil PO plugin.
+
+Also decides the remote n-challenge solver grant (`remote_components`), which
+is ON by default (measured 2026-10-31) and reverted only by
+`VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER=0`.
+"""
 
 from __future__ import annotations
 
@@ -383,11 +388,31 @@ def assert_ytdlp_safe() -> None:
 # a real, permanent trust grant, not a toggle we can pretend is free.
 #
 # THE KNOB. `VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER` reads as what it does.
-# It is deliberately named "execute" so nobody enables it by accident. Set it
-# to 1/true/yes/on to allow; 0/false/no/off (or unset — the default) forbids.
-# ONE documented way to turn it off: set it to `0`. That restores the previous
-# behaviour exactly: no remote fetch and no remote execution. Whether that
-# currently costs the audio-only formats is NO LONGER REPRODUCIBLE on this box.
+# It is deliberately named "execute" so nobody enables it by accident.
+# THE DEFAULT IS ON, NOT OFF. UNSET MEANS ON — the default — because the
+# measured decision on 2026-10-31 (AGENTS.md, "The knob") decided it that way:
+# with the solver OFF, yt-dlp mints a muxed 360p URL whose `n=` is unsolved
+# and the CDN answers 403 on it AND on the anonymized InnerTube tier, so every
+# preview click fell to the window-HLS remux (measured 18.3 s to `canplay` on a
+# 98%-CPU box; the card arm with the solver ON measured 2 131 ms). An earlier
+# version of this comment said "(or unset — the default) forbids", which was
+# false about its own default: `_env_flag(..., default=True)` below and the
+# OFF-by-default wording contradicted each other, and following the comment
+# would have flipped the default and cost previews 18.3 s of remux per click.
+# THE THREE ARMS, EXPLICITLY:
+#   unset              -> ON   (the measured default; deleting the var is NOT
+#                              a revert any more, unlike before 2026-10-31)
+#   1/true/yes/on      -> ON
+#   0/false/no/off    -> OFF  (the ONE documented revert, and ONLY that)
+# The OFF arm is not a hint: `_apply_remote_challenge_solver` OVERWRITES
+# `remote_components` with [] and ALSO PURGES the cached solver scripts
+# (`_purge_cached_solver_script`), because yt-dlp's `_cached_source` reads
+# `<cachedir>/challenge-solver/{core,lib}.json` WITHOUT consulting
+# `remote_components` — so clearing the key alone would stop the FETCH but keep
+# EXECUTING the cached script, and "I set it to 0" would be a false claim.
+# `test_remote_challenge_solver.py` asserts all three arms at the seam and
+# pins the purge file list against the installed yt-dlp's own `ScriptType`
+# values.
 #
 # RE-MEASURED 2026-10-06, and this line used to over-claim. It previously said
 # the challenge "cannot be solved and every audio-only itag (140/251) drops
@@ -443,14 +468,27 @@ def _env_flag(name: str, default: bool = False) -> bool:
 def execute_remote_challenge_solver() -> bool:
     """Whether yt-dlp may download+execute the remote n-challenge solver.
 
-    Default TRUE since 2026-10-31, on a measurement that decided it: with the
-    solver OFF, yt-dlp's MUXED 360p URL for dQw4w9WgXcQ (``n=`` unsolved) was
-    REFUSED by the CDN and the anonymized InnerTube tier was refused too, so
-    every click fell to the window-HLS remux (2.7-6.4 s of the click); with it
-    ON, the same tier answered 206 and a flat MP4 plays without a remux. The
-    knob is still one env var to answer "is this box executing remote JS?";
-    ``VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER=0`` restores the old behaviour
-    exactly (no remote fetch, no remote execution).
+    UNSET MEANS ON. This is a measured decision, recorded in AGENTS.md ("The
+    knob"): on 2026-10-31, with the solver OFF, yt-dlp mints a muxed 360p URL
+    whose ``n=`` is unsolved and the CDN answers 403 on it AND on the
+    anonymized InnerTube tier, so every preview click fell to the window-HLS
+    remux — measured 18.3 s to ``canplay`` on a 98%-CPU box; with it ON, the
+    same tier answered 206 and the card arm measured 2 131 ms. So the default
+    is ON and flipping it to OFF would cost previews that remux per click.
+
+    THE THREE ARMS:
+      * unset             -> ON  (the default; NOT a revert any more)
+      * ``1/true/yes/on`` -> ON
+      * ``0/false/no/off``-> OFF (the ONE documented revert, and ONLY that)
+
+    The OFF arm is a real revert, not a hint: ``_apply_remote_challenge_solver``
+    overwrites ``remote_components`` with ``[]`` so a caller cannot smuggle the
+    grant back in, AND purges the cached ``challenge-solver/{core,lib}.json``
+    scripts, because yt-dlp reads those back WITHOUT consulting
+    ``remote_components``. "Off" therefore means no fetch and no execution.
+
+    The knob stays one env var so "is this box executing remote JS?" is a
+    one-line answer.
     """
     return _env_flag(_EXECUTE_REMOTE_SOLVER_ENV, default=True)
 
@@ -486,8 +524,9 @@ def _report_ejs_state_once() -> None:
     _EJS_STATE_REPORTED = True
     if not execute_remote_challenge_solver():
         logger.info(
-            "yt-dlp remote challenge solver DISABLED (%s not set) — n-challenge "
-            "stays unsolved, audio-only formats absent",
+            "yt-dlp remote challenge solver DISABLED (%s=0; UNSET WOULD BE ON "
+            "— the 2026-10-31 measured default) — n-challenge stays unsolved, "
+            "audio-only formats absent",
             _EXECUTE_REMOTE_SOLVER_ENV,
         )
         return
@@ -581,7 +620,8 @@ def sanitize_ytdlp_opts(opts: dict[str, Any]) -> dict[str, Any]:
 
     Also decides `remote_components` — the option that lets yt-dlp download and
     execute the remote n-challenge solver. See the block comment above it; the
-    knob is VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER (=0 reverts).
+    knob is VODRIP_YT_EXECUTE_REMOTE_CHALLENGE_SOLVER, where UNSET MEANS ON
+    (measured 2026-10-31) and ONLY `=0` (or false/no/off) reverts.
     """
     out = dict(opts)
     ext = out.get("extractor_args")
