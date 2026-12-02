@@ -1,4 +1,12 @@
-lane_id	scope	owns	branch	worktree	dispatched_at	state	contact
+# CORRECTED 2026-12-02 (drift note, no lane rows changed): 22 data rows below; 7 of
+# them still name off-root worktrees under I:/TEMP (wt-clip-editor :4,
+# wt-flake-hunt :7, wt-obsv :8, wt-prod-polish :9, wt-rateui :10,
+# wt-sbfix-review :12, wt-shorts-boundary :14). Those 7 are junctioned lanes the
+# migration refused, so they are correctly still off-root - but they are part of
+# the 61 off-root strays measured 2026-12-02 (see the DRIFT clause in
+# scripts/worktree-roots.tsv :61), against the unchanged owner ceiling of 10.
+# The remaining 15 rows point under I:/vod-rip-wt. Row count is unchanged; this
+# comment only records the measurement the rows are being compared against.
 wt-archivescratch	auto-registered 3 uncommitted at 2026-10-05T16:36:03Z; NOT a dispatch claim	_commitmsg.txt,_probe_live.py,_probe_nul.py	agent/archive-scratch-tmp	I:/vod-rip-wt/unsure/wt-archivescratch	2026-10-05T16:36:03Z	wip	measured by workspace-status lane
 wt-audiofmt2	auto-registered unmerged+2 uncommitted at 2026-10-05T16:36:03Z; NOT a dispatch claim	evidence/pytest-dl.txt,pytest-hls.txt	agent/audio-only-both-sites	I:/vod-rip-wt/wip/wt-audiofmt2	2026-10-05T16:36:03Z	wip	measured by workspace-status lane
 wt-clip-editor	auto-registered unmerged+3 uncommitted at 2026-10-05T16:36:03Z; NOT a dispatch claim	tmp_tsc.txt,tmp_vt.txt,tmp_vt2.txt	agent/clip-editor	I:/TEMP/wt-clip-editor	2026-10-05T16:36:03Z	wip	measured by workspace-status lane
