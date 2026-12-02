@@ -3,7 +3,7 @@ r"""Session cookie bridge store — per-platform keep-listed cookies, encrypted 
 The local extension (Get-cookies.txt-LOCALLY fork) pushes cookie diffs for
 kick.com / youtube.com / twitch.tv; this service keeps only the names each
 downloader actually needs (see KEEP_LISTS) and stores values AES-encrypted
-via token_crypto (machine-derived key, no user password).
+via token_crypto (random per-install key file, no user password).
 
 Storage: `%APPDATA%/VOD.RIP/cookies.db` — its OWN file, NOT the archive.
 Override with VODRIP_COOKIE_DB (the module self-check uses it to stay off the
@@ -30,7 +30,12 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from services.token_crypto import CookieDecryptError, decrypt_token, encrypt_token
+from services.token_crypto import (
+    CookieDecryptError,
+    decrypt_token,
+    encrypt_token,
+    reencrypt_token,
+)
 from services.settings import _get_appdata_dir
 
 logger = logging.getLogger(__name__)
@@ -259,6 +264,35 @@ _conns: list[sqlite3.Connection] = []
 _payload_cache: dict[tuple[str, str], str] = {}
 
 
+def _migrate_token_key_rows(conn: sqlite3.Connection) -> int:
+    """Rewrite old hostname-derived ciphertexts under the per-install key.
+
+    Runs once per connection/schema init, before any read, so an install that
+    upgrades in place keeps its sessions. Rows neither key can read are left
+    untouched — the existing undecryptable-row purge owns those. Returns the
+    number of rewritten rows (0 on an already-migrated store).
+    """
+    rows = conn.execute(
+        "SELECT platform, name, domain, value_enc FROM session_cookies"
+    ).fetchall()
+    updates: list[tuple] = []
+    for row in rows:
+        try:
+            current = reencrypt_token(row["value_enc"])
+        except CookieDecryptError:
+            continue
+        if current != row["value_enc"]:
+            updates.append((current, row["platform"], row["name"], row["domain"]))
+    if updates:
+        with conn:
+            conn.executemany(
+                "UPDATE session_cookies SET value_enc = ? "
+                "WHERE platform = ? AND name = ? AND domain = ?",
+                updates,
+            )
+    return len(updates)
+
+
 def get_conn() -> sqlite3.Connection:
     """Shared WAL connection, schema initialized on first use (same pattern
     as archive_db — two module-level connections to one WAL file are safe)."""
@@ -301,6 +335,7 @@ def get_conn() -> sqlite3.Connection:
             # executescript() too, doubling the cost of the first get_conn.
             _conn.executescript(SCHEMA)
             _conn.commit()
+            _migrate_token_key_rows(_conn)
             _schema_ready = True
         return _conn
 
