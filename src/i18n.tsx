@@ -753,6 +753,7 @@ const ptBR: Record<string, string> = {
   'cookieBridge.extensionInstalled': 'instalada',
   'cookieBridge.extensionNotInstalled': 'não instalada',
   'cookieBridge.extensionUnknown': 'indeterminada (sem sinal da extensão)',
+  'cookieBridge.tokenHidden': 'O token de pareamento é exibido apenas para a extensão instalada; este painel não o lê.',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Legendas pausadas',
   'captionsPark.noSession':
@@ -1026,6 +1027,7 @@ const en: Record<string, string> = {
   'cookieBridge.extensionInstalled': 'installed',
   'cookieBridge.extensionNotInstalled': 'not installed',
   'cookieBridge.extensionUnknown': 'unknown (no signal from the extension)',
+  'cookieBridge.tokenHidden': 'The pairing token is shown only to the installed extension; this panel does not read it.',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Captions paused',
   'captionsPark.noSession':
@@ -1757,6 +1759,7 @@ const es: Record<string, string> = {
   'cookieBridge.extensionInstalled': 'instalada',
   'cookieBridge.extensionNotInstalled': 'no instalada',
   'cookieBridge.extensionUnknown': 'desconocida (sin señal de la extensión)',
+  'cookieBridge.tokenHidden': 'El token de emparejamiento solo se muestra a la extensión instalada; este panel no lo lee.',
   // ── Age-gated caption park (captionsPark.*) ───────────────────────
   'captionsPark.title': 'Subtítulos pausados',
   'captionsPark.noSession':

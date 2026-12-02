@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, FolderOpen, Loader2, ShieldCheck, ShieldOff } from 'lucide-react';
+import { ExternalLink, FolderOpen, Loader2, ShieldCheck, ShieldOff } from 'lucide-react';
 import { apiGet, apiPost } from '../hooks/useApiClient';
 import InfoHint from './InfoHint';
 import ExtensionWaitOverlay from './ExtensionWaitOverlay';
@@ -71,13 +71,11 @@ export default function CookieBridgeSection({
   onStatusChange?: (status: BridgeStatus) => void;
 }) {
   const [status, setStatus] = useState<BridgeStatus | null>(null);
-  const [token, setToken] = useState('');
   const [ext, setExt] = useState<ExtSource | null>(null);
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState(false);
   const [silentInstalling, setSilentInstalling] = useState(false);
   const [waitOpen, setWaitOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,12 +90,11 @@ export default function CookieBridgeSection({
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t('Cookie Bridge API unreachable.'));
     }
-    try {
-      const t_ = await apiGet<{ token: string }>('/api/session/cookies/token');
-      setToken(t_.token);
-    } catch {
-      /* keep last known */
-    }
+    // The paired token is NOT fetched. GET /api/session/cookies/token answers
+    // only the installed chrome extension, because that token is the sole gate
+    // on /pull's keep-listed session cookies and no web page may hold it — and
+    // this panel is a web page. Pairing state (from /status) is what it can
+    // honestly show; the extension pairs itself on its own push.
     try {
       const src = await apiGet<ExtSource>('/api/session/cookies/extension/source');
       setExt(src);
@@ -142,26 +139,6 @@ export default function CookieBridgeSection({
       return;
     }
     setImporting(false);
-  };
-
-  const clearStored = async () => {
-    if (!status || busy || clearing || !token) return;
-    if (!window.confirm(t('Delete all stored bridge cookies from this machine?'))) return;
-    setClearing(true);
-    setError(null);
-    try {
-      const res = await apiPost<{ cleared: number }>(
-        '/api/session/cookies/clear',
-        {},
-        { headers: { 'X-Cookie-Bridge-Token': token } },
-      );
-      if (res.cleared > 0) {
-        await refresh();
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('Could not clear stored cookies — backend unreachable?'));
-    }
-    setClearing(false);
   };
 
   const toggle = async () => {
@@ -244,18 +221,26 @@ export default function CookieBridgeSection({
     }
   };
 
-  const copyToken = async () => {
-    try {
-      await navigator.clipboard.writeText(token);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard unavailable (non-secure context) — user can select manually */
-    }
-  };
-
+  const paired = Boolean(status?.paired);
   const enabled = status?.enabled ?? true;
   const platforms = status?.platforms ?? {};
+
+  // Clearing needs the bridge token, which only the installed extension may
+  // read; this panel cannot hold it, so it cannot authenticate a revoke
+  // either. Disable the control instead of silently failing it.
+  const clearStored = async () => {
+    if (!paired || busy || clearing || !enabled) return;
+    if (!window.confirm(t('Delete all stored bridge cookies from this machine?'))) return;
+    setClearing(true);
+    setError(null);
+    try {
+      await apiPost<{ cleared: number }>('/api/session/cookies/clear', {});
+      await refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t('Could not clear stored cookies — backend unreachable?'));
+    }
+    setClearing(false);
+  };
 
   const installState = status ? detectCookieExtensionInstallState(status) : 'unknown';
   return (
@@ -301,7 +286,7 @@ export default function CookieBridgeSection({
       <button
         type="button"
         onClick={() => void clearStored()}
-        disabled={!status || busy || clearing || !token || !enabled}
+        disabled={!paired || busy || clearing || !enabled}
         className="self-start bg-zinc-900 text-red-400 font-black uppercase px-3 py-2 text-[11px] border-2 border-red-900 hover:border-red-500 disabled:opacity-50"
       >
         {clearing ? <Loader2 size={13} className="animate-spin inline" /> : null}
@@ -350,25 +335,9 @@ export default function CookieBridgeSection({
         </span>
       </div>
 
-      {token ? (
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            readOnly
-            value={token}
-            onFocus={(e) => e.target.select()}
-            className="flex-1 min-w-0 bg-zinc-950 border-2 border-zinc-800 text-white font-mono py-2 px-2.5 text-xs focus:outline-none focus:border-white"
-          />
-          <button
-            type="button"
-            onClick={() => void copyToken()}
-            className="bg-zinc-900 text-zinc-200 font-black uppercase px-3 py-2 text-[11px] border-2 border-zinc-600 hover:border-white hover:text-white flex items-center gap-1.5 shrink-0"
-          >
-            {copied ? <Check size={13} /> : <Copy size={13} />}
-            {copied ? t('Copied') : t('Copy')}
-          </button>
-        </div>
-      ) : null}
+      <p className="text-[11px] text-zinc-500 font-mono leading-relaxed">
+        {t('cookieBridge.tokenHidden')}
+      </p>
 
       {ext?.ready ? (
         <div className="flex flex-col gap-2 border-t-2 border-zinc-800 pt-2.5">

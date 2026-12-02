@@ -62,6 +62,98 @@ router = APIRouter(tags=["cookie-bridge"])
 _PAIR_LOCK = threading.Lock()
 
 
+def _installed_extension_id() -> str:
+    """The id of the extension this app actually installed ('' when unknown).
+
+    Two sources, both real install facts: the packed crx key (`_ext_id()`, the
+    only id a `manifest.json` `key` install can have) and the id recorded from
+    a push or a verified install (`_extension_origin()` of a request that
+    talked to us, or the driver's report). An unpacked load gets a FOLDER
+    -derived id the crx key cannot know, which is why the recorded one is a
+    co-equal answer rather than a fallback.
+    """
+    recorded = str(_AUTO_INSTALL_STATE.get("extension_id") or "").strip().lower()
+    packed = (_ext_id() or "").strip().lower()
+    known = [i for i in (recorded, packed) if i]
+    if not known:
+        return ""
+    if len(set(known)) == 1:
+        return known[0]
+    # Both facts are about the SAME install (the marker is written by a push
+    # or a driver run for the extension the crx stages), so a disagreement
+    # means one of them is stale. Prefer the recorded one: it was observed on
+    # the wire, `_ext_id()` only describes a key that may never have shipped.
+    return recorded
+
+
+def _require_extension_origin(request: Request) -> str:
+    """Allow the request through only if its Origin IS the installed extension.
+
+    SECURITY BOUNDARY (SecurityReview finding, high). `GET /api/session/cookies
+    /token` hands out the paired token, and that token is the ONLY gate on
+    `GET /api/session/cookies/pull`, which serves keep-listed kick/youtube/
+    twitch session cookies. Checking `_require_loopback` + the enabled flag
+    alone let ANY chrome-extension:// origin read it — including an id belonging
+    to some OTHER extension, which a web page cannot forge but a locally
+    installed one can. The same un-anchored prefix also let any extension origin
+    REPLACE the paired token through `_pair_token`.
+
+    A browser sets `Origin: chrome-extension://<id>` and only sends it for the
+    extension that id names, so comparing the id to the installed one is the
+    real identity check. Returns the accepted id, or 403.
+
+    When nothing is known about the installed extension (no crx staged AND no
+    push/driver run yet) there is no identity to compare against, and refusing
+    every push would make a first install un-pairable: the extension's own POST
+    is what records the id. That one case is accepted, so a brand-new box still
+    pairs; the id it presents is then the installed one for the rest of the
+    install's life.
+    """
+    ext_id = _extension_origin(request)
+    if not ext_id:
+        raise HTTPException(status_code=403, detail="extension origin required")
+    return _require_extension_origin_id(ext_id)
+
+
+def _verified_ext_id(request: Request) -> Optional[str]:
+    """The verified installed extension id this request carries, or None.
+
+    An Origin that names the installed extension is returned (it may pair).
+    An Origin naming a DIFFERENT extension is refused here — a `_pair_token`
+    re-pair must not be reachable by an id this app never installed. A request
+    with no extension Origin at all (the app's own loopback callers) is
+    `None`, which keeps them pairing but never lets them re-pair.
+
+    The refusal uses the route's existing "token mismatch" detail: that is the
+    module's convention for a pairing attempt that may not change the paired
+    token, and this is the same refusal for a different reason.
+    """
+    ext_id = _extension_origin(request)
+    if not ext_id:
+        return None
+    try:
+        return _require_extension_origin_id(ext_id)
+    except HTTPException as exc:
+        raise HTTPException(status_code=exc.status_code, detail="token mismatch") from exc
+
+
+def _require_extension_origin_id(ext_id: str) -> str:
+    installed = _installed_extension_id()
+    if not installed:
+        # No install recorded anywhere yet (no staged crx AND no push/driver
+        # run): the push itself is what records the id, so accept it — see
+        # `_require_extension_origin`.
+        return ext_id
+    if ext_id != installed:
+        logger.warning(
+            "cookie bridge refused foreign extension origin=%s installed=%s",
+            ext_id,
+            installed,
+        )
+        raise HTTPException(status_code=403, detail="unknown extension origin")
+    return ext_id
+
+
 def _require_platform(platform: str) -> str:
     p = (platform or "").strip().lower()
     if p not in cookie_store.PLATFORMS:
@@ -1056,6 +1148,10 @@ def _pair_token(token: str, ext_id: Optional[str]) -> None:
     is the authoritative one for its own storage, and refusing it left the
     bridge stuck at 403 forever. A loopback caller cannot re-pair -- it has no
     extension origin -- so the 403 below is still the app's guard.
+
+    `ext_id` is only ever a VERIFIED id (`_require_extension_origin` on the way
+    in): an unknown chrome-extension:// origin is refused before it reaches
+    here, so this re-pair cannot be moved by a foreign extension.
     """
     with _PAIR_LOCK:
         # Re-read inside the lock: the caller's settings_mgr.get() can be stale
@@ -1267,7 +1363,7 @@ async def session_cookies_ingest(request: Request, body: dict):
     # inline here, so a pairing push parked every route behind file IO on the
     # event loop -- the same defect 23c600f9 fixed for the store itself. One
     # worker thread, one lock acquisition, exactly as before.
-    await run_in_threadpool(_pair_token, token, _extension_origin(request))
+    await run_in_threadpool(_pair_token, token, _verified_ext_id(request))
     cookies = body.get("cookies")
     if not isinstance(cookies, list):
         raise HTTPException(status_code=422, detail="cookies must be a list")
@@ -1302,28 +1398,21 @@ async def session_cookies_pull(request: Request, platform: str, token: Optional[
 
 @router.get("/api/session/cookies/token")
 async def session_cookies_token(request: Request, token: Optional[str] = None):
-    """Return the paired bridge token (Settings diagnostics + extension pairing)."""
+    """Return the paired bridge token to the INSTALLED extension only.
+
+    The token is the sole gate on /pull's keep-listed cookies, so it is served
+    only to an Origin that matches this app's recorded extension id — see
+    `_require_extension_origin` for the finding. It is NOT served to a bare
+    loopback caller: Settings' diagnostics field reads settings.json directly
+    and the extension's own POST is what pairs, so no honest caller needs it
+    and the read would hand the cookie-store key to anything that already
+    passed `_require_loopback`.
+    """
     _require_loopback(request)
-    ext_id = _extension_origin(request)
-    if ext_id:
-        # The extension must be able to LEARN the token, otherwise a token
-        # mismatch is unrecoverable (it asks for the token, the token check
-        # rejects it, forever). See _extension_origin.
-        if not settings_mgr.get().cookie_bridge_enabled:
-            raise HTTPException(status_code=403, detail="cookie bridge disabled")
-        logger.info("token endpoint served to extension origin=%s", ext_id)
-    else:
-        # THE APP IS ASKING FOR THE TOKEN IT NEEDS TO SHOW. Requiring the token
-        # to read the token is the pairing deadlock this module documents for
-        # the extension - it was still true for the app itself: Settings called
-        # GET /token with no token, got 403 "invalid or missing bridge token"
-        # and swallowed it, so the field never filled. The API log carried 151
-        # of them (owner's box, 2026-11-08). A loopback request that already
-        # passed `_require_loopback` can read settings.json where this token
-        # lives (see `_extension_origin`'s trust argument), so serving it adds
-        # no reach; the token still gates every write (/cookies, /clear, /pull).
-        ip = request.client.host if request.client else "unknown"
-        logger.info("token endpoint accessed by %s", ip)
+    ext_id = _require_extension_origin(request)
+    if not settings_mgr.get().cookie_bridge_enabled:
+        raise HTTPException(status_code=403, detail="cookie bridge disabled")
+    logger.info("token endpoint served to extension origin=%s", ext_id)
     return {"token": _paired_token()}
 
 

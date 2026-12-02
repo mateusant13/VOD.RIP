@@ -462,7 +462,12 @@ def _isolated_state(monkeypatch, tmp_path):
     import services.cookie_store as cookie_store_mod
     cookie_store_mod._conn = None
     cookie_store_mod._schema_ready = False
-    _make_crx_and_pem(tmp_path)
+    _, _, ext_id = _make_crx_and_pem(tmp_path)
+    # The extension identity the app's staged crx declares; `_extension_origin()`
+    # is derived from the same pem, so the origin used in these tests is THE
+    # INSTALLED one, and the router's origin check accepts it (see
+    # test_cookie_bridge_origin.py for the check itself).
+    globals()["_EXT_ID"] = ext_id
     with cb._AUTO_INSTALL_LOCK:
         cb._AUTO_INSTALL_STATE.update(
             state="idle", installed=False, extension_id="", error=None,
@@ -571,31 +576,38 @@ async def test_pull_rejects_wrong_token(client):
 
 
 
-async def test_token_serves_the_loopback_app_without_a_token(client):
-    """GET /token is readable by the app itself; every WRITE still needs the token.
+async def test_token_refuses_the_loopback_app_without_an_extension(client):
+    """GET /token is extension-only; every WRITE still needs the token.
 
-    The old contract here was "403 without the token", and it was the pairing
-    deadlock for the app rather than a protection: Settings asked for the token
-    it needs to display, got 403, swallowed it, and the field never filled - 151
-    refusals in the owner's API log (2026-11-08). A loopback caller has already
-    passed `_require_loopback` and can read settings.json, where this token
-    lives, so serving it adds no reach. The gate that matters is pinned directly
-    below on /pull and /cookies.
+    The old contract served the token to any loopback caller. That was the
+    pairing deadlock for the app rather than a protection: Settings asked for
+    the token it needs to display, got 403, swallowed it, and the field never
+    filled - 151 refusals in the owner's API log (2026-11-08). But the token is
+    the SOLE gate on /pull's keep-listed session cookies, so a loopback caller
+    that can already read settings.json is not a reason to hand it out; the app
+    reads settings.json directly and the extension pairs by POSTing. The gate
+    that matters is pinned directly below on /pull and /cookies, and the
+    extension-identity gate has its own file: test_cookie_bridge_origin.py.
     """
     await _pair_with_token(client, "tok-1")
     resp = await client.get("/api/session/cookies/token", timeout=10.0)
-    assert resp.status_code == 200
-    assert resp.json()["token"] == "tok-1"
+    assert resp.status_code == 403
+    assert "token" not in resp.text
 
 
 async def test_token_accepts_header_token(client):
+    """A token on its own never served /token: identity is the gate, not the token.
+
+    The header still authenticates every WRITE (/pull, /clear, /cookies); it
+    just does not turn a non-extension caller into one.
+    """
     await _pair_with_token(client, "tok-1")
     resp = await client.get(
         "/api/session/cookies/token",
         headers={"X-Cookie-Bridge-Token": "tok-1"},
      timeout=10.0)
-    assert resp.status_code == 200
-    assert resp.json()["token"] == "tok-1"
+    assert resp.status_code == 403
+    assert "token" not in resp.text
 
 
 async def test_pull_rejects_a_wrong_token(client):
@@ -746,7 +758,12 @@ async def test_auto_install_runs_when_paired_but_extension_unproven(client, monk
     assert len(_auto_install_threads(captured)) == 1, "a paired token alone must not skip the install"
 
 
-_EXT_ORIGIN = "chrome-extension://dhigalkfljfbfhakdbimadcamcmeimon"
+_EXT_ID = ""  # set by the autouse fixture to the staged crx's derived id
+
+
+def _extension_origin() -> str:
+    """The Origin of the extension the staged crx declares (the installed id)."""
+    return f"chrome-extension://{_EXT_ID}"
 
 
 async def test_extension_origin_can_repair_a_mismatched_token(client):
@@ -768,14 +785,14 @@ async def test_extension_origin_can_repair_a_mismatched_token(client):
     resp = await client.post(
         "/api/session/cookies",
         json={"token": "tok-2", "cookies": []},
-        headers={"Origin": _EXT_ORIGIN},
+        headers={"Origin": _extension_origin()},
      timeout=10.0)
     assert resp.status_code == 200, resp.text
     assert cb._paired_token() == "tok-2", "the extension's token is adopted"
     status = (await client.get("/api/session/cookies/status", timeout=10.0)).json()
     assert status["paired"] is True
     assert status["auto_install"]["installed"] is True, "an accepted push proves the install"
-    assert status["auto_install"]["extension_id"] == _EXT_ORIGIN.rsplit("/", 1)[-1]
+    assert status["auto_install"]["extension_id"] == _EXT_ID
 
 
 async def test_plain_web_origin_still_cannot_repair(client):
@@ -797,7 +814,7 @@ async def test_token_endpoint_serves_extension_origin(client):
     first = await client.post("/api/session/cookies", json={"token": "tok-1", "cookies": []}, timeout=10.0)
     assert first.status_code == 200
 
-    ok = await client.get("/api/session/cookies/token", headers={"Origin": _EXT_ORIGIN}, timeout=10.0)
+    ok = await client.get("/api/session/cookies/token", headers={"Origin": _extension_origin()}, timeout=10.0)
     assert ok.status_code == 200
     assert ok.json()["token"] == "tok-1"
 

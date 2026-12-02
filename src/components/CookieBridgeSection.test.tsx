@@ -39,7 +39,8 @@ function mockFetch(overrides: Record<string, unknown> = {}) {
       return new Response(JSON.stringify({ ...STATUS, auto_install }), { status: 200 });
     }
     if (url.includes('/api/session/cookies/token')) {
-      return new Response(JSON.stringify({ token: 'pair-abc' }), { status: 200 });
+      // /token is extension-origin only: this panel is a web page, so it gets 403.
+      return new Response(JSON.stringify({ detail: 'extension origin required' }), { status: 403 });
     }
     if (url.includes('/api/session/cookies/extension/source')) {
       return new Response(JSON.stringify(SOURCE), { status: 200 });
