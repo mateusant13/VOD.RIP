@@ -1,49 +1,10 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "14e521c2",
-  "generated_at": "2026-11-30T10:20:40Z",
-  "total_tracked_files": 1850,
-  "feature_count": 16,
-  "contract_features": [
-    {
-      "id": "research-thread",
-      "status": "tracked-at-base",
-      "files": ["backend/services/research.py", "scripts/vodrip-research.py"],
-      "file_count": 2,
-      "verify_cmd": "python scripts/vodrip-research.py thread QUERY --days 7 --json"
-    },
-    {
-      "id": "stitch",
-      "status": "pending-seat-merge",
-      "files": ["backend/services/stitch.py", "scripts/vodrip-stitch.py", "backend/tests/test_stitch.py"],
-      "file_count": 3,
-      "verify_cmd": "python -m pytest backend/tests/test_stitch.py -q"
-    },
-    {
-      "id": "hour-titles-lfm25-mini",
-      "status": "pending-seat-merge",
-      "files": ["backend/services/hour_titles.py", "scripts/fetch-lfm25-mini.py", "backend/tests/test_hour_titles.py"],
-      "file_count": 3,
-      "verify_cmd": "python -m pytest backend/tests/test_hour_titles.py -q"
-    },
-    {
-      "id": "gallery-api-ui",
-      "status": "pending-seat-merge",
-      "files": ["backend/routers/gallery.py", "src/components/GalleryView.tsx"],
-      "file_count": 2,
-      "verify_cmd": "curl -s http://localhost:7897/api/gallery | python -m json.tool"
-    },
-    {
-      "id": "vod-twins",
-      "status": "pending-seat-merge",
-      "files": ["backend/services/vod_twins.py", "backend/tests/test_vod_twins.py", "backend/tests/test_vod_twins_contract.py"],
-      "file_count": 3,
-      "verify_cmd": "python -m pytest backend/tests/test_vod_twins.py backend/tests/test_vod_twins_contract.py -q"
-    }
-  ],
-  "contract_pending_file_count": 11,
-  "contract_projected_total_tracked_files": 1858,
+  "git_head": "497c9e69",
+  "generated_at": "2026-12-02T09:07:58Z",
+  "total_tracked_files": 1879,
+  "feature_count": 15,
   "features": [
     {
       "id": "backend",
@@ -69,6 +30,7 @@
         "backend/routers/disk.py",
         "backend/routers/downloads.py",
         "backend/routers/entities.py",
+        "backend/routers/gallery.py",
         "backend/routers/info.py",
         "backend/routers/live.py",
         "backend/routers/preview.py",
@@ -140,6 +102,7 @@
         "backend/services/gpu_detect.py",
         "backend/services/heavy_cache.py",
         "backend/services/hidden_spawn.py",
+        "backend/services/hour_titles.py",
         "backend/services/http_body.py",
         "backend/services/http_fingerprint.py",
         "backend/services/http_opener.py",
@@ -198,6 +161,7 @@
         "backend/services/shutdown_util.py",
         "backend/services/single_instance.py",
         "backend/services/size_estimate.py",
+        "backend/services/stitch.py",
         "backend/services/system_pressure.py",
         "backend/services/token_crypto.py",
         "backend/services/transcript_fix.py",
@@ -327,6 +291,7 @@
         "backend/tests/test_background_remediation.py",
         "backend/tests/test_background_shares_one_budget.py",
         "backend/tests/test_background_takeover_cost.py",
+        "backend/tests/test_benchmark_history_integrity.py",
         "backend/tests/test_boot_lookup_fan_out.py",
         "backend/tests/test_boot_station.py",
         "backend/tests/test_boot_warm_incremental.py",
@@ -382,6 +347,7 @@
         "backend/tests/test_context_join.py",
         "backend/tests/test_cookie_auto_import.py",
         "backend/tests/test_cookie_bridge.py",
+        "backend/tests/test_cookie_bridge_origin.py",
         "backend/tests/test_cookie_bridge_wakeup.py",
         "backend/tests/test_cookie_extension_contract.py",
         "backend/tests/test_cookie_extension_install.py",
@@ -434,8 +400,10 @@
         "backend/tests/test_extract_lane_reasons.py",
         "backend/tests/test_extract_source_bound.py",
         "backend/tests/test_extract_swr_metadata.py",
+        "backend/tests/test_fast_loop_report.py",
         "backend/tests/test_foreground_focus.py",
         "backend/tests/test_fts_merge_bounded.py",
+        "backend/tests/test_gallery_api.py",
         "backend/tests/test_gate_escape_hatch.py",
         "backend/tests/test_gesture_warm_survives_a_background_gate.py",
         "backend/tests/test_gpu_batching.py",
@@ -451,6 +419,7 @@
         "backend/tests/test_hls_quality_height.py",
         "backend/tests/test_hls_segment_retry.py",
         "backend/tests/test_host_allowlist_session_scoped.py",
+        "backend/tests/test_hour_titles.py",
         "backend/tests/test_hover_warm_covers_every_platform_law.py",
         "backend/tests/test_impact_selfcheck.py",
         "backend/tests/test_inflight_counter.py",
@@ -470,6 +439,7 @@
         "backend/tests/test_kick_language_clue_parsing.py",
         "backend/tests/test_kick_pagination.py",
         "backend/tests/test_kick_resilience.py",
+        "backend/tests/test_kick_twin_replay.py",
         "backend/tests/test_kick_wave_priority.py",
         "backend/tests/test_kill_pid_identity.py",
         "backend/tests/test_listener_bind_exclusive.py",
@@ -643,11 +613,13 @@
         "backend/tests/test_remote_challenge_solver.py",
         "backend/tests/test_research_chat_semantic.py",
         "backend/tests/test_research_eval_contract.py",
+        "backend/tests/test_research_thread.py",
         "backend/tests/test_resource_governor.py",
         "backend/tests/test_resource_id_generation_grace.py",
         "backend/tests/test_resource_map_bound.py",
         "backend/tests/test_resumable_downloads.py",
         "backend/tests/test_resumable_downloads_real.py",
+        "backend/tests/test_revival_gate_no_false_green.py",
         "backend/tests/test_rl_counter.py",
         "backend/tests/test_run_exit_is_disarmable.py",
         "backend/tests/test_run_listener_watchdog.py",
@@ -681,6 +653,7 @@
         "backend/tests/test_sidecar_warm_gate.py",
         "backend/tests/test_silence_stderr_poison.py",
         "backend/tests/test_silent_failure_receipts.py",
+        "backend/tests/test_silent_fallback_telemetry.py",
         "backend/tests/test_size_estimate_twitch.py",
         "backend/tests/test_size_estimate_youtube.py",
         "backend/tests/test_slow_extract_alignment.py",
@@ -691,6 +664,7 @@
         "backend/tests/test_ssrf_guard.py",
         "backend/tests/test_stale_transcribe_reclaim_cap_gate.py",
         "backend/tests/test_stall_io_is_progress.py",
+        "backend/tests/test_stitch.py",
         "backend/tests/test_subtitles_caption_first.py",
         "backend/tests/test_subtitles_router.py",
         "backend/tests/test_suite_gate_skip_volume.py",
@@ -700,6 +674,8 @@
         "backend/tests/test_sync_warm_bootstrap_bound.py",
         "backend/tests/test_telemetry_does_not_spend_the_click_connections.py",
         "backend/tests/test_thin_cache_ttl.py",
+        "backend/tests/test_thread_eval_contract.py",
+        "backend/tests/test_token_crypto_install_key.py",
         "backend/tests/test_transcribe_cap_work_window.py",
         "backend/tests/test_transcribe_commit_ceiling.py",
         "backend/tests/test_transcribe_cross_platform.py",
@@ -759,14 +735,15 @@
         "backend/tests/test_vod_head_segment_token.py",
         "backend/tests/test_vod_hover_warm.py",
         "backend/tests/test_vod_playback_token_budget.py",
-        "backend/tests/test_vod_twins.py",
-        "backend/tests/test_vod_twins_contract.py",
         "backend/tests/test_vod_prewarm_playlist_seed.py",
         "backend/tests/test_vod_resolve_phase_log.py",
         "backend/tests/test_vod_resolve_single_flight.py",
+        "backend/tests/test_vod_twins.py",
+        "backend/tests/test_vod_twins_contract.py",
         "backend/tests/test_vod_warm_miss_counter.py",
         "backend/tests/test_vodrip_db_rebuild.py",
         "backend/tests/test_vodrip_research_db_guard.py",
+        "backend/tests/test_vodrip_stitch_cli_contract.py",
         "backend/tests/test_warm_batch_coalescer.py",
         "backend/tests/test_warm_batch_law.py",
         "backend/tests/test_warm_click_disk_session.py",
@@ -878,8 +855,8 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 823,
-      "recent_commit_touches": 347,
+      "file_count": 843,
+      "recent_commit_touches": 364,
       "recent_commit_subjects": [
         "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
         "moments: a detector that raised must read as a failure, not as an empty broadcast",
@@ -1095,6 +1072,7 @@
         "scripts/archive-author-index.py",
         "scripts/archive-census.py",
         "scripts/archive-ingest-yt.py",
+        "scripts/archive_schema_guard.py",
         "scripts/autoresearch-loop.sh",
         "scripts/budget-probe.py",
         "scripts/build-asr-runtime.ps1",
@@ -1120,6 +1098,7 @@
         "scripts/extension-reload-gate-selfcheck.mjs",
         "scripts/facts.mjs",
         "scripts/fast-loop.py",
+        "scripts/fetch-lfm25-mini.py",
         "scripts/generate-icns.sh",
         "scripts/generate-icon.py",
         "scripts/goal.ps1",
@@ -1138,6 +1117,7 @@
         "scripts/laws/lawrunner.py",
         "scripts/lib/HiddenProcess.ps1",
         "scripts/lib/angles_wiring_probe.py",
+        "scripts/lib/archive-candidates.mjs",
         "scripts/lib/cage.py",
         "scripts/lib/child_job.py",
         "scripts/lib/download_activity.mjs",
@@ -1220,9 +1200,11 @@
         "scripts/verify.ps1",
         "scripts/vitest-shared.config.mjs",
         "scripts/vod_preview_probe.py",
-        "scripts/vodrip-dl.py",
         "scripts/vodrip-db.py",
+        "scripts/vodrip-dl.py",
         "scripts/vodrip-research.py",
+        "scripts/vodrip-stitch.py",
+        "scripts/vodrip-thread-eval.py",
         "scripts/warm-store-ages.py",
         "scripts/warm_census.py",
         "scripts/warm_the_cold.py",
@@ -1238,17 +1220,17 @@
         "scripts/wt-remove-safe.mjs",
         "scripts/wt-restore.sh"
       ],
-      "file_count": 164,
-      "recent_commit_touches": 109,
+      "file_count": 170,
+      "recent_commit_touches": 115,
       "recent_commit_subjects": [
-        "proof: the buffer line now judges what the arm judges",
-        "preview: the vod arm was measuring its own load",
-        "live: a frozen clock with 34 s of buffer is starved, not healthy",
-        "fix(verify): let the pin wait outlast one strip paint",
+        "fix(gate): refuse GREEN when zero rails ran",
         "docs(revival): correct stale rail verdicts and counts",
-        "gate(suite): refuse a new test file that matches no slice",
+        "fix(angles): raise the measured rail budget and sync its docs",
+        "fix(revival): pin the real STEP 1 rail contract and tag skipped proof",
+        "test(gate): name a gallery slice for the COLD lane files",
+        "proof: the buffer line now judges what the arm judges",
         "fix(revival): type angle refusals, validate friction walls, refuse I:/tmp scans",
-        "chore(fence): keep a fence inside the root, and stop trusting a stale commit intent"
+        "panel gate: three greens on three surfaces were not one chain"
       ],
       "how_it_works": "Macro subsystem owning 128 tracked code file(s) under `scripts`; contract 2026-11-30 adds CLI entrypoints `scripts/vodrip-research.py thread`, `scripts/vodrip-stitch.py` and `scripts/fetch-lfm25-mini.py` (the last two land at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1414,12 +1396,13 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 135,
-      "recent_commit_touches": 15,
+      "recent_commit_touches": 18,
       "recent_commit_subjects": [
         "live: a frozen clock with 34 s of buffer is starved, not healthy",
         "fix(live): retry a recovery move that did not end the freeze",
         "fix(live): recover a dry playhead below the hls load frontier",
-        "warm picker: the warm set was not the set a click can reach",
+        "feat(research): cross-platform VOD twins by default",
+        "fix(cookie-bridge): bind token and re-pairing to the installed extension origin",
         "feat: add download CLI and YouTube VOD captions toggle"
       ],
       "how_it_works": "Macro subsystem owning 134 tracked code file(s) under `src`; recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
@@ -1501,6 +1484,9 @@
         "src/components/FrameOverlay.test.tsx",
         "src/components/FrameOverlay.tsx",
         "src/components/FrameToggle.tsx",
+        "src/components/GalleryView.css",
+        "src/components/GalleryView.test.tsx",
+        "src/components/GalleryView.tsx",
         "src/components/InfoHint.test.tsx",
         "src/components/InfoHint.tsx",
         "src/components/LegibilitySection.test.tsx",
@@ -1543,8 +1529,8 @@
         "src/components/VodHeatmap.test.tsx",
         "src/components/VodHeatmap.tsx"
       ],
-      "file_count": 94,
-      "recent_commit_touches": 49,
+      "file_count": 97,
+      "recent_commit_touches": 53,
       "recent_commit_subjects": [
         "panel: the dropped report names its stage too, not \"indispon\u00edvel\"",
         "panel: a queued delete is not a landed delete",
@@ -1552,7 +1538,7 @@
         "panel: three controls sharing one attribute turned a passing gate into a strict-mode failure",
         "feat: add download CLI and YouTube VOD captions toggle",
         "live: warm the rung the player pins, and never cut a fragment in flight",
-        "fix(ui): one modal z base, enforced by a sweep instead of a 4-file list"
+        "fix(gallery): render the stitched video and pass the real thread contract"
       ],
       "how_it_works": "Macro subsystem owning 91 tracked code file(s) under `src/components`; `src/components/GalleryView.tsx` will show stitched videos left and hour-by-hour chapters with thumbnail/title right, with an explicit text-only opt-in (contract 2026-11-30, lands at seat merge); recent evolution: fix(perf,preview,ui): live starts and VOD opens under 3 s, a loop that names its own stall",
       "inputs": [
@@ -1679,10 +1665,9 @@
         "src/panels/channelSort.test.ts"
       ],
       "file_count": 6,
-      "recent_commit_touches": 2,
+      "recent_commit_touches": 1,
       "recent_commit_subjects": [
-        "f6: the audit receipt, the one-name table, and a control panel a real click can reach",
-        "test(harness): fill channel-discovery and platform-switching angle holes"
+        "f6: the audit receipt, the one-name table, and a control panel a real click can reach"
       ],
       "how_it_works": "Macro subsystem owning 5 tracked code file(s) under `src/panels`; recent evolution: fix(perf,ui,preview): storm 60k->20 ops/s, first-segment 404, all UI defects",
       "inputs": [
@@ -1888,9 +1873,10 @@
         "vendor/kick-overlay/yt-route-test.cjs"
       ],
       "file_count": 62,
-      "recent_commit_touches": 21,
+      "recent_commit_touches": 22,
       "recent_commit_subjects": [
-        "feat(kick-overlay): land hardened 0.8.140 ad/audio wave with real RED arms"
+        "feat(kick-overlay): land hardened 0.8.140 ad/audio wave with real RED arms",
+        "fix(fail-fast): bound the RED-mutation spawnSync in completeness.test.mjs"
       ],
       "how_it_works": "Macro subsystem owning 62 tracked code file(s) under `vendor`; recent evolution: live, chat, heatmap and pipeline work in one checkpoint before worktree fan-out",
       "inputs": [
