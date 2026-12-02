@@ -1,9 +1,9 @@
 {
   "schema": "revival.features/v1",
   "repo": "VOD.RIP",
-  "git_head": "497c9e69",
-  "generated_at": "2026-12-02T09:07:58Z",
-  "total_tracked_files": 1879,
+  "git_head": "de7bdb37",
+  "generated_at": "2026-12-02T09:22:33Z",
+  "total_tracked_files": 1880,
   "feature_count": 15,
   "features": [
     {
@@ -665,6 +665,7 @@
         "backend/tests/test_stale_transcribe_reclaim_cap_gate.py",
         "backend/tests/test_stall_io_is_progress.py",
         "backend/tests/test_stitch.py",
+        "backend/tests/test_stitch_twin_fallback.py",
         "backend/tests/test_subtitles_caption_first.py",
         "backend/tests/test_subtitles_router.py",
         "backend/tests/test_suite_gate_skip_volume.py",
@@ -855,8 +856,8 @@
         "backend/utils.py",
         "backend/worker_server.py"
       ],
-      "file_count": 843,
-      "recent_commit_touches": 364,
+      "file_count": 844,
+      "recent_commit_touches": 366,
       "recent_commit_subjects": [
         "perf: unblock the loop, halve moments scoring, reuse CDN connections, gate embed warm",
         "moments: a detector that raised must read as a failure, not as an empty broadcast",
@@ -1221,7 +1222,7 @@
         "scripts/wt-restore.sh"
       ],
       "file_count": 170,
-      "recent_commit_touches": 115,
+      "recent_commit_touches": 114,
       "recent_commit_subjects": [
         "fix(gate): refuse GREEN when zero rails ran",
         "docs(revival): correct stale rail verdicts and counts",
@@ -1396,7 +1397,7 @@
         "src/youtubeEmbed.ts"
       ],
       "file_count": 135,
-      "recent_commit_touches": 18,
+      "recent_commit_touches": 17,
       "recent_commit_subjects": [
         "live: a frozen clock with 34 s of buffer is starved, not healthy",
         "fix(live): retry a recovery move that did not end the freeze",
@@ -1530,7 +1531,7 @@
         "src/components/VodHeatmap.tsx"
       ],
       "file_count": 97,
-      "recent_commit_touches": 53,
+      "recent_commit_touches": 49,
       "recent_commit_subjects": [
         "panel: the dropped report names its stage too, not \"indispon\u00edvel\"",
         "panel: a queued delete is not a landed delete",
