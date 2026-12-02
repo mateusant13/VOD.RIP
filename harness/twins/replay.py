@@ -8,6 +8,10 @@ provider sends" needed a live provider, so every check was a live check, and a
 lane could not run one offline. A twin is a recording of the provider's own
 bytes plus a replay that feeds them back through the product's REAL parse path.
 
+The Kick MEDIA ladder has no API-only recording: `harness/twins/media.py`
+recorded it, and `verify_kick` replays it here, so this module is the single
+verify surface for every twin.
+
 WHAT IS PATCHED (leaves only — never the resolver under test):
   youtube  requests.Session.post          (youtube_innertube._player_request)
   twitch   twitch_gql_service._GQL_OPENER.open   (the module's own documented
@@ -29,6 +33,7 @@ count and sha256 per file. Replay re-hashes before parsing, so a truncated,
 edited or deleted recording fails loudly instead of replaying a lie.
 
 USAGE
+  py -3 harness/twins/media.py record kick --channel <slug>   # (media ladder)
   py -3 harness/twins/replay.py record <youtube|twitch|cdp|ai>
   py -3 harness/twins/replay.py verify <twin|all>      # rc 0 only when every arm passes
 
@@ -60,7 +65,8 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 RECORD_TIMEOUT_S = 30.0
-TWIN_NAMES = ("youtube", "twitch", "cdp", "ai")
+TWIN_NAMES = ("kick", "youtube", "twitch", "cdp", "ai")
+KICK_RECORDER = "py -3 harness/twins/media.py record kick"
 
 
 class TwinMiss(LookupError):
@@ -102,7 +108,14 @@ class Twin:
         self.dir = TWINS / name
         manifest = self.dir / "manifest.json"
         if not manifest.is_file():
-            raise TwinMiss(f"twin {name!r}: no {manifest.relative_to(ROOT)}")
+            # `relative_to(ROOT)` raises ValueError when the twin dir was
+            # relocated to another drive (tests, scratch twins) — the caller
+            # asked about a missing fixture and gets an unrelated crash.
+            try:
+                shown = str(manifest.relative_to(ROOT))
+            except ValueError:
+                shown = str(manifest)
+            raise TwinMiss(f"twin {name!r}: no {shown}")
         self.doc = json.loads(manifest.read_text(encoding="utf-8"))
         self.entries = {ent["name"]: ent for ent in self.doc["files"]}
         for ent in self.doc["files"]:
@@ -651,13 +664,89 @@ def verify_ai() -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# kick (recorded by harness/twins/media.py — the API twins carry no bodies)
+# --------------------------------------------------------------------------- #
+def verify_kick() -> dict:
+    """The recorded Kick media ladder replayed through the product's parser.
+
+    `harness/twins/media.py` captured the public channel's own ladder (IVS master
+    -> variant playlist -> two segments), and `Twin` already re-hashes every file
+    before this arm starts. What this arm adds is the manifest contract and the
+    real consumer: `services.ytdlp_hls._parse_m3u8` must derive the variant
+    playlist and both segments from the recorded bytes over loopback only.
+    """
+    import media as kick_media
+    from services.ytdlp_hls import _SEGMENT_HTTP, _parse_m3u8
+
+    twin = Twin("kick")
+    doc = twin.doc
+    if doc.get("schema") != "vodrip.twin/v1":
+        raise AssertionError(f"kick manifest schema drifted: {doc.get('schema')!r}")
+    if doc.get("recorder") != KICK_RECORDER:
+        raise AssertionError(
+            f"kick manifest recorder drifted: {doc.get('recorder')!r} (expected {KICK_RECORDER!r})")
+    if str(doc.get("twin")) != "kick":
+        raise AssertionError(f"kick manifest names another twin: {doc.get('twin')!r}")
+    prefer = int(doc.get("recorded_variant_height") or 0) or 720
+
+    master_ent, _master_body = twin.by_name("master.m3u8")
+    names = {ent["name"] for ent in doc["files"]}
+    if len([name for name in names if name.startswith("seg")]) < 2:
+        raise AssertionError("kick twin recorded fewer than two segments")
+
+    with kick_media._TwinServer({"kick": twin}) as server:
+        url = server.base + master_ent["route"]
+        segs, stream_info = _parse_m3u8(url, {}, prefer_height=prefer)
+        if not segs:
+            raise AssertionError("product parser returned NO segments")
+        offhost = sorted({urllib.parse.urlsplit(s["url"]).hostname for s in segs
+                          if urllib.parse.urlsplit(s["url"]).hostname
+                          not in ("127.0.0.1", "::1", "localhost")})
+        if offhost:
+            raise AssertionError("parser produced non-loopback segment hosts: %s"
+                                 % ", ".join(offhost))
+        fetched = []
+        for seg in segs[:2]:
+            resp = _SEGMENT_HTTP.get(seg["url"], headers={}, timeout=10)
+            resp.raise_for_status()
+            data = resp.content
+            if not data:
+                raise AssertionError("segment %s came back empty" % seg["url"])
+            ts = data[0] == 0x47
+            mp4 = data[4:8] == b"ftyp" or b"moof" in data[:64]
+            if not (ts or mp4):
+                raise AssertionError("segment is neither MPEG-TS nor fMP4: %r" % data[:16])
+            entry = next((e for e in doc["files"]
+                          if e["sha256"] == _sha256(data)), None)
+            if entry is None:
+                raise AssertionError("served segment matches NO recorded sha256")
+            fetched.append({"name": entry["name"], "bytes": len(data),
+                            "first_bytes": data[:8].hex()})
+        routes = sorted(entry["route"] for entry in doc["files"])
+        missed = [route for route in routes if route not in server.hits]
+        if missed:
+            raise AssertionError(f"recorded ladder was not fully replayed: missed {missed}")
+
+    return {"twin": "kick",
+            "schema": doc["schema"],
+            "recorder": doc["recorder"],
+            "recorded_at": doc.get("recorded_at"),
+            "channel_note": doc.get("note"),
+            "variant_height": prefer,
+            **twin.summary(master_ent["name"]),
+            "replayed": {"segments_parsed": len(segs), "stream_info": sorted(stream_info),
+                         "fetched": fetched, "server_hits": sorted(server.hits)}}
+
+
+# --------------------------------------------------------------------------- #
 # driver
 # --------------------------------------------------------------------------- #
 _RECORDERS: dict[str, Callable[[], int]] = {
     "youtube": record_youtube, "twitch": record_twitch, "cdp": record_cdp, "ai": record_ai,
 }
 _VERIFIERS: dict[str, Callable[[], dict]] = {
-    "youtube": verify_youtube, "twitch": verify_twitch, "cdp": verify_cdp, "ai": verify_ai,
+    "kick": verify_kick, "youtube": verify_youtube, "twitch": verify_twitch, "cdp": verify_cdp,
+    "ai": verify_ai,
 }
 
 
