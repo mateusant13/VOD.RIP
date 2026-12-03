@@ -40,6 +40,11 @@ compressed, and targeted (specific-first) instead of exhaustive.
 - Keep merge/min-len constants as-is unless review disagrees (avoid config sprawl).
 
 ## 4. Compress info
+- Cold archive: `scripts/vodrip-db.py pack-vod` and `restore-vod` preserve selected VOD rows
+  and their phrase indexes. Two Cellbit samples restored with identical metadata,
+  transcripts and embeddings. Live archive cutover and retirement of old exports remain open.
+- Gallery manifests persist `duration_sec`. Reading an old entry rewrites its manifest
+  atomically. Rankless instant-preview files still need a coordinated migration.
 - Chat spam collapse at ingest: insert_messages collapses consecutive identical
   (username, text) within a 60 s window into one row with `spam_count`
   (additive migration `messages.spam_count INTEGER NOT NULL DEFAULT 1`). FTS indexes one
