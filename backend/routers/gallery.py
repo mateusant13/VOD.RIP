@@ -21,23 +21,28 @@ parameter that is never supplied fails as CANNOT-MEASURE instead of silently
 producing a partial video.
 """
 from __future__ import annotations
+import asyncio
 import hashlib
 
 import importlib
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import threading
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from services.disk_hygiene import data_dir
 
@@ -53,6 +58,19 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 # than left to whatever the service lane happens to do with threads.
 _JOB_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gallery-stitch")
 _JOB_LOCK = threading.Lock()
+# Gallery cuts reuse the existing stitched MP4. One bounded worker prevents
+# concurrent local muxes; completed files are download-once and expire if the
+# client never fetches them.
+_CUT_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gallery-cut")
+_CUT_SLOT = threading.BoundedSemaphore(1)
+_CUT_LOCK = threading.Lock()
+_CUT_ACTIVE_DOWNLOADS: set[str] = set()
+_CUT_MAX_RANGES = 8
+_CUT_MAX_TOTAL_SEC = 1800.0
+_CUT_MAX_OUTPUT_BYTES = 1_000_000_000
+_CUT_MAX_PENDING = 2
+_CUT_MAX_SCAN = 32
+_CUT_TTL_SEC = 3600.0
 
 JOB_QUEUED = "queued"
 JOB_RUNNING = "running"
@@ -67,6 +85,15 @@ class StitchRequest(BaseModel):
     platforms: List[str] = Field(default_factory=lambda: list(ALLOWED_PLATFORMS))
     titles: bool = False
     stitch: bool = True
+
+
+class GalleryCutRange(BaseModel):
+    start_sec: float
+    end_sec: float
+
+
+class GalleryCutRequest(BaseModel):
+    ranges: List[GalleryCutRange]
 
 
 class CannotMeasure(RuntimeError):
@@ -104,7 +131,8 @@ def _write_job(job_id: str, record: Dict[str, Any]) -> None:
 
 
 def _job_record(job_id: str) -> Optional[Dict[str, Any]]:
-    return _read_json(gallery_root() / _validate_id(job_id) / "job.json")
+    with _JOB_LOCK:
+        return _read_json(gallery_root() / _validate_id(job_id) / "job.json")
 
 
 def _patch_job(job_id: str, **changes: Any) -> Dict[str, Any]:
@@ -226,6 +254,301 @@ def gallery_video(entry_id: str, request: Request):
     return StreamingResponse(
         _chunks(), media_type="video/mp4", status_code=status, headers=headers
     )
+
+
+def _probe_gallery_video(source: Path) -> tuple[str, float, bool]:
+    """One hidden ffprobe reads the actual duration and available A/V streams."""
+    from services.ytdlp_ffmpeg import _resolve_ffmpeg_exe, _resolve_ffprobe_exe
+    from services import hidden_spawn
+
+    ffmpeg = _resolve_ffmpeg_exe()
+    ffprobe = _resolve_ffprobe_exe(ffmpeg)
+    if not ffprobe:
+        raise HTTPException(status_code=503, detail="ffprobe is unavailable for gallery cuts")
+    try:
+        result = hidden_spawn.run(
+            [
+                ffprobe, "-v", "error", "-show_entries",
+                "format=duration:stream=codec_type,codec_name", "-of", "json", str(source),
+            ],
+            capture_output=True, text=True, timeout=20,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"gallery media probe failed: {exc}") from exc
+    if result.returncode != 0:
+        raise HTTPException(status_code=409, detail="gallery media streams could not be inspected")
+    try:
+        payload = json.loads(result.stdout or "{}")
+        duration = float(payload["format"]["duration"])
+        streams = payload.get("streams") or []
+        has_video = any(s.get("codec_type") == "video" for s in streams if isinstance(s, dict))
+        has_audio = any(s.get("codec_type") == "audio" for s in streams if isinstance(s, dict))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=409, detail="gallery media probe returned invalid metadata") from exc
+    if not math.isfinite(duration) or duration <= 0 or not has_video:
+        raise HTTPException(status_code=409, detail="gallery media has no measurable video duration")
+    return ffmpeg, duration, has_audio
+
+
+def _cut_store() -> Path:
+    directory = gallery_root() / "_cuts"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _cleanup_cut_file(path: str) -> None:
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("gallery cut cleanup failed", exc_info=True)
+    with _CUT_LOCK:
+        _CUT_ACTIVE_DOWNLOADS.discard(path)
+
+
+def _prune_cut_store(directory: Path) -> int:
+    """Prune expired owned artifacts and return the bounded pending count."""
+    cutoff = time.time() - _CUT_TTL_SEC
+    pending = 0
+    with _CUT_LOCK:
+        try:
+            with os.scandir(directory) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= _CUT_MAX_SCAN:
+                        raise HTTPException(
+                            status_code=503,
+                            detail="gallery cut store exceeds its bounded inventory",
+                        )
+                    if not entry.is_file():
+                        continue
+                    path = Path(entry.path)
+                    if not path.name.endswith(".mp4"):
+                        continue
+                    try:
+                        stale = entry.stat().st_mtime < cutoff
+                    except OSError:
+                        stale = False
+                    key = str(path)
+                    if stale and key not in _CUT_ACTIVE_DOWNLOADS:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pending += 1
+                        continue
+                    pending += 1
+        except FileNotFoundError:
+            return 0
+    return pending
+
+
+def _run_gallery_cut(
+    ffmpeg: str,
+    has_audio: bool,
+    source: Path,
+    work_path: Path,
+    final_path: Path,
+    ranges: List[GalleryCutRange],
+    cancel_event: threading.Event,
+) -> str:
+    try:
+        from services.ytdlp_ffmpeg import (
+            _run_ffmpeg, ffmpeg_h264_encode_args, probe_ts_duration,
+        )
+
+        command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-filter_complex_threads", "1"]
+        filters: list[str] = []
+        video_labels: list[str] = []
+        audio_labels: list[str] = []
+        for index, interval in enumerate(ranges):
+            duration = interval.end_sec - interval.start_sec
+            command.extend((
+                "-threads", "1", "-ss", f"{interval.start_sec:.6f}",
+                "-t", f"{duration:.6f}", "-i", str(source),
+            ))
+            video_labels.append(f"[v{index}]")
+            filters.append(
+                f"[{index}:v:0]trim=duration={duration:.6f},setpts=PTS-STARTPTS[v{index}]"
+            )
+            if has_audio:
+                audio_labels.append(f"[a{index}]")
+                filters.append(
+                    f"[{index}:a:0]atrim=duration={duration:.6f},asetpts=PTS-STARTPTS[a{index}]"
+                )
+        if has_audio:
+            joined = "".join(v + a for v, a in zip(video_labels, audio_labels, strict=True))
+            filters.append(f"{joined}concat=n={len(ranges)}:v=1:a=1[vout][aout]")
+        else:
+            filters.append(f"{''.join(video_labels)}concat=n={len(ranges)}:v=1:a=0[vout]")
+        command.extend(("-filter_complex", ";".join(filters), "-map", "[vout]"))
+        if has_audio:
+            command.extend(("-map", "[aout]"))
+        encoder_args = ffmpeg_h264_encode_args("libx264") or []
+        command.extend((
+            *encoder_args, "-threads", "2", "-fs", str(_CUT_MAX_OUTPUT_BYTES),
+            "-f", "mp4", str(work_path),
+        ))
+        _run_ffmpeg(command, cancel_event=cancel_event)
+        if cancel_event.is_set():
+            raise RuntimeError("gallery cut cancelled")
+        if not work_path.is_file() or work_path.stat().st_size <= 0:
+            raise RuntimeError("FFmpeg produced no gallery cut")
+        if work_path.stat().st_size >= _CUT_MAX_OUTPUT_BYTES:
+            raise RuntimeError("gallery cut exceeded its 1 GB output ceiling")
+        actual_duration = probe_ts_duration(str(work_path), ffmpeg)
+        expected_duration = sum(r.end_sec - r.start_sec for r in ranges)
+        if abs(actual_duration - expected_duration) > max(0.5, 0.1 * len(ranges)):
+            raise RuntimeError(
+                f"gallery cut duration mismatch: expected {expected_duration:.3f}s, "
+                f"got {actual_duration:.3f}s (possibly output size ceiling)"
+            )
+        os.replace(work_path, final_path)
+        return str(final_path)
+    except BaseException:
+        for path in (work_path, final_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("gallery cut failure cleanup failed", exc_info=True)
+        raise
+
+
+@router.post("/api/gallery/{entry_id}/cut")
+async def create_gallery_cut(entry_id: str, req: GalleryCutRequest) -> Dict[str, str]:
+    """Cut ordered ranges from this gallery's local montage; never fetch sources."""
+    entry = _validate_id(entry_id)
+    if not req.ranges or len(req.ranges) > _CUT_MAX_RANGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ranges must contain 1..{_CUT_MAX_RANGES} intervals",
+        )
+    if not _CUT_SLOT.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503, detail="another gallery cut is running",
+            headers={"Retry-After": "5"},
+        )
+
+    cancel_event = threading.Event()
+    directory: Path | None = None
+    work: Path | None = None
+    final: Path | None = None
+    worker_future = None
+    try:
+        entry_dir = gallery_root() / entry
+        root_resolved = gallery_root().resolve()
+        if entry_dir.is_symlink() or entry_dir.resolve().parent != root_resolved:
+            raise HTTPException(status_code=404, detail="gallery video not found")
+        source = entry_dir / "video.mp4"
+        if source.is_symlink() or not source.is_file():
+            raise HTTPException(status_code=404, detail="gallery video not found")
+        loop = asyncio.get_running_loop()
+        worker_future = loop.run_in_executor(_CUT_EXECUTOR, _probe_gallery_video, source)
+        try:
+            ffmpeg, duration, has_audio = await asyncio.shield(worker_future)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            try:
+                await asyncio.shield(worker_future)
+            except BaseException:
+                pass
+            raise
+        worker_future = None
+        total = 0.0
+        for interval in req.ranges:
+            start, end = float(interval.start_sec), float(interval.end_sec)
+            if not math.isfinite(start) or not math.isfinite(end):
+                raise HTTPException(status_code=400, detail="range times must be finite")
+            if start < 0 or end <= start or end > duration:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"ranges must satisfy 0 <= start < end <= {duration:.3f}",
+                )
+            total += end - start
+        if total > _CUT_MAX_TOTAL_SEC:
+            raise HTTPException(
+                status_code=400,
+                detail=f"selected ranges exceed {_CUT_MAX_TOTAL_SEC:.0f} seconds",
+            )
+        directory = _cut_store()
+        pending = _prune_cut_store(directory)
+        if pending >= _CUT_MAX_PENDING:
+            raise HTTPException(
+                status_code=503, detail="gallery cut downloads are at capacity",
+                headers={"Retry-After": "5"},
+            )
+
+        cut_id = uuid.uuid4().hex
+        stem = f"{entry}--{cut_id}"
+        work = directory / f"{stem}.work.mp4"
+        final = directory / f"{stem}.mp4"
+        worker_future = loop.run_in_executor(
+            _CUT_EXECUTOR,
+            _run_gallery_cut,
+            ffmpeg, has_audio, source, work, final, req.ranges, cancel_event,
+        )
+        try:
+            await asyncio.shield(worker_future)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            try:
+                await asyncio.shield(worker_future)
+            except BaseException:
+                pass
+            raise
+        return {"download_url": f"/api/gallery/{entry}/cut/{cut_id}"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("gallery cut failed for %s", entry)
+        raise HTTPException(status_code=500, detail=f"gallery cut failed: {exc}") from exc
+    finally:
+        if worker_future is not None and not worker_future.done():
+            cancel_event.set()
+            try:
+                await asyncio.shield(worker_future)
+            except BaseException:
+                pass
+        if cancel_event.is_set() and final is not None:
+            _cleanup_cut_file(str(final))
+        for path in (work,):
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug("gallery cut request cleanup failed", exc_info=True)
+        _CUT_SLOT.release()
+
+
+@router.get("/api/gallery/{entry_id}/cut/{cut_id}")
+def download_gallery_cut(entry_id: str, cut_id: str, request: Request):
+    entry = _validate_id(entry_id)
+    if not re.fullmatch(r"[0-9a-f]{32}", cut_id or ""):
+        raise HTTPException(status_code=400, detail="invalid cut id")
+    if request.headers.get("range"):
+        raise HTTPException(status_code=416, detail="gallery cut downloads do not support Range")
+    path = gallery_root() / "_cuts" / f"{entry}--{cut_id}.mp4"
+    key = str(path)
+    with _CUT_LOCK:
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="gallery cut not found or expired")
+        try:
+            expired = time.time() - path.stat().st_mtime >= _CUT_TTL_SEC
+        except OSError:
+            expired = True
+        if expired:
+            path.unlink(missing_ok=True)
+            raise HTTPException(status_code=404, detail="gallery cut not found or expired")
+        if key in _CUT_ACTIVE_DOWNLOADS:
+            raise HTTPException(status_code=409, detail="gallery cut download is already in progress")
+        _CUT_ACTIVE_DOWNLOADS.add(key)
+    try:
+        return FileResponse(
+            path,
+            media_type="video/mp4",
+            filename=f"{entry}-cut.mp4",
+            background=BackgroundTask(_cleanup_cut_file, key),
+        )
+    except BaseException:
+        _cleanup_cut_file(key)
+        raise
 
 
 @router.get("/api/gallery/{job_id}/status")

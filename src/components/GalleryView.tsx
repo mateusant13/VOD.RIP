@@ -9,7 +9,7 @@
  * status record and never claims a video exists.
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CircleAlert, Loader2, Play, RefreshCw } from 'lucide-react';
+import { CircleAlert, Download, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { resolveVideoThumbnail } from '../channelUtils';
 import './GalleryView.css';
 
@@ -18,6 +18,7 @@ export const GALLERY_POLL_MS = 1500;
 /** One queued job is watched at most this many times; a job that never settles
  *  becomes an honest message, not an endless timer on the UI thread. */
 const MAX_STATUS_POLLS = 120;
+const MAX_GALLERY_CUT_RANGES = 8;
 
 export interface GalleryEntry {
   id: string;
@@ -57,6 +58,15 @@ export interface GalleryDetail {
   duration_sec: number;
   chapters: GalleryChapter[];
   has_video: boolean;
+}
+
+export interface GalleryCutRange {
+  start_sec: number;
+  end_sec: number;
+}
+
+interface GalleryCutResult {
+  download_url: string;
 }
 
 export interface GalleryList {
@@ -206,6 +216,15 @@ export default function GalleryView() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [entriesError, setEntriesError] = useState<GalleryApiError | null>(null);
   const [detailError, setDetailError] = useState<GalleryApiError | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [cutStart, setCutStart] = useState<number | null>(null);
+  const [cutEnd, setCutEnd] = useState<number | null>(null);
+  const [cuts, setCuts] = useState<GalleryCutRange[]>([]);
+  const [cutError, setCutError] = useState<string | null>(null);
+  const [cutting, setCutting] = useState(false);
+  const [cutFeedback, setCutFeedback] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cutRequestId = useRef(0);
 
   const [query, setQuery] = useState('');
   const [days, setDays] = useState(7);
@@ -260,6 +279,17 @@ export default function GalleryView() {
     return () => {
       alive = false;
     };
+  }, [selectedId]);
+
+  useEffect(() => {
+    cutRequestId.current += 1;
+    setPlayhead(0);
+    setCutStart(null);
+    setCutEnd(null);
+    setCuts([]);
+    setCutError(null);
+    setCutFeedback(null);
+    setCutting(false);
   }, [selectedId]);
 
   const statusUrl = job?.status_url ?? (job ? `/api/gallery/${encodeURIComponent(job.id)}/status` : null);
@@ -329,6 +359,89 @@ export default function GalleryView() {
     }
   }
 
+  function capturePlayhead(): number {
+    const value = videoRef.current?.currentTime ?? playhead;
+    return Number.isFinite(value) ? Math.max(0, value) : 0;
+  }
+
+  function addCut() {
+    if (cuts.length >= MAX_GALLERY_CUT_RANGES) {
+      setCutError(`A single export supports up to ${MAX_GALLERY_CUT_RANGES} ranges.`);
+      return;
+    }
+    const start = cutStart;
+    const end = cutEnd;
+    const total = detail?.duration_sec ?? selected?.duration_sec ?? 0;
+    if (start === null || end === null) {
+      setCutError('Mark both the start and end from the video playhead.');
+      return;
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > total) {
+      setCutError('Cut range must have an end after its start and stay inside the video.');
+      return;
+    }
+    setCuts((current) => [...current, { start_sec: start, end_sec: end }]);
+    setCutStart(null);
+    setCutEnd(null);
+    setCutError(null);
+    setCutFeedback(null);
+  }
+
+  async function exportCuts() {
+    if (!selectedId || cuts.length === 0 || cutting) return;
+    const requestEntryId = selectedId;
+    const requestCuts = cuts.map((cut) => ({ ...cut }));
+    const requestId = ++cutRequestId.current;
+    const path = `/api/gallery/${encodeURIComponent(requestEntryId)}/cut`;
+    setCutting(true);
+    setCutError(null);
+    setCutFeedback(null);
+    try {
+      const result = await getJson<GalleryCutResult>(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ranges: requestCuts }),
+      });
+      const expectedPrefix = `/api/gallery/${encodeURIComponent(requestEntryId)}/cut/`;
+      const rawUrl = result.download_url;
+      const token = typeof rawUrl === 'string' && rawUrl.startsWith(expectedPrefix)
+        ? rawUrl.slice(expectedPrefix.length)
+        : '';
+      let parsedUrl: URL | null = null;
+      try {
+        if (typeof rawUrl === 'string') parsedUrl = new URL(rawUrl, window.location.origin);
+      } catch {
+        // Malformed URLs are rejected by the exact path/token check below.
+      }
+      if (
+        !parsedUrl
+        || !/^[a-f0-9]{32}$/i.test(token)
+        || parsedUrl.origin !== window.location.origin
+        || parsedUrl.pathname !== `${expectedPrefix}${token}`
+        || parsedUrl.search !== ''
+        || parsedUrl.hash !== ''
+      ) {
+        throw new Error('The server returned an invalid cut download link.');
+      }
+      const anchor = document.createElement('a');
+      anchor.href = rawUrl;
+      anchor.download = `${requestEntryId}-cuts.mp4`;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      if (cutRequestId.current === requestId) {
+        setCutFeedback(`${requestCuts.length} cut${requestCuts.length === 1 ? '' : 's'} ready; download started.`);
+      }
+    } catch (err) {
+      if (cutRequestId.current === requestId) {
+        setCutError(err instanceof Error ? err.message : 'Could not create the cut video.');
+      }
+    } finally {
+      if (cutRequestId.current === requestId) setCutting(false);
+    }
+  }
+
   const error = entriesError ?? detailError ?? jobError;
   const selected = entries?.find((row) => row.id === selectedId) ?? null;
   const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
@@ -391,7 +504,7 @@ export default function GalleryView() {
                   checked={!!platforms[platform]}
                   onChange={(event) => setPlatforms((prev) => ({ ...prev, [platform]: event.target.checked }))}
                 />
-                {platform[0].toUpperCase() + platform.slice(1)}
+                {platform === 'youtube' ? 'YouTube' : platform[0].toUpperCase() + platform.slice(1)}
               </label>
             ))}
           </div>
@@ -490,10 +603,71 @@ export default function GalleryView() {
             <video
               className="gv-video"
               data-testid="gallery-video"
+              ref={videoRef}
               src={videoSrc}
               controls
               preload="metadata"
+              onTimeUpdate={(event) => {
+                const next = event.currentTarget.currentTime;
+                if (Number.isFinite(next)) {
+                  setPlayhead((current) => Math.floor(current) === Math.floor(next) ? current : next);
+                }
+              }}
             />
+          ) : null}
+          {selected && detail?.has_video && videoSrc ? (
+            <section className="gv-cut-editor" aria-label="Cut editor">
+              <div className="gv-cut-heading">
+                <div>
+                  <h3>Multiple cuts</h3>
+                  <p>Mark up to {MAX_GALLERY_CUT_RANGES} ranges from the player; export follows the order listed.</p>
+                </div>
+                <span className="gv-playhead">Playhead {clock(playhead)}</span>
+              </div>
+              <div className="gv-cut-markers">
+                <div className="gv-cut-marker">
+                  <span>Start</span>
+                  <strong>{cutStart === null ? 'Not set' : clock(cutStart)}</strong>
+                  <button type="button" aria-label="Use playhead for start" onClick={() => { setCutStart(capturePlayhead()); setCutError(null); }}>
+                    Use playhead
+                  </button>
+                </div>
+                <div className="gv-cut-marker">
+                  <span>End</span>
+                  <strong>{cutEnd === null ? 'Not set' : clock(cutEnd)}</strong>
+                  <button type="button" aria-label="Use playhead for end" onClick={() => { setCutEnd(capturePlayhead()); setCutError(null); }}>
+                    Use playhead
+                  </button>
+                </div>
+                <button type="button" className="gv-cut-add" onClick={addCut}>
+                  <Plus size={13} /> Add range
+                </button>
+              </div>
+              {cutError ? <p className="gv-cut-error" role="alert">{cutError}</p> : null}
+              {cuts.length ? (
+                <ol className="gv-cut-list" aria-label="Selected cuts">
+                  {cuts.map((range, index) => (
+                    <li key={`${range.start_sec}:${range.end_sec}:${index}`}>
+                      <span><b>{index + 1}</b> {clock(range.start_sec)} – {clock(range.end_sec)}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove cut ${index + 1}`}
+                        onClick={() => setCuts((current) => current.filter((_, cutIndex) => cutIndex !== index))}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className="gv-muted">No ranges selected yet.</p>}
+              <div className="gv-cut-footer">
+                <button type="button" className="gv-cut-export" disabled={!cuts.length || cutting} onClick={() => void exportCuts()}>
+                  {cutting ? <Loader2 size={13} className="gv-spin" /> : <Download size={13} />}
+                  {cutting ? 'Preparing…' : `Export ${cuts.length ? `${cuts.length} ` : ''}cut${cuts.length === 1 ? '' : 's'}`}
+                </button>
+                {cutFeedback ? <span role="status">{cutFeedback}</span> : null}
+              </div>
+            </section>
           ) : null}
           {selected && detail?.has_video && !videoSrc ? (
             <p className="gv-muted">This entry has a video file the list did not reference; open /api/gallery/{selected.id}/video.</p>

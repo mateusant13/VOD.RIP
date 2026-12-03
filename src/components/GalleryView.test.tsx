@@ -24,6 +24,10 @@ type Stub = {
   postStatus?: number;
   postDetail?: string;
   statusResult?: (id: string) => unknown;
+  cutResult?: unknown;
+  cutStatus?: number;
+  cutDetail?: string;
+  cutReply?: () => Promise<Response>;
 };
 
 const entry = (id: string, title: string, chapter_count = 2) => ({
@@ -76,6 +80,14 @@ function stubFetch(stub: Stub): FetchCall[] {
         ? json(stub.postResult ?? { id: 'job-1', status: 'queued', status_url: '/api/gallery/job-1/status' })
         : json({ detail: stub.postDetail ?? 'request refused' }, status);
     }
+    const cutMatch = url.match(/^\/api\/gallery\/([^/]+)\/cut$/);
+    if (cutMatch && init?.method === 'POST') {
+      if (stub.cutReply) return stub.cutReply();
+      const status = stub.cutStatus ?? 200;
+      return status < 400
+        ? json(stub.cutResult ?? { download_url: `/api/gallery/${cutMatch[1]}/cut/${'a'.repeat(32)}` }, status)
+        : json({ detail: stub.cutDetail ?? 'cut refused' }, status);
+    }
     const detailMatch = url.match(/^\/api\/gallery\/([^/]+)$/);
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1]);
@@ -107,6 +119,7 @@ function postBody(calls: FetchCall[]): Record<string, unknown> {
 
 beforeEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('GalleryView', () => {
@@ -152,6 +165,124 @@ describe('GalleryView', () => {
     expect(video.getAttribute('src')).toBe('/api/gallery/v-vid/video');
     expect(video.hasAttribute('controls')).toBe(true);
     expect(video.getAttribute('preload')).toBe('metadata');
+  });
+
+  it('selects multiple playhead ranges in order and posts them for a native download', async () => {
+    const calls = stubFetch({
+      entries: [{ ...entry('v-cut', 'Cut night'), video_url: '/api/gallery/v-cut/video' }],
+      detail: () => detail('v-cut', 'Cut night', []),
+      cutResult: { download_url: `/api/gallery/v-cut/cut/${'a'.repeat(32)}` },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    render(<GalleryView />);
+
+    const video = await screen.findByTestId('gallery-video');
+    const editor = screen.getByRole('region', { name: 'Cut editor' });
+    const markStart = within(editor).getByRole('button', { name: 'Use playhead for start' });
+    const markEnd = within(editor).getByRole('button', { name: 'Use playhead for end' });
+    const seek = (seconds: number) => {
+      Object.defineProperty(video, 'currentTime', { configurable: true, value: seconds });
+      fireEvent.timeUpdate(video);
+      return seconds;
+    };
+
+    seek(10);
+    fireEvent.click(markStart);
+    seek(20);
+    fireEvent.click(markEnd);
+    fireEvent.click(within(editor).getByRole('button', { name: /add range/i }));
+    expect(within(editor).getByText(/00:00:10 – 00:00:20/)).toBeTruthy();
+
+    seek(40);
+    fireEvent.click(markStart);
+    seek(55);
+    fireEvent.click(markEnd);
+    fireEvent.click(within(editor).getByRole('button', { name: /add range/i }));
+    expect(within(editor).getByText(/00:00:40 – 00:00:55/)).toBeTruthy();
+
+    fireEvent.click(within(editor).getByRole('button', { name: 'Export 2 cuts' }));
+    await waitFor(() => expect(calls.some((call) => call.url === '/api/gallery/v-cut/cut' && call.init?.method === 'POST')).toBe(true));
+    const post = calls.find((call) => call.url === '/api/gallery/v-cut/cut' && call.init?.method === 'POST');
+    expect(JSON.parse(String(post?.init?.body))).toEqual({
+      ranges: [
+        { start_sec: 10, end_sec: 20 },
+        { start_sec: 40, end_sec: 55 },
+      ],
+    });
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
+    expect(await within(editor).findByRole('status')).toHaveTextContent('2 cuts ready; download started.');
+  });
+
+  it('rejects reversed ranges before adding them', async () => {
+    stubFetch({ entries: [{ ...entry('v-cut', 'Cut night'), video_url: '/api/gallery/v-cut/video' }] });
+    render(<GalleryView />);
+    const video = await screen.findByTestId('gallery-video');
+    const editor = screen.getByRole('region', { name: 'Cut editor' });
+    const markStart = within(editor).getByRole('button', { name: 'Use playhead for start' });
+    const markEnd = within(editor).getByRole('button', { name: 'Use playhead for end' });
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 30 });
+    fireEvent.click(markStart);
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 20 });
+    fireEvent.click(markEnd);
+    fireEvent.click(within(editor).getByRole('button', { name: /add range/i }));
+    expect(await within(editor).findByRole('alert')).toHaveTextContent('Cut range must have an end after its start');
+    expect(within(editor).getByText('No ranges selected yet.')).toBeTruthy();
+  });
+
+  it('keeps the original entry download but does not show its result on a newly selected entry', async () => {
+    let resolveCut!: (response: Response) => void;
+    const pendingCut = new Promise<Response>((resolve) => { resolveCut = resolve; });
+    const clickedHrefs: string[] = [];
+    const calls = stubFetch({
+      entries: [
+        { ...entry('v-a', 'Alpha video'), video_url: '/api/gallery/v-a/video' },
+        { ...entry('v-b', 'Beta video'), video_url: '/api/gallery/v-b/video' },
+      ],
+      detail: (id) => detail(id, id, []),
+      cutReply: () => pendingCut,
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedHrefs.push(this.href);
+    });
+    render(<GalleryView />);
+    const video = await screen.findByTestId('gallery-video');
+    const editor = screen.getByRole('region', { name: 'Cut editor' });
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 2 });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Use playhead for start' }));
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 8 });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Use playhead for end' }));
+    fireEvent.click(within(editor).getByRole('button', { name: /add range/i }));
+    fireEvent.click(within(editor).getByRole('button', { name: 'Export 1 cut' }));
+    await waitFor(() => expect(calls.some((call) => call.url === '/api/gallery/v-a/cut')).toBe(true));
+
+    fireEvent.click(within(screen.getByRole('region', { name: /stitched videos/i })).getByRole('button', { name: /Beta video/i }));
+    await waitFor(() => expect(screen.getByTestId('gallery-video').getAttribute('src')).toBe('/api/gallery/v-b/video'));
+    resolveCut(json({ download_url: `/api/gallery/v-a/cut/${'b'.repeat(32)}` }));
+
+    await waitFor(() => expect(clickedHrefs).toHaveLength(1));
+    expect(new URL(clickedHrefs[0]).pathname).toBe(`/api/gallery/v-a/cut/${'b'.repeat(32)}`);
+    expect(within(screen.getByRole('region', { name: 'Cut editor' })).queryByRole('status')).toBeNull();
+  });
+
+  it('rejects a cut link whose token is not a single opaque id', async () => {
+    const calls = stubFetch({
+      entries: [{ ...entry('v-cut', 'Cut night'), video_url: '/api/gallery/v-cut/video' }],
+      cutResult: { download_url: '/api/gallery/v-cut/cut/../video' },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    render(<GalleryView />);
+    const video = await screen.findByTestId('gallery-video');
+    const editor = screen.getByRole('region', { name: 'Cut editor' });
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 1 });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Use playhead for start' }));
+    Object.defineProperty(video, 'currentTime', { configurable: true, value: 2 });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Use playhead for end' }));
+    fireEvent.click(within(editor).getByRole('button', { name: /add range/i }));
+    fireEvent.click(within(editor).getByRole('button', { name: 'Export 1 cut' }));
+
+    expect(await within(editor).findByRole('alert')).toHaveTextContent('invalid cut download link');
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.url === '/api/gallery/v-cut/cut')).toBe(true);
   });
 
   it('keeps a text-only entry text-only, with no video element', async () => {

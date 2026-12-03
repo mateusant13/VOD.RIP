@@ -120,6 +120,9 @@ cap_gib = 20.0  # 20 GiB — provisional: 10 gallery ids x ~2 GiB of range-cut s
 # retention: REGENERATE with `python scripts/vodrip-stitch.py` from a fresh thread run;
 # never delete a live gallery id — /api/gallery and /api/gallery/{id}/video still serve it.
 # Retirement is an explicit opt-in app action, never `--reclaim` on this family.
+# `gallery/_cuts` holds temporary MP4s from `backend/routers/gallery.py`.
+# The cut route allows two pending files of at most 1 GB each, removes a file
+# after download, and prunes expired files after one hour on the next cut request.
 
 [[family]]
 name = "archive-content"

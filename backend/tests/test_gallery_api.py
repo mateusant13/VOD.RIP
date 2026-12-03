@@ -12,6 +12,7 @@ import json
 import sys
 import types
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -45,6 +46,7 @@ def _entry(root, entry_id, chapters=None):
         "id": entry_id,
         "title": f"Title {entry_id}",
         "duration_sec": 3600,
+        "total_sec": 3600,
         "chapters": chapters or [],
     }
     (directory / "chapters.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -124,6 +126,188 @@ def test_gallery_video_full_and_partial_range(client, gallery_root):
 
     missing = client.get("/api/gallery/not-there/video")
     assert missing.status_code == 404
+
+
+def test_gallery_cut_uses_local_montage_in_requested_order_and_download_deletes_file(
+    client, gallery_root, monkeypatch,
+):
+    directory = _entry(gallery_root, "demo")
+    source = directory / "video.mp4"
+    source.write_bytes(b"existing gallery montage")
+
+    seen = {}
+    monkeypatch.setattr(gallery, "_probe_gallery_video", lambda *_: ("ffmpeg-test", 3600.0, True))
+    from services import ytdlp_ffmpeg
+    monkeypatch.setattr(ytdlp_ffmpeg, "probe_ts_duration", lambda *args, **kwargs: 20.0)
+
+    def fake_ffmpeg(cmd, *, cancel_event=None):
+        seen["cmd"] = cmd
+        seen["inputs"] = [cmd[i + 1] for i, item in enumerate(cmd[:-1]) if item == "-i"]
+        seen["seeks"] = [cmd[i + 1] for i, item in enumerate(cmd[:-1]) if item == "-ss"]
+        seen["filter"] = cmd[cmd.index("-filter_complex") + 1]
+        Path(cmd[-1]).write_bytes(b"ordered local cut")
+
+    monkeypatch.setattr(ytdlp_ffmpeg, "_resolve_ffmpeg_exe", lambda: "ffmpeg-test")
+    monkeypatch.setattr(ytdlp_ffmpeg, "_run_ffmpeg", fake_ffmpeg)
+
+    created = client.post(
+        "/api/gallery/demo/cut",
+        json={"ranges": [
+            {"start_sec": 30, "end_sec": 40},
+            {"start_sec": 10, "end_sec": 20},
+        ]},
+    )
+    assert created.status_code == 200, created.text
+    download_url = created.json()["download_url"]
+    assert download_url.startswith("/api/gallery/demo/cut/")
+    assert seen["inputs"] == [str(source), str(source)]
+    assert seen["seeks"] == ["30.000000", "10.000000"]
+    assert "[0:v:0]trim=duration=10.000000" in seen["filter"]
+    assert "[1:v:0]trim=duration=10.000000" in seen["filter"]
+    assert "[0:a:0]atrim=duration=10.000000" in seen["filter"]
+    assert "concat=n=2:v=1:a=1" in seen["filter"]
+    assert seen["cmd"].count("-i") == 2
+    thread_args = [seen["cmd"][i + 1] for i, item in enumerate(seen["cmd"][:-1]) if item == "-threads"]
+    assert thread_args == ["1", "1", "2"]
+
+    downloaded = client.get(download_url)
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"ordered local cut"
+    assert downloaded.headers["content-type"] == "video/mp4"
+    cut_path = gallery_root / "_cuts" / download_url.rsplit("/", 1)[-1]
+    assert not cut_path.exists(), "completed download must release the temporary cut"
+    assert client.get(download_url).status_code == 404
+
+
+def test_gallery_cut_rejects_invalid_ranges_before_ffmpeg(client, gallery_root, monkeypatch):
+    directory = _entry(gallery_root, "demo")
+    (directory / "video.mp4").write_bytes(b"existing gallery montage")
+    monkeypatch.setattr(gallery, "_probe_gallery_video", lambda *_: ("ffmpeg-test", 3600.0, True))
+    from services import ytdlp_ffmpeg
+    monkeypatch.setattr(ytdlp_ffmpeg, "_run_ffmpeg", lambda *args, **kwargs: pytest.fail("invalid cut must not start ffmpeg"))
+    for ranges in (
+        [{"start_sec": -1, "end_sec": 5}],
+        [{"start_sec": 5, "end_sec": 5}],
+        [{"start_sec": 3599, "end_sec": 3601}],
+    ):
+        response = client.post("/api/gallery/demo/cut", json={"ranges": ranges})
+        assert response.status_code == 400, response.text
+
+
+def test_gallery_cut_failure_cleans_work_files(client, gallery_root, monkeypatch):
+    directory = _entry(gallery_root, "demo")
+    (directory / "video.mp4").write_bytes(b"existing gallery montage")
+    from services import ytdlp_ffmpeg
+
+    monkeypatch.setattr(ytdlp_ffmpeg, "_resolve_ffmpeg_exe", lambda: "ffmpeg-test")
+    monkeypatch.setattr(gallery, "_probe_gallery_video", lambda *_: ("ffmpeg-test", 3600.0, False))
+    monkeypatch.setattr(
+        ytdlp_ffmpeg, "_run_ffmpeg", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("ffmpeg failed")),
+    )
+    response = client.post(
+        "/api/gallery/demo/cut",
+        json={"ranges": [{"start_sec": 10, "end_sec": 20}]},
+    )
+    assert response.status_code == 500
+    cut_dir = gallery_root / "_cuts"
+    assert not cut_dir.exists() or list(cut_dir.iterdir()) == []
+
+
+def test_gallery_cut_download_rejects_range_and_duplicate_active_get(client, gallery_root):
+    cut_dir = gallery_root / "_cuts"
+    cut_dir.mkdir()
+    cut_id = "a" * 32
+    path = cut_dir / f"demo--{cut_id}.mp4"
+    path.write_bytes(b"cut")
+    url = f"/api/gallery/demo/cut/{cut_id}"
+
+    ranged = client.get(url, headers={"Range": "bytes=0-1"})
+    assert ranged.status_code == 416
+    assert path.is_file(), "rejected Range request must not consume the download"
+
+    key = str(path)
+    with gallery._CUT_LOCK:
+        gallery._CUT_ACTIVE_DOWNLOADS.add(key)
+    try:
+        duplicate = client.get(url)
+        assert duplicate.status_code == 409
+        assert path.is_file()
+    finally:
+        with gallery._CUT_LOCK:
+            gallery._CUT_ACTIVE_DOWNLOADS.discard(key)
+
+    downloaded = client.get(url)
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"cut"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("with_audio", [False, True], ids=["video-only", "audio-video"])
+def test_gallery_cut_real_ffmpeg_ranges_keep_order_and_duration(client, gallery_root, with_audio):
+    from services import ytdlp_ffmpeg
+
+    try:
+        ffmpeg = ytdlp_ffmpeg._resolve_ffmpeg_exe()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    directory = _entry(gallery_root, "demo")
+    source = directory / "video.mp4"
+    source_cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-threads", "1",
+        "-f", "lavfi", "-i", "color=c=red:size=64x64:rate=10:duration=1",
+        "-f", "lavfi", "-i", "color=c=blue:size=64x64:rate=10:duration=1",
+    ]
+    if with_audio:
+        source_cmd.extend(("-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"))
+    source_cmd.extend((
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v]",
+        "-map", "[v]",
+    ))
+    if with_audio:
+        source_cmd.extend(("-map", "2:a:0"))
+    source_cmd.extend(("-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1"))
+    if with_audio:
+        source_cmd.extend(("-c:a", "aac", "-b:a", "64k"))
+    source_cmd.append(str(source))
+    ytdlp_ffmpeg._run_ffmpeg(source_cmd)
+
+    response = client.post(
+        "/api/gallery/demo/cut",
+        json={"ranges": [
+            {"start_sec": 1.0, "end_sec": 1.8},
+            {"start_sec": 0.1, "end_sec": 0.9},
+        ]},
+    )
+    assert response.status_code == 200, response.text
+    cut = client.get(response.json()["download_url"])
+    assert cut.status_code == 200
+    assert cut.content[4:8] == b"ftyp"
+    assert not list((gallery_root / "_cuts").glob("*.mp4"))
+    cut_path = gallery_root / "cut-proof.mp4"
+    cut_path.write_bytes(cut.content)
+    actual = ytdlp_ffmpeg.probe_ts_duration(str(cut_path), ffmpeg)
+    assert abs(actual - 1.6) < 0.5
+
+    # Sample the output at 0.2s and 1.2s in one hidden ffmpeg invocation.
+    blue_raw = gallery_root / "first.rgb"
+    red_raw = gallery_root / "second.rgb"
+    ytdlp_ffmpeg._run_ffmpeg([
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-threads", "1",
+        "-ss", "0.2", "-i", str(cut_path), "-threads", "1",
+        "-ss", "1.2", "-i", str(cut_path),
+        "-filter_complex", "[0:v:0]scale=1:1[v0];[1:v:0]scale=1:1[v1]",
+        "-map", "[v0]", "-frames:v", "1", "-pix_fmt", "rgb24",
+        "-f", "rawvideo", str(blue_raw),
+        "-map", "[v1]", "-frames:v", "1", "-pix_fmt", "rgb24",
+        "-f", "rawvideo", str(red_raw),
+    ])
+    blue = blue_raw.read_bytes()
+    red = red_raw.read_bytes()
+    assert len(blue) == len(red) == 3
+    assert blue[2] > blue[0] + 70, blue
+    assert red[0] > red[2] + 70, red
+
 
 
 def test_stitch_payload_invalid(client, gallery_root):
