@@ -7,7 +7,8 @@ returned session kind actually consumes (progressive: playback_url MP4 bytes;
 hls: master playlist -> first variant/media playlist -> segment), then the
 identical chain again (warm). It asserts playable-sized bytes, not just status
 codes, and fails with a named id + numbers when an arm misses the budget.
-No mocks, no backend edits.
+Each cold arm first verifies that the URL has no reusable preview head,
+playlist or session on disk. No mocks, no backend edits.
 
 Run: py -3 -m pytest backend/tests/test_preview_cold_e2e_real.py -q
 """
@@ -220,6 +221,20 @@ def _fetch_warm(
 def _measure(client: httpx.Client, platform: str, video_id: str, url: str) -> dict:
     row = _row(platform, video_id)
     reasons: list[str] = []
+    try:
+        status = client.get("/api/preview/warm/status", params={"url": url}, timeout=10.0)
+        status.raise_for_status()
+        cache = status.json()
+        fields = ("ready", "playlist_cached", "session_available")
+        if not all(isinstance(cache.get(field), bool) for field in fields):
+            raise ValueError("warm/status lacks typed cache status")
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        row["reason"] = f"CANNOT-MEASURE: cache status unavailable ({type(exc).__name__})"
+        return row
+    warm = [field for field in fields if cache[field]]
+    if warm:
+        row["reason"] = f"CANNOT-MEASURE: preview already warm ({', '.join(warm)})"
+        return row
     t0 = time.monotonic()
     try:
         resp = client.post(

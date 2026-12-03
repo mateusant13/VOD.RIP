@@ -295,22 +295,10 @@ export function startEarlyPreviewSession(opts: {
     return;
   }
   const known = opts.sessionAvailable ?? _warmSessionAvailable.get(url);
-  // WHICH LANE, AND WHY `unknown` PROBES.
-  //
-  // The disk lane now serves EVERY platform (a YouTube snapshot, or a
-  // Twitch/Kick warm head — one predicate in `services.preview.session`), so
-  // the probe is the cheap request on any row: the GET answers a whole session
-  // from disk in 8-15 ms and the POST costs 48-80 ms even warm. Measured
-  // 2026-11-09 (gate `--phase`, 76.6% box load): the SERVER answered that POST
-  // in 29-159 ms while the BROWSER queued it for 240-3 996 ms behind the page's
-  // other requests — a request the click should not need, and the one it can
-  // skip when the disk can serve the row.
-  //
-  // `false` is the hover warm's own answer ("this row has no servable warm"), so
-  // it goes STRAIGHT to the POST and pays ONE request. Unknown (no hover, a row
-  // never warmed, an older server) probes: a miss costs one cheap GET before the
-  // unchanged POST, a hit removes the create from the click entirely.
-  const probe = known !== false;
+  // Session creation checks the same disk lane on the server before resolving
+  // cold media. An unknown row can ask it directly and avoid a serial GET on
+  // a miss. A confirmed warm row can still take the lightweight status route.
+  const probe = known === true;
   const body = previewSessionCreateBody(url, opts.durationSec, opts.preferHeight);
   // The gap probe: `preview-early-session` is stamped HERE (the gesture's own
   // task) and compared with the first `/api/preview/` request's `startTime` once

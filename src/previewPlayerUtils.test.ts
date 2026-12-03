@@ -569,11 +569,7 @@ describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
     expect(calls).toEqual(['/api/preview/session']);
   });
 
-  it('an unknown lane on a YouTube row still takes the disk GET (it is the cheap request)', async () => {
-    // The backend may predate `session_available` (a running server not yet
-    // restarted), so the flag is often unknown on the first click. The GET
-    // answers a whole session from disk in 8-15 ms; the POST costs 48-80 ms
-    // even warm. Unknown on YouTube must therefore probe, not POST.
+  it('an unknown YouTube row starts with one session request', async () => {
     const calls: string[] = [];
     global.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -592,13 +588,10 @@ describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
     startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
     const body = await takeEarlyPreviewSession(url)!;
     expect(body.session_id).toBe('early1');
-    expect(calls).toEqual(['/api/preview/warm/status']);
+    expect(calls).toEqual(['/api/preview/session']);
   });
 
-  it('an unknown lane on a Twitch/Kick row probes too — the head can serve it', async () => {
-    // The predicate is no longer platform-gated: a warm head answers the disk
-    // GET with a whole session, and the POST was measured at 240-3 996 ms of
-    // BROWSER QUEUE on a busy page for a row the disk already had.
+  it('a Kick row with a confirmed warm head uses the lightweight status route', async () => {
     const calls: string[] = [];
     global.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -614,13 +607,13 @@ describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
     }) as typeof global.fetch;
 
     const url = 'https://kick.com/somechannel?video=abc';
-    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480, sessionAvailable: true });
     const body = await takeEarlyPreviewSession(url)!;
     expect(body.session_id).toBe('kickwarm');
     expect(calls).toEqual(['/api/preview/warm/status']);
   });
 
-  it('an unknown lane whose probe misses falls back to the one POST', async () => {
+  it('a stale warm hint falls back to the session POST', async () => {
     const calls: string[] = [];
     global.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -636,7 +629,7 @@ describe('startEarlyPreviewSession / takeEarlyPreviewSession', () => {
     }) as typeof global.fetch;
 
     const url = 'https://www.twitch.tv/videos/111111111';
-    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480 });
+    startEarlyPreviewSession({ url, durationSec: 30, preferHeight: 480, sessionAvailable: true });
     const body = await takeEarlyPreviewSession(url)!;
     expect(body.session_id).toBe('miss1');
     expect(calls).toEqual(['/api/preview/warm/status', '/api/preview/session']);
