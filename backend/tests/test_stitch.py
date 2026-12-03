@@ -120,7 +120,8 @@ def test_segments_are_padded_clamped_merged_and_capped(tmp_path):
 def test_requested_hour_titles_are_written_to_manifest(tmp_path, monkeypatch):
     from services import hour_titles
 
-    def generate(chapters):
+    def generate(chapters, *, extractive):
+        assert extractive is True
         assert [chapter["hour"] for chapter in chapters] == [1]
         assert chapters[0]["events"][0]["video_id"] == "v1"
         return ["A faca reaparece"]
@@ -138,7 +139,8 @@ def test_source_narrative_groups_vod_hours_and_maps_montage_time(tmp_path, monke
 
     calls = []
 
-    def generate(rows):
+    def generate(rows, *, extractive):
+        assert extractive is True
         rows = list(rows)
         calls.append([row["events"][0]["video_id"] for row in rows])
         assert all("snippets" in row["events"][0] for row in rows)
@@ -182,7 +184,7 @@ def test_legacy_stitch_has_empty_narrative(tmp_path):
 def test_source_narrative_lfm_limit_keeps_explicit_fallbacks(monkeypatch):
     from services import hour_titles
 
-    monkeypatch.setattr(hour_titles, "generate_hour_titles", lambda rows: ["LFM"] * len(list(rows)))
+    monkeypatch.setattr(hour_titles, "generate_hour_titles", lambda rows, **_: ["LFM"] * len(rows))
     narrative = [
         {
             "platform": "twitch", "video_id": "vod", "source_hour": hour,

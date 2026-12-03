@@ -274,7 +274,7 @@ def _build_source_narrative(
     )
 
 
-def _title_source_narrative(narrative: list[dict[str, Any]]) -> None:
+def _title_source_narrative(narrative: list[dict[str, Any]], *, query: str = "") -> None:
     """Title source-hour groups without carrying context across different VODs."""
     from services.hour_titles import MAX_CHAPTERS, generate_hour_titles
 
@@ -289,10 +289,10 @@ def _title_source_narrative(narrative: list[dict[str, Any]]) -> None:
         lfm_groups = ordered[:MAX_CHAPTERS]
         if lfm_groups:
             title_rows = [
-                {"hour": item["source_hour"] + 1, "events": item["events"]}
+                {"hour": item["source_hour"] + 1, "events": item["events"], "query": query}
                 for item in lfm_groups
             ]
-            titles = generate_hour_titles(title_rows)
+            titles = generate_hour_titles(title_rows, extractive=True)
             if len(titles) != len(lfm_groups):
                 raise RuntimeError("hour title generator returned an incomplete narrative")
             for item, title in zip(lfm_groups, titles, strict=True):
@@ -435,6 +435,7 @@ def stitch_events(
     only_platform: Optional[str] = None,
     archive_db: Optional[str] = None,
     titles: bool = False,
+    query: str = "",
 ) -> dict[str, Any]:
     """Stitch thread events into one gallery video with hourly chapters.
 
@@ -596,7 +597,7 @@ def stitch_events(
     chapters = build_chapters(segments, total_sec, gid)
     narrative = _build_source_narrative(segments) if titles else []
     if narrative:
-        _title_source_narrative(narrative)
+        _title_source_narrative(narrative, query=query)
 
     codec_mode, codec_probe = _codec_decision(clips, codec, ffmpeg)
     concat_txt = cache_dir / f"{gid}-concat.txt"

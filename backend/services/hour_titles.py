@@ -54,6 +54,9 @@ MAX_TITLE_TOKENS = 48
 MAX_CHAPTERS = 72
 MAX_EVENTS_PER_HOUR = 12
 MAX_EVENT_CHARS = 160
+MAX_EXTRACTIVE_OPTIONS = 6
+MAX_EXTRACTIVE_QUOTES = 12
+MAX_EXTRACTIVE_CONTEXT_TITLES = 4
 CACHE_MAX_ENTRIES = 256
 
 _SYSTEM_PROMPT = (
@@ -160,18 +163,121 @@ def _prompt(chapter: Mapping[str, Any], previous: list[str]) -> str:
     )
 
 
+def _extractive_options(chapter: Mapping[str, Any]) -> list[str]:
+    """Build bounded, ordered quote candidates; never cut a quote mid-sentence."""
+    citations: list[str] = []
+    events = chapter.get("events") or []
+    if not isinstance(events, (list, tuple)):
+        return []
+    for event in events[:MAX_EVENTS_PER_HOUR]:
+        if isinstance(event, str):
+            source, values = "event", [event]
+        elif isinstance(event, Mapping):
+            raw_sources = event.get("sources")
+            if isinstance(raw_sources, (list, tuple)):
+                sources = [" ".join(str(value).split()) for value in raw_sources if str(value).strip()]
+            else:
+                sources = []
+            # `sources` describes the event as a whole; only a single-source
+            # event lets us safely attribute each contained snippet.
+            source = sources[0] if len(sources) == 1 else "event"
+            raw_snippets = event.get("snippets")
+            values = (
+                [value for value in raw_snippets if isinstance(value, str)]
+                if isinstance(raw_snippets, (list, tuple)) else []
+            )
+            if not values:
+                text = event.get("text") or event.get("snippet") or event.get("caption")
+                values = [text] if isinstance(text, str) else []
+        else:
+            continue
+
+        for value in values:
+            quote = " ".join(value.replace("\x00", "").split())
+            if not quote:
+                continue
+            # Keep complete sentences from long research snippets. The source
+            # currently clips at 220 chars; a punctuation-less tail at that
+            # boundary may be incomplete and is intentionally omitted.
+            sentences = re.findall(r"[^.!?…]+[.!?…]+", quote)
+            if len(quote) < 220 and not sentences:
+                sentences = [quote]
+            for sentence in sentences:
+                sentence = sentence.strip()
+                citation = f"[{source}] “{sentence}”"
+                if len(citation) <= MAX_TITLE_CHARS and citation not in citations:
+                    citations.append(citation)
+                    if len(citations) >= MAX_EXTRACTIVE_QUOTES:
+                        break
+            if len(citations) >= MAX_EXTRACTIVE_QUOTES:
+                break
+        if len(citations) >= MAX_EXTRACTIVE_QUOTES:
+            break
+
+    candidates: list[str] = []
+    # Prefer concise combinations, but only combine adjacent citations so the
+    # original event/snippet order and attribution remain visible.
+    for width in range(2, 0, -1):
+        for start in range(len(citations)):
+            end = start + width
+            if end > len(citations):
+                continue
+            option = " + ".join(citations[start:end])
+            if len(option) <= MAX_TITLE_CHARS and option not in candidates:
+                candidates.append(option)
+    query_words = _evidence_words(str(chapter.get("query") or ""))
+    if query_words and candidates:
+        ranked = [(len(query_words & _evidence_words(candidate)), candidate) for candidate in candidates]
+        best = max(score for score, _ in ranked)
+        if best:
+            candidates = [candidate for score, candidate in ranked if score == best]
+    return candidates[:MAX_EXTRACTIVE_OPTIONS]
+
+
+def _extractive_prompt(
+    chapter: Mapping[str, Any], previous: list[str], options: list[str],
+) -> str:
+    hour = chapter.get("hour", "?")
+    first = max(0, len(previous) - MAX_EXTRACTIVE_CONTEXT_TITLES)
+    prior = "\n".join(f"{i}. {title}" for i, title in enumerate(previous[first:], start=first + 1)) or "(none)"
+    choices = "\n".join(f"{i}. {option}" for i, option in enumerate(options, start=1))
+    return (
+        f"Hour {hour}\n\nPrevious titles for continuity:\n{prior}\n\n"
+        f"Choose the best exact citation for this hour by its number.\n{choices}"
+    )
+
+
+def _extractive_index_from_response(response: Any, option_count: int) -> int:
+    status = getattr(response, "status_code", 200)
+    if status >= 400:
+        raise CannotMeasure("provider-http-error", f"HTTP {status}")
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise CannotMeasure("bad-provider-payload", str(exc)) from exc
+    if not isinstance(content, str) or re.fullmatch(r"[1-6]", content) is None:
+        raise CannotMeasure("invalid-extractive-choice", str(content)[:40])
+    index = int(content)
+    if index < 1 or index > option_count:
+        raise CannotMeasure("invalid-extractive-choice", content)
+    return index - 1
+
+
 def _evidence_words(text: str) -> set[str]:
     return set(re.findall(r"[^\W\d_]{4,}", text.casefold()))
 
 
-def _cache_key(user_prompt: str) -> str:
+def _cache_key(
+    user_prompt: str, mode: str = "free", system_prompt: str = _SYSTEM_PROMPT,
+) -> str:
     canonical = json.dumps(
         {
             "model": MODEL_ID,
             "revision": REVISION,
             "seed": SEED,
             "temperature": TEMPERATURE,
-            "system": _SYSTEM_PROMPT,
+            "system": system_prompt,
+            "mode": mode,
             "prompt": user_prompt,
         },
         ensure_ascii=False,
@@ -236,6 +342,7 @@ async def agenerate_hour_titles(
     model_dir: Path | str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
+    extractive: bool = False,
 ) -> list[str]:
     """Title_i = model(events of hour i + titles 1..i-1); never invent."""
     availability = availability_probe(model_dir)
@@ -252,8 +359,20 @@ async def agenerate_hour_titles(
     for chapter in rows:
         if not isinstance(chapter, Mapping):
             raise CannotMeasure("bad-chapter", type(chapter).__name__)
-        prompt = _prompt(chapter, titles)
-        cache_key = _cache_key(prompt)
+        options = _extractive_options(chapter) if extractive else []
+        if extractive and not options:
+            raise CannotMeasure("no-extractive-options")
+        prompt = (
+            _extractive_prompt(chapter, titles, options)
+            if extractive else _prompt(chapter, titles)
+        )
+        system_prompt = (
+            "Select the best exact cited excerpt for this hour. Reply with only "
+            "the number of one listed option; do not rewrite or add words."
+            if extractive else _SYSTEM_PROMPT
+        )
+        mode = "extractive" if extractive else "free"
+        cache_key = _cache_key(prompt, mode, system_prompt)
         cached = _TITLE_CACHE.get(cache_key)
         if cached is not None:
             _TITLE_CACHE.move_to_end(cache_key)
@@ -263,20 +382,30 @@ async def agenerate_hour_titles(
             "model": MODEL_ID,
             "temperature": TEMPERATURE,
             "seed": SEED,
-            "max_tokens": MAX_TITLE_TOKENS,
+            "max_tokens": 2 if extractive else MAX_TITLE_TOKENS,
             "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
         }
+        if extractive:
+            payload["grammar"] = "root ::= " + " | ".join(
+                f'"{index}"' for index in range(1, len(options) + 1)
+            )
         try:
             response = chat(key, payload)
             if inspect.isawaitable(response):
                 response = await response
-            title = _title_from_response(response)
-            evidence = _evidence_words(" ".join(_event_lines(chapter)))
-            if not evidence or len(_evidence_words(title) & evidence) < min(2, len(evidence)):
-                raise CannotMeasure("ungrounded-title", title)
+            if extractive:
+                index = _extractive_index_from_response(response, len(options))
+                title = options[index]
+                if len(title) > MAX_TITLE_CHARS:
+                    raise CannotMeasure("invalid-extractive-choice", str(index + 1))
+            else:
+                title = _title_from_response(response)
+                evidence = _evidence_words(" ".join(_event_lines(chapter)))
+                if not evidence or len(_evidence_words(title) & evidence) < min(2, len(evidence)):
+                    raise CannotMeasure("ungrounded-title", title)
         except CannotMeasure:
             raise
         except Exception as exc:
@@ -296,6 +425,7 @@ def generate_hour_titles(
     model_dir: Path | str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
+    extractive: bool = False,
 ) -> list[str]:
     """Synchronous entry point: one bounded event loop, never a blocking loop."""
     kwargs: dict[str, Any] = {
@@ -304,6 +434,7 @@ def generate_hour_titles(
         "model_dir": model_dir,
         "api_key": api_key,
         "base_url": base_url,
+        "extractive": extractive,
     }
     try:
         asyncio.get_running_loop()

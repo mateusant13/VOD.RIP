@@ -734,7 +734,7 @@ def start_stitch(req: StitchRequest) -> Dict[str, Any]:
         "stitch": req.stitch,
         "titles": req.titles,
     }
-    identity = {**payload, "narrative_version": 1} if req.stitch and req.titles else payload
+    identity = {**payload, "narrative_version": 2} if req.stitch and req.titles else payload
     digest = json.dumps(identity, sort_keys=True, ensure_ascii=False)
     job_id = "job-" + hashlib.sha256(digest.encode("utf-8")).hexdigest()[:16]
     existing = _job_record(job_id)

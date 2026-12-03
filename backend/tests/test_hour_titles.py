@@ -54,6 +54,15 @@ class _Response:
         return {"choices": [{"message": {"content": self._content}}]}
 
 
+def test_extractive_menu_prefers_quotes_about_the_requested_topic():
+    events = ["Achei uma faca amaldiçoada", "Esfaqueei dois velhos", "Não aconteceu nada"]
+    options = hour_titles._extractive_options({"query": "faca amaldiçoada", "events": events})
+    assert options
+    assert all("faca amaldiçoada" in option for option in options)
+    assert any("Esfaqueei dois velhos" in option for option in options)
+    assert hour_titles._extractive_options({"query": "tema ausente", "events": events})
+
+
 class _FakeAdapter:
     """Deterministic chat-completions adapter injected at the HTTP boundary."""
 
@@ -187,3 +196,91 @@ def test_generic_or_overlong_output_is_refused_not_published():
         )
     assert caught.value.code == "CANNOT-MEASURE"
     assert caught.value.reason == "generic-title"
+
+
+def test_extractive_mode_uses_ordered_cited_options_and_llama_grammar():
+    class ChooseSecond:
+        def __init__(self):
+            self.payloads = []
+
+        def __call__(self, api_key, payload):
+            self.payloads.append(payload)
+            return _Response("2")
+
+    adapter = ChooseSecond()
+    chapter = {
+        "hour": 1,
+        "events": [{
+            "sources": ["chat"],
+            "snippets": ["O monstro voltou.", "A porta fechou."],
+        }],
+    }
+    title = hour_titles.generate_hour_titles(
+        [chapter], adapter=adapter, availability_probe=_present,
+        api_key="local", extractive=True,
+    )[0]
+
+    assert title == '[chat] “O monstro voltou.”'
+    payload = adapter.payloads[0]
+    assert payload["grammar"] == 'root ::= "1" | "2" | "3"'
+    assert payload["max_tokens"] == 2
+    assert "1. [chat] “O monstro voltou.” + [chat] “A porta fechou.”" in payload["messages"][-1]["content"]
+    assert "2. [chat] “O monstro voltou.”" in payload["messages"][-1]["content"]
+    assert payload["messages"][0]["content"].startswith("Select the best exact cited excerpt")
+
+
+@pytest.mark.parametrize("answer", ["0", "2", "1.", "a quote from the VOD"])
+def test_extractive_mode_rejects_non_exact_or_out_of_range_choices(answer):
+    adapter = _FakeAdapter({1: answer})
+    with pytest.raises(hour_titles.CannotMeasure) as caught:
+        hour_titles.generate_hour_titles(
+            [{"hour": 1, "events": [{"snippet": "The dragon returned."}]}],
+            adapter=adapter, availability_probe=_present,
+            api_key="local", extractive=True,
+        )
+    assert caught.value.reason == "invalid-extractive-choice"
+
+
+def test_extractive_mode_skips_incomplete_tail_and_ambiguous_attribution():
+    options = hour_titles._extractive_options({
+        "events": [{
+            "sources": ["chat", "transcript"],
+            "snippets": ["The gate opened. The last sentence is cut" + "x" * 180],
+        }],
+    })
+    assert options == ['[event] “The gate opened.”']
+    assert all(len(option) <= hour_titles.MAX_TITLE_CHARS for option in options)
+
+
+def test_extractive_options_do_not_truncate_long_complete_quotes():
+    phrase = "A whole sentence with enough words " * 5
+    options = hour_titles._extractive_options({"events": [{"sources": ["transcript"], "snippets": [phrase + "."]}]})
+    assert options == []
+
+
+def test_free_and_extractive_modes_have_separate_cache_entries():
+    class ModeAdapter:
+        def __init__(self):
+            self.payloads = []
+
+        def __call__(self, api_key, payload):
+            self.payloads.append(payload)
+            user = payload["messages"][-1]["content"]
+            return _Response("1" if "Choose the best exact citation" in user else "Servidor caiu e voltou ranking")
+
+    adapter = ModeAdapter()
+    chapter = [{"hour": 1, "events": [{"text": "Servidor caiu e voltou ranking."}]}]
+    free = hour_titles.generate_hour_titles(
+        chapter, adapter=adapter, availability_probe=_present, api_key="local",
+    )
+    extracted = hour_titles.generate_hour_titles(
+        chapter, adapter=adapter, availability_probe=_present, api_key="local", extractive=True,
+    )
+    hour_titles.generate_hour_titles(chapter, adapter=adapter, availability_probe=_present, api_key="local")
+    hour_titles.generate_hour_titles(
+        chapter, adapter=adapter, availability_probe=_present, api_key="local", extractive=True,
+    )
+
+    assert free == ["Servidor caiu e voltou ranking"]
+    assert extracted == ['[event] “Servidor caiu e voltou ranking.”']
+    assert len(adapter.payloads) == 2
