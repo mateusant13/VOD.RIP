@@ -214,6 +214,80 @@ def test_cold_export_roundtrip_and_ceiling(
     )
 
 
+def test_cold_export_can_select_one_indexed_video_without_overwriting(
+    scratch: Path, capsys: pytest.CaptureFixture[str],
+):
+    src = scratch / "selected-source.db"
+    conn = sqlite3.connect(str(src))
+    try:
+        conn.executescript(
+            """CREATE TABLE messages(platform TEXT,video_id TEXT,offset_sec REAL,text TEXT);
+               CREATE INDEX idx_messages_video ON messages(platform,video_id,offset_sec);
+               CREATE TABLE transcripts(platform TEXT,video_id TEXT,start_sec REAL,text TEXT);
+               CREATE INDEX idx_transcripts_video ON transcripts(platform,video_id,start_sec);"""
+        )
+        conn.executemany(
+            "INSERT INTO messages VALUES(?,?,?,?)",
+            [
+                ("twitch", "cellbit-1", float(i), f"chat {i}") for i in range(3)
+            ] + [("twitch", "other", 0.0, "not selected"), ("youtube", "cellbit-1", 0.0, "wrong platform")],
+        )
+        conn.executemany(
+            "INSERT INTO transcripts VALUES(?,?,?,?)",
+            [
+                ("twitch", "cellbit-1", float(i), f"fala {i}") for i in range(4)
+            ] + [("twitch", "other", 0.0, "not selected")],
+        )
+        for table, offset in (("messages", "offset_sec"), ("transcripts", "start_sec")):
+            plan = " ".join(
+                str(row[3]) for row in conn.execute(
+                    f"EXPLAIN QUERY PLAN SELECT platform,video_id,{offset},text FROM {table} "
+                    f"WHERE platform = ? AND video_id = ? ORDER BY {offset}, rowid",
+                    ("twitch", "cellbit-1"),
+                )
+            )
+            assert "SEARCH" in plan and "idx_" in plan and "TEMP B-TREE" not in plan
+        conn.commit()
+    finally:
+        conn.close()
+
+    out = scratch / "selected-cold"
+    args = _args(
+        db=str(src), out=str(out), allow_path="test: selected export in scratch",
+        platform="twitch", video_id="cellbit-1",
+    )
+    assert cli.cmd_cold_export(args) == 0
+
+    import pyarrow.parquet as pq
+
+    messages_path = out / "messages.parquet"
+    transcripts_path = out / "transcripts.parquet"
+    messages = pq.read_table(str(messages_path))
+    transcripts = pq.read_table(str(transcripts_path))
+    assert messages.num_rows == 3
+    assert transcripts.num_rows == 4
+    assert set(messages.column("video_id").to_pylist()) == {"cellbit-1"}
+    assert set(transcripts.column("video_id").to_pylist()) == {"cellbit-1"}
+    assert all(value == "twitch" for value in messages.column("platform").to_pylist())
+    assert all(value == "twitch" for value in transcripts.column("platform").to_pylist())
+    assert pq.read_metadata(str(transcripts_path)).row_group(0).column(0).compression == "ZSTD"
+
+    before = {path.name: path.read_bytes() for path in (messages_path, transcripts_path)}
+    assert cli.cmd_cold_export(args) == 3
+    capsys.readouterr()
+    assert {path.name: path.read_bytes() for path in (messages_path, transcripts_path)} == before
+
+
+def test_cold_export_requires_platform_and_video_id_pair(scratch: Path, capsys):
+    src = scratch / "pair-source.db"
+    sqlite3.connect(str(src)).close()
+    rc = cli.cmd_cold_export(
+        _args(db=str(src), out=str(scratch / "pair-out"), allow_path="test", platform="twitch")
+    )
+    assert rc == 3
+    assert "must be used together" in capsys.readouterr().err
+
+
 def test_verify_reports_typed_facts(scratch: Path):
     target = scratch / "verify.db"
     assert cli.cmd_rebuild(_args(target=str(target), allow_path="test")) == 0

@@ -225,14 +225,29 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
     return 0
 
 
-def _rows(conn: sqlite3.Connection, table: str) -> Iterator[tuple[Any, ...]]:
+def _rows(
+    conn: sqlite3.Connection,
+    table: str,
+    *,
+    platform: str | None = None,
+    video_id: str | None = None,
+) -> Iterator[tuple[Any, ...]]:
+    where = ""
+    params: tuple[str, ...] = ()
+    if platform is not None and video_id is not None:
+        # Both content tables have composite per-video indexes beginning with
+        # (platform, video_id), so this remains a bounded index lookup.
+        where = " WHERE platform = ? AND video_id = ?"
+        params = (platform, video_id)
     if table == "messages":
-        sql = "SELECT platform,video_id,offset_sec,text FROM messages ORDER BY rowid"
+        order = "offset_sec, rowid" if where else "rowid"
+        sql = f"SELECT platform,video_id,offset_sec,text FROM messages{where} ORDER BY {order}"
     elif table == "transcripts":
-        sql = "SELECT platform,video_id,start_sec,text FROM transcripts ORDER BY rowid"
+        order = "start_sec, rowid" if where else "rowid"
+        sql = f"SELECT platform,video_id,start_sec,text FROM transcripts{where} ORDER BY {order}"
     else:
         raise ValueError(table)
-    cur = conn.execute(sql)
+    cur = conn.execute(sql, params)
     while True:
         batch = cur.fetchmany(_EXPORT_CHUNK)
         if not batch:
@@ -242,6 +257,14 @@ def _rows(conn: sqlite3.Connection, table: str) -> Iterator[tuple[Any, ...]]:
 
 
 def cmd_cold_export(args: argparse.Namespace) -> int:
+    platform = getattr(args, "platform", None)
+    video_id = getattr(args, "video_id", None)
+    if (platform is None) != (video_id is None):
+        print("VODRIP-DB REFUSED: --platform and --video-id must be used together", file=sys.stderr)
+        return 3
+    if platform is not None and (not platform.strip() or not video_id.strip() or not args.out):
+        print("VODRIP-DB REFUSED: selected export requires a platform, video ID and fresh --out", file=sys.stderr)
+        return 3
     src = _target_path(args.db)
     reason = _guard(src, args.allow_path or "", must_exist=True)
     if reason:
@@ -264,7 +287,13 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 3
-    dest_root.mkdir(parents=True, exist_ok=True)
+    try:
+        # Reserve the selected export directory so concurrent calls cannot
+        # replace each other's files and a full export cannot be mistaken for it.
+        dest_root.mkdir(parents=True, exist_ok=platform is None)
+    except FileExistsError:
+        print(f"VODRIP-DB REFUSED: choose a fresh --out; {dest_root} exists", file=sys.stderr)
+        return 3
     conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     total = 0
     created: list[Path] = []
@@ -311,7 +340,7 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
                     active_writer = writer
                 writer.write_table(arr)
 
-            for row in _rows(conn, table):
+            for row in _rows(conn, table, platform=platform, video_id=video_id):
                 batch.append(row)
                 if len(batch) >= _EXPORT_CHUNK:
                     if total + len(batch) > _MAX_EXPORT_ROWS:
@@ -379,6 +408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     c = sub.add_parser("cold-export")
     c.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
     c.add_argument("--out", default=None, help="defaults to <live data dir>/cold")
+    c.add_argument("--platform", default=None, help="export only one platform/video pair")
+    c.add_argument("--video-id", default=None, help="required with --platform for a selected export")
 
     c.set_defaults(fn=cmd_cold_export)
     v = sub.add_parser("verify")
