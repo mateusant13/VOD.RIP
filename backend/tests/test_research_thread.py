@@ -80,10 +80,17 @@ def archive(tmp_path, monkeypatch):
     return db, idx
 
 
-def test_exact_hits_without_broadcast_time_keep_the_source_offset(archive):
+def test_exact_hits_outside_recent_vods_keep_the_source_offset(archive, monkeypatch):
     db, _ = archive
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE videos SET started_at = NULL WHERE video_id = 'v1'")
+        conn.executemany(
+            "INSERT INTO videos VALUES ('twitch', ?, 'cellbit', 'recent', '2026-11-29')",
+            [(f"recent-{index}",) for index in range(3)],
+        )
+    monkeypatch.setattr(research, "THREAD_MAX_VIDEOS", 1)
+    recent = research._candidates("faca amaldiçoada", platform="twitch", limit=3)
+    assert "v1" not in {video["video_id"] for video in recent}
 
     payload = research.thread(
         "faca amaldiçoada", platform="twitch", use_vector=False, refresh=True

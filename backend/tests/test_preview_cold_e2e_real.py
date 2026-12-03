@@ -263,6 +263,8 @@ def _measure(client: httpx.Client, platform: str, video_id: str, url: str) -> di
                         reasons.append(f"poll HTTP {polled.status_code}")
                         break
                     body = polled.json()
+                    row["kind"] = str(body.get("kind") or row["kind"])
+                    row["contract"] = "hls" if row["kind"] == "hls" else "mp4"
                     master_url = str(body.get("master_url", "")) or master_url
                     playback_url = str(body.get("playback_url", "")) or playback_url
                     if body.get("resolve_error"):

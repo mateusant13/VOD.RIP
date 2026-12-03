@@ -69,6 +69,7 @@ import {
   warmYoutubePreview,
   warmYoutubePreviewBatch,
   warmYoutubePreviewFull,
+  cancelWarmYoutubePreviewFull,
   warmTwitchVodPreview,
   warmClipPreview,
   pickChannelRowClipToWarm,
@@ -5130,7 +5131,15 @@ export default function App() {
     const warmTarget = (override ?? url).trim();
     if (warmTarget) {
       warmTwitchVodPreview(warmTarget, 0);
-      if (detectUrlPlatform(warmTarget) === 'youtube') warmYoutubePreviewFull(warmTarget, 0);
+      if (detectUrlPlatform(warmTarget) === 'youtube') {
+        if (urlWarmTimerRef.current !== null) {
+          window.clearTimeout(urlWarmTimerRef.current);
+          urlWarmTimerRef.current = null;
+        }
+        // An immediate open resolves its own stream. Let idle URL prewarming
+        // fill the cache only while the user is still deciding to open it.
+        cancelWarmYoutubePreviewFull(warmTarget);
+      }
       // §88: ENTER IS THE CLICK. The owner's contract is "from the first click on
       // the frontend the preview is under 3 s", and the card charged a SECOND
       // press for metadata the preview never reads. Measured 2026-10-30: the

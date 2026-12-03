@@ -69,7 +69,7 @@ def _fts_phrase(q: str) -> str:
 
 def _fts_terms(q: str) -> str:
     """FTS5 OR expression over the query tokens; phrase matching stays separate."""
-    tok = re.findall(r"[\wÀ-ÿ]+", q or "")[:MAX_TERMS]
+    tok = _terms(q)
     if not tok:
         return '""'
     return " OR ".join('"' + t.replace('"', "") + '"' for t in tok)
@@ -78,6 +78,31 @@ def _fts_terms(q: str) -> str:
 
 def _candidates(q: str, **kw: Any) -> list[dict[str, Any]]:
     return chat_embed.candidate_videos(archive_path(), **kw)
+
+
+def _archive_phrase_candidates(q: str, platform: str | None) -> list[dict[str, Any]]:
+    """Recover exact matches outside the recent VOD list on unfiltered searches."""
+    phrase = _fts_phrase(q)
+    if phrase == '""':
+        return []
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    conn = _ro()
+    try:
+        for table in ("transcripts", "messages"):
+            fts = f"{table}_fts"
+            platform_filter = " AND v.platform = ?" if platform else ""
+            params = [phrase, platform, 60] if platform else [phrase, 60]
+            rows = conn.execute(
+                f"SELECT v.platform, v.video_id, v.channel, v.title, v.started_at "
+                f"FROM {fts} JOIN {table} b ON b.id = {fts}.rowid "
+                f"JOIN videos v ON v.platform = b.platform AND v.video_id = b.video_id "
+                f"WHERE {fts} MATCH ?{platform_filter} LIMIT ?", params,
+            )
+            for row in rows:
+                found.setdefault((row["platform"], row["video_id"]), dict(row))
+    finally:
+        conn.close()
+    return list(found.values())
 
 
 def _keys(videos: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -385,8 +410,13 @@ def research(
     merged: dict[tuple[str, str, int], dict[str, Any]] = {}
     for source, hits in signals.items():
         weight = weights.get(source, 0.5)
+        best_per_window: dict[tuple[str, str, int], dict[str, Any]] = {}
         for h in hits:
             key = (h["platform"], h["video_id"], int(h["start_sec"]))
+            best = best_per_window.get(key)
+            if best is None or h["_norm"] > best["_norm"]:
+                best_per_window[key] = h
+        for key, h in best_per_window.items():
             cur = merged.get(key)
             if cur is None:
                 cur = dict(h)
@@ -395,8 +425,6 @@ def research(
                 merged[key] = cur
             cur["score"] += weight * float(h["_norm"])
             cur["signals"].append(source)
-            if len(h.get("snippet") or "") > len(cur.get("snippet") or ""):
-                cur["snippet"] = h["snippet"]
     ranking = sorted(merged.values(), key=lambda h: -h["score"])
     for h in ranking:
         h["score"] = round(h["score"], 4)
@@ -518,7 +546,7 @@ def _thread_cache_key(
         "q": q, "platform": platform, "channel": channel,
         "date_from": date_from, "date_to": date_to,
         "window": window_sec, "hops": max_hops, "vector": bool(use_vector),
-        "archive": archive_path(), "algorithm": 5, "twins": True,
+        "archive": archive_path(), "algorithm": 7, "twins": True,
         "graph": {
             "adjacency_sec": THREAD_ADJACENCY_SEC,
             "decay": THREAD_DECAY,
@@ -675,8 +703,6 @@ def thread(
     videos = _candidates(q, platform=platform, channel=channel,
                          date_from=date_from, date_to=date_to,
                          limit=THREAD_MAX_VIDEOS * 3)
-    scope = _scope(videos, channel=channel, platform=platform,
-                   date_from=date_from, date_to=date_to)
     idx_path = chat_embed.default_index_path()
     cache_key = _thread_cache_key(q, platform=platform, channel=channel,
                                   date_from=date_from, date_to=date_to,
@@ -697,6 +723,14 @@ def thread(
         except (sqlite3.Error, ValueError, OSError):
             pass
 
+    if not (channel or date_from or date_to):
+        recent = _keys(videos)
+        videos.extend(
+            candidate for candidate in _archive_phrase_candidates(q, platform)
+            if (candidate["platform"], candidate["video_id"]) not in recent
+        )
+    scope = _scope(videos, channel=channel, platform=platform,
+                   date_from=date_from, date_to=date_to)
     anchors = lexical_hits(q, videos, limit=60)
     has_exact_anchors = bool(anchors)
     if not anchors:

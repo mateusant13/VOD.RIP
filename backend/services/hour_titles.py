@@ -166,6 +166,8 @@ def _prompt(chapter: Mapping[str, Any], previous: list[str]) -> str:
 def _extractive_options(chapter: Mapping[str, Any]) -> list[str]:
     """Build bounded, ordered quote candidates; never cut a quote mid-sentence."""
     citations: list[str] = []
+    contextual: list[tuple[int, str]] = []
+    query_words = _evidence_words(str(chapter.get("query") or ""))
     events = chapter.get("events") or []
     if not isinstance(events, (list, tuple)):
         return []
@@ -202,6 +204,15 @@ def _extractive_options(chapter: Mapping[str, Any]) -> list[str]:
             sentences = re.findall(r"[^.!?…]+[.!?…]+", quote)
             if len(quote) < 220 and not sentences:
                 sentences = [quote]
+            for first, second in zip(sentences, sentences[1:]):
+                excerpt = f"{first.strip()} {second.strip()}"
+                cited = f"[{source}] “{excerpt}”"
+                if not query_words or len(cited) > MAX_TITLE_CHARS:
+                    continue
+                words = _evidence_words(excerpt)
+                extra = _context_words(excerpt) - query_words
+                if query_words <= words and len(extra) >= 2:
+                    contextual.append((len(extra), cited))
             for sentence in sentences:
                 sentence = sentence.strip()
                 citation = f"[{source}] “{sentence}”"
@@ -225,7 +236,10 @@ def _extractive_options(chapter: Mapping[str, Any]) -> list[str]:
             option = " + ".join(citations[start:end])
             if len(option) <= MAX_TITLE_CHARS and option not in candidates:
                 candidates.append(option)
-    query_words = _evidence_words(str(chapter.get("query") or ""))
+    if contextual:
+        best_context = max(score for score, _ in contextual)
+        options = dict.fromkeys(citation for score, citation in contextual if score == best_context)
+        return list(options)[:MAX_EXTRACTIVE_OPTIONS]
     if query_words and candidates:
         ranked = [(len(query_words & _evidence_words(candidate)), candidate) for candidate in candidates]
         best = max(score for score, _ in ranked)
@@ -265,6 +279,14 @@ def _extractive_index_from_response(response: Any, option_count: int) -> int:
 
 def _evidence_words(text: str) -> set[str]:
     return set(re.findall(r"[^\W\d_]{4,}", text.casefold()))
+
+
+def _context_words(text: str) -> set[str]:
+    words = set(re.findall(r"[^\W\d_]{3,}", text.casefold()))
+    return words - {
+        "and", "aqui", "com", "como", "das", "dos", "essa", "isso", "meu", "não",
+        "para", "que", "tem", "the", "uma", "você", "with",
+    }
 
 
 def _cache_key(

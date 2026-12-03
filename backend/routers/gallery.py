@@ -177,7 +177,7 @@ def list_gallery() -> Dict[str, Any]:
                 {
                     "id": directory.name,
                     "title": manifest.get("title") or directory.name,
-                    "duration_sec": manifest.get("duration_sec", 0),
+                    "duration_sec": manifest.get("duration_sec", manifest.get("total_sec", 0)),
                     "chapter_count": len(chapters),
                     "thumbnail": manifest.get("thumbnail") or first.get("thumbnail"),
                     "video_url": f"/api/gallery/{directory.name}/video"
@@ -197,6 +197,7 @@ def get_gallery_entry(entry_id: str) -> Dict[str, Any]:
     return {
         **manifest,
         "id": entry,
+        "duration_sec": manifest.get("duration_sec", manifest.get("total_sec", 0)),
         "has_video": (gallery_root() / entry / "video.mp4").is_file(),
         "chapters": chapters if isinstance(chapters, list) else [],
         "narrative": narrative if isinstance(narrative, list) else [],
@@ -734,7 +735,9 @@ def start_stitch(req: StitchRequest) -> Dict[str, Any]:
         "stitch": req.stitch,
         "titles": req.titles,
     }
-    identity = {**payload, "narrative_version": 2} if req.stitch and req.titles else payload
+    identity = {**payload, "narrative_version": 3} if req.stitch and req.titles else payload
+    if req.days is None:
+        identity = {**identity, "archive_search_version": 1}
     digest = json.dumps(identity, sort_keys=True, ensure_ascii=False)
     job_id = "job-" + hashlib.sha256(digest.encode("utf-8")).hexdigest()[:16]
     existing = _job_record(job_id)

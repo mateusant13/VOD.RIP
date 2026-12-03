@@ -161,6 +161,7 @@ def test_eval_detects_a_ranker_that_ignores_chat(archive, monkeypatch):
 
 def test_phrase_evidence_outweighs_vector_only_flood(archive, monkeypatch):
     """An exact chat phrase must outrank generic, near-identical chat vectors."""
+    phrase = research.lexical_hits("faca amaldiçoada", [{"platform": "twitch", "video_id": "v1"}])[0]
     vectors = [
         {
             "kind": "chat_semantic",
@@ -174,13 +175,17 @@ def test_phrase_evidence_outweighs_vector_only_flood(archive, monkeypatch):
         }
         for i in range(60)
     ]
+    vectors.extend({**vectors[0], "snippet": f"repeated generic line {i}"} for i in range(30))
+    vectors.append({**phrase, "kind": "chat_semantic", "score": 0.99, "snippet": "Unrelated longer excerpt. " * 8})
     monkeypatch.setattr(chat_embed, "vector_search", lambda *a, **k: vectors)
 
-    payload = research.research("faca amaldiçoada", channel="cellbit", limit=5)
+    payload = research.research("faca amaldiçoada", channel="cellbit", limit=5, mode="chat_only")
     assert any("cade a faca amaldiçoada" in h["snippet"] for h in payload["hits"]), (
         "the exact phrase row was buried by vector-only candidates"
     )
     assert payload["signals"].get("fts", 0) >= 2
+    assert "fts" in payload["hits"][0]["signals"]
+    assert all(len(hit["signals"]) == len(set(hit["signals"])) for hit in payload["hits"])
 
 def test_term_fts_recovers_raw_only_chat(archive):
     """The tool must find rows the exact phrase misses but the raw arm sees."""
@@ -191,6 +196,7 @@ def test_term_fts_recovers_raw_only_chat(archive):
 
 def test_fts_phrase_is_escaped(archive):
     assert research._fts_phrase('faca "amaldiçoada" OR lixo') == '"faca amaldiçoada OR lixo"'
+    assert research._fts_terms("placar campeonato de futebol") == '"placar" OR "campeonato" OR "futebol"'
 
 
 def _multi_platform_archive(tmp_path, monkeypatch):

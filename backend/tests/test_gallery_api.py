@@ -107,11 +107,17 @@ def test_gallery_entry_round_trips_source_hour_narrative(client, gallery_root):
         "platform": "youtube", "video_id": "abc", "source_hour": 8,
         "start_sec": 24, "title": "Lúcia fala da faca", "events": [],
     }]
-    _entry(gallery_root, "demo", narrative=narrative)
+    directory = gallery_root / "demo"
+    directory.mkdir()
+    (directory / "chapters.json").write_text(
+        json.dumps({"total_sec": 630, "chapters": [], "narrative": narrative}), encoding="utf-8",
+    )
 
     detail = client.get("/api/gallery/demo")
     assert detail.status_code == 200
     assert detail.json()["narrative"] == narrative
+    assert detail.json()["duration_sec"] == 630
+    assert client.get("/api/gallery").json()["entries"][0]["duration_sec"] == 630
 
 
 def test_gallery_whole_archive_passes_no_broadcast_date_filter(monkeypatch):

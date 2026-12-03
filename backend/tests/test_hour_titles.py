@@ -63,6 +63,21 @@ def test_extractive_menu_prefers_quotes_about_the_requested_topic():
     assert hour_titles._extractive_options({"query": "tema ausente", "events": events})
 
 
+@pytest.mark.parametrize("context, statement", [
+    ("Lúcia, você tem um objetivo.", "Você tem na sua mão faca amaldiçoada."),
+    ("Eu não sei onde está o baú.", "Tem uma faca amaldiçoada."),
+])
+def test_extractive_menu_preserves_context_from_the_same_snippet(context, statement):
+    options = hour_titles._extractive_options({
+        "query": "faca amaldiçoada",
+        "events": [
+            {"sources": ["transcript"], "snippets": ["Uma faca amaldiçoada. Como que uma faca amaldiçoada?"]},
+            {"sources": ["transcript"], "snippets": [f"{context}\n{statement}"]},
+        ],
+    })
+    assert options == [f'[transcript] “{context} {statement}”']
+
+
 class _FakeAdapter:
     """Deterministic chat-completions adapter injected at the HTTP boundary."""
 
