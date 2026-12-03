@@ -54,12 +54,10 @@ MAX_EVENT_CHARS = 160
 CACHE_MAX_ENTRIES = 256
 
 _SYSTEM_PROMPT = (
-    "You write chapter titles for a streamer's stitched VOD. Use ONLY the listed "
-    "events of this hour. Write one concrete, descriptive title in the language "
-    "of the events. Continue the narrative from the previous titles without "
-    "repeating them verbatim. Return exactly one plain-text line of at most 90 "
-    "characters, no quotes, no numbering, no explanation. Never output a generic label "
-    "such as 'Hour 1' or 'Chapter 2'."
+    "Write one VOD chapter title, in the language of its event excerpts. "
+    "Keep two concrete words from the current events, such as objects, names, or actions. "
+    "Only add details supported by those events. Previous titles are context "
+    "for continuity. Output one line, up to 90 characters, with no explanation."
 )
 
 _GENERIC_TITLE = re.compile(
@@ -155,8 +153,12 @@ def _prompt(chapter: Mapping[str, Any], previous: list[str]) -> str:
     if not prior:
         prior = "(none)"
     return (
-        f"Hour {hour}\n\nEvents this hour:\n{events}\n\nPrevious titles:\n{prior}"
+        f"Hour {hour}\n\nPrevious titles:\n{prior}\n\nEvents this hour:\n{events}"
     )
+
+
+def _evidence_words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W\d_]{4,}", text.casefold()))
 
 
 def _cache_key(user_prompt: str) -> str:
@@ -272,6 +274,9 @@ async def agenerate_hour_titles(
             if inspect.isawaitable(response):
                 response = await response
             title = _title_from_response(response)
+            evidence = _evidence_words(" ".join(_event_lines(chapter)))
+            if not evidence or len(_evidence_words(title) & evidence) < min(2, len(evidence)):
+                raise CannotMeasure("ungrounded-title", title)
         except CannotMeasure:
             raise
         except Exception as exc:

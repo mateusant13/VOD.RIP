@@ -102,7 +102,7 @@ def test_second_title_receives_first_title_and_events():
 
 
 def test_repeat_generation_is_deterministic_and_reuses_cache():
-    adapter = _FakeAdapter()
+    adapter = _FakeAdapter({1: "Ranking anunciado no chat", 2: "Servidor caiu após o ranking"})
     chapters = _chapters()
     first = hour_titles.generate_hour_titles(
         chapters, adapter=adapter, availability_probe=_present, api_key="local"
@@ -135,6 +135,19 @@ def test_missing_model_refuses_with_typed_cannot_measure():
 
     assert caught.value.code == "CANNOT-MEASURE"
     assert caught.value.reason.startswith("model-not-present")
+
+
+@pytest.mark.parametrize("title", ["Nova Alegria na Sala de Jogo", "Objetivo em jogo, tensão crescente"])
+def test_unrelated_local_title_is_refused(title):
+    adapter = _FakeAdapter({1: title})
+    with pytest.raises(hour_titles.CannotMeasure) as caught:
+        hour_titles.generate_hour_titles(
+            [{"hour": 1, "events": [{"snippets": ["Lúcia tem um objetivo e segura a faca amaldiçoada"]}]}],
+            adapter=adapter,
+            availability_probe=_present,
+            api_key="local",
+        )
+    assert caught.value.reason == "ungrounded-title"
 
 
 def test_generic_or_overlong_output_is_refused_not_published():
