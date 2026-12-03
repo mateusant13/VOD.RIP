@@ -1,33 +1,732 @@
 {
   "schema": "vodrip-codeintel-mini/v1",
   "snapshot_date": "2026-12-03",
-  "repo_revision": "174d6c35",
-  "surface": "isolated VOD.RIP API at 127.0.0.1:7965",
+  "repo_revision": "50d7b6e3",
+  "working_tree_state": "The last full CodeIntel refresh was 2026-12-03 17:25 -03:00: 32 tracked changes and three untracked files, source hash 1a021c1a… and dist 1d642bef078d. Later status reads found 33+5 at 18:34 and 36+5 at 18:49 -03:00; those status outputs had no source hash. Parent-provided run metadata for a subsequent scoped PreviewStage read on the same HEAD reports dirty-input SHA-256 6850b619… unchanged before/after, but its status-path count is unknown. It uses dist 197363a320ac and does not refresh the 17:25 full semantic/health/trace set. 23b results remain historical on their 29+1 source snapshot.",
+  "last_codeintel_source_snapshot": {
+    "observation_kind": "last_codeintel_receipt_source_snapshot_not_latest_live_status",
+    "at_local": "2026-12-03T17:25:00-03:00",
+    "repo_head": "50d7b6e3c4ad6dd45346429ce6318b668d744ef2",
+    "branch": "codex/faca-narrativa",
+    "tracked_changed_path_count": 32,
+    "untracked_paths": [
+      "backend/tests/test_hour_titles_vod.py",
+      "scripts/preview-budget-summary.mjs",
+      "src/previewBudgetSummary.test.ts"
+    ],
+    "untracked_sha256": [
+      "4c48cd4a265bbe4d080acddb405b9a9bc6d0d8dd5ecfa9294b3c2917cb74fa3b",
+      "f3713055ffa9c1005b3d085074bd227b8839604c0b271183450b2f5f06d6a4d0",
+      "a39e00d55ccbd165e0a49cea74de14c71c4c026f7ebfa0c967202377262827fa"
+    ],
+    "last_full_refresh_read_performed": true,
+    "last_full_refresh_source_snapshot_sha256": "1a021c1a344a81743b81d18b320095c930647b4d74cc393ddfa8b0bfeea660bc",
+    "last_full_refresh_codeintel_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r1\\summary.json",
+    "last_full_refresh_health_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r1\\health_deadline_60.stdout.txt",
+    "last_full_refresh_trace_exec_receipt": "G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json"
+  },
+  "latest_live_git_status_observation": {
+    "observed_at_local": "2026-12-03T18:49:10-03:00",
+    "command": "git status --porcelain",
+    "repo_head": "50d7b6e3c4ad6dd45346429ce6318b668d744ef2",
+    "branch": "codex/faca-narrativa",
+    "previous_observation_at_local": "2026-12-03T18:34-03:00",
+    "previous_tracked_changed_path_count": 33,
+    "tracked_changed_path_count": 36,
+    "untracked_paths": [
+      "backend/tests/test_hour_titles_vod.py",
+      "scripts/preview-budget-summary.mjs",
+      "scripts/run-preview-e2e.ps1",
+      "scripts/run-preview-verifier-traced.mjs",
+      "src/previewBudgetSummary.test.ts"
+    ],
+    "untracked_hour_test_sha256": "4c48cd4a265bbe4d080acddb405b9a9bc6d0d8dd5ecfa9294b3c2917cb74fa3b",
+    "hour_test_sha_matches_17_25_snapshot": true,
+    "source_snapshot_sha256": null,
+    "codeintel_receipt_matches_this_status": false,
+    "note": "The 18:49 status output is 36+5 and contains no source hash. Parent-provided run metadata for the later scoped PreviewStage read supplies a separate dirty-input SHA-256 at the same HEAD, but no matching status-path count; it does not refresh the 17:25 full 1d642 set."
+  },
+  "surface": "r7 E2E returned CANNOT-MEASURE at harness readiness; cleanup succeeded; r8 probe and ownership-safe cleanup fixes are present and AST-parsed, but r8 E2E has not run and no valid preview latency evidence exists",
   "sanitized": true,
-  "case_ids": ["B1", "B2", "B3", "B4", "B5", "B6"],
+  "case_ids": [
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+    "B6",
+    "B7",
+    "B8"
+  ],
+  "preview_verifier_audit": {
+    "source_revision": "50d7b6e3",
+    "url_arm": {
+      "follows_enter": true,
+      "preview_scoped_request_video_frame_callback": true,
+      "requires_one_session_post": true,
+      "continuity_window_ms": 1500,
+      "cold_warm_precondition": false,
+      "paired_warm_open": false
+    },
+    "coverage": {
+      "required_twitch_youtube_matrix": false,
+      "url_pins_optional": true,
+      "channel_vod_hovers_before_click": true,
+      "channel_vod_video_scoped_to_preview": false,
+      "channel_vod_requires_composited_frame": false,
+      "default_surface": "headless guest; CDP attach optional",
+      "visible_unoccluded_pixel_assertion": false
+    },
+    "budget_aggregation": {
+      "observed_primary_url_arm_names": [
+        "url:card",
+        "url:card:2"
+      ],
+      "previous_summary_excluded_colon_bearing_arms": true,
+      "current_summary_excludes_colon_bearing_arms": false,
+      "can_drop_real_url_first_frame_and_cause_invalid_trace": false,
+      "fix_and_regression_test_status": "applied; regression passed 2/2",
+      "regression_test_path": "src/previewBudgetSummary.test.ts",
+      "regression_test_receipt": "G:\\Temp\\vodrip-preview-budget-unit-20261203-r2.stdout.log",
+      "first_test_placement": "scripts/previewBudgetSummary.test.ts was not discovered because Vitest includes src only; test moved to src/previewBudgetSummary.test.ts",
+      "fix_scope": "URL card arms are retained in first-frame budget aggregation; this proves reducer behavior, not playback latency"
+    },
+    "status_endpoint_limit": "disk warm head/session-shell evidence; does not prove cold in-memory resolver state",
+    "reviewed_by": "Luna; exact shared worktree HEAD 50d7b6e3"
+  },
   "codeintel_baseline": {
     "version": "14.0.0",
-    "dist_sha": "a52ec2e8e6",
+    "dist_sha": "197363a320ac",
+    "observation_time_local": null,
+    "observation_date_local": "2026-12-03",
+    "observation_scope": "latest observed local CLI version plus scoped PreviewStage read in r2; exact time not retained and this is not a full refresh",
+    "mcp_tool_exposed_in_session": false,
+    "interface_note": "No CodeIntel MCP tool/server was exposed in the session. The latest scoped read used scripts/hidden-py.py to invoke local python -m codeintel; earlier full semantic, health, and trace receipts used dist 1d642.",
     "dist_root": "H:\\codeintel-dist",
     "branch": "dist-tip",
-    "cli_path": "H:\\Python311\\Scripts\\codeintel.exe",
-    "previous_observed_dist_shas": ["ec4ed4affc71", "6853dff74173", "bf84b10fea1a", "f077ba84ac9c"],
+    "dist_name": "consultgpt",
+    "cli_path": "scripts/hidden-py.py -> H:\\Python311\\python.exe -m codeintel",
+    "previous_observed_dist_shas": [
+      "1d642bef078d",
+      "92a2a08266f1",
+      "23b1782a27c9",
+      "a52ec2e8e6",
+      "ec4ed4affc71",
+      "6853dff74173",
+      "bf84b10fea1a",
+      "f077ba84ac9c"
+    ],
+    "latest_scoped_read_preview_stage_r2": {
+      "command": "scripts/hidden-py.py --cpu 5 --io very-low -m codeintel read src/components/PreviewStage.tsx --symbol PreviewStage --zoom 2 --json",
+      "repo_root": "G:\\vodrip-faca-narrativa",
+      "repo_source": "cwd",
+      "receipt_root": "G:\\Temp\\vodrip-codeintel-current-20261203-r2",
+      "read_stdout_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r2\\read.stdout.log",
+      "read_stderr_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r2\\read.stderr.log",
+      "version_stdout_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r2\\version.stdout.log",
+      "version_stderr_receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r2\\version.stderr.log",
+      "exit_code": 0,
+      "elapsed_ms": 1219.0,
+      "version": "14.0.0",
+      "dist_sha": "197363a320ac",
+      "dist_root": "H:\\codeintel-dist",
+      "branch": "dist-tip",
+      "dist_name": "consultgpt",
+      "dist_version_receipt": "version.stdout.log",
+      "repo_head": "50d7b6e3c4ad6dd45346429ce6318b668d744ef2",
+      "checkout_state": "dirty; exact changed-path count at this read was not recorded",
+      "repo_source_hash_semantics": "dirty checkout input/source SHA-256 reported adjacent to the read; algorithm/source-inventory definition not retained",
+      "input_source_sha256": "6850b6192d8cde42bb4e90d46c10e638d53f4880672cf655831498657e4b5744",
+      "input_hash_unchanged_before_after": true,
+      "input_hash_embedded_in_read_json": false,
+      "input_hash_provenance": "reported in the parent receipt handoff, adjacent to the local CLI artifacts",
+      "symbol": "src/components/PreviewStage.tsx:PreviewStage",
+      "symbol_defined": true,
+      "symbol_verdict": "WIRED",
+      "inbound_prod_caller_groups_count": 3,
+      "callers": [
+        {
+          "file": "src/App.tsx",
+          "lines": [152, 7478, 7705]
+        },
+        {
+          "file": "scripts/verify-live-preview-3s.mjs",
+          "lines": [3724]
+        },
+        {
+          "file": "scripts/verify-owner-browser-arms.mjs",
+          "lines": [296]
+        }
+      ],
+      "linked_tests": [],
+      "direct_test_site_count": null,
+      "full_refresh_or_benchmark_run": false,
+      "benchmark_score_assigned": false,
+      "resource_envelope": {
+        "read_cpu_cap_percent": 5,
+        "read_io_priority": "very-low",
+        "read_threads": 2,
+        "version_probe_cpu_cap_percent": 5,
+        "version_probe_io_priority": "very-low",
+        "version_probe_threads": 4,
+        "version_probe_private_envelope_mib": 1536,
+        "actual_private_commit_mib": null,
+        "actual_io_rate": null
+      },
+      "scope_note": "This single focused symbol read is newer than the last full 1d642 refresh. It does not refresh health, trace, other symbols, runtime preview, or the complete B1-B8 score. No MCP tool was used or exposed."
+    },
     "installed_cli_observation": {
       "command": "codeintel --version",
       "version": "14.0.0",
+      "dist_sha": "23b1782a27c9",
+      "dist_name": "consultgpt",
+      "branch": "dist-tip",
+      "semantic_recheck_performed_by_this_command": false,
+      "observed_this_turn": false,
+      "historical": true,
+      "superseded_by": "codeintel_baseline.last_full_refresh_1d642; latest scoped PreviewStage read used dist 197363a320ac, but it was not a full refresh",
+      "version_pinned_refresh_artifact": "G:\\Temp\\vodrip-codeintel-mini-refresh-20261203-version-pinned.json",
+      "version_stable_before_and_after_reads": true,
+      "note": "Historical 23b observation. The last full recorded 1d642 refresh is under last_full_refresh_1d642; it describes the 17:25 receipt snapshot, not the latest scoped read or later live worktree."
+    },
+    "historical_health_recheck_a52ec": {
+      "command": "python -m codeintel health . --panorama --json --deadline 30",
+      "runner": "scripts/hidden-node.py -> scripts/heavy-lock.mjs -> scripts/hidden-py.py --cpu 8",
+      "repo_revision": "50d7b6e3",
+      "source_state": "dirty; 14 changed files at the health read",
       "dist_sha": "a52ec2e8e6",
-      "semantic_recheck_performed": false,
-      "observed_this_turn": true
+      "exit_code": 0,
+      "balance_score": 27,
+      "complete": false,
+      "surface_verdict": "degraded",
+      "stages_ok": 5,
+      "stages_degraded": 1,
+      "stages_failed": 0,
+      "budget_refusal": {
+        "stage": "panorama/ruff",
+        "reason": "stage_budget_exhausted",
+        "stage_ms": 3762.7,
+        "declared_ms": 2908,
+        "effective_ms": 4233.2,
+        "wall_ms": 8536.934
+      },
+      "absent": [
+        "report_json:G:\\vodrip-faca-narrativa\\.codeintel\\telemetry-report.json"
+      ],
+      "raw_output_artifact": "G:\\Temp\\vodrip-codeintel-health-50d7b6e3-cdc06b20489149b0b89bbfb418aebace.txt",
+      "raw_output_chars": 165489,
+      "semantic_benchmark_run": false,
+      "fresh_with_latest_semantic_reads": false,
+      "current_installed_dist_at_health_read": "a52ec2e8e6",
+      "current_installed_dist_now_at_historical_record": "92a2a08266f1"
+    },
+    "historical_pinned_source_snapshot": {
+      "snapshot_status": "historical pinned source snapshot for the 23b semantic/health/trace receipts; predates src/previewBudgetSummary.test.ts and is not the latest working tree",
+      "repo_head": "50d7b6e3",
+      "repo_branch": "codex/faca-narrativa",
+      "working_tree_dirty": true,
+      "tracked_modified_path_count": 29,
+      "untracked_paths": [
+        "backend/tests/test_hour_titles_vod.py"
+      ],
+      "backend_src_scripts_tracked_diff_paths": 26,
+      "backend_tests_untracked_file_sha256": "4c48cd4a265bbe4d080acddb405b9a9bc6d0d8dd5ecfa9294b3c2917cb74fa3b",
+      "source_snapshot_sha256": "ed2d038eed2526982ad74e1e19a0c9c781bdfc8b1ea0d48d1a09f0da289d4ff9",
+      "source_hash_algorithm": "SHA256(UTF8 manifest: vodrip-source-snapshot/v1 + HEAD + git diff --binary HEAD -- backend src scripts + untracked test path and base64 bytes)",
+      "source_content_hash_recorded": true
+    },
+    "fresh_health_attempt_20261203": {
+      "command": "codeintel health . --panorama --json --deadline 30",
+      "command_receipt": "G:\\Temp\\vodrip-codeintel-health-refresh-20261203.json",
+      "run_at_local": "2026-12-03T14:58:43-03:00",
+      "repo_revision": "50d7b6e3",
+      "source_snapshot_sha256": "ed2d038eed2526982ad74e1e19a0c9c781bdfc8b1ea0d48d1a09f0da289d4ff9",
+      "source_state": "historical pinned dirty snapshot; 29 tracked changed paths plus one untracked test; predates src/previewBudgetSummary.test.ts",
+      "version_evidence": "CodeIntel 14.0.0 dist 23b1782a27c9 was observed immediately before this health attempt and again in the later version-pinned reads; the health JSON itself does not embed the dist SHA",
+      "exit_code": 1,
+      "kind": "health_supervise_refusal",
+      "error": "wall-exceeded-at-spawn",
+      "verdict": "unavailable",
+      "complete": false,
+      "surface_verdict": "unavailable",
+      "declared_wall_ms": 30000,
+      "spent_wall_ms": 30263.515,
+      "prologue_ms": 5341.515,
+      "supervised_ms": 24922,
+      "exceeded_by": "panorama/monoliths",
+      "partial_phases": [
+        "health callback entry",
+        "panorama.entry",
+        "panorama.build entry",
+        "panorama/telemetry",
+        "panorama/git cache hit; zero git spawns",
+        "panorama/monoliths (7707.9 ms)"
+      ],
+      "measurement_coverage": "unmeasured; supervisor received no measurement report",
+      "balance_score": null,
+      "raw_tool_stdout_chars": 0,
+      "partial_log_chars": 623,
+      "full_health_score_claimed": false
+    },
+    "prior_semantic_recheck_a52ec": {
+      "command": "codeintel read backend/routers/downloads.py --symbol download_join --zoom 2 --json",
+      "version": "14.0.0",
+      "dist_sha": "a52ec2e8e6",
+      "source_state": "HEAD 50d7b6e3, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "symbol": "backend/routers/downloads.py:download_join",
+      "symbol_verdict": "TEST_ONLY_UNWIRED",
+      "symbol_defined": true,
+      "reported_callsite_count": 0,
+      "reported_test_site_count": 0,
+      "candidate_count": 128,
+      "elapsed_ms": 641,
+      "current_tree_source_actual_caller": "ContextJoinPopup -> /api/download/join",
+      "current_tree_focused_ui_test_exists": true,
+      "false_negative_confirmed": true,
+      "full_benchmark_run": false,
+      "evidence_classes": {
+        "observed": "CodeIntel JSON read reported TEST_ONLY_UNWIRED, defined, zero callsites, zero test sites, 128 candidates, 641 ms",
+        "source_supported": "The source associated with the recorded dirty-tree read contains ContextJoinPopup for /api/download/join and a focused UI test; no current source-content hash was recorded",
+        "inference": "The empty-caller result is a false negative because it conflicts with the source caller",
+        "unknown": "No source-content hash; no full B1-B8 score"
+      }
+    },
+    "prior_migration_symbol_read_a52ec": {
+      "symbol": "migrate_transcript_words_batch",
+      "dist_sha": "a52ec2e8e6",
+      "source_state": "HEAD 50d7b6e3, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "symbol_verdict": "WIRED",
+      "symbol_defined": true,
+      "script_callsite_count": 1,
+      "test_file_count": 1,
+      "truncated": false,
+      "guard_shown": "remaining <= 0",
+      "exact_command_and_path_in_receipt": false,
+      "real_archive_migration_proven": false,
+      "payload_savings_measured": false,
+      "evidence_classes": {
+        "observed": "CodeIntel read returned WIRED, defined, one script call site, one test file, not truncated, and included the remaining <= 0 guard",
+        "source_supported": "The source excerpt associated with the a52ec receipt contains the reported migration symbol and guard; it does not establish the latest live-tree content",
+        "inference": "The focused read and tests do not establish that the corpus migration completed",
+        "unknown": "Exact read command/path, actual archive migration outcome, and payload savings"
+      }
+    },
+    "latest_semantic_recheck_92a": {
+      "command": "codeintel read backend/routers/downloads.py --symbol download_join --zoom 2 --json",
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "dist_name": "consultgpt",
+      "source_state": "HEAD 50d7b6e3, branch codex/faca-narrativa, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "symbol": "backend/routers/downloads.py:download_join",
+      "symbol_verdict": "TEST_ONLY_UNWIRED",
+      "symbol_defined": true,
+      "scan_truncated": false,
+      "reported_callsite_count": 0,
+      "reported_test_site_count": 0,
+      "candidate_count": 128,
+      "route_sibling_caller": "src/components/ContextJoinPopup.tsx",
+      "elapsed_ms": 579,
+      "raw_output_artifact_saved": false,
+      "false_negative_confirmed": true,
+      "full_benchmark_run": false,
+      "evidence_classes": {
+        "observed": "CLI read returned TEST_ONLY_UNWIRED, symbol defined, no direct callsites or test sites, 128 candidates, 579 ms, scan_truncated=false, and lists ContextJoinPopup under the /api/download/join route sibling",
+        "source_supported": "The 92a receipt-time dirty source and focused UI test show ContextJoinPopup calling the route; this is historical source provenance, not a hash of the latest live tree",
+        "inference": "The empty direct-caller result is a false negative because it conflicts with the source caller",
+        "unknown": "No complete B6 or B1-B8 score; no source-content hash"
+      }
+    },
+    "last_full_refresh_1d642": {
+      "observation_kind": "last full recorded refresh; not the latest observed distribution or scoped symbol read",
+      "is_latest_full_refresh": true,
+      "is_latest_dist_observation": false,
+      "version": "14.0.0",
+      "dist_sha": "1d642bef078d",
+      "dist_name": "consultgpt",
+      "version_stable_before_and_after": true,
+      "source_state": "Receipt-time snapshot at 2026-12-03 17:25 -03:00: HEAD 50d7b6e3c4ad6dd45346429ce6318b668d744ef2, branch codex/faca-narrativa; 32 tracked changed paths plus three untracked source/test files; not the later live git-status states or the later scoped PreviewStage read",
+      "source_snapshot_sha256": "1a021c1a344a81743b81d18b320095c930647b4d74cc393ddfa8b0bfeea660bc",
+      "matches_latest_live_worktree": false,
+      "latest_live_worktree_source_snapshot_sha256": null,
+      "later_scoped_preview_stage_read_dist_sha": "197363a320ac",
+      "later_scoped_preview_stage_input_source_sha256": "6850b6192d8cde42bb4e90d46c10e638d53f4880672cf655831498657e4b5744",
+      "later_scoped_preview_stage_read_scope": "one UI symbol only; does not refresh this full semantic/health/trace set",
+      "source_hash_algorithm": "SHA256(bytes: vodrip-codeintel-mini-source/v1 NUL HEAD NUL git diff --binary HEAD -- backend/src/scripts; then each sorted untracked relative path UTF-8 NUL file bytes NUL)",
+      "runner": "hidden Start-Process -> hidden-py --cpu 8 --io very-low -> traffic-wait heavy -> heavy-lock; four sequential reads plus health, one worker, numeric threads pinned to one, 1536 MiB private ceiling",
+      "receipt": "G:\\Temp\\vodrip-codeintel-current-20261203-r1\\summary.json",
+      "wrapper_stdout": "G:\\Temp\\vodrip-codeintel-current-20261203-r1.stdout.log",
+      "measured_wrapper_wall_ms": 23500,
+      "reads": {
+        "start_hour_titles": {
+          "command": "codeintel read backend/routers/gallery.py --symbol start_hour_titles --zoom 2 --json",
+          "verdict": "WIRED",
+          "direct_callsite_count": 0,
+          "test_site_count": 0,
+          "candidate_files_count": 15,
+          "elapsed_ms": 1000,
+          "comment_only_inbound": ".artifacts.toml lines 121,123",
+          "route_sibling": "/api/gallery/hour-titles -> src/components/GalleryView.tsx",
+          "direct_route_to_symbol_explanation": false
+        },
+        "generate_vod_hour_titles": {
+          "command": "codeintel read backend/services/hour_titles.py --symbol generate_vod_hour_titles --zoom 2 --json",
+          "verdict": "WIRED",
+          "direct_callsite_count": 1,
+          "callsite": "backend/routers/gallery.py:925-926",
+          "direct_test_site_count": 0,
+          "linked_test_files": [
+            "backend/tests/test_hour_titles.py",
+            "backend/tests/test_stitch.py"
+          ],
+          "omitted_untracked_test": "backend/tests/test_hour_titles_vod.py contains direct calls to this symbol but is absent from the returned linked tests; cause unknown",
+          "omitted_untracked_test_provenance": {
+            "sha256": "4c48cd4a265bbe4d080acddb405b9a9bc6d0d8dd5ecfa9294b3c2917cb74fa3b",
+            "symbol_reference_count": 12,
+            "direct_call_lines": [133, 181, 202, 216, 235, 259, 312, 336, 377, 430],
+            "monkeypatch_setattr_target_lines": [470, 520],
+            "omitted_from_linked_tests": true,
+            "omission_cause": "unknown"
+          },
+          "candidate_files_count": 11,
+          "elapsed_ms": 938
+        },
+        "download_join": {
+          "command": "codeintel read backend/routers/downloads.py --symbol download_join --zoom 2 --json",
+          "verdict": "TEST_ONLY_UNWIRED",
+          "direct_callsite_count": 0,
+          "test_site_count": 0,
+          "candidate_files_count": 132,
+          "route_siblings": [
+            "src/components/ContextJoinPopup.tsx",
+            "src/components/GalleryView.tsx"
+          ],
+          "false_negative_for_direct_route_consumption": true,
+          "elapsed_ms": 1343
+        },
+        "chat_group_window": {
+          "command": "codeintel read backend/services/archive_db.py --symbol chat_group_window --zoom 2 --json",
+          "verdict": "WIRED",
+          "direct_callsite_count": 1,
+          "callsite": "backend/routers/archive.py:1813",
+          "direct_test_site_count": 0,
+          "linked_test_file": "backend/tests/test_archive_chat_group.py",
+          "candidate_files_count": 360,
+          "elapsed_ms": 2688
+        }
+      },
+      "health": {
+        "command": "codeintel health . --panorama --json --deadline 60",
+        "exit_code": 0,
+        "dist_sha_observed_before_and_after": "1d642bef078d",
+        "surface_verdict": "degraded",
+        "complete": false,
+        "balance_score": 27,
+        "stages_ok": 4,
+        "stages_degraded": 2,
+        "stages_failed": 0,
+        "ruff_stage_ms": 4419.1,
+        "ruff_declared_budget_ms": 2820,
+        "ruff_effective_budget_ms": 4226,
+        "missing_contract_section": "@TELEMETRY_HEALTH",
+        "test_truth_score": 41.5,
+        "test_truth_verdict": "FAIL",
+        "test_census": {
+          "test_files": 798,
+          "total_tests": 6742,
+          "real_scale_e2e_files": 29,
+          "real_scale_e2e_pct": 3.6,
+          "mock_heavy_pct": 63.3,
+          "mock_theater_files": 228
+        },
+        "receipt_stdout": "G:\\Temp\\vodrip-codeintel-current-20261203-r1\\health_deadline_60.stdout.txt",
+        "receipt_stderr": "G:\\Temp\\vodrip-codeintel-current-20261203-r1\\health_deadline_60.stderr.txt",
+        "product_runtime_or_tests_executed_by_health": false,
+        "command_elapsed_ms": 10748.4,
+        "report_watch_wall_ms": 9313.704,
+        "score_components": {
+          "product": 6,
+          "telemetry": 5,
+          "hygiene": 10,
+          "changed": 6
+        },
+        "product_commit_ratio_pct": 25.0,
+        "product_commits_in_40": 10,
+        "meta_commits_in_40": 30,
+        "health_scope": "static code-quality/census; did not execute product tests or runtime"
+      },
+      "trace_exec_rerun_on_this_dist": true,
+      "full_benchmark_score": null,
+      "score_reason": "Four focused CLI reads, static health, and the trace-exec sentinel probe were refreshed on the 17:25 32+3 receipt snapshot hash 1a021c1a… and dist 1d642bef078d. Later status outputs were 33+5 at 18:34 and 36+5 at 18:49 without hashes. A subsequent scoped PreviewStage read on dist 197363a320ac has a separate dirty-input SHA-256 6850b619… but no matching status-path count. No complete answer was scored against all eight B1-B8 cases.",
+      "scope_not_rechecked": [
+        "migration-symbol or consumer field-flow reads; prior WIRED migration and field-flow evidence is historical (including 92a)",
+        "supported trace funnel invocation, named preview-phase labels, and first-composited-frame result",
+        "runtime product tests, real archive migration, or archive payload savings",
+        "complete scored answers for B1-B8"
+      ],
+      "trace_exec_child_probe": {
+        "command": "codeintel trace exec --focus boundaries --no-health-receipt --timeout 30 --json -- node <bounded-child>",
+        "receipt": "G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json",
+        "dist_sha_before_and_after": "1d642bef078d",
+        "child_exit_code": 7,
+        "trace_schema": "trace-report/2",
+        "child_stdout_sentinel_captured": false,
+        "child_stderr_sentinel_captured": false,
+        "process_sampling": {
+          "state": "unmeasured",
+          "reason": "no_process_samples",
+          "sample_count": 0
+        },
+        "child_wall_ms": 83.315,
+        "product_preview_phases_measured": false,
+        "trace_command_exit_code": 7,
+        "trace_report_exit_code": 7,
+        "probe_wrapper_exit_code": 0,
+        "runner": "hidden-py --cpu 8 --io very-low -> traffic-wait heavy -> heavy-lock; one numeric thread; 1536 MiB private ceiling",
+        "source_provenance": "Adjacent/external provenance, not embedded in trace JSON: the trace records HEAD 50d7b6e3 and dist 1d642bef078d before/after, but not a source snapshot hash or dirty state. Source hash 1a021c1a… came from the 17:25 semantic receipt snapshot; backend/src/scripts were unchanged before this trace probe, with only Markdown docs and ignored tmp helpers changing. The 18:34 and 18:49 status outputs did not include hashes; the subsequent 197363a320ac PreviewStage read has its own dirty-input hash but does not recheck the trace behavior."
+      }
+    },
+    "historical_migration_symbol_read_92a": {
+      "command": "codeintel read backend/services/archive_db.py --symbol migrate_transcript_words_batch --zoom 2 --json",
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "source_state": "HEAD 50d7b6e3, branch codex/faca-narrativa, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "target_bytes": 618190,
+      "target_lines": 13180,
+      "candidate_files_count": 359,
+      "symbol_verdict": "WIRED",
+      "symbol_defined": true,
+      "scan_truncated": false,
+      "body_excerpt_guard": "remaining <= 0 (lines 4787-4793)",
+      "elapsed_ms": 2047,
+      "outer_tool_response_truncated": true,
+      "raw_output_artifact_saved": false,
+      "callsite_and_test_counts_captured": false,
+      "real_archive_migration_proven": false,
+      "payload_savings_measured": false,
+      "evidence_classes": {
+        "observed": "CodeIntel reported WIRED, defined, scan_truncated=false, candidate_files_count 359, 2047 ms; visible body excerpt showed the remaining <= 0 guard",
+        "source_supported": "The 92a receipt-time archive_db.py body excerpt contains the bounded remaining-byte guard; this is historical source provenance, not proof of a real archive migration",
+        "inference": "A WIRED result and guard do not prove corpus migration ran",
+        "unknown": "The outer response was truncated before caller/test counts and remaining JSON fields; no archive outcome or payload savings"
+      }
+    },
+    "historical_field_flow_recheck_92a": {
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "source_state": "HEAD 50d7b6e3, branch codex/faca-narrativa, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "reads": {
+        "transcript_for": {
+          "command": "codeintel read backend/services/archive_db.py --symbol transcript_for --zoom 2 --json",
+          "verdict": "WIRED",
+          "symbol_defined": true,
+          "direct_callsite_count": 7,
+          "archive_db_module_importer_count": 54,
+          "test_site_count": 17,
+          "scan_truncated": false,
+          "elapsed_ms": 2016,
+          "body_evidence": "words_json projection is opt-in; body excerpt includes the words_json column in the selected list"
+        },
+        "decode_transcript_words": {
+          "command": "codeintel read backend/services/archive_db.py --symbol decode_transcript_words --zoom 2 --json",
+          "verdict": "WIRED",
+          "symbol_defined": true,
+          "direct_callsite_count": 0,
+          "archive_db_module_importer_count": 54,
+          "test_site_count": 5,
+          "scan_truncated": false,
+          "elapsed_ms": 2125,
+          "inbound_preview_kind": "archive_db module imports, not direct calls to this symbol"
+        },
+        "transcript_rows_after": {
+          "command": "codeintel read backend/services/archive_db.py --symbol transcript_rows_after --zoom 2 --json",
+          "verdict": "WIRED",
+          "symbol_defined": true,
+          "direct_callsite_count": 1,
+          "archive_db_module_importer_count": 54,
+          "test_site_count": 2,
+          "scan_truncated": false,
+          "elapsed_ms": 2109,
+          "body_evidence": "include_words=False by default; selected columns condition on include_words"
+        }
+      },
+      "entity_watch_file_read": {
+        "command": "codeintel read backend/services/entity_watch.py --json",
+        "verdict": "WIRED",
+        "file_level_inbound_caller_count": 4,
+        "scan_truncated": false,
+        "elapsed_ms": 500,
+        "consumer_body_captured": false
+      },
+      "interpretation": "54 inbound production callers are archive_db module importers, not 54 direct symbol calls; field parsing/use by consumers is not established by these reads",
+      "full_field_flow_proven": false
+    },
+    "historical_module_wiring_recheck_92a": {
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "hour_titles_file": {
+        "command": "codeintel read backend/services/hour_titles.py --json",
+        "verdict": "WIRED",
+        "inbound_file_caller_count": 2,
+        "scan_truncated": false,
+        "elapsed_ms": 344
+      },
+      "generate_hour_titles_symbol": {
+        "command": "codeintel read backend/services/hour_titles.py --symbol generate_hour_titles --zoom 2 --json",
+        "verdict": "WIRED",
+        "symbol_defined": true,
+        "callsite_file_count": 1,
+        "callsite_hits": [
+          "backend/services/stitch.py:279",
+          "backend/services/stitch.py:295"
+        ],
+        "inbound_file_caller_count": 2,
+        "test_site_count": 2,
+        "scan_truncated": false,
+        "elapsed_ms": 359
+      },
+      "archive_twitch_file": {
+        "command": "codeintel read backend/services/archive_twitch.py --json",
+        "verdict": "WIRED",
+        "inbound_file_caller_count": 3,
+        "scan_truncated": false,
+        "elapsed_ms": 469
+      },
+      "backfill_chat_symbol": {
+        "command": "codeintel read backend/services/archive_twitch.py --symbol backfill_chat --zoom 2 --json",
+        "verdict": "WIRED",
+        "symbol_defined": true,
+        "callsite_file_count": 3,
+        "callsite_hits": [
+          "backend/routers/archive.py:90,184,190,311",
+          "backend/services/archive_scheduler.py:25,539,571,573",
+          "backend/services/archive_transcribe.py:9641,9646,9650"
+        ],
+        "inbound_file_caller_count": 3,
+        "test_site_count": 9,
+        "scan_truncated": false,
+        "elapsed_ms": 562
+      }
+    },
+    "reported_focused_test_results": {
+      "backend": {
+        "result": "35/35 passed",
+        "files": [
+          "test_archive_words_json_codec.py",
+          "test_vodrip_db_rebuild.py",
+          "test_context_join.py"
+        ],
+        "measured_by": "root",
+        "raw_receipt_path_retained": false
+      },
+      "ui": {
+        "result": "89/89 passed",
+        "files": [
+          "ArchiveSearchPopup.test.tsx",
+          "ContextJoinPopup.test.tsx"
+        ],
+        "after_corrections": true,
+        "measured_by": "root",
+        "json_artifact": "G:\\Temp\\vodrip-ui-rerun-final3.json"
+      },
+      "evidence_source": "latest task receipt supplied by parent; not rerun in this static-doc update",
+      "exact_test_commands_supplied": false,
+      "real_archive_migration_proven": false
     },
     "trace_exec": "OS_process_tree_measurement",
-    "trace_funnel": "current_help_documents_one_subject_invocation_with_stage_counters_drops_timings_and_stdout_capture;_not_used_for_prior_E2E",
+    "trace_funnel": "prepends_python_-m_codeintel_and_accepts_CodeIntel_verbs;_Node_preview_verifier_attempt_returned_rc_2_No_such_option_--url-only_(harness_misuse)",
     "trace_run": "Python_call_trace_population",
     "trace_eval": "requires_external_hash_bound_phase_labels",
     "trace_critical_path": "reads_CodeIntel_persisted_pipeline_trace_self_not_product_subject",
     "trace_steps": "waterfalls_finished_CodeIntel_pipeline_run_self",
     "health_scope": "documented_static_code_quality_audit_not_product_runtime_health",
     "complete_enter_to_frame_phase_labels_available": false,
-    "historical_file_level_unwired_conflict_observed_on_dist_shas": ["bf84b10fea1a", "f077ba84ac9c"],
+    "historical_trace_funnel_misuse_recheck_92a": {
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "dist_name": "consultgpt",
+      "source_state": "HEAD 50d7b6e3, branch codex/faca-narrativa, dirty; first status list had 15 tracked modified paths; no source-content hash recorded",
+      "contract_observed": "trace funnel prepends python -m codeintel; its subject is a CodeIntel verb, not an arbitrary external command",
+      "attempted_subject": "Node preview verifier scripts/verify-live-preview-3s.mjs",
+      "attempt_result": "rc=2",
+      "attempt_error": "No such option --url-only",
+      "exact_invocation_string_retained": false,
+      "classification": "harness_misuse; not a preview product result or a CodeIntel capability verdict",
+      "supported_preview_funnel_run_completed": false,
+      "raw_output_artifact_saved": true,
+      "raw_output_artifacts": [
+        "G:\\Temp\\vodrip-preview-e2e-r3\\report.json",
+        "G:\\Temp\\vodrip-preview-e2e-r3\\cold.trace.json",
+        "G:\\Temp\\vodrip-preview-e2e-r3\\warm.trace.json"
+      ],
+      "verifier_started": false,
+      "product_stdout_or_result_generated": false,
+      "stderr_logs_empty": true,
+      "trace_exec_boundary_smoke": {
+        "command_shape": "trace exec --focus boundaries -- ... node -e ...",
+        "result": "rc=0",
+        "receipt": "G:\\Temp\\codeintel-exec-smoke-out.json",
+        "proves": "only that the small boundary smoke command completed; no preview phase timing or first-frame evidence",
+        "process_sampling": "unmeasured; zero samples",
+        "child_stdout_captured": false
+      }
+    },
+    "trace_exec_child_probe_20261203": {
+      "command_shape": "codeintel trace exec --focus boundaries --no-health-receipt --timeout 30 --json -- node child.mjs",
+      "child_behavior": "writes CHILD_STDOUT_SENTINEL and CHILD_STDERR_SENTINEL; exits 7",
+      "receipt": "G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203\\trace.json",
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "trace_schema": "trace-report/2",
+      "launcher_exit_code": 7,
+      "trace_exit_code": 7,
+      "child_stdout_captured_in_trace": false,
+      "child_stderr_captured_in_trace": false,
+      "process_sampling": "unmeasured",
+      "process_sample_count": 0,
+      "benchmark_case": "B8"
+    },
+    "trace_exec_child_probe_20261203_23b": {
+      "command_shape": "codeintel trace exec --focus boundaries --no-health-receipt --timeout 30 --json -- node child.mjs",
+      "child_behavior": "writes CHILD_STDOUT_SENTINEL_23B and CHILD_STDERR_SENTINEL_23B; exits 7",
+      "receipt": "G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-23b\\trace-refresh.json",
+      "version": "14.0.0",
+      "dist_sha": "23b1782a27c9",
+      "version_stable_before_and_after": true,
+      "source_snapshot_sha256": "ed2d038eed2526982ad74e1e19a0c9c781bdfc8b1ea0d48d1a09f0da289d4ff9",
+      "trace_schema": "trace-report/2",
+      "child_wall_ms": 1159.375,
+      "launcher_exit_code": 7,
+      "trace_exit_code": 7,
+      "child_stdout_sentinel_captured": false,
+      "child_stderr_sentinel_captured": false,
+      "process_sampling": "unmeasured",
+      "process_sample_count": 0,
+      "peak_rss_mb": 61.035,
+      "peak_private_commit_mb_reported": 0.0,
+      "benchmark_case": "B8"
+    },
+    "context_join_wired_read_20261203": {
+      "command": "codeintel read src/components/ContextJoinPopup.tsx --symbol ContextJoinPopup --zoom 2 --json",
+      "receipt": "G:\\Temp\\vodrip-codeintel-read-contextjoin-20261203.json",
+      "version": "14.0.0",
+      "dist_sha": "92a2a08266f1",
+      "repo_head": "50d7b6e3",
+      "working_tree_dirty": true,
+      "symbol_verdict": "WIRED",
+      "symbol_defined": true,
+      "direct_caller_count": 2,
+      "linked_test_sites": 2,
+      "linked_tests_reported_hygiene_ok": true,
+      "linked_tests_reported_mocks_zero": true,
+      "source_counterevidence": "src/components/ContextJoinPopup.test.tsx imports vi.mock and replaces both useApiClient and previewPlayerUtils; the test does not use a real API or media stream",
+      "elapsed_ms": 375,
+      "scan_truncated": false,
+      "benchmark_case": "B5/B7"
+    },
+    "historical_file_level_unwired_conflict_observed_on_dist_shas": [
+      "bf84b10fea1a",
+      "f077ba84ac9c"
+    ],
     "previous_focused_recheck_6853": {
       "repo_revision": "174d6c35",
       "version": "14.0.0",
@@ -47,8 +746,18 @@
       "output_artifact_note": "No raw output artifact was saved; relevant returned fields are summarized in this fixture.",
       "hour_titles_file_verdict": "WIRED",
       "hour_titles_inbound_prod_callers": [
-        {"file": "backend/routers/gallery.py", "lines": [613]},
-        {"file": "backend/services/stitch.py", "lines": [279]}
+        {
+          "file": "backend/routers/gallery.py",
+          "lines": [
+            613
+          ]
+        },
+        {
+          "file": "backend/services/stitch.py",
+          "lines": [
+            279
+          ]
+        }
       ],
       "generate_hour_titles_symbol_call_sites": [
         "backend/services/stitch.py:279",
@@ -56,14 +765,43 @@
       ],
       "backfill_chat_file_verdict": "WIRED",
       "archive_twitch_inbound_prod_callers": [
-        {"file": "backend/routers/archive.py", "lines": [24]},
-        {"file": "backend/services/archive_scheduler.py", "lines": [251]},
-        {"file": "backend/services/archive_transcribe.py", "lines": [9641]}
+        {
+          "file": "backend/routers/archive.py",
+          "lines": [
+            24
+          ]
+        },
+        {
+          "file": "backend/services/archive_scheduler.py",
+          "lines": [
+            251
+          ]
+        },
+        {
+          "file": "backend/services/archive_transcribe.py",
+          "lines": [
+            9641
+          ]
+        }
       ],
       "backfill_chat_symbol_call_sites": {
-        "backend/routers/archive.py": [89, 183, 189, 310],
-        "backend/services/archive_scheduler.py": [25, 539, 571, 573],
-        "backend/services/archive_transcribe.py": [9641, 9646, 9650]
+        "backend/routers/archive.py": [
+          89,
+          183,
+          189,
+          310
+        ],
+        "backend/services/archive_scheduler.py": [
+          25,
+          539,
+          571,
+          573
+        ],
+        "backend/services/archive_transcribe.py": [
+          9641,
+          9646,
+          9650
+        ]
       },
       "symbol_read_inbound_prod_callers_field": "populated",
       "historical_contradiction_reproduced": false,
@@ -99,7 +837,14 @@
         "symbol_wiring": "WIRED",
         "symbol_call_sites": "1/1",
         "sole_production_consumer": "backend/services/entity_watch.py:242",
-        "fields_consumed": ["text", "platform", "video_id", "seg_idx", "start_sec", "id"],
+        "fields_consumed": [
+          "text",
+          "platform",
+          "video_id",
+          "seg_idx",
+          "start_sec",
+          "id"
+        ],
         "words_json_consumed": false
       },
       "interpretation": "SELECT * proves the field is carried, not consumed; zero decoder callers is consistent with the bounded source audit, not a confirmed false negative",
@@ -120,47 +865,186 @@
       "shared_state_siblings_route": "/api/download/join",
       "confirmed_on_this_dist": true,
       "applies_to_installed_dist": false,
-      "installed_dist_status": "a52ec2e8e6 version observed; semantic recheck pending",
+      "installed_dist_status": "The download_join false negative reproduced on a52ec2e8e6, 92a2a08266f1, historical 23b1782a27c9, and the last full semantic read on dist 1d642bef078d. That read has 132 candidates and both ContextJoinPopup and GalleryView route siblings; the later scoped 197363a320ac read did not query download_join. Health receipts are separate: 23b produced a typed 30 s refusal; the last recorded 1d642 health exited 0 but remains incomplete/degraded, with its dist SHA observed before and after rather than embedded in health JSON. No newer health run exists on 197363a320ac.",
       "full_benchmark_run": false
+    },
+    "historical_semantic_recheck_23b": {
+      "version": "14.0.0",
+      "dist_sha": "23b1782a27c9",
+      "dist_name": "consultgpt",
+      "version_stable_before_and_after": true,
+      "source_state": "HEAD 50d7b6e3, branch codex/faca-narrativa, dirty; 29 tracked modified paths plus one untracked test",
+      "source_snapshot_sha256": "ed2d038eed2526982ad74e1e19a0c9c781bdfc8b1ea0d48d1a09f0da289d4ff9",
+      "runner": "hidden Start-Process -> hidden-py --cpu 8 --io very-low -> traffic-wait heavy -> heavy-lock; one process; BLAS threads 1; Watcher envelope 4 threads / 1536 MiB private ceiling",
+      "receipt": "G:\\Temp\\vodrip-codeintel-mini-refresh-20261203-version-pinned.json",
+      "candidate_count_each_read": 1293,
+      "read_elapsed_ms": {
+        "start_hour_titles": 14859,
+        "generate_vod_hour_titles": 17219,
+        "download_join": 17797,
+        "sum": 49875
+      },
+      "admission_and_wrapper_wall_ms": 88600,
+      "admission_wait_ms": 87600,
+      "process_private_commit_peak_measured": false,
+      "reads": {
+        "start_hour_titles": {
+          "command": "codeintel read backend/routers/gallery.py --symbol start_hour_titles --zoom 2 --json",
+          "verdict": "WIRED",
+          "symbol_defined": true,
+          "scan_truncated": false,
+          "direct_callsite_count": 0,
+          "test_site_count": 0,
+          "candidate_files_count": 1293,
+          "elapsed_ms": 14859,
+          "inbound_prod_evidence": ".artifacts.toml comment lines 121 and 123",
+          "shared_state_route_edge": "/api/gallery/hour-titles -> src/components/GalleryView.tsx",
+          "direct_route_to_symbol_explanation": false
+        },
+        "generate_vod_hour_titles": {
+          "command": "codeintel read backend/services/hour_titles.py --symbol generate_vod_hour_titles --zoom 2 --json",
+          "verdict": "WIRED",
+          "symbol_defined": true,
+          "scan_truncated": false,
+          "direct_callsite_count": 1,
+          "callsite": "backend/routers/gallery.py:925-926",
+          "test_site_count": 12,
+          "test_file_count": 1,
+          "test_file": "backend/tests/test_hour_titles_vod.py",
+          "candidate_files_count": 1293,
+          "elapsed_ms": 17219
+        },
+        "download_join": {
+          "command": "codeintel read backend/routers/downloads.py --symbol download_join --zoom 2 --json",
+          "verdict": "TEST_ONLY_UNWIRED",
+          "symbol_defined": true,
+          "scan_truncated": false,
+          "direct_callsite_count": 0,
+          "test_site_count": 0,
+          "candidate_files_count": 1293,
+          "elapsed_ms": 17797,
+          "shared_state_route_edge": "/api/download/join -> src/components/ContextJoinPopup.tsx and src/components/GalleryView.tsx",
+          "false_negative_for_direct_route_consumption": true
+        }
+      },
+      "full_benchmark_score": null,
+      "score_reason": "These three tool outputs are a scoped probe, not a fresh CodeIntel answer scored against all eight cases."
     }
   },
   "preview": {
     "target": "twitch:2947815430",
+    "target_validity": {
+      "availability": "unavailable",
+      "evidence_source": "local VOD.RIP log; exact path and line were not included in the handoff",
+      "valid_preview_test_target": false,
+      "product_regression_inferred": false,
+      "preview_result_valid": false,
+      "codeintel_dist_sha_for_pinned_historical_receipts": "23b1782a27c9",
+      "source_snapshot": "Historical CodeIntel receipt source: HEAD 50d7b6e3; dirty with 29 tracked modified paths plus one untracked test; SHA256 ed2d038eed2526982ad74e1e19a0c9c781bdfc8b1ea0d48d1a09f0da289d4ff9; predates src/previewBudgetSummary.test.ts"
+    },
+    "latest_e2e_recheck": {
+      "r7": {
+        "report": "G:\\Temp\\vodrip-preview-e2e-r7\\report.json",
+        "verdict": "CANNOT-MEASURE",
+        "cause": "runner readiness probe falsely refused; not a CodeIntel failure and not a product playback verdict",
+        "api_http_200_responses": 127,
+        "vite_ready_ms": 936,
+        "runner_readiness": "null for 117 checks over 78 seconds",
+        "cleanup_success": true,
+        "owner_api_log_delta_lines": 0,
+        "channel_discovery_reached": false,
+        "codeintel_preview_trace_reached": false,
+        "first_frame_result": null
+      },
+      "r8_probe_correction": {
+        "status": "source_fixed_ast_parsed_e2e_not_run",
+        "probe": "Invoke-RestMethod with localhost and -UseBasicParsing",
+        "tested": false,
+        "runner_safety_fix": {
+          "status": "source_fixed_ast_parsed",
+          "preserves_preexisting_data_and_receipt": true,
+          "deletes_only_run_owned_scratch_after_cleanup_proven": true,
+          "retains_scratch_when_shutdown_incomplete": true,
+          "receipt": null,
+          "runtime_tested": false
+        }
+      },
+      "watcher_admission_latest_observed_2026_12_03": {
+        "status": "degrade",
+        "cause": "10 stall windows; 2,121 ms total / 2,097 ms peak gap",
+        "latency_reading_valid": false
+      }
+    },
+    "warm_api_acknowledgment": {
+      "acknowledgment_observed": true,
+      "readiness_established": false,
+      "reason": "The target was explicitly unavailable; API acknowledgment alone is not ready status or frame evidence"
+    },
     "cold": {
       "receipt": "browser-preview-twitch-cold-final.json",
-      "cache_ready": false,
-      "playlist_cached": false,
-      "session_available": false,
+      "cache_ready": null,
+      "playlist_cached": null,
+      "session_available": null,
       "first_composited_frame_ms": null,
       "observation_window_ms": 22000,
-      "result": "timeout_without_frame"
+      "result": "invalid_target_no_preview_verdict"
     },
     "cached_but_slow": {
       "receipt": "browser-preview-enter-twitch-warm.json",
-      "cache_ready": true,
-      "playlist_cached": true,
-      "session_available": true,
-      "first_composited_frame_ms": 6384
+      "cache_ready": null,
+      "playlist_cached": null,
+      "session_available": null,
+      "first_composited_frame_ms": null,
+      "result": "invalid_target_no_preview_verdict"
     },
     "post_frame_warm": {
       "receipt": "browser-preview-twitch-post-frame.json",
-      "cache_ready": true,
-      "playlist_cached": true,
-      "session_available": true,
-      "first_composited_frame_ms": 1335,
-      "media_events_ms": {
-        "loadstart": 655,
-        "loadedmetadata": 1225,
-        "loadeddata": 1317,
-        "canplay": 1317,
-        "playing": 1329
+      "cache_ready": null,
+      "playlist_cached": null,
+      "session_available": null,
+      "first_composited_frame_ms": null,
+      "result": "invalid_target_no_preview_verdict"
+    },
+    "prior_receipt_claims_unvalidated": {
+      "interpretation": "Preserve old receipt values only as historical claims; target unavailability means these are not valid preview results or first-frame measurements",
+      "cold": {
+        "reported_result": "timeout_without_frame",
+        "reported_observation_window_ms": 22000,
+        "reported_cache_ready": false,
+        "reported_playlist_cached": false,
+        "reported_session_available": false
+      },
+      "cached_but_slow": {
+        "reported_cache_ready": true,
+        "reported_playlist_cached": true,
+        "reported_session_available": true,
+        "reported_first_frame_ms": 6384
+      },
+      "post_frame_warm": {
+        "reported_cache_ready": true,
+        "reported_playlist_cached": true,
+        "reported_session_available": true,
+        "reported_first_frame_ms": 1335,
+        "reported_media_events_ms": {
+          "loadstart": 655,
+          "loadedmetadata": 1225,
+          "loadeddata": 1317,
+          "canplay": 1317,
+          "playing": 1329
+        }
       }
     },
-    "current_warm_status": {
+    "previous_warm_status_snapshot": {
       "ready": false,
       "bytes": 0,
       "playlist_cached": false,
-      "session_available": false
+      "session_available": false,
+      "evidence_scope": "previous recorded status snapshot; does not make the unavailable target a valid test"
+    },
+    "corrected_full_run": {
+      "status": "pending",
+      "valid_first_frame_measurement_available": false,
+      "require_available_target": true
     }
   },
   "health": {
@@ -234,7 +1118,11 @@
       "platform": "youtube",
       "channel_filter_cellbit_rows": 0,
       "channel_filter_CellbitLives_rows": 3,
-      "matched_video_ids": ["Rxd7ycDz8PQ", "jFvyZ0V2mIk", "e8U06ikCmg8"],
+      "matched_video_ids": [
+        "Rxd7ycDz8PQ",
+        "jFvyZ0V2mIk",
+        "e8U06ikCmg8"
+      ],
       "query_widened": false
     },
     "targeted_twitch_archive_row": {
@@ -310,7 +1198,9 @@
         "half_sec": 30,
         "limit": 20,
         "returned_messages": 0,
-        "platforms": ["youtube"],
+        "platforms": [
+          "youtube"
+        ],
         "truncated": false
       },
       {
@@ -320,7 +1210,9 @@
         "half_sec": 30,
         "limit": 20,
         "returned_messages": 0,
-        "platforms": ["twitch"],
+        "platforms": [
+          "twitch"
+        ],
         "truncated": false
       }
     ],
@@ -334,7 +1226,10 @@
       "persisted_to_archive_started_at": false
     },
     "other_youtube_info_reads": {
-      "video_ids": ["Rxd7ycDz8PQ", "jFvyZ0V2mIk"],
+      "video_ids": [
+        "Rxd7ycDz8PQ",
+        "jFvyZ0V2mIk"
+      ],
       "result": "not_attempted",
       "reason": "Watcher light admission changed to degrade before the next request; no fetch failure is implied"
     },
@@ -342,10 +1237,66 @@
     "youtube_transcripts": "thematically_coherent_knife_events",
     "cross_platform_mapping": "unproven",
     "narrative_hours": [
-      {"hour": 0, "video_id": "Rxd7ycDz8PQ", "title_source": "lfm2.5", "event": "knife discovery", "source_offsets_sec": [[50.68, 56.52]]},
-      {"hour": 6, "video_id": "jFvyZ0V2mIk", "title_source": "lfm2.5", "event": "still has cursed knife", "source_offsets_sec": [[22076.92, 22081.36], [24627.878, 24633.798]]},
-      {"hour": 8, "video_id": "Rxd7ycDz8PQ", "title_source": "lfm2.5", "event": "addresses Lucia about the knife", "source_offsets_sec": [[30725.04, 30734.238]]},
-      {"hour": 10, "video_id": "e8U06ikCmg8", "title_source": "lfm2.5", "event": "asks how knife is cursed; chest clue", "source_offsets_sec": [[36918.4, 36929.4], [36938.756, 36950.48], [36967.16, 36994.24]]}
+      {
+        "hour": 0,
+        "video_id": "Rxd7ycDz8PQ",
+        "title_source": "lfm2.5",
+        "event": "knife discovery",
+        "source_offsets_sec": [
+          [
+            50.68,
+            56.52
+          ]
+        ]
+      },
+      {
+        "hour": 6,
+        "video_id": "jFvyZ0V2mIk",
+        "title_source": "lfm2.5",
+        "event": "still has cursed knife",
+        "source_offsets_sec": [
+          [
+            22076.92,
+            22081.36
+          ],
+          [
+            24627.878,
+            24633.798
+          ]
+        ]
+      },
+      {
+        "hour": 8,
+        "video_id": "Rxd7ycDz8PQ",
+        "title_source": "lfm2.5",
+        "event": "addresses Lucia about the knife",
+        "source_offsets_sec": [
+          [
+            30725.04,
+            30734.238
+          ]
+        ]
+      },
+      {
+        "hour": 10,
+        "video_id": "e8U06ikCmg8",
+        "title_source": "lfm2.5",
+        "event": "asks how knife is cursed; chest clue",
+        "source_offsets_sec": [
+          [
+            36918.4,
+            36929.4
+          ],
+          [
+            36938.756,
+            36950.48
+          ],
+          [
+            36967.16,
+            36994.24
+          ]
+        ]
+      }
     ],
     "chat_window_reads": {
       "youtube_windows": 6,
@@ -367,6 +1318,8 @@
     "gguf_file_present": true,
     "configured_api": "http://127.0.0.1:9931/v1",
     "api_reachable_at_snapshot": false,
+    "latest_listener_census": "2026-12-03T14:58:00Z: no listener on 127.0.0.1:9931",
+    "generation_proven": false,
     "file_presence_proves_generation": false
   },
   "migration_history": {
@@ -381,6 +1334,24 @@
       "interpretation": "percentage denominator not pinned; cite original and encoded byte counts before claiming bytes saved"
     },
     "ratios_are_complete_legacy_removal_proof": false,
+    "current_dirty_tree_implementation": {
+      "words_json_new_writes": "versioned zlib/base64 only when raw payload is at least 256 bytes and compression saves at least 16 bytes; otherwise versioned raw marker",
+      "existing_words_backfill": "bounded, resumable compress-words migration command exists in source; not run on a real archive",
+      "live_transcript_chat_text_compressed": false,
+      "general_metadata_compressed": false,
+      "text_consumers": "FTS external-content index plus search, moments, embeddings, join, preview, research, repair/export paths",
+      "pack_v3_scope": "compressed cold snapshot format, not live archive DB cutover",
+      "legacy_readers_or_fallbacks_remain": true,
+      "pack_reader_legacy_versions": [
+        1,
+        2
+      ],
+      "database_bytes_before_after_measured": false,
+      "all_consumer_cutovers_proven": false,
+      "source_supported_search_join_gallery_editor_chain": "ArchiveSearchPopup -> /api/archive/search -> ranked/resolved moments -> /api/archive/context-join -> ContextJoinPopup -> /api/download/join -> schema-v2 sidecar + MP4 -> validated synthetic Gallery entry -> Gallery multi-cut -> /api/gallery/{entry}/cut -> downloadable artifact; App focuses completed join in Gallery",
+      "joined_media_e2e_proven": false,
+      "join_sidecar_offsets_measured_against_output": false
+    },
     "remaining_proof": [
       "all storage readers and writers migrated",
       "search/review/mini-editor consume migrated data",
@@ -390,28 +1361,80 @@
   },
   "codeintel_feedback": {
     "working_tree_source_recheck": {
-      "source_state": "dirty worktree based on 174d6c35",
-      "evidence_type": "static source inspection only; no tests or real DB migration run",
+      "source_state": "prior dirty worktree based on 174d6c35",
+      "evidence_type": "bounded static source inspection for this prior tree; no real archive migration run",
       "transcript_for_default_projection": "explicit column list excludes words_json; include_words=true opts in",
       "transcript_rows_after_default_projection": "explicit column list excludes words_json; include_words=true opts in",
       "new_words_writer": "insert_transcript encodes compressible word arrays",
-      "historical_words_json_backfill": "not present in inspected changes; old raw JSON rows remain",
-      "codeintel_rechecked_worktree": false
+      "historical_words_json_backfill": "bounded resumable batch path added to dirty tree; no real archive migration run; corpus migration and payload savings remain unmeasured",
+      "codeintel_rechecked_worktree": false,
+      "later_focused_codeintel_reads": "92a migration/field-flow/module reads and the three 23b reads are historical; the last full recorded semantic reads are under codeintel_baseline.last_full_refresh_1d642; the 1d642 trace probe is recorded there and in confirmed_tool_defects. These observations are against the 17:25 receipt snapshot, not the latest scoped PreviewStage read or later live worktree."
+    },
+    "static_audit_findings_20261203": {
+      "evidence_class": "source-supported static audit; no runtime, archive DB, or test run in this refresh",
+      "pack_restore_legacy_round_trip": {
+        "producer": "scripts/vodrip-db.py pack-vod copies transcripts.words_json into snapshots",
+        "consumers": "restore accepts snapshot versions 1 through 3 without normalizing unmarked legacy JSON",
+        "production_decode_transcript_words_callers_found": 0,
+        "external_direct_sql_consumers": "unknown",
+        "migration_alone_proves_legacy_removal": false,
+        "benchmark_case": "B5"
+      },
+      "hour_title_evidence_selection": {
+        "sampler": "first temporal row in each 10-minute bucket; up to six rows per source-hour",
+        "hour_titles_calls_archive_search": false,
+        "archive_search_semantic_scope": "transcripts only; FTS/BM25 covers transcript and chat",
+        "archive_search_has_intra_vod_offset_filter": false,
+        "semantic_candidate_recall_proven": false,
+        "benchmark_case": "B4"
+      },
+      "search_route_side_effects": {
+        "may_call_maybe_enrich": true,
+        "enrichment_enabled_by_default_or_config_read_failure": true,
+        "may_kick_archive_worker": true,
+        "gate_consumption_runtime_verified": false,
+        "benchmark_case": "B4/B8"
+      },
+      "nearby_chat_byte_budget_refutation": {
+        "serialized_response_byte_cap_enforced_by_source": true,
+        "full_history_max_member_count": 8,
+        "full_history_max_per_member_rows_before_global_slice": 50000,
+        "worst_case_rows_materialized_before_refinement": 400000,
+        "db_text_projection_reason_can_describe_undelivered_row": true,
+        "current_source_after_refutation": {
+          "full_history_query": "lazy global merge of at most eight member cursors; one pending row per member plus requested page",
+          "projection_reason": "added only when a row carrying DB text truncation is included in the response",
+          "focused_test_command": "python -m pytest tests/test_archive_chat_group.py -q",
+          "result": "16 passed, 1 expected scratch-reaper warning, 4.66 s pytest / 6.3 s under heavy-lock",
+          "receipt": "G:\\Temp\\vodrip-chatgroup-r4.stdout.log",
+          "watcher_envelope": "CPU 8% of machine, one numeric thread, very-low I/O, one worker, 1536 MiB private ceiling",
+          "production_archive_opened": false,
+          "end_to_end_api_surface_verified": false
+        },
+        "benchmark_case": "B4/B8"
+      }
     },
     "confirmed_tool_defects": [
       {
         "id": "download-join-symbol-caller-missed",
-        "evidence": "On dist ec4ed4affc71, `codeintel read backend/routers/downloads.py --symbol download_join --zoom 2` returned TEST_ONLY_UNWIRED and zero callers, while shared_state_siblings lists ContextJoinPopup as the actual /api/download/join caller.",
-        "current_status": "confirmed on dist ec4ed4affc71; not rechecked on installed dist a52ec2e8e6",
+        "evidence": "Dist ec4ed4affc71 returned TEST_ONLY_UNWIRED and zero callers. Dist a52ec2e8e6 returned TEST_ONLY_UNWIRED, symbol defined, 0 callsites, 0 test sites, 128 candidates, 641 ms. Dist 92a2a08266f1 repeated it with 128 candidates and 579 ms. The version-pinned 23b1782a27c9 read again returned TEST_ONLY_UNWIRED, 0 callsites, 0 test sites, 1,293 candidates, 17,797 ms, scan_truncated=false, while route siblings listed both ContextJoinPopup and GalleryView for /api/download/join. Source in the 1d642 receipt snapshot calls the endpoint from both surfaces. The last recorded download_join read on dist 1d642bef078d repeats TEST_ONLY_UNWIRED with zero direct callers/tests, 132 candidates, and route siblings ContextJoinPopup and GalleryView; dist 197363a320ac has not re-read this symbol.",
+        "current_status": "confirmed through the last recorded download_join read on 1d642bef078d; the later scoped read on 197363a320ac queried PreviewStage only",
         "desired_behavior": "reconcile symbol caller results with route/UI sibling evidence; an empty caller list must not imply an unused route",
         "benchmark_case": "B6"
+      },
+      {
+        "id": "trace-exec-child-output-not-captured",
+        "evidence": "Version-pinned dist 23b1782a27c9 propagated the child's exit 7 in trace-report/2 but captured neither distinct stdout nor stderr sentinel; sampling was unmeasured with zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-23b\\trace-refresh.json. The last trace exec read on dist 1d642bef078d likewise propagated exit 7, omitted both sentinels, and had zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. Dist 197363a320ac has not been traced.",
+        "current_status": "reproduced on the last recorded trace reads on 1d642bef078d and historical 23b1782a27c9/92a; not rechecked on 197363a320ac",
+        "desired_behavior": "retain bounded child stdout/stderr as artifacts and expose sample coverage separately from exit propagation",
+        "benchmark_case": "B8"
       }
     ],
     "historical_confirmed_tool_defects_not_reproduced_on_6853_scoped_check": [
       {
         "id": "wiring-summary-contradiction",
         "evidence": "dist f077ba84ac9c reported UNWIRED while symbol reads exposed callers; the previous focused check on dist 6853dff74173 reported WIRED and populated inbound_prod_callers",
-        "current_status": "not reproduced for those scoped modules in the 6853 check; latest dist has a distinct active caller false negative",
+        "current_status": "The scoped file-level UNWIRED contradiction was not reproduced for those modules on 6853; 92a/23b/last-full-1d642 reports generate_vod_hour_titles WIRED. The separate download_join caller false negative is reproduced through its last 1d642 read. The later 197363a320ac read covered PreviewStage only, so neither issue was rechecked there.",
         "desired_behavior": "keep file summaries reconciled with symbol callers and expose dynamic/import-resolved edges",
         "benchmark_case": "B6"
       }
@@ -428,26 +1451,61 @@
         "benchmark_case": "B2/B3"
       },
       {
-        "id": "trace-mode-not-matched-to-question",
-        "evidence": "prior run used trace exec for process-tree measurements; trace funnel was advertised but not exercised",
+        "id": "trace-funnel-external-node-misuse",
+        "evidence": "Earlier dist 92a2a08266f1 `trace funnel` attempt passed the external Node preview verifier to a command that prepends `python -m codeintel`; it returned rc=2 / No such option --url-only. This was harness misuse, not a CodeIntel capability or product verdict. Refusal JSON is retained at G:\\Temp\\vodrip-preview-e2e-r3\\report.json and cold/warm trace JSON files; the verifier never started, so no product stdout/result exists.",
         "benchmark_case": "B3 live arm"
       },
       {
-        "id": "trace-wrapper-did-not-retain-product-verdict",
-        "evidence": "prior wrapper receipt preserved process measurements but not the useful test stdout/result explaining the exit",
-        "benchmark_case": "B3 live arm"
+        "id": "preview-target-unavailable",
+        "evidence": "G:\\Temp\\vodrip-preview-e2e-r3\\devall.stderr.log:38 explicitly marks Twitch VOD 2947815430 unavailable. Prior cold/warm receipts for it are invalid preview evidence; warm API acknowledgment did not establish ready state.",
+        "benchmark_case": "B2/B7 live arm"
+      },
+      {
+        "id": "trace-exec-child-output-not-captured",
+        "evidence": "Child wrote distinct stdout/stderr sentinels and exited 7. Last recorded trace on dist 1d642 propagated exit 7 but retained neither sentinel; process sampling was unmeasured with zero samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. The earlier 23b probe showed the same gap; 197363a320ac has no trace result.",
+        "benchmark_case": "B8"
       }
     ],
     "untested_capabilities": [
       "correlate named Enter-to-first-composited-frame product phases",
-      "preserve child stdout, exit code, and counters in a real trace funnel receipt",
+      "exercise a supported trace funnel invocation and determine whether it captures useful named product stages for the preview flow",
       "join product failure stage with worker/executor queues, plugin gates, cache state, and player outcome",
-      "assemble archive chronology from timestamps, transcript/chat provenance, job state, and sibling mapping",
+      "assemble archive chronology from timestamps, transcript/chat provenance, job state, and sibling mapping; validate the new narrative_sequence at a real VOD.RIP consumer",
       "prove migration through all readers/writers and search/review/edit-save consumers",
       "trace column-level field flow and distinguish a value carried by SELECT * from a value read or parsed by the consumer",
-      "distinguish local model artifact presence from inference endpoint readiness"
+      "distinguish local model artifact presence from inference endpoint readiness",
+      "trace legacy values through pack producer and supported restore versions",
+      "distinguish response-byte limits from database row and object materialization bounds",
+      "rank representative event candidates per hour and expose search side effects/worker gates"
     ],
+    "working_hypothesis_not_internal_fact": "Observed misses align with system-boundary gaps: symbol indexing may not explain framework-route or row-field flow, OS tracing lacks product phase/frame linkage, static code health is not runtime health, and the wrapper loses child diagnostics. These observations do not establish CodeIntel's internal architecture; benchmark the boundary behaviors directly.",
     "aggregate_score": null,
-    "aggregate_score_reason": "No fresh controlled CodeIntel session has been scored; the a52ec2e8e6 observation was version-only, while semantic observations are pinned to prior distributions and clean HEAD source."
+    "aggregate_score_reason": "Four focused 1d642 reads, incomplete/degraded static health, and a trace-exec sentinel probe are recorded against the 17:25 source receipt snapshot hash 1a021c1a…; later status outputs were 33+5 at 18:34 and 36+5 at 18:49 without hashes. The subsequent scoped PreviewStage read on dist 197363a320ac is bound to a separate dirty-input SHA-256 6850b619… and reports WIRED/3 inbound caller groups/0 linked tests, but does not refresh the 1d642 symbols, health, or trace. No complete fresh CodeIntel answer has been scored against all eight B1-B8 cases. The download_join caller false negative, comment-only route evidence, omitted untracked direct test, and trace child-output gap remain established only on their recorded snapshots. Health is incomplete, not unavailable: exit 0 but degraded with score 27 and missing telemetry. Preview causal phases, live archive migration, callable model generation, and the real Cellbit narrative remain unverified.",
+    "last_full_dist_quality_gaps_1d642": [
+      {
+        "id": "fastapi-route-edge-not-explained",
+        "evidence": "Latest recorded 1d642 start_hour_titles read is WIRED with 0 direct callsites and 0 direct test sites; inbound_prod_callers includes .artifacts.toml lines 121/123 whose excerpt is a comment, while shared_state_siblings separately links /api/gallery/hour-titles to GalleryView. The same receipt's download_join read has 0 direct callers/tests while listing both UI route siblings. These reads are on the 17:25 receipt snapshot, not the later live worktree.",
+        "desired_behavior": "exclude comment/config prose from executable caller edges; join FastAPI route registration, HTTP method/path, frontend API fetch, and endpoint test evidence, with each evidence class labeled",
+        "benchmark_case": "B1/B4/B6"
+      },
+      {
+        "id": "candidate-scan-latency",
+        "evidence": "Historical 23b reads scanned 1,293 candidates and took 14,859-17,797 ms each. The four latest recorded 1d642 reads on the 17:25 receipt snapshot scanned 11/15/132/360 candidates and reported 938-2,688 ms internal elapsed. Populations differ, so these results establish neither speedup nor scaling.",
+        "desired_behavior": "expose candidate population and stage cost before deep reads, measure cost across bounded size-controlled populations before claiming scaling, and retain a typed cannot-measure/budget report if a scan cannot complete",
+        "benchmark_case": "All cases"
+      },
+      {
+        "id": "health-remains-incomplete-on-latest-recorded-snapshot",
+        "evidence": "Historical 23b attempt was refused at 30,263.5 ms against 30 s. Latest recorded 1d642 health on the 17:25 receipt snapshot exited 0 in 10,748.4 ms (internal watch wall 9,313.7 ms), but complete=false, degraded, score 27, 4 stages OK/2 degraded; Ruff spent 4,419.1 ms against 2,820 ms declared budget, @TELEMETRY_HEALTH is absent, and static test truth is 41.5/FAIL. Health ran no product tests; receipt: G:\\Temp\\vodrip-codeintel-current-20261203-r1\\health_deadline_60.stdout.txt. It was not rerun for the later 33+5 or 36+5 live worktree statuses.",
+        "desired_behavior": "Preserve typed incomplete/degraded versus unavailable/refused outcomes, name the slow stage and missing contract, account for prologue cost, and distinguish code-health census from runtime/product checks",
+        "benchmark_case": "B3"
+      },
+      {
+        "id": "untracked-direct-test-omitted",
+        "evidence": "The latest recorded 1d642 generate_vod_hour_titles read on the 17:25 snapshot has one production callsite and zero direct test sites; linked_tests lists test_hour_titles.py and test_stitch.py, but untracked backend/tests/test_hour_titles_vod.py contains 12 symbol references (10 direct calls and 2 monkeypatch.setattr targets) and is not linked. Its SHA256 matches that receipt snapshot; why CodeIntel omitted it is unknown.",
+        "desired_behavior": "Include untracked files in the analysis snapshot and linked-test traversal; name excluded files and why they were omitted",
+        "benchmark_case": "B4/B6"
+      }
+    ]
   }
 }
