@@ -518,7 +518,7 @@ def _thread_cache_key(
         "q": q, "platform": platform, "channel": channel,
         "date_from": date_from, "date_to": date_to,
         "window": window_sec, "hops": max_hops, "vector": bool(use_vector),
-        "archive": archive_path(), "algorithm": 4, "twins": True,
+        "archive": archive_path(), "algorithm": 5, "twins": True,
         "graph": {
             "adjacency_sec": THREAD_ADJACENCY_SEC,
             "decay": THREAD_DECAY,
@@ -698,6 +698,7 @@ def thread(
             pass
 
     anchors = lexical_hits(q, videos, limit=60)
+    has_exact_anchors = bool(anchors)
     if not anchors:
         term_anchors = lexical_hits(q, videos, limit=60, terms=True)
         for h in term_anchors:
@@ -723,6 +724,25 @@ def thread(
     start_by_key = {
         (v["platform"], v["video_id"]): _wall_ts(v.get("started_at")) for v in videos
     }
+    undated: dict[tuple[str, str, float], dict[str, Any]] = {}
+    if has_exact_anchors:
+        for hit in sorted(anchors, key=lambda h: -h["score"]):
+            key = (hit["platform"], hit["video_id"])
+            if start_by_key.get(key) is not None:
+                continue
+            event_key = (*key, hit["start_sec"])
+            source = hit["kind"].split("_", 1)[0]
+            event = undated.setdefault(event_key, {
+                "platform": key[0], "video_id": key[1],
+                "start_sec": hit["start_sec"], "end_sec": hit["end_sec"],
+                "wall_ts": None, "score": hit["score"],
+                "sources": [], "snippets": [], "twins": [],
+            })
+            if source not in event["sources"]:
+                event["sources"].append(source)
+            snippet = hit["snippet"][:220]
+            if snippet and snippet not in event["snippets"] and len(event["snippets"]) < 3:
+                event["snippets"].append(snippet)
     nodes: dict[tuple[str, str, int], dict[str, Any]] = {}
     windows = 0
     clip_total = 0
@@ -805,7 +825,7 @@ def thread(
         {"platform": node_list[i]["platform"], "video_id": node_list[i]["video_id"],
          "start_sec": node_list[i]["start_sec"], "end_sec": node_list[i]["end_sec"]}
         for i in walk
-    ]]
+    ]] if walk else []
 
     # Coalesce walked spans into events, per video, when gaps stay under EVENT_GAP_SEC.
     grouped: list[dict[str, Any]] = []
@@ -835,7 +855,9 @@ def thread(
     expanded = vod_twins.expand_events(
         grouped[:MAX_EVENTS], videos, only_platform=platform
     )
-    events = expanded["events"][:MAX_EVENTS]
+    # An exact mention can be reviewed at its VOD offset even when the broadcast
+    # start is unknown. Only dated events participate in wall-clock linking.
+    events = [*expanded["events"], *undated.values()][:MAX_EVENTS]
     twin_scope = dict(scope)
     twin_scope["twin_scope"] = expanded["scope"]
     payload = {
@@ -847,6 +869,7 @@ def thread(
             "anchors": len(anchors), "nodes": len(nodes), "windows": windows,
             "clip_hints": clip_total, "walked": len(walk),
             "twins_injected": expanded["stats"]["twins_injected"],
+            "undated_events": sum(event.get("wall_ts") is None for event in events),
             "omitted_events": max(0, len(grouped) - len(events)),
             "omitted_nodes": max(0, len(nodes) - THREAD_MAX_NODES),
             "cache": "MISS",

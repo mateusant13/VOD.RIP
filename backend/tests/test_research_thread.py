@@ -80,6 +80,30 @@ def archive(tmp_path, monkeypatch):
     return db, idx
 
 
+def test_exact_hits_without_broadcast_time_keep_the_source_offset(archive):
+    db, _ = archive
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE videos SET started_at = NULL WHERE video_id = 'v1'")
+
+    payload = research.thread(
+        "faca amaldiçoada", platform="twitch", use_vector=False, refresh=True
+    )
+    assert payload["status"] == "OK"
+    assert payload["threads"] == []
+    assert payload["stats"]["undated_events"] == 1
+    event, = payload["events"]
+    assert (event["video_id"], event["start_sec"], event["end_sec"]) == ("v1", 4380, 4440)
+    assert event["wall_ts"] is None
+    assert event["sources"] == ["chat"]
+    assert len(event["snippets"]) == 2
+
+    dated_only = research.thread(
+        "faca amaldiçoada", platform="twitch", date_from="2026-01-01",
+        use_vector=False, refresh=True,
+    )
+    assert dated_only["events"] == []
+
+
 def test_thread_crosses_platforms_without_any_clip(archive):
     """No clips table exists; the thread must still follow wall-clock context."""
     payload = research.thread("faca amaldiçoada", window_sec=1800, refresh=True)
