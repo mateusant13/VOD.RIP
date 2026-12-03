@@ -163,7 +163,8 @@ def test_stitch_status_reads_persisted_json_every_call(client, gallery_root):
     assert second.json()["status"] == "done"
 
 
-def test_stitch_error_is_typed_cannot_measure(client, gallery_root):
+def test_stitch_error_is_typed_cannot_measure(client, gallery_root, monkeypatch):
+    monkeypatch.setenv("VODRIP_LFM_DIR", str(gallery_root / "missing-model"))
     # Without the LFM model the titles arm must refuse, never invent a title.
     response = client.post(
         "/api/gallery/stitch",
@@ -276,16 +277,19 @@ def test_stitch_job_writes_into_the_env_scoped_gallery_root(client, gallery_root
         seen.append(kwargs)
         return {"id": "entry-1"}
 
+    monkeypatch.setattr(gallery, "_thread_events", lambda payload: [])
     monkeypatch.setattr(gallery, "_resolve", lambda *a, **k: fake_stitch)
+    monkeypatch.setattr(gallery, "_titles_ready", lambda: True)
 
-    payload = {"query": "q", "days": 7, "platforms": ["youtube"], "titles": False, "stitch": True}
+    payload = {"query": "q", "days": 7, "platforms": ["youtube"], "titles": True, "stitch": True}
     gallery._write_job("real-job", {"id": "real-job", "status": "queued", **payload, "error": None})
     gallery._run_stitch_job("real-job", payload)
 
     assert seen, "stitch was never called"
     call = seen[-1]
-    assert call["out_root"] == str(gallery_root())
+    assert call["out_root"] == str(gallery_root)
     assert call["gallery_id"] == "real-job"
+    assert call["titles"] is True
     record = client.get("/api/gallery/real-job/status").json()
     assert record["status"] == "done"
     assert record["entry_id"] == "entry-1"

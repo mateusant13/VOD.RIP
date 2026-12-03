@@ -354,6 +354,7 @@ def stitch_events(
     codec: str = "copy",
     only_platform: Optional[str] = None,
     archive_db: Optional[str] = None,
+    titles: bool = False,
 ) -> dict[str, Any]:
     """Stitch thread events into one gallery video with hourly chapters.
 
@@ -513,6 +514,13 @@ def stitch_events(
 
     total_sec = sum(float(s["duration"]) for s in segments)
     chapters = build_chapters(segments, total_sec, gid)
+    if titles:
+        from services.hour_titles import generate_hour_titles
+
+        generated = generate_hour_titles(chapters)
+        for chapter, title in zip(chapters, generated, strict=True):
+            chapter["title"] = title
+            chapter["title_source"] = "lfm2.5"
 
     codec_mode, codec_probe = _codec_decision(clips, codec, ffmpeg)
     concat_txt = cache_dir / f"{gid}-concat.txt"

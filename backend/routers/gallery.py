@@ -265,15 +265,9 @@ def _call_supported(function, kwargs: Dict[str, Any]):
 
 
 def _titles_ready() -> bool:
-    try:
-        module = importlib.import_module("services.hour_titles")
-    except ImportError:
-        return False
-    for name in ("model_available", "is_available", "model_ready"):
-        candidate = getattr(module, name, None)
-        if callable(candidate):
-            return bool(_call_supported(candidate, {}))
-    return bool(getattr(module, "MODEL_READY", False))
+    from services.hour_titles import probe_local_model
+
+    return probe_local_model().present
 
 
 def _thread_events(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -305,12 +299,9 @@ def _thread_events(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             date_from = ""
     result = _call_supported(thread, {
         "q": payload["query"],
-        "query": payload["query"],
         "platform": only_platform,
-        "platforms": platforms,
         "date_from": date_from,
         "date_to": date_to,
-        "days": days,
     })
     events = result.get("events") if isinstance(result, dict) else result
     if not isinstance(events, list):

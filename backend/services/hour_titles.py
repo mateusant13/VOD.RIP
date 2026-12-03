@@ -130,6 +130,13 @@ def _event_lines(chapter: Mapping[str, Any]) -> list[str]:
                 or event.get("caption")
                 or ""
             )
+            snippets = event.get("snippets")
+            if not text and isinstance(snippets, (list, tuple)):
+                text = " ".join(
+                    snippet[:MAX_EVENT_CHARS]
+                    for snippet in snippets[:MAX_EVENTS_PER_HOUR]
+                    if isinstance(snippet, str)
+                )
         else:
             continue
         text = " ".join(str(text).replace("\x00", "").split())[:MAX_EVENT_CHARS]
@@ -177,12 +184,7 @@ async def _default_adapter(api_key: str, payload: dict, base_url: str | None = N
         or os.environ.get("VODRIP_AI_BASE_URL", "").strip()
         or DEFAULT_BASE_URL
     )
-    previous = ai_router.AI_BASE_URL
-    ai_router.AI_BASE_URL = chosen
-    try:
-        return await ai_router._post_chat_completion(api_key, payload)
-    finally:
-        ai_router.AI_BASE_URL = previous
+    return await ai_router._post_chat_completion(api_key, payload, base_url=chosen)
 
 
 def _resolve_api_key(explicit: str | None) -> str:

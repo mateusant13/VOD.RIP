@@ -57,6 +57,7 @@ def _chapters() -> list[dict]:
             "events": [
                 {"text": "chat: servidor caiu"},
                 {"snippet": "transcript: voltou depois de 5 minutos"},
+                {"snippets": ["chat: voltou", "transcript: retomou o ranking"]},
             ],
         },
     ]
@@ -90,6 +91,7 @@ def test_second_title_receives_first_title_and_events():
     second_prompt = adapter.payloads[1]["messages"][-1]["content"]
     assert "chat: anunciou o ranking" in first_prompt
     assert "transcript: voltou depois de 5 minutos" in second_prompt
+    assert "chat: voltou transcript: retomou o ranking" in second_prompt
     # Continuity is the whole point: hour 2 sees hour 1's emitted title.
     assert titles[0] in second_prompt
     assert "Previous titles:" in second_prompt

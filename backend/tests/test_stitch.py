@@ -6,6 +6,7 @@ No ``object.__new__``, no sleeps, no live media.
 """
 from __future__ import annotations
 
+import json
 import os
 
 for _var in (
@@ -114,6 +115,21 @@ def test_segments_are_padded_clamped_merged_and_capped(tmp_path):
             max_segments=1,
         )
     assert refused.value.code == "limit_exceeded"
+
+
+def test_requested_hour_titles_are_written_to_manifest(tmp_path, monkeypatch):
+    from services import hour_titles
+
+    def generate(chapters):
+        assert [chapter["hour"] for chapter in chapters] == [1]
+        assert chapters[0]["events"][0]["video_id"] == "v1"
+        return ["A faca reaparece"]
+
+    monkeypatch.setattr(hour_titles, "generate_hour_titles", generate)
+    payload, _, _ = _run([_event("v1", 100, 140)], tmp_path / "gallery", titles=True)
+    saved = json.loads(Path(payload["chapters_path"]).read_text(encoding="utf-8"))
+    assert saved["chapters"][0]["title"] == "A faca reaparece"
+    assert saved["chapters"][0]["title_source"] == "lfm2.5"
 
 
 def test_hour_chapters_thumbnails_and_stream_copy_are_real_output(tmp_path):
