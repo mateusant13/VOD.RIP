@@ -12,6 +12,8 @@ There is no official model called "LFM 2.5 mini". The closest published model is
 
 Runtime is llama.cpp's OpenAI-compatible server (``llama serve -m <gguf>
 -c 4096 -ngl 99 --temp 0.1 --top-k 50 --repeat-penalty 1.05``, port 9931).
+Use ``VODRIP_LFM_BASE_URL`` for a different loopback endpoint and
+``VODRIP_LFM_API_KEY`` if that server requires authentication.
 This module deliberately reuses ``routers.ai._post_chat_completion`` instead of
 opening a second HTTP client. Transformers is not used (the installed 5.15.0 is
 older than the 5.23.0 the model card documents).
@@ -35,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlsplit
 
 MODEL_ID = "LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
 GGUF_FILE = "LFM2.5-1.2B-Instruct-Q4_K_M.gguf"
@@ -183,24 +186,21 @@ async def _default_adapter(api_key: str, payload: dict, base_url: str | None = N
 
     chosen = (
         base_url
-        or os.environ.get("VODRIP_AI_BASE_URL", "").strip()
+        or os.environ.get("VODRIP_LFM_BASE_URL", "").strip()
         or DEFAULT_BASE_URL
     )
-    return await ai_router._post_chat_completion(api_key, payload, base_url=chosen)
+    target = urlsplit(chosen)
+    if target.scheme not in {"http", "https"} or target.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        raise CannotMeasure("model-server-not-local")
+    if target.username is not None or target.password is not None or target.query or target.fragment:
+        raise CannotMeasure("invalid-local-model-url")
+    return await ai_router._post_chat_completion(api_key, payload, base_url=chosen, trust_env=False)
 
 
 def _resolve_api_key(explicit: str | None) -> str:
     if explicit is not None:
         return explicit
-    env = os.environ.get("VODRIP_AI_API_KEY", "").strip()
-    if env:
-        return env
-    try:
-        from deps import settings_mgr
-
-        return (getattr(settings_mgr.get(), "ai_api_key", "") or "").strip() or "local"
-    except Exception:
-        return "local"
+    return os.environ.get("VODRIP_LFM_API_KEY", "").strip() or "local"
 
 
 def _trim_title(title: str) -> str:

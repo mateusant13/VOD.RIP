@@ -20,6 +20,29 @@ if str(_BACKEND) not in sys.path:
 from services import hour_titles  # noqa: E402
 
 
+@pytest.mark.asyncio
+async def test_local_adapter_ignores_general_ai_settings_and_disables_proxy(monkeypatch):
+    from routers import ai
+
+    monkeypatch.setenv("VODRIP_AI_BASE_URL", "https://external.invalid/v1")
+    monkeypatch.setenv("VODRIP_AI_API_KEY", "unrelated-key")
+    monkeypatch.delenv("VODRIP_LFM_BASE_URL", raising=False)
+    monkeypatch.delenv("VODRIP_LFM_API_KEY", raising=False)
+
+    async def post(api_key, payload, *, base_url, trust_env):
+        assert api_key == "local"
+        assert base_url == hour_titles.DEFAULT_BASE_URL
+        assert trust_env is False
+        return _Response("A faca reaparece")
+
+    monkeypatch.setattr(ai, "_post_chat_completion", post)
+    await hour_titles._default_adapter(hour_titles._resolve_api_key(None), {})
+
+    monkeypatch.setenv("VODRIP_LFM_BASE_URL", "https://external.invalid/v1")
+    with pytest.raises(hour_titles.CannotMeasure, match="model-server-not-local"):
+        await hour_titles._default_adapter("local", {})
+
+
 class _Response:
     """Minimal stand-in for the httpx.Response fields the adapter reads."""
 

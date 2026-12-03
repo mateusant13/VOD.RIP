@@ -52,11 +52,11 @@ _AI_SYSTEM_PROMPT = (
 
 
 async def _post_chat_completion(
-    api_key: str, payload: dict, *, base_url: str | None = None
+    api_key: str, payload: dict, *, base_url: str | None = None, trust_env: bool = True
 ) -> httpx.Response:
     """One chat-completions call. Separated from _ask_llm so tests can stub
     the HTTP boundary (status mapping) without touching httpx globally."""
-    async with httpx.AsyncClient(timeout=AI_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(timeout=AI_TIMEOUT_S, trust_env=trust_env) as client:
         return await client.post(
             f"{(base_url or AI_BASE_URL).rstrip('/')}/chat/completions",
             headers={
