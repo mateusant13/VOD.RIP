@@ -52,11 +52,23 @@ export interface GalleryChapter {
   events?: GalleryEvent[];
 }
 
+export interface GalleryNarrativeItem {
+  platform: string;
+  video_id: string;
+  /** Zero-based hour bucket in the original source VOD. */
+  source_hour: number;
+  /** Position in the stitched gallery video, in seconds. */
+  start_sec: number;
+  title: string;
+  events: GalleryEvent[];
+}
+
 export interface GalleryDetail {
   id: string;
   title: string;
   duration_sec: number;
   chapters: GalleryChapter[];
+  narrative?: GalleryNarrativeItem[];
   has_video: boolean;
 }
 
@@ -228,6 +240,7 @@ export default function GalleryView() {
 
   const [query, setQuery] = useState('');
   const [days, setDays] = useState(7);
+  const [entireArchive, setEntireArchive] = useState(false);
   const [platforms, setPlatforms] = useState<Record<string, boolean>>({
     youtube: true,
     twitch: true,
@@ -340,7 +353,7 @@ export default function GalleryView() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: clean,
-          days,
+          days: entireArchive ? null : days,
           platforms: selected,
           titles,
           stitch: mode === 'stitch',
@@ -362,6 +375,13 @@ export default function GalleryView() {
   function capturePlayhead(): number {
     const value = videoRef.current?.currentTime ?? playhead;
     return Number.isFinite(value) ? Math.max(0, value) : 0;
+  }
+
+  function seekNarrative(item: GalleryNarrativeItem) {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(item.start_sec) || item.start_sec < 0) return;
+    video.currentTime = item.start_sec;
+    setPlayhead(item.start_sec);
   }
 
   function addCut() {
@@ -445,6 +465,7 @@ export default function GalleryView() {
   const error = entriesError ?? detailError ?? jobError;
   const selected = entries?.find((row) => row.id === selectedId) ?? null;
   const chapters = detail && Array.isArray(detail.chapters) ? detail.chapters : [];
+  const narrative = detail && Array.isArray(detail.narrative) ? detail.narrative : [];
   const events = job?.status === 'done' && job.text_only && Array.isArray(job.events) ? job.events : [];
   /* Only the server's own route for this entry: has_video is true but the
       listing omitted video_url (older manifest) must not guess a 404 src. */
@@ -484,16 +505,26 @@ export default function GalleryView() {
             placeholder="topic or narrative thread"
           />
         </label>
-        <label className="gv-field">
-          <span>Days</span>
+        <div className="gv-field">
+          <label htmlFor="gv-days">Days</label>
           <input
+            id="gv-days"
             type="number"
             min={1}
             max={365}
             value={days}
+            disabled={entireArchive}
             onChange={(event) => setDays(Number(event.target.value))}
           />
-        </label>
+          <label className="gv-check gv-archive-scope">
+            <input
+              type="checkbox"
+              checked={entireArchive}
+              onChange={(event) => setEntireArchive(event.target.checked)}
+            />
+            Entire archive
+          </label>
+        </div>
         <fieldset className="gv-fieldset">
           <legend>Platforms</legend>
           <div className="gv-inline">
@@ -672,8 +703,51 @@ export default function GalleryView() {
           {selected && detail?.has_video && !videoSrc ? (
             <p className="gv-muted">This entry has a video file the list did not reference; open /api/gallery/{selected.id}/video.</p>
           ) : null}
-          {selectedId && detail && chapters.length === 0 ? (
+          {selectedId && detail && chapters.length === 0 && narrative.length === 0 ? (
             <p className="gv-muted">This entry has no chapters yet.</p>
+          ) : null}
+          {narrative.length ? (
+            <section className="gv-narrative" aria-label="Narrative moments">
+              <h3 className="gv-narrative-heading">Narrative moments</h3>
+              <ol className="gv-narrative-list">
+                {narrative.map((item, index) => (
+                  <li className="gv-narrative-item" key={`${item.platform}:${item.video_id}:${item.source_hour}:${item.start_sec}:${index}`}>
+                    <div className="gv-narrative-main">
+                      <div className="gv-narrative-copy">
+                        <h4>{item.title}</h4>
+                        <span className="gv-narrative-origin">
+                          {item.platform} · VOD {item.video_id} · original hour {item.source_hour + 1}
+                        </span>
+                        <span className="gv-chapter-time">Montage {clock(item.start_sec)}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="gv-narrative-seek"
+                        aria-label={`Seek to ${item.title} in the stitched video`}
+                        disabled={!videoSrc || !detail?.has_video}
+                        onClick={() => seekNarrative(item)}
+                      >
+                        <Play size={12} /> Seek
+                      </button>
+                    </div>
+                    <details className="gv-narrative-evidence">
+                      <summary>Evidence ({item.events.length})</summary>
+                      {item.events.length ? (
+                        <ul>
+                          {item.events.map((event, eventIndex) => (
+                            <li key={`${event.platform ?? ''}:${event.video_id ?? ''}:${event.start_sec ?? ''}:${eventIndex}`}>
+                              <span>{eventSource(event)}</span>
+                              <p>{eventSnippet(event) || 'No text snippet available.'}</p>
+                              {Number.isFinite(event.start_sec) ? <small>Source {clock(event.start_sec ?? 0)}</small> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : <p className="gv-muted">No evidence events attached.</p>}
+                    </details>
+                  </li>
+                ))}
+              </ol>
+            </section>
           ) : null}
           {chapters.length ? (
             <ol className="gv-chapter-list">

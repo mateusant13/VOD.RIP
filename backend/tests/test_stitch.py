@@ -128,8 +128,75 @@ def test_requested_hour_titles_are_written_to_manifest(tmp_path, monkeypatch):
     monkeypatch.setattr(hour_titles, "generate_hour_titles", generate)
     payload, _, _ = _run([_event("v1", 100, 140)], tmp_path / "gallery", titles=True)
     saved = json.loads(Path(payload["chapters_path"]).read_text(encoding="utf-8"))
-    assert saved["chapters"][0]["title"] == "A faca reaparece"
-    assert saved["chapters"][0]["title_source"] == "lfm2.5"
+    assert saved["narrative"][0]["title"] == "A faca reaparece"
+    assert saved["narrative"][0]["title_source"] == "lfm2.5"
+    assert saved["chapters"][0]["title_source"] == "events-fallback"
+
+
+def test_source_narrative_groups_vod_hours_and_maps_montage_time(tmp_path, monkeypatch):
+    from services import hour_titles
+
+    calls = []
+
+    def generate(rows):
+        rows = list(rows)
+        calls.append([row["events"][0]["video_id"] for row in rows])
+        assert all("snippets" in row["events"][0] for row in rows)
+        return [f"Título {row['hour']}" for row in rows]
+
+    monkeypatch.setattr(hour_titles, "generate_hour_titles", generate)
+    events = [
+        _event("vod-a", 100, 120, snippets=["primeiro trecho"]),
+        _event("vod-a", 3700, 3720, snippets=["segunda hora"]),
+        # This VOD's source clock starts earlier, but the independent VOD
+        # identity must not merge its hour with vod-a's hour zero.
+        _event("vod-b", 10, 30, snippets=["outro VOD"]),
+    ]
+    payload, _, _ = _run(events, tmp_path / "gallery", pad=0, titles=True)
+
+    narrative = payload["narrative"]
+    assert [(item["platform"], item["video_id"], item["source_hour"]) for item in narrative] == [
+        ("twitch", "vod-b", 0),
+        ("twitch", "vod-a", 0),
+        ("twitch", "vod-a", 1),
+    ]
+    assert [item["start_sec"] for item in narrative] == [0.0, 20.0, 40.0]
+    assert [item["title_source"] for item in narrative] == ["lfm2.5"] * 3
+    assert [item["events"][0]["snippets"] for item in narrative] == [
+        ["outro VOD"], ["primeiro trecho"], ["segunda hora"],
+    ]
+    assert calls == [["vod-b"], ["vod-a", "vod-a"]]
+
+    saved = json.loads(Path(payload["chapters_path"]).read_text(encoding="utf-8"))
+    assert saved["narrative"] == narrative
+    assert saved["chapters"] == payload["chapters"]
+
+
+def test_legacy_stitch_has_empty_narrative(tmp_path):
+    payload, _, _ = _run([_event("vod", 100, 120)], tmp_path / "gallery")
+    saved = json.loads(Path(payload["chapters_path"]).read_text(encoding="utf-8"))
+    assert payload["narrative"] == []
+    assert saved["narrative"] == []
+
+
+def test_source_narrative_lfm_limit_keeps_explicit_fallbacks(monkeypatch):
+    from services import hour_titles
+
+    monkeypatch.setattr(hour_titles, "generate_hour_titles", lambda rows: ["LFM"] * len(list(rows)))
+    narrative = [
+        {
+            "platform": "twitch", "video_id": "vod", "source_hour": hour,
+            "start_sec": float(hour), "title": "", "title_source": "events-fallback",
+            "events": [_event("vod", hour * 3600 + 1, hour * 3600 + 2, snippet=f"evento {hour}")],
+        }
+        for hour in range(hour_titles.MAX_CHAPTERS + 1)
+    ]
+    stitch._title_source_narrative(narrative)
+
+    assert len(narrative) == hour_titles.MAX_CHAPTERS + 1
+    assert narrative[hour_titles.MAX_CHAPTERS - 1]["title_source"] == "lfm2.5"
+    assert narrative[-1]["title"] == f"evento {hour_titles.MAX_CHAPTERS}"
+    assert narrative[-1]["title_source"] == "events-fallback-limit"
 
 
 def test_hour_chapters_thumbnails_and_stream_copy_are_real_output(tmp_path):

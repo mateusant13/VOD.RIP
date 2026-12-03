@@ -39,7 +39,7 @@ def client():
         yield test_client
 
 
-def _entry(root, entry_id, chapters=None):
+def _entry(root, entry_id, chapters=None, **metadata):
     directory = root / entry_id
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -48,6 +48,7 @@ def _entry(root, entry_id, chapters=None):
         "duration_sec": 3600,
         "total_sec": 3600,
         "chapters": chapters or [],
+        **metadata,
     }
     (directory / "chapters.json").write_text(json.dumps(payload), encoding="utf-8")
     return directory
@@ -95,9 +96,35 @@ def test_gallery_entry_with_chapters(client, gallery_root):
     detail = client.get("/api/gallery/demo")
     assert detail.status_code == 200
     assert detail.json()["chapters"] == chapters
+    assert detail.json()["narrative"] == []
 
     missing = client.get("/api/gallery/not-there")
     assert missing.status_code == 404
+
+
+def test_gallery_entry_round_trips_source_hour_narrative(client, gallery_root):
+    narrative = [{
+        "platform": "youtube", "video_id": "abc", "source_hour": 8,
+        "start_sec": 24, "title": "Lúcia fala da faca", "events": [],
+    }]
+    _entry(gallery_root, "demo", narrative=narrative)
+
+    detail = client.get("/api/gallery/demo")
+    assert detail.status_code == 200
+    assert detail.json()["narrative"] == narrative
+
+
+def test_gallery_whole_archive_passes_no_broadcast_date_filter(monkeypatch):
+    seen = {}
+
+    def thread(q, *, platform, date_from, date_to):
+        seen.update(q=q, platform=platform, date_from=date_from, date_to=date_to)
+        return {"events": [{"platform": "youtube", "wall_ts": None}]}
+
+    request = gallery.StitchRequest(query="faca amaldiçoada", days=None, platforms=["youtube"])
+    monkeypatch.setattr(gallery, "_resolve", lambda *_: thread)
+    assert gallery._thread_events(request.model_dump()) == [{"platform": "youtube", "wall_ts": None}]
+    assert seen == {"q": request.query, "platform": "youtube", "date_from": None, "date_to": None}
 
 
 def test_gallery_video_full_and_partial_range(client, gallery_root):

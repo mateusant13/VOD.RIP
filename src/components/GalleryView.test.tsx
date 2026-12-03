@@ -167,6 +167,47 @@ describe('GalleryView', () => {
     expect(video.getAttribute('preload')).toBe('metadata');
   });
 
+  it('shows narrative provenance, expands evidence, and seeks the existing montage video', async () => {
+    const calls = stubFetch({
+      entries: [{ ...entry('v-narrative', 'Narrative cut'), video_url: '/api/gallery/v-narrative/video' }],
+      detail: () => ({
+        ...detail('v-narrative', 'Narrative cut', [chapter(0, 'Legacy chapter', '/thumbs/legacy.jpg')]),
+        narrative: [{
+          platform: 'twitch',
+          video_id: 'source-abc-9',
+          source_hour: 2,
+          start_sec: 1234,
+          title: 'The reveal',
+          events: [{ source: 'chat', snippet: 'The hidden room opens', start_sec: 4312 }],
+        }],
+      }),
+    });
+    render(<GalleryView />);
+    const video = await screen.findByTestId('gallery-video') as HTMLVideoElement;
+    let currentTime = 0;
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => currentTime,
+      set: (value: number) => { currentTime = value; },
+    });
+
+    const chapters = screen.getByRole('region', { name: /chapters/i });
+    const narrative = within(chapters).getByRole('region', { name: 'Narrative moments' });
+    expect(within(chapters).getByText('Legacy chapter')).toBeTruthy();
+    expect(within(narrative).getByText('twitch · VOD source-abc-9 · original hour 3')).toBeTruthy();
+    expect(within(narrative).getByText('Montage 00:20:34')).toBeTruthy();
+    const evidence = within(narrative).getByText('Evidence (1)');
+    const disclosure = evidence.closest('details');
+    expect(disclosure?.open).toBe(false);
+    fireEvent.click(evidence);
+    expect(disclosure?.open).toBe(true);
+    expect(within(narrative).getByText('The hidden room opens')).toBeTruthy();
+    fireEvent.click(within(narrative).getByRole('button', { name: 'Seek to The reveal in the stitched video' }));
+    expect(currentTime).toBe(1234);
+    expect(within(chapters).getByText('Playhead 00:20:34')).toBeTruthy();
+    expect(calls.some((call) => call.url === '/api/gallery/v-narrative')).toBe(true);
+  });
+
   it('selects multiple playhead ranges in order and posts them for a native download', async () => {
     const calls = stubFetch({
       entries: [{ ...entry('v-cut', 'Cut night'), video_url: '/api/gallery/v-cut/video' }],
@@ -324,6 +365,23 @@ describe('GalleryView', () => {
       days: 3,
       platforms: ['kick'],
       titles: true,
+      stitch: true,
+    });
+  });
+
+  it('sends days null for the explicit entire-archive scope', async () => {
+    const calls = stubFetch({ entries: [] });
+    render(<GalleryView />);
+    fireEvent.change(screen.getByLabelText('Query'), { target: { value: 'long-running story' } });
+    fireEvent.click(screen.getByLabelText('Entire archive'));
+    expect(screen.getByLabelText('Days')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+
+    await waitFor(() => expect(postBody(calls).days).toBeNull());
+    expect(postBody(calls)).toMatchObject({
+      query: 'long-running story',
+      days: null,
+      platforms: ['youtube', 'twitch', 'kick'],
       stitch: true,
     });
   });

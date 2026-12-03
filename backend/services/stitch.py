@@ -227,6 +227,86 @@ def build_chapters(
     return chapters
 
 
+def _build_source_narrative(
+    segments: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Group events by source-VOD hour and point each group into the montage.
+
+    Source hours are independent for every VOD. ``start_sec`` points to the
+    earliest event start on the assembled timeline, not its source timestamp;
+    the midpoint is used only to choose the event's source hour.
+    """
+    groups: dict[tuple[str, str, int], dict[str, Any]] = {}
+    cursor = 0.0
+    for segment in segments:
+        segment_start = float(segment["start"])
+        segment_end = float(segment["end"])
+        for event in segment["events"]:
+            source_start = float(event["start_sec"])
+            source_midpoint = (float(event["start_sec"]) + float(event["end_sec"])) / 2.0
+            source_hour = max(0, int(source_midpoint // HOUR_SEC))
+            montage_sec = cursor + min(max(source_start, segment_start), segment_end) - segment_start
+            platform = str(event.get("platform") or "").strip().lower()
+            video_id = str(event.get("video_id") or "").strip()
+            key = (platform, video_id, source_hour)
+            group = groups.get(key)
+            if group is None:
+                group = {
+                    "platform": platform,
+                    "video_id": video_id,
+                    "source_hour": source_hour,
+                    "start_sec": montage_sec,
+                    "title": "",
+                    "title_source": "events-fallback",
+                    "events": [],
+                }
+                groups[key] = group
+            group["start_sec"] = min(float(group["start_sec"]), montage_sec)
+            group["events"].append(dict(event))
+
+        cursor += segment_end - segment_start
+
+    # This sort is for the manifest's montage references only. Title context
+    # below is scoped to one source VOD and ordered by source hour.
+    return sorted(
+        groups.values(),
+        key=lambda item: (float(item["start_sec"]), item["platform"], item["video_id"], item["source_hour"]),
+    )
+
+
+def _title_source_narrative(narrative: list[dict[str, Any]]) -> None:
+    """Title source-hour groups without carrying context across different VODs."""
+    from services.hour_titles import MAX_CHAPTERS, generate_hour_titles
+
+    by_vod: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in narrative:
+        by_vod.setdefault((item["platform"], item["video_id"]), []).append(item)
+
+    for groups in by_vod.values():
+        ordered = sorted(groups, key=lambda item: item["source_hour"])
+        # The LFM helper intentionally bounds work. Keep all remaining groups
+        # visible and give them an explicit deterministic fallback title.
+        lfm_groups = ordered[:MAX_CHAPTERS]
+        if lfm_groups:
+            title_rows = [
+                {"hour": item["source_hour"] + 1, "events": item["events"]}
+                for item in lfm_groups
+            ]
+            titles = generate_hour_titles(title_rows)
+            if len(titles) != len(lfm_groups):
+                raise RuntimeError("hour title generator returned an incomplete narrative")
+            for item, title in zip(lfm_groups, titles, strict=True):
+                item["title"] = title
+                item["title_source"] = "lfm2.5"
+
+        for item in ordered[MAX_CHAPTERS:]:
+            best = max(item["events"], key=_event_weight)
+            snippets = best.get("snippets")
+            snippet = " ".join(str(value).strip() for value in snippets if value) if isinstance(snippets, list) else ""
+            item["title"] = (" ".join(snippet.split()) or _title(best))[:MAX_TITLE_CHARS]
+            item["title_source"] = "events-fallback-limit"
+
+
 def _default_resolver(
     event: Mapping[str, Any],
     window: Mapping[str, float],
@@ -514,13 +594,9 @@ def stitch_events(
 
     total_sec = sum(float(s["duration"]) for s in segments)
     chapters = build_chapters(segments, total_sec, gid)
-    if titles:
-        from services.hour_titles import generate_hour_titles
-
-        generated = generate_hour_titles(chapters)
-        for chapter, title in zip(chapters, generated, strict=True):
-            chapter["title"] = title
-            chapter["title_source"] = "lfm2.5"
+    narrative = _build_source_narrative(segments) if titles else []
+    if narrative:
+        _title_source_narrative(narrative)
 
     codec_mode, codec_probe = _codec_decision(clips, codec, ffmpeg)
     concat_txt = cache_dir / f"{gid}-concat.txt"
@@ -564,6 +640,7 @@ def stitch_events(
         "thumbs": [str(gallery_dir / c["thumbnail"]) for c in chapters],
         "segments": segments,
         "chapters": chapters,
+        "narrative": narrative,
         "total_sec": total_sec,
         "codec_mode": codec_mode,
         "twin_fallbacks": twin_fallbacks,
@@ -581,7 +658,7 @@ def stitch_events(
     }
     (gallery_dir / "chapters.json").write_text(
         json.dumps(
-            {k: receipt[k] for k in ("id", "quality", "pad_sec", "total_sec", "codec_mode", "chapters", "stats")},
+            {k: receipt[k] for k in ("id", "quality", "pad_sec", "total_sec", "codec_mode", "chapters", "narrative", "stats")},
             ensure_ascii=False, indent=2,
         ),
         encoding="utf8",

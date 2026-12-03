@@ -81,7 +81,7 @@ CANNOT_MEASURE = "CANNOT-MEASURE"
 
 class StitchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
-    days: int = Field(7, ge=1, le=365)
+    days: Optional[int] = Field(7, ge=1, le=365)
     platforms: List[str] = Field(default_factory=lambda: list(ALLOWED_PLATFORMS))
     titles: bool = False
     stitch: bool = True
@@ -193,11 +193,13 @@ def get_gallery_entry(entry_id: str) -> Dict[str, Any]:
     entry = _validate_id(entry_id)
     manifest = _entry_manifest(entry)
     chapters = manifest.get("chapters")
+    narrative = manifest.get("narrative")
     return {
         **manifest,
         "id": entry,
         "has_video": (gallery_root() / entry / "video.mp4").is_file(),
         "chapters": chapters if isinstance(chapters, list) else [],
+        "narrative": narrative if isinstance(narrative, list) else [],
     }
 
 
@@ -610,7 +612,7 @@ def _thread_events(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     except (TypeError, ValueError):
         days_int = 0
     date_from: Optional[str] = None
-    date_to = datetime.now(timezone.utc).date().isoformat()
+    date_to = None if days is None else datetime.now(timezone.utc).date().isoformat()
     if days_int > 0:
         try:
             from datetime import timedelta
@@ -732,7 +734,8 @@ def start_stitch(req: StitchRequest) -> Dict[str, Any]:
         "stitch": req.stitch,
         "titles": req.titles,
     }
-    digest = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    identity = {**payload, "narrative_version": 1} if req.stitch and req.titles else payload
+    digest = json.dumps(identity, sort_keys=True, ensure_ascii=False)
     job_id = "job-" + hashlib.sha256(digest.encode("utf-8")).hexdigest()[:16]
     existing = _job_record(job_id)
     if existing is None or existing.get("status") == JOB_ERROR:
