@@ -7,6 +7,7 @@ Parquet/zstd export round-trips rows and refuses an unbounded walk.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sqlite3
 from pathlib import Path
 
@@ -358,6 +359,12 @@ def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
         "--allow-path", "test: pack fixture in scratch", "pack-vod",
         "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
     ]) == 0
+    manifest = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == 2
+    assert manifest["schema_sha256"]
+    assert set(manifest["schema"]) == {
+        "videos", "messages", "transcripts", "transcript_embeddings"
+    }
 
     restored = scratch / "restored.db"
     assert cli.main([
@@ -380,6 +387,47 @@ def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
     finally:
         conn.close()
     assert chat_hits == transcript_hits == 1
+
+
+def test_pack_vod_refuses_source_with_missing_columns(scratch: Path, capsys):
+    src = scratch / "old-schema-source.db"
+    _pack_vod_source(src)
+    conn = sqlite3.connect(src)
+    try:
+        conn.execute("ALTER TABLE messages DROP COLUMN spam_count")
+        conn.commit()
+    finally:
+        conn.close()
+
+    pack = scratch / "old-schema-pack"
+    assert cli.main([
+        "--allow-path", "test: reject old schema in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 3
+    assert "missing=['spam_count']" in capsys.readouterr().err
+    assert not pack.exists()
+
+
+def test_restore_vod_refuses_row_count_manifest_mismatch(scratch: Path, capsys):
+    src = scratch / "count-source.db"
+    _pack_vod_source(src)
+    pack = scratch / "count-pack"
+    assert cli.main([
+        "--allow-path", "test: pack fixture in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+    manifest_path = pack / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["rows"]["transcripts"] += 1
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    target = scratch / "count-mismatch.db"
+    assert cli.main([
+        "--allow-path", "test: reject row mismatch in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(target),
+    ]) == 3
+    assert "transcripts row-count mismatch" in capsys.readouterr().err
+    assert not target.exists()
 
 
 def test_restore_vod_refuses_existing_target_without_changes(scratch: Path, capsys):

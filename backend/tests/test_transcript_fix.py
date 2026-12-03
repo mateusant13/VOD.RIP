@@ -575,10 +575,12 @@ def test_choke_point_parakeet_corrects_and_merges_stats(tmp_path, monkeypatch, f
         }], "pt")]
 
     stats = _fake_audio_source(tmp_path, monkeypatch, batch_out=batch_out)
-    rows = archive_db.transcript_for("twitch", "vid-fix", raw=True)
+    rows = archive_db.transcript_for(
+        "twitch", "vid-fix", raw=True, include_words=True
+    )
     assert len(rows) == 1
     assert rows[0]["text"] == "Diana Senna", "weak path fires with the threaded low conf"
-    stored_words = json.loads(rows[0]["words_json"])
+    stored_words = archive_db.decode_transcript_words(rows[0]["words_json"])
     assert stored_words[0] == {"word": "Diana", "start": 0.0, "end": 0.7, "conf": 0.9}
     assert stats["transcript_fix"] == {"segments_touched": 1, "strong_replaced": 1,
                                        "weak_replaced": 1, "blocked_hits": 1}
@@ -672,10 +674,12 @@ def test_archive_ytdlp_captions_wiring(tmp_path, monkeypatch, fixer):
     monkeypatch.setattr(archive_ytdlp, "_parse_caption", fake_parse)
     report = archive_ytdlp.ingest_video("https://youtu.be/capvid", temp_dir=tmp_path)
     assert report["transcript_segments"] == 1
-    rows = archive_db.transcript_for("youtube", "capvid", raw=True)
+    rows = archive_db.transcript_for(
+        "youtube", "capvid", raw=True, include_words=True
+    )
     assert len(rows) == 1
     assert rows[0]["text"] == "Diana sena", "captions fixed before insert"
-    stored_words = json.loads(rows[0]["words_json"])
+    stored_words = archive_db.decode_transcript_words(rows[0]["words_json"])
     assert stored_words[1]["word"] == "sena", "blocklisted low-conf stays (captions = strong only)"
     assert report["transcript_fix"] == {"segments_touched": 1, "strong_replaced": 1,
                                         "weak_replaced": 0, "blocked_hits": 1}

@@ -237,13 +237,15 @@ def _run() -> dict:
         side_effect=AssertionError("sharded transcribe must not re-read shard files for VAD"),
     ):
         stats_a = _transcribe("__shards_a__")
-    rows_a = archive_db.transcript_for(PLATFORM, "__shards_a__")
+    rows_a = archive_db.transcript_for(
+        PLATFORM, "__shards_a__", include_words=True
+    )
     text_a = " ".join(r["text"] for r in rows_a)
     assert rows_a, "sharded run must produce segments"
     assert stats_a["total_sec"] > SHARD_SEC, f"fixture duration missing: {stats_a}"
     idxs = [int(r["seg_idx"]) for r in rows_a]
     assert idxs == list(range(len(rows_a))), f"seg_idx must stay contiguous: {idxs}"
-    words = [w for r in rows_a for w in json.loads(r["words_json"] or "[]")]
+    words = [w for r in rows_a for w in archive_db.decode_transcript_words(r["words_json"])]
     assert words and all({"word", "start", "end"} <= set(w) for w in words), (
         "word timestamps must survive the sharded path"
     )

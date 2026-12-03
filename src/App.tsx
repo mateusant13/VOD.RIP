@@ -795,8 +795,6 @@ export default function App() {
    *  across the mirrors of a canonical VOD (the backend balances
    *  transcription extraction; this balances playback). */
   const [searchOpenCounts, setSearchOpenCounts] = useState<Record<string, number>>({});
-  /** Per-video scope for the archive search popup (SEARCH THIS VIDEO). */
-  const [archiveSearchScope, setArchiveSearchScope] = useState<{ videoId: string; title: string } | null>(null);
   /** Channel scope (comma-joined slugs) for the archive search popup — set
    *  by the per-channel Search action in the channel list row. */
   const [archiveSearchChannel, setArchiveSearchChannel] = useState<string | null>(null);
@@ -808,9 +806,6 @@ export default function App() {
     const slugs = [ch.twitchSlug, ch.kickSlug, ch.youtubeSlug]
       .map((s) => (s || '').trim().toLowerCase())
       .filter(Boolean);
-    // A channel search is not a video search: a leftover SEARCH THIS VIDEO
-    // scope would keep the popup pinned to one video and hide the channel.
-    setArchiveSearchScope(null);
     setArchiveSearchChannel(slugs.join(',') || null);
     setArchiveSearchOpen(true);
     bringPopupToFront(ARCHIVE_SEARCH_POPUP_ID);
@@ -6806,8 +6801,10 @@ export default function App() {
    *  would still churn the whole popup subtree each tick. Memoize on the
    *  primitive values so the prop identity is stable. */
   const previewSearchScope = useMemo(
-    () => (previewArchiveVideoId ? { videoId: previewArchiveVideoId, title: videoInfo?.title ?? '' } : undefined),
-    [previewArchiveVideoId, videoInfo?.title],
+    () => (previewArchiveVideoId && activePlatform
+      ? { videoId: previewArchiveVideoId, title: videoInfo?.title ?? '', platform: activePlatform }
+      : undefined),
+    [previewArchiveVideoId, videoInfo?.title, activePlatform],
   );
 
   // Live content on the start view, BEFORE the Channels tab is opened.
@@ -7818,7 +7815,6 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setArchiveSearchScope(null);
                 const opening = !archiveSearchOpen;
                 setArchiveSearchOpen(opening);
                 if (opening) bringPopupToFront(ARCHIVE_SEARCH_POPUP_ID);
@@ -8160,9 +8156,8 @@ export default function App() {
         <ArchiveSearchPopup
           zIndex={SEARCH_POPUP_Z + (popupZOrder[ARCHIVE_SEARCH_POPUP_ID] ?? 0)}
           onBringToFront={() => bringPopupToFront(ARCHIVE_SEARCH_POPUP_ID)}
-          onClose={() => { setArchiveSearchOpen(false); setArchiveSearchScope(null); setArchiveSearchChannel(null); dropPopupZ(ARCHIVE_SEARCH_POPUP_ID); }}
+          onClose={() => { setArchiveSearchOpen(false); setArchiveSearchChannel(null); dropPopupZ(ARCHIVE_SEARCH_POPUP_ID); }}
           onOpenHit={openArchiveHit}
-          scope={archiveSearchScope ?? undefined}
           savedChannels={savedChannels}
           initialChannel={archiveSearchChannel ?? undefined}
         />
@@ -8174,8 +8169,8 @@ export default function App() {
           initialPos={previewSearchAnchorRef.current ?? undefined}
           onClose={() => { setPreviewSearchOpen(false); dropPopupZ(PREVIEW_SEARCH_POPUP_ID); }}
           onOpenHit={openArchiveHit}
-          onSeekHit={previewArchiveVideoId ? (hit) => handlePreviewChatSeek(hit.offset_sec) : undefined}
-          onSeekOffset={previewArchiveVideoId ? (sec) => handlePreviewChatSeek(sec) : undefined}
+          onSeekHit={previewSearchScope ? (hit) => handlePreviewChatSeek(hit.offset_sec) : undefined}
+          onSeekOffset={previewSearchScope ? (sec) => handlePreviewChatSeek(sec) : undefined}
           scope={previewSearchScope}
           savedChannels={savedChannels}
         />

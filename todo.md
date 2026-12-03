@@ -1,5 +1,20 @@
 # Archive search v2 — "super smart" pipeline
 
+## Active owner task — Cellbit narrative + preview cold-start (2026-12-03)
+- [ ] Prove/fix a real cold preview under 3 s and warm preview near-instant for Twitch and YouTube; the browser instrument must time the card's first composited frame and issue only one preview open.
+- [ ] Finish disk/text compression cutover and intelligent moment search/review/mini-editor through the VOD.RIP product; remove remaining legacy paths only after their consumers migrate. The context join now has per-window IN/OUT editing and a versioned sidecar with source identity plus planned output offsets; still prove the final artifact/editor path and all storage consumers. New transcript `words_json` writes now use a versioned zlib/base64 encoding when it saves at least 16 bytes; legacy raw JSON remains decoder-compatible. This working diff adds default projections that omit `words_json` and an explicit `include_words=True` read for consumers that decode it. Existing-row byte totals and savings are not yet measured or migrated; tests are not run.
+- [ ] Have the local LFM 2.5 generate one-hour narrative titles and have the Luna oracle check them against bounded raw archive/chat evidence; close the Cellbit cursed-knife story only if chronology is supported by actual live timestamps/events.
+- [ ] Build and score the CodeIntel VOD.RIP mini benchmark before/after its fixes; refreshed against CLI 14.0.0 dist `ec4ed4affc71`. The old `hour_titles`/`archive_twitch` contradiction was not reproduced on `6853dff74173`; the active `download_join` false negative remains recorded. New field-flow recheck: `transcript_for` is WIRED (7/7) and `SELECT *` carries `words_json`, while `decode_transcript_words` has 0 production callers and `entity_watch` ignores that field. This is not a confirmed false negative; B5 now scores whether CodeIntel separates carried data from consumed fields. Funnel is documented but untested on the VOD.RIP E2E; no controlled 0–12 score yet. Baseline facts and rubric live in `revival/codeintel-vodrip-mini-benchmark.md` and `revival/codeintel-vodrip-mini-fixtures.json`.
+- [ ] Cellbit timeline recheck: one bounded Twitch archive page establishes title/start order across 11/19–11/26 for six candidate lives, but does not prove the knife events belong to those streams. YouTube VOD rows `Rxd7ycDz8PQ`, `jFvyZ0V2mIk`, and `e8U06ikCmg8` are stored under `CellbitLives`, with null `started_at`/`ended_at`/`canonical_key`; all share DB `created_at=2026-11-30T18:50:13-03:00` (ingestion time). The exact `channel=cellbit` filter returns zero; `CellbitLives` returns all 3. One VOD.RIP `/api/info/video` read returned a different `e8U06ikCmg8.created_at=2026-11-26T22:24:58-03:00`, sourced from publish/upload metadata, not persisted and not proven broadcast start. Two other info requests were not attempted after Watcher admission degraded. Event-window chat checks on YT e8 and Twitch 293408 returned zero rows; no jobs/backfills started. See the refreshed B4 fixture.
+- [ ] Watcher DM `dm-31a1c49f469fe8b81c55`: owned isolated API PID 62836 is needed through final E2E; latest recheck in this turn returned API health `ok=true`, private `1,168.3/1,200 MiB`, `info` 5/24 busy, preview 3/12, preview-stream 2/32, warm 3/3, `worker_alive=false`. Watcher status was `steady`, but light admission returned `degrade` with 12 active stall windows (peak gap 3,128 ms; latency class invalid); heavy slot was still held by `wt-search-sota` PID 47352. Keep source work moving and retry one-at-a-time VOD.RIP reads when admission permits. Lifetime: through verified E2E, then release normally and record the after reading. No PID kill.
+- [ ] Finalize and push the verified work after the initial push at `174d6c35`.
+
+Current migration read at pinned HEAD `174d6c35`: production writes `words_json` only in `archive_db.insert_transcript`; production callers of `transcript_for` / `transcript_rows_after` receive all columns through `SELECT *`, but none reads `words_json`; the sole incremental consumer `entity_watch` reads text and identity/timing only. CodeIntel read confirms symbol wiring (7/7 `transcript_for`; 1/1 `transcript_rows_after`; 0 production `decode_transcript_words` callers), not field-level use. The working diff now projects words out by default and exposes the encoded field only by explicit opt-in. Transcript `text` remains consumed by FTS, search, moments, embeddings, context join, preview, research, and repair/export paths; do not compress/replace `text` in-place or delete compatibility migrations without a versioned dual-read/backfill and consumer proof. No live DB migration or broad queue was started.
+
+Context join source proof: IN/OUT controls are passed into `/api/download/join` and the schema-2 `.segments.json` sidecar records source IDs/times and planned output offsets. Static Luna review found the joined clip is emitted under the normal clip download directory, the popup only shows queued state, and Gallery editor lists/cuts only registered Gallery entries. There is no join-output-to-Gallery editor handoff. Planned offsets are not measured output boundaries because stream-copy/keyframe behavior may shift segment duration. Treat the requested pre-join cut editor as implemented in source, but its real output and exact remapping remain unverified.
+
+Current admission read (2026-12-03): Watcher mood `steady`, but light admission is `degrade` while active stall windows are present (12 windows, peak gap 3,128 ms; latency class invalid); traffic reports CPU 90.2%, commit 70.3%, physical RAM 76%, I: latency 3.3 ms. Heavy slot remains held by external `wt-search-sota` PID 47352. The isolated API answers `/api/health` but reports 1,168.3/1,200 MiB private and `info` 5, preview 3, preview-stream 2, warm 3 executors busy. No test/build/E2E was launched in this window; this is a measured `CANNOT-MEASURE` window, not a pass.
+
 Goal: searches find what the user wants faster, indexing work is parallel, GPU-friendly,
 compressed, and targeted (specific-first) instead of exhaustive.
 
@@ -43,6 +58,10 @@ compressed, and targeted (specific-first) instead of exhaustive.
 - Cold archive: `scripts/vodrip-db.py pack-vod` and `restore-vod` preserve selected VOD rows
   and their phrase indexes. Two Cellbit samples restored with identical metadata,
   transcripts and embeddings. Live archive cutover and retirement of old exports remain open.
+- Working diff: new `pack-vod` snapshots write manifest v2 with a schema fingerprint; restore checks
+  all four table row counts and exact packed table columns, while v1 restore remains supported. A
+  source schema with missing/extra columns now gets a typed refusal instead of silent defaults. These
+  changes have not been tested; no live archive bytes were migrated or measured.
 - Gallery manifests persist `duration_sec`. Reading an old entry rewrites its manifest
   atomically. Rankless instant-preview files still need a coordinated migration.
 - Chat spam collapse at ingest: insert_messages collapses consecutive identical
@@ -50,7 +69,9 @@ compressed, and targeted (specific-first) instead of exhaustive.
   (additive migration `messages.spam_count INTEGER NOT NULL DEFAULT 1`). FTS indexes one
   row instead of N; chat_window returns spam_count (UI shows ×N when > 1).
 - FTS `optimize` after bulk inserts (backfill/ingest batches).
-- words_json untouched (word-level seek value); future note: gzip old segments.
+- `words_json` retains word-level timing data; working changes encode compressible new rows with
+  versioned `zlib1:` (small rows stay compact JSON) and opt readers in explicitly. Existing rows still
+  need a resumable migration and live byte measurements before claiming storage savings.
 
 ## 5. UI (thin)
 - ArchiveSearchPopup: "Indexing N video(s)…" status line when `enriching` non-empty;

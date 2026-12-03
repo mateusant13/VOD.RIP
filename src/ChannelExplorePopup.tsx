@@ -2816,7 +2816,7 @@ function ChannelExplorePopupInner({
             onOpenHit={onOpenHit}
             onSeekHit={(hit) => seekVideo(hit.offset_sec)}
             onSeekOffset={(sec) => seekVideo(sec)}
-            scope={{ videoId: vod.videoId, title: vod.title }}
+            scope={{ videoId: vod.videoId, title: vod.title, platform }}
           />
         )}
         {!fullscreen && (

@@ -163,6 +163,7 @@ function usage(why, code = 2) {
   if (why) console.error(`usage: ${why}`);
   console.error(`usage: node scripts/verify-live-preview-3s.mjs [flags]
   --no-browser | --dry-run   print the plan + assertion table and exit 0 (never launches Chrome)
+  --url-only                 run only VODRIP_URL_PIN URL-card arms (no live/channel traffic)
   --break-buffer             RED ARM: force one real rebuffer (seek outside the retained
                              back-buffer; guest mode also cuts the network and forces a
                              live-edge flush) and require the ledger to count it
@@ -179,6 +180,7 @@ function usage(why, code = 2) {
 function parseArgv(argv) {
   const out = {
     dryRun: false,
+    urlOnly: false,
     breakBuffer: false,
     selfTest: false,
     help: false,
@@ -196,6 +198,7 @@ function parseArgv(argv) {
       return Number(v);
     };
     if (a === '--no-browser' || a === '--dry-run') out.dryRun = true;
+    else if (a === '--url-only') out.urlOnly = true;
     else if (a === '--break-buffer') out.breakBuffer = true;
     else if (a === '--self-test' || a === '--selftest') out.selfTest = true;
     else if (a === '--identity') out.identity = true;
@@ -211,6 +214,9 @@ function parseArgv(argv) {
 const CLI = parseArgv(process.argv.slice(2));
 if (CLI.unknown.length) {
   usage(`unknown ${CLI.unknown.length === 1 ? 'argument' : 'arguments'}: ${CLI.unknown.join(' ')} (see --help)`);
+}
+if (CLI.urlOnly && !(process.env.VODRIP_URL_PIN || '').trim()) {
+  usage('--url-only requires VODRIP_URL_PIN=<url>[,<url>...]');
 }
 if (!(CLI.watchMs > 0) || !(CLI.firstFrameLimit > 0) || !(CLI.stallMs > 0)) {
   usage('--watch-ms, --first-frame-limit and --stall-ms must all be > 0');
@@ -373,12 +379,40 @@ if (CLI.dryRun) {
  * lone `stalled` that must NOT be called a rebuffer, a byte gap, the 250 ms
  * timeline line, and the red arm's forced tag.
  */
+// Enter already opens recognized platform URLs in App.handleGetInfo. The CTA
+// is a fallback for cards that did not submit a preview request; clicking it
+// after a POST would measure a second open, not the user's first action.
+function urlCardNextAction(readyKind, sessionPosts, recognizedPlatformUrl) {
+  return readyKind === 'button' && sessionPosts === 0 && !recognizedPlatformUrl
+    ? 'click-preview'
+    : 'wait-frame';
+}
+
+function isRecognizedPlatformUrl(raw) {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return ['twitch.tv', 'youtube.com', 'youtu.be', 'kick.com'].some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function selfTest() {
   const fail = [];
   const ok = (cond, name) => {
     console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${name}`);
     if (!cond) fail.push(name);
   };
+  ok(urlCardNextAction('button', 0, false) === 'click-preview', 'an enabled fallback CTA opens only when Enter submitted no session');
+  ok(urlCardNextAction('button', 1, false) === 'wait-frame', 'a session POST from Enter forbids a second preview open');
+  ok(urlCardNextAction('button', 0, true) === 'wait-frame', 'a recognized platform URL never gets a second open');
+  ok(urlCardNextAction('frame', 1, false) === 'wait-frame', 'a presented frame never causes a second open');
+  ok(isRecognizedPlatformUrl('https://www.twitch.tv/videos/2947815430'), 'Twitch VOD URL is recognized as direct-open');
+  ok(isRecognizedPlatformUrl('https://youtu.be/Rxd7ycDz8PQ'), 'YouTube URL is recognized as direct-open');
+  ok(!isRecognizedPlatformUrl('https://example.invalid/video'), 'unsupported URL keeps the one-CTA fallback');
+  ok(parseArgv(['--url-only']).urlOnly, '--url-only is a parsed, explicit arm selection');
   // ---- fake page clock and DOM ----
   let clock = 0;
   const listeners = new Map();
@@ -2978,6 +3012,7 @@ watchdog.unref?.();
 
 try {
   // ---------------------------------------------------------------- startup --
+  if (!CLI.urlOnly) {
   {
     // Re-seed the CPU baseline HERE, not only at module load: the end-of-run
     // `cpu=` reading is otherwise diluted by the browser launch and the page
@@ -3403,6 +3438,8 @@ try {
     await ctx.close();
   }
 
+  }
+
   // ---------------------------------------------------------- url:<label> --
   //
   // THE URL CARD — the goal's "general video" path, and the only preview entry
@@ -3412,8 +3449,8 @@ try {
   // not a saved channel (a YouTube live URL, a one-off VOD, a clip).
   //
   // Gated on `VODRIP_URL_PIN=<url>` so the standing gate does not depend on a
-  // third-party video staying online. Measured from the Enter press to a <video>
-  // in the document reaching HAVE_CURRENT_DATA.
+  // third-party video staying online. Measured from Enter to the card's first
+  // compositor-presented frame (requestVideoFrameCallback).
   const URL_PINS = (process.env.VODRIP_URL_PIN || '')
     .split(',')
     .map((s) => s.trim())
@@ -3438,7 +3475,14 @@ try {
     // `url:card:net`, so the number carries its own attribution.
     const net = [];
     const netStart = new Map();
-    page.on('request', (r) => { if (/\/api\//.test(r.url())) netStart.set(r, Date.now()); });
+    const sessionPosts = [];
+    page.on('request', (r) => {
+      if (!/\/api\//.test(r.url())) return;
+      netStart.set(r, Date.now());
+      if (r.method() === 'POST' && /\/api\/preview\/session(?:\?|$)/.test(r.url())) {
+        sessionPosts.push(Date.now());
+      }
+    });
     const netDone = (r) => {
       const started = netStart.get(r);
       if (started === undefined) return;
@@ -3468,90 +3512,88 @@ try {
     await input.waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
     await input.fill(URL_PIN).catch(() => {});
     const clickAt = Date.now();
+    const recognizedPlatformUrl = isRecognizedPlatformUrl(URL_PIN);
     await input.press('Enter').catch(() => {});
-    // The card is two-step on this build: Enter fetches info, and the preview
-    // pane renders after. Both are inside the measured window on purpose — a
-    // user waits for the frame, not for the extract.
-    // polling:100 - NOT the default rAF poll. A headless page whose media is
-    // decoding in software (this box saturates 20 cores during the live warm)
-    // runs its rAF callbacks far below 60 Hz, so an rAF poll reports the frame
-    // SECONDS after it exists: measured 2026-10-31, the same card arm read
-    // 18 970 / 17 821 / 27 470 ms while a Node-side 100 ms poll of the same
-    // page read 2 044 / 2 119 / 2 249 ms. The gate must measure the product,
-    // not its own poller.
-    // WHICH <video> IS THE CARD'S. This arm used to ask the DOCUMENT
-    // (`document.querySelectorAll('video')`) whether any frame was ready, and the
-    // startup strip's own tiles are <video> elements that reach HAVE_CURRENT_DATA
-    // on their own schedule. Measured 2026-11-07: `url:card` reported
-    // `single-press=3 852 ms valid=true` for a pinned live URL that produced NO
-    // server session at all and no `first_playable` event — zero occurrences of
-    // the video id in 49 241 lines of API log, i.e. the frame it timed was the
-    // strip's, not the card's. An arm that can be satisfied by a different
-    // element than the one it clicked cannot go red for the right reason.
-    // The preview surface is `PreviewStage`, which carries
-    // `data-testid="preview-stage"`; the strip lives outside it. The selector is
-    // passed as an argument (never `eval` in the page): a CSP on a built app
-    // would make an eval-based predicate reject, and the arm's own `.catch`
-    // would then report "no media" for a page that was fine.
+    // Enter opens supported platform URLs directly (App.handleGetInfo); only
+    // cards that submitted no session may use the later CTA. Readiness is the
+    // first compositor callback on PreviewStage, never readyState or a strip
+    // tile elsewhere in the page.
     const PREVIEW_SCOPE = '[data-testid="preview-stage"]';
-    const waitFrame = (timeout) =>
+    const waitForPresentedFrame = (timeout) =>
       page
         .waitForFunction(
-          // `false` while nothing is ready; the matched scope once it is.
+          // Register once per preview element. rVFC fires when the compositor
+          // presents a frame; HAVE_CURRENT_DATA can precede that by seconds.
           (sel) => {
-            const ready = (scope) =>
-              scope ? [...scope.querySelectorAll('video')].some((v) => v.readyState >= 2) : false;
-            if (ready(document.querySelector(sel))) return 'preview';
-            return ready(document) ? 'page' : false;
+            const video = document.querySelector(sel)?.querySelector('video');
+            if (!video) return false;
+            if (Number.isFinite(video.__vodripFirstFrameEpoch)) {
+              return { kind: 'frame', epochMs: video.__vodripFirstFrameEpoch };
+            }
+            if (typeof video.requestVideoFrameCallback !== 'function') {
+              return { kind: 'unsupported-rvfc' };
+            }
+            if (!video.__vodripFirstFrameWatch) {
+              video.__vodripFirstFrameWatch = true;
+              video.requestVideoFrameCallback((now, metadata) => {
+                video.__vodripFirstFrameEpoch = performance.timeOrigin + now;
+                video.__vodripFirstFrameMediaTime = metadata?.mediaTime ?? video.currentTime;
+              });
+            }
+            return false;
           },
           PREVIEW_SCOPE,
-          { timeout, polling: 100 },
+          { timeout, polling: 50 },
         )
-        .then(() => true)
-        .catch(() => false);
-    // The card is TWO-STEP on this build: the extract renders `Abrir URL` /
-    // `Ver preview` (seen in the arm's own UI dump, 18:3x), and the preview pane
-    // only exists after the second press. Both presses are inside the measured
-    // window: the user waits for the FRAME, not for the extract.
+        .then((h) => h.jsonValue())
+        .catch(() => null);
     let ms = null;
-    // PHASES, because 31 s and 0.6 s can look identical in one number. `extract`
-    // is the card's own metadata fetch (yt-dlp for YouTube); `preview` is
-    // everything after the second press.
-    // §88: the card may open the preview ON THE PRESS (Enter is the click), in
-    // which case no second button ever appears and the old wait burned its whole
-    // 45 s before reporting NO MEDIA over a playing video. Wait for EITHER the
-    // button OR a playing frame, and record which one the product chose.
     const ready = await page
       .waitForFunction(
         (sel) => {
+          const video = document.querySelector(sel)?.querySelector('video');
+          if (video && Number.isFinite(video.__vodripFirstFrameEpoch)) {
+            return { kind: 'frame', epochMs: video.__vodripFirstFrameEpoch };
+          }
+          if (video && !video.__vodripFirstFrameWatch && typeof video.requestVideoFrameCallback === 'function') {
+            video.__vodripFirstFrameWatch = true;
+            video.requestVideoFrameCallback((now, metadata) => {
+              video.__vodripFirstFrameEpoch = performance.timeOrigin + now;
+              video.__vodripFirstFrameMediaTime = metadata?.mediaTime ?? video.currentTime;
+            });
+          }
           const btn = [...document.querySelectorAll('button')].some((b) =>
-            /ver preview|watch preview/i.test(b.textContent || ''),
+            /ver preview|watch preview/i.test(b.textContent || '') && !b.disabled && b.getAttribute('aria-disabled') !== 'true',
           );
-          if (btn) return 'button';
-          // SCOPED: a ready frame OUTSIDE the preview surface is the strip's own
-          // tile and must not be reported as this card playing (see PREVIEW_SCOPE).
-          const ready = (scope) =>
-            scope ? [...scope.querySelectorAll('video')].some((v) => v.readyState >= 2) : false;
-          if (ready(document.querySelector(sel))) return 'single-press';
-          return ready(document) ? 'page-frame' : false;
+          return btn ? { kind: 'button' } : false;
         },
         PREVIEW_SCOPE,
-        { timeout: 45000, polling: 100 },
+        { timeout: 45000, polling: 50 },
       )
       .then((h) => h.jsonValue())
       .catch(() => null);
-    const previewBtnReady = ready === 'button' ? Date.now() - clickAt : null;
-    let sawFrame = ready === 'single-press';
+    let sawFrame = ready?.kind === 'frame';
     const previewBtn = page
       .locator('button')
       .filter({ hasText: /ver preview|watch preview/i })
       .first();
-    const click2At = Date.now();
-    if (!sawFrame && (await previewBtn.count().catch(() => 0))) {
-      await previewBtn.click({ timeout: 10000 }).catch(() => {});
-      sawFrame = await waitFrame(30000);
+    let ctaAt = null;
+    let openedFromCta = false;
+    if (ready?.kind === 'button') {
+      // Allow the in-flight Enter handler to publish its POST before deciding
+      // the CTA is needed; never retry if it already opened the session.
+      await page.waitForTimeout(200);
+      if (urlCardNextAction(ready.kind, sessionPosts.length, recognizedPlatformUrl) === 'click-preview'
+        && (await previewBtn.count().catch(() => 0))) {
+        openedFromCta = true;
+        ctaAt = Date.now();
+        await previewBtn.click({ timeout: 10000 }).catch(() => {});
+      }
+      const frame = await waitForPresentedFrame(30000);
+      sawFrame = frame?.kind === 'frame';
+      if (sawFrame) ready.epochMs = frame.epochMs;
     }
-    if (sawFrame) ms = Date.now() - clickAt;
+    if (sawFrame) ms = Math.round(ready.epochMs - clickAt);
     // A FRAME IS NOT A PREVIEW. Everything above stops at the first
     // HAVE_CURRENT_DATA, so an arm can go green on a player that is torn down
     // one second later — which is exactly what happened. Measured 2026-11-22 on
@@ -3600,13 +3642,9 @@ try {
         .catch(() => 'timeout');
     }
     const continuous = !sawFrame || continuity === 'playing';
-    const phases = ready === 'single-press'
-      ? `single-press=${ms === null ? 'n/a' : ms}ms`
-      : ready === 'page-frame'
-        // A frame exists but NOT on the preview surface: name it, because the
-        // old predicate would have billed it to the card and passed.
-        ? `off-surface-frame (the preview surface never reached HAVE_CURRENT_DATA)`
-        : `extract=${previewBtnReady === null ? 'n/a' : previewBtnReady}ms preview=${sawFrame ? Date.now() - click2At : 'n/a'}ms`;
+    const phases = openedFromCta
+      ? `fallback-CTA=${ctaAt - clickAt}ms compositor-frame=${ms ?? 'n/a'}ms`
+      : `Enter=compositor-frame ${ms ?? 'n/a'}ms`;
     const mediaCount = await page.evaluate(() => document.querySelectorAll('video').length);
     if (ms === null && process.env.VODRIP_DEBUG_URL) {
       // What the card actually offers after the extract, so the second click can
@@ -3624,22 +3662,22 @@ try {
     pushResult({
       arm,
       attempted: true,
-      ok: ms !== null && ms < LIMIT_MS && continuous,
+      ok: ms !== null && ms < LIMIT_MS && continuous && sessionPosts.length === 1,
       value: ms,
       note:
-        ready === 'page-frame'
-          ? "a <video> OUTSIDE the preview surface was ready; the card's own never was"
-          : ms === null
-          ? `no <video> reached HAVE_CURRENT_DATA (videos in DOM: ${mediaCount})`
+        ms === null
+          ? `no compositor-presented frame (videos in DOM: ${mediaCount}; rVFC=${await page.locator(`${PREVIEW_SCOPE} video`).evaluate((v) => typeof v.requestVideoFrameCallback === 'function').catch(() => false)})`
           : !continuous
           ? `${URL_PIN.slice(0, 40)} ${phases} but ${continuity} — the frame did not survive ${HOLD_MS} ms`
+          : sessionPosts.length !== 1
+          ? `${URL_PIN.slice(0, 40)} ${phases}; expected one preview-session POST, saw ${sessionPosts.length}`
           : `${URL_PIN.slice(0, 40)} ${phases} ${continuity}`,
     });
     line(
       arm,
       ms === null
-        ? `${URL_PIN.slice(0, 60)}: NO MEDIA (videos in DOM: ${mediaCount}) ${phases}`
-        : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}  [${continuity}]`,
+        ? `${URL_PIN.slice(0, 60)}: NO COMPOSITED FRAME (videos in DOM: ${mediaCount}) ${phases}; sessionPOSTs=${sessionPosts.length}`
+        : `${ms} ms  ${URL_PIN.slice(0, 40)}  ${phases}  [${continuity}] sessionPOSTs=${sessionPosts.length}`,
     );
     // Attribution, always printed: the three slowest /api/ requests the card
     // made, so a red arm names its own bottleneck on the run that caught it.
@@ -3659,6 +3697,7 @@ try {
     await ctx.close();
   }
 
+  if (!CLI.urlOnly) {
   // --------------------------------------------------------------- live:hover --
   //
   // WHY THIS ARM EXISTS (2026-10-27). live#1 and live#2 click the tile the way an
@@ -4240,6 +4279,7 @@ try {
       pushResult({ arm: armName, attempted: true, ...verdict });
       line(armName, verdict.value === null ? verdict.note : `${verdict.value} ms  ${verdict.note}`);
     }
+  }
   }
 } catch (e) {
   // The only path that reaches here without a verdict is `navigate()`: the app

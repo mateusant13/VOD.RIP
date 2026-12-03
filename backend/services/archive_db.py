@@ -25,6 +25,7 @@ import gc
 import html
 import itertools
 import bisect
+import base64
 import json
 import logging
 import math
@@ -37,6 +38,7 @@ import sqlite3
 import threading
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -4520,6 +4522,8 @@ def chat_slice_for(
 # sargable form of round(a, 3) == round(b, 3) (the duplicate key measured on
 # the live archive), and it keeps idx_transcripts_video seekable.
 _SEGMENT_START_EPS = 0.0005
+_WORDS_JSON_COMPRESSION_PREFIX = "zlib1:"
+_WORDS_JSON_MAX_DECODE_BYTES = 2 * 1024 * 1024
 
 
 def _normalize_lang(lang: Any) -> Optional[str]:
@@ -4534,6 +4538,58 @@ def _normalize_lang(lang: Any) -> Optional[str]:
     if base in ("pt", "en"):
         return base
     return text or None
+
+
+def encode_transcript_words(words: Any) -> str:
+    """Store word timing JSON compactly while keeping legacy rows readable.
+
+    Small payloads remain ordinary JSON. Larger payloads use a versioned,
+    base64-wrapped zlib value in the existing TEXT column; callers that need
+    the list must use ``decode_transcript_words``. No new dependency or archive
+    table rewrite is needed, and old JSON rows remain valid input to the decoder.
+    """
+    raw = json.dumps(words or [], ensure_ascii=False, separators=(",", ":"))
+    raw_bytes = raw.encode("utf-8")
+    if len(raw_bytes) < 256:
+        return raw
+    # Fast zlib mode keeps per-segment CPU bounded; the data is small and
+    # highly repetitive, so the storage gain does not need max compression.
+    packed = base64.b64encode(zlib.compress(raw_bytes, level=1)).decode("ascii")
+    encoded = f"{_WORDS_JSON_COMPRESSION_PREFIX}{packed}"
+    # Avoid making small arrays larger just to save a handful of bytes.
+    if len(encoded) + 16 > len(raw_bytes):
+        return raw
+    return encoded
+
+
+def decode_transcript_words(value: str | bytes | None) -> list[Any]:
+    """Decode current compressed values and legacy raw JSON arrays safely."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    if value.startswith(_WORDS_JSON_COMPRESSION_PREFIX):
+        token = value[len(_WORDS_JSON_COMPRESSION_PREFIX):]
+        try:
+            packed = base64.b64decode(token, validate=True)
+            decoder = zlib.decompressobj()
+            raw = decoder.decompress(packed, _WORDS_JSON_MAX_DECODE_BYTES + 1)
+            if len(raw) > _WORDS_JSON_MAX_DECODE_BYTES or decoder.unconsumed_tail:
+                raise ValueError("transcript words payload exceeds the decode limit")
+            raw += decoder.flush(_WORDS_JSON_MAX_DECODE_BYTES + 1 - len(raw))
+            if (
+                len(raw) > _WORDS_JSON_MAX_DECODE_BYTES
+                or not decoder.eof
+                or decoder.unused_data
+            ):
+                raise ValueError("invalid compressed transcript words payload")
+            value = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError, zlib.error) as exc:
+            raise ValueError("invalid compressed transcript words JSON") from exc
+    words = json.loads(value)
+    if not isinstance(words, list):
+        raise ValueError("transcript words JSON must contain an array")
+    return words
 
 
 def insert_transcript(
@@ -4599,7 +4655,7 @@ def insert_transcript(
                 start,
                 float(seg["end_sec"]),
                 seg["text"],
-                json.dumps(seg.get("words", []), ensure_ascii=False),
+                encode_transcript_words(seg.get("words", [])),
                 lang_norm,
             )
         )
@@ -4677,7 +4733,14 @@ def delete_transcripts(platform: str, video_id: str) -> int:
     return cur.rowcount
 
 
-def transcript_for(platform: str, video_id: str, *, raw: bool = False, limit: int = 200_000) -> list[dict]:
+def transcript_for(
+    platform: str,
+    video_id: str,
+    *,
+    raw: bool = False,
+    limit: int = 200_000,
+    include_words: bool = False,
+) -> list[dict]:
     """Transcript rows for a video, MEDIA-ordered, capped at ``limit``.
 
     Ordered by ``start_sec`` -- the column that describes the media -- and not
@@ -4700,13 +4763,24 @@ def transcript_for(platform: str, video_id: str, *, raw: bool = False, limit: in
     every stored row — the whisper resume path needs the full set
     so a deduped read can never make it re-insert an existing segment.
 
+    ``words_json`` is excluded unless ``include_words`` is requested. Most
+    readers only need text/timing/identity; projecting the word column out
+    avoids reading or inflating a large payload on those paths. When requested,
+    the value is the stored representation (legacy JSON or versioned zlib1),
+    and consumers must call ``decode_transcript_words``.
+
     The cap mirrors chat_for's: a 10h ASR VOD is tens of thousands of rows
     and a download worker thread has no reason to materialize more (a
     sidecar writer that wants a tighter bound passes a smaller limit)."""
+    columns = (
+        "id, platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang"
+        if include_words
+        else "id, platform, video_id, seg_idx, start_sec, end_sec, text, lang"
+    )
     rows = [
         dict(r)
         for r in query(
-            "SELECT * FROM transcripts WHERE platform = ? AND video_id = ? "
+            f"SELECT {columns} FROM transcripts WHERE platform = ? AND video_id = ? "
             "ORDER BY start_sec, seg_idx, id LIMIT ?",
             (platform, video_id, limit),
         )
@@ -6624,11 +6698,23 @@ def set_entity_watch_cursor(cursor: int) -> None:
     )
 
 
-def transcript_rows_after(cursor: int, limit: int) -> list[dict]:
+def transcript_rows_after(
+    cursor: int, limit: int, *, include_words: bool = False
+) -> list[dict]:
+    """Return later transcript rows without loading word timings by default.
+
+    ``include_words=True`` returns the stored ``words_json`` representation;
+    decode it with ``decode_transcript_words`` before using the word array.
+    """
+    columns = (
+        "id, platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang"
+        if include_words
+        else "id, platform, video_id, seg_idx, start_sec, end_sec, text, lang"
+    )
     return [
         dict(r)
         for r in query(
-            "SELECT * FROM transcripts WHERE id > ? ORDER BY id LIMIT ?",
+            f"SELECT {columns} FROM transcripts WHERE id > ? ORDER BY id LIMIT ?",
             (cursor, limit),
         )
     ]

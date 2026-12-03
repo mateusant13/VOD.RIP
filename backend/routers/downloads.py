@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
@@ -393,12 +394,51 @@ class JoinSegment(BaseModel):
     start_sec: float
     end_sec: float
     title: str = ""
+    platform: str | None = None
+    video_id: str | None = None
+    channel: str | None = None
+    source_title: str | None = None
 
 
 class JoinDownloadRequest(BaseModel):
     segments: list[JoinSegment]
     title: str = ""
     quality: str | None = None
+
+
+def _context_join_manifest(req: JoinDownloadRequest) -> dict[str, Any]:
+    """Persist source identity and planned offsets for a joined edit.
+
+    Output offsets are a plan based on requested source durations. They are not
+    a claim about measured encoded-part durations, which can differ at keyframe
+    boundaries.
+    """
+    segments: list[dict[str, Any]] = []
+    planned_cursor = 0.0
+    for seg in req.segments:
+        duration = seg.end_sec - seg.start_sec
+        segments.append(
+            {
+                "platform": seg.platform or detect_platform(seg.url),
+                "video_id": seg.video_id,
+                "channel": seg.channel,
+                "source_title": seg.source_title or seg.title,
+                "url": seg.url,
+                "start_sec": seg.start_sec,
+                "end_sec": seg.end_sec,
+                "planned_output_start_sec": round(planned_cursor, 3),
+                "planned_output_end_sec": round(planned_cursor + duration, 3),
+            }
+        )
+        planned_cursor += duration
+    return {
+        "schema_version": 2,
+        "kind": "vodrip.context_join",
+        "title": req.title or "Context join",
+        "timeline_kind": "planned_source_duration_sum",
+        "planned_duration_sec": round(planned_cursor, 3),
+        "segments": segments,
+    }
 
 
 @router.post("/api/download/join")
@@ -439,16 +479,7 @@ async def download_join(req: JoinDownloadRequest):
     plan_path = output.with_suffix(".segments.json")
     plan_path.write_text(
         json.dumps(
-            {
-                "title": req.title or "Context join",
-                "segments": [
-                    {
-                        "url": seg.url, "start_sec": seg.start_sec,
-                        "end_sec": seg.end_sec, "title": seg.title,
-                    }
-                    for seg in req.segments
-                ],
-            },
+            _context_join_manifest(req),
             ensure_ascii=False,
         ),
         encoding="utf-8",

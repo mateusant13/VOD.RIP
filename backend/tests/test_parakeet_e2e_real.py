@@ -221,10 +221,12 @@ def _enqueue_and_run(job_id: str, video_id: str) -> dict:
 def _assert_segment_contract(video_id: str) -> list[dict]:
     # raw=True: storage contract (contiguous seg_idx) — the display read
     # path dedupes overlapping cues and may skip rows.
-    segs = archive_db.transcript_for(PLATFORM, video_id, raw=True)
+    segs = archive_db.transcript_for(
+        PLATFORM, video_id, raw=True, include_words=True
+    )
     idxs = [int(s["seg_idx"]) for s in segs]
     assert idxs == list(range(len(segs))), f"seg_idx must be contiguous: {idxs}"
-    words = [w for s in segs for w in json.loads(s["words_json"] or "[]")]
+    words = [w for s in segs for w in archive_db.decode_transcript_words(s["words_json"])]
     assert all({"word", "start", "end"} <= set(w) for w in words), (
         "each word must carry word/start/end"
     )
@@ -262,7 +264,7 @@ def _run_parakeet(pt: pathlib.Path, pt_sec: float) -> None:
     print(f"  machine before: {before} | after: {after}")
     print(f"  wall: {wall:.2f}s | RTFx: {pt_sec / wall:.2f} (audio {pt_sec:.0f}s)")
     print(f"  peak RSS: {peak_rss / 1e6:.0f} MB | segments: {len(segs)} | "
-          f"words: {sum(len(json.loads(s['words_json'] or '[]')) for s in segs)}")
+          f"words: {sum(len(archive_db.decode_transcript_words(s['words_json'])) for s in segs)}")
     print(f"  sample text: {segs[0]['text'][:100]!r}")
 
 

@@ -31,15 +31,20 @@ import { previewDeadlineVerdict } from '../previewRetry';
 interface Row {
   seg: ContextJoinSegment;
   enabled: boolean;
+  startSec: number;
+  endSec: number;
 }
 
 interface JoinPlayback {
   url: string;
   kind: 'hls' | 'progressive';
-  /** Absolute VOD second where this window starts (0 for trimmed sessions). */
+  /** Stable identity of the original preview window; cut edits do not mint sessions. */
+  windowKey: string;
+  /** The preview response's timeline is rebased to the original window when true. */
+  trimmed: boolean;
+  /** Media time corresponding to the edited IN point (window-relative if trimmed). */
   startAt: number;
-  /** Absolute VOD second where the window ends (native `ended` may never fire
-   *  on a full-VOD progressive session: it keeps playing past the window). */
+  /** Media time corresponding to the edited OUT point. */
   endAt: number;
 }
 
@@ -50,7 +55,12 @@ export default function ContextJoinPopup({
   plan: ContextJoinPlan;
   onClose: () => void;
 }) {
-  const [rows, setRows] = useState<Row[]>(() => plan.segments.map((seg) => ({ seg, enabled: true })));
+  const [rows, setRows] = useState<Row[]>(() => plan.segments.map((seg) => ({
+    seg,
+    enabled: true,
+    startSec: seg.start_sec,
+    endSec: seg.end_sec,
+  })));
   const [active, setActive] = useState(0);
   const [playback, setPlayback] = useState<JoinPlayback | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,7 +73,7 @@ export default function ContextJoinPopup({
 
   const enabledCount = useMemo(() => rows.filter((r) => r.enabled).length, [rows]);
   const enabledTotal = useMemo(
-    () => rows.reduce((sum, r) => sum + (r.enabled ? r.seg.duration_sec : 0), 0),
+    () => rows.reduce((sum, r) => sum + (r.enabled ? r.endSec - r.startSec : 0), 0),
     [rows],
   );
 
@@ -91,13 +101,30 @@ export default function ContextJoinPopup({
   useEffect(() => () => dropSession(), [dropSession]);
 
   const activeSeg = rows[active]?.enabled ? rows[active].seg : null;
+  const activeRow = rows[active]?.enabled ? rows[active] : null;
   const activeKey = activeSeg
     ? `${activeSeg.url}|${activeSeg.start_sec}|${activeSeg.end_sec}`
     : '';
+  const advance = useCallback(() => {
+    for (let i = active + 1; i < rows.length; i += 1) {
+      if (rows[i].enabled) {
+        setActive(i);
+        return;
+      }
+    }
+  }, [active, rows]);
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+  const advancedWindowRef = useRef<string | null>(null);
+  const boundsRef = useRef({ startAt: 0, endAt: 0 });
+  boundsRef.current = playback
+    ? { startAt: playback.startAt, endAt: playback.endAt }
+    : { startAt: 0, endAt: 0 };
 
   // One preview session per active window, cropped to exactly that window.
   useEffect(() => {
-    if (!activeSeg) return;
+    advancedWindowRef.current = null;
+    if (!activeSeg || !activeRow) return;
     let cancelled = false;
     dropSession();
     setLoading(true);
@@ -133,10 +160,13 @@ export default function ContextJoinPopup({
         // VOD time and must be started at `start_sec` (measured 2026-11-24:
         // a YouTube segment opened at 0:00 / 7:13:25 instead of 8:45).
         const trimmed = res.trim_timeline === true;
+        const sourceOffset = trimmed ? activeSeg.start_sec : 0;
         setPlayback({
           ...resolvePreviewPlayback(activeSeg.url, res),
-          startAt: trimmed ? 0 : activeSeg.start_sec,
-          endAt: trimmed ? activeSeg.duration_sec : activeSeg.end_sec,
+          windowKey: activeKey,
+          trimmed,
+          startAt: activeRow.startSec - sourceOffset,
+          endAt: activeRow.endSec - sourceOffset,
         });
       } catch (err: unknown) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not start preview');
@@ -151,53 +181,84 @@ export default function ContextJoinPopup({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- activeKey is the identity
   }, [activeKey]);
 
+  // The preview session covers the original result window. Editing IN/OUT
+  // changes the local playback bounds and the eventual join request without
+  // recreating the network session for every slider movement.
+  useEffect(() => {
+    if (!playback || playback.windowKey !== activeKey || !activeRow || !activeSeg) return;
+    const sourceOffset = playback.trimmed ? activeSeg.start_sec : 0;
+    const startAt = activeRow.startSec - sourceOffset;
+    const endAt = activeRow.endSec - sourceOffset;
+    setPlayback((current) => {
+      if (
+        !current || current.windowKey !== activeKey
+        || (current.startAt === startAt && current.endAt === endAt)
+      ) return current;
+      return { ...current, startAt, endAt };
+    });
+  }, [
+    activeKey,
+    activeRow?.startSec,
+    activeRow?.endSec,
+    activeSeg?.start_sec,
+    playback?.windowKey,
+    playback?.trimmed,
+  ]);
+
   // Advance to the next enabled window when this one ends (either the native
   // `ended` or our own end-of-window guard on a full-VOD session).
-  const advance = useCallback(() => {
-    for (let i = active + 1; i < rows.length; i += 1) {
-      if (rows[i].enabled) {
-        setActive(i);
-        return;
-      }
-    }
-  }, [active, rows]);
-
   // Attach the resolved playback (hls.js for HLS master, native src otherwise)
   // and keep it inside the window: seek to the window start on metadata and
   // stop at the window end, because a full-VOD session would otherwise play
   // straight through the rest of the recording.
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !playback) return;
-    const { startAt, endAt } = playback;
+    const currentPlayback = playback;
+    if (!video || !currentPlayback) return;
     const seekStart = () => {
+      const { startAt } = boundsRef.current;
       if (startAt > 0.5 && Math.abs(video.currentTime - startAt) > 1.5) {
         try { video.currentTime = startAt; } catch { /* not seekable yet */ }
       }
     };
     const guardEnd = () => {
-      if (endAt > 0 && video.currentTime >= endAt - 0.2) {
+      const { endAt } = boundsRef.current;
+      if (
+        endAt > 0 && video.currentTime >= endAt - 0.2
+        && advancedWindowRef.current !== currentPlayback.windowKey
+      ) {
+        advancedWindowRef.current = currentPlayback.windowKey;
         video.pause();
-        advance();
+        advanceRef.current();
       }
+    };
+    const onEnded = () => {
+      // A source can end before our requested OUT point (for example a VOD
+      // whose actual media duration is shorter than its archive metadata).
+      // The native `ended` event is authoritative; the timeupdate guard is
+      // only needed for full-VOD sessions that keep playing past the window.
+      if (advancedWindowRef.current === currentPlayback.windowKey) return;
+      advancedWindowRef.current = currentPlayback.windowKey;
+      advanceRef.current();
     };
     video.addEventListener('loadedmetadata', seekStart);
     video.addEventListener('timeupdate', guardEnd);
-    video.addEventListener('ended', advance);
+    video.addEventListener('ended', onEnded);
     const detach = () => {
       video.removeEventListener('loadedmetadata', seekStart);
       video.removeEventListener('timeupdate', guardEnd);
-      video.removeEventListener('ended', advance);
+      video.removeEventListener('ended', onEnded);
     };
-    if (playback.kind === 'hls' && Hls.isSupported()) {
+    if (currentPlayback.kind === 'hls' && Hls.isSupported()) {
       const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
       hlsRef.current = hls;
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const { startAt } = boundsRef.current;
         if (startAt > 0.5) {
           try { hls.startLoad(startAt); } catch { /* not ready */ }
         }
       });
-      hls.loadSource(playback.url);
+      hls.loadSource(currentPlayback.url);
       hls.attachMedia(video);
       return () => {
         detach();
@@ -205,14 +266,28 @@ export default function ContextJoinPopup({
         if (hlsRef.current === hls) hlsRef.current = null;
       };
     }
-    video.src = playback.url;
+    video.src = currentPlayback.url;
     if (video.readyState >= 1) seekStart();
     return () => {
       detach();
       video.removeAttribute('src');
       video.load();
     };
-  }, [playback, advance]);
+    // The source lifetime follows URL/kind only; slider edits update boundsRef
+    // and must not detach/recreate the HLS instance.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playback?.url, playback?.kind]);
+
+  // Keep the visible preview inside the edited interval. If an edit moves the
+  // current playhead outside the new cut, jump back to the selected IN point.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !playback || playback.windowKey !== activeKey || video.readyState < 1) return;
+    const { startAt, endAt } = boundsRef.current;
+    if (video.currentTime < startAt - 0.2 || video.currentTime > endAt - 0.2) {
+      try { video.currentTime = startAt; } catch { /* not seekable yet */ }
+    }
+  }, [activeKey, playback?.windowKey, playback?.startAt, playback?.endAt]);
 
   const toggle = (index: number) => {
     const willDisable = rows[index]?.enabled === true;
@@ -227,6 +302,18 @@ export default function ContextJoinPopup({
     }
   };
 
+  const adjustCut = (index: number, edge: 'in' | 'out', raw: number) => {
+    if (!Number.isFinite(raw)) return;
+    setRows((current) => current.map((row, i) => {
+      if (i !== index) return row;
+      const minSpan = Math.min(0.5, row.seg.duration_sec);
+      if (edge === 'in') {
+        return { ...row, startSec: Math.max(row.seg.start_sec, Math.min(raw, row.endSec - minSpan)) };
+      }
+      return { ...row, endSec: Math.min(row.seg.end_sec, Math.max(raw, row.startSec + minSpan)) };
+    }));
+  };
+
   const queueJoin = async () => {
     const enabled = rows.filter((r) => r.enabled);
     if (!enabled.length) return;
@@ -239,9 +326,13 @@ export default function ContextJoinPopup({
           title: `${plan.query} contexto`,
           segments: enabled.map((r) => ({
             url: r.seg.url,
-            start_sec: r.seg.start_sec,
-            end_sec: r.seg.end_sec,
+            start_sec: r.startSec,
+            end_sec: r.endSec,
             title: r.seg.title,
+            platform: r.seg.platform,
+            video_id: r.seg.video_id,
+            channel: r.seg.channel,
+            source_title: r.seg.title,
           })),
         },
       );
@@ -308,7 +399,7 @@ export default function ContextJoinPopup({
                           {String(index + 1).padStart(2, '0')}
                         </span>
                         <span className="text-zinc-400">
-                          {formatHmsFull(s.start_sec)}–{formatHmsFull(s.end_sec)}
+                          {formatHmsFull(row.startSec)}–{formatHmsFull(row.endSec)}
                         </span>
                         <span className="text-zinc-500">{s.platform} · {s.hits} hit{s.hits === 1 ? '' : 's'}</span>
                       </div>
@@ -335,6 +426,7 @@ export default function ContextJoinPopup({
               {playback && (
                 <video
                   ref={videoRef}
+                  data-testid="context-join-preview"
                   controls
                   playsInline
                   className="max-h-full w-full"
@@ -355,6 +447,36 @@ export default function ContextJoinPopup({
             <div className="border-t-2 border-zinc-700 px-3 py-2 text-[9px] font-mono text-zinc-400">
               Window {rows.length ? active + 1 : 0}/{rows.length} · {activeSeg?.title || '—'}
             </div>
+            {activeRow && (
+              <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 border-t border-zinc-800 px-3 py-2 text-[9px] font-mono">
+                <label htmlFor="context-cut-in" className="text-zinc-400">IN</label>
+                <input
+                  id="context-cut-in"
+                  aria-label="Cut in point"
+                  type="range"
+                  min={activeRow.seg.start_sec}
+                  max={Math.max(activeRow.seg.start_sec, activeRow.endSec - Math.min(0.5, activeRow.seg.duration_sec))}
+                  step={0.25}
+                  value={activeRow.startSec}
+                  onChange={(event) => adjustCut(active, 'in', Number(event.target.value))}
+                  className="w-full accent-white"
+                />
+                <span className="min-w-[4rem] text-right text-zinc-300">{formatHmsFull(activeRow.startSec)}</span>
+                <label htmlFor="context-cut-out" className="text-zinc-400">OUT</label>
+                <input
+                  id="context-cut-out"
+                  aria-label="Cut out point"
+                  type="range"
+                  min={Math.min(activeRow.seg.end_sec, activeRow.startSec + Math.min(0.5, activeRow.seg.duration_sec))}
+                  max={activeRow.seg.end_sec}
+                  step={0.25}
+                  value={activeRow.endSec}
+                  onChange={(event) => adjustCut(active, 'out', Number(event.target.value))}
+                  className="w-full accent-white"
+                />
+                <span className="min-w-[4rem] text-right text-zinc-300">{formatHmsFull(activeRow.endSec)}</span>
+              </div>
+            )}
           </div>
         </div>
 

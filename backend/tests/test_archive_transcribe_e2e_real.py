@@ -252,13 +252,15 @@ def _run() -> None:
 
     # raw=True: this test asserts the STORAGE contract (contiguous seg_idx,
     # every written row) — the display read path dedupes overlapping cues.
-    segs = archive_db.transcript_for(PLATFORM, VIDEO_ID, raw=True)
+    segs = archive_db.transcript_for(
+        PLATFORM, VIDEO_ID, raw=True, include_words=True
+    )
     assert segs, "no transcript segments written"
     idxs = [int(s["seg_idx"]) for s in segs]
     assert idxs == list(range(len(segs))), f"seg_idx must be contiguous 0..n: {idxs}"
     words = [
         w for s in segs
-        for w in json.loads(s["words_json"] or "[]")
+        for w in archive_db.decode_transcript_words(s["words_json"])
     ]
     assert words, "word-level timestamps missing (word_timestamps must be on)"
     assert all({"word", "start", "end"} <= set(w) for w in words), (

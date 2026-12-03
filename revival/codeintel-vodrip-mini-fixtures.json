@@ -1,0 +1,453 @@
+{
+  "schema": "vodrip-codeintel-mini/v1",
+  "snapshot_date": "2026-12-03",
+  "repo_revision": "174d6c35",
+  "surface": "isolated VOD.RIP API at 127.0.0.1:7965",
+  "sanitized": true,
+  "case_ids": ["B1", "B2", "B3", "B4", "B5", "B6"],
+  "codeintel_baseline": {
+    "version": "14.0.0",
+    "dist_sha": "a52ec2e8e6",
+    "dist_root": "H:\\codeintel-dist",
+    "branch": "dist-tip",
+    "cli_path": "H:\\Python311\\Scripts\\codeintel.exe",
+    "previous_observed_dist_shas": ["ec4ed4affc71", "6853dff74173", "bf84b10fea1a", "f077ba84ac9c"],
+    "installed_cli_observation": {
+      "command": "codeintel --version",
+      "version": "14.0.0",
+      "dist_sha": "a52ec2e8e6",
+      "semantic_recheck_performed": false,
+      "observed_this_turn": true
+    },
+    "trace_exec": "OS_process_tree_measurement",
+    "trace_funnel": "current_help_documents_one_subject_invocation_with_stage_counters_drops_timings_and_stdout_capture;_not_used_for_prior_E2E",
+    "trace_run": "Python_call_trace_population",
+    "trace_eval": "requires_external_hash_bound_phase_labels",
+    "trace_critical_path": "reads_CodeIntel_persisted_pipeline_trace_self_not_product_subject",
+    "trace_steps": "waterfalls_finished_CodeIntel_pipeline_run_self",
+    "health_scope": "documented_static_code_quality_audit_not_product_runtime_health",
+    "complete_enter_to_frame_phase_labels_available": false,
+    "historical_file_level_unwired_conflict_observed_on_dist_shas": ["bf84b10fea1a", "f077ba84ac9c"],
+    "previous_focused_recheck_6853": {
+      "repo_revision": "174d6c35",
+      "version": "14.0.0",
+      "dist_sha": "6853dff74173",
+      "commands": [
+        "codeintel read backend/services/hour_titles.py --json",
+        "codeintel read backend/services/hour_titles.py --symbol generate_hour_titles --json",
+        "codeintel read backend/services/archive_twitch.py --json",
+        "codeintel read backend/services/archive_twitch.py --symbol backfill_chat --json",
+        "codeintel trace funnel --help",
+        "codeintel trace eval --help",
+        "codeintel trace critical-path --help",
+        "codeintel trace steps --help",
+        "codeintel health --help"
+      ],
+      "raw_output_artifacts_saved": false,
+      "output_artifact_note": "No raw output artifact was saved; relevant returned fields are summarized in this fixture.",
+      "hour_titles_file_verdict": "WIRED",
+      "hour_titles_inbound_prod_callers": [
+        {"file": "backend/routers/gallery.py", "lines": [613]},
+        {"file": "backend/services/stitch.py", "lines": [279]}
+      ],
+      "generate_hour_titles_symbol_call_sites": [
+        "backend/services/stitch.py:279",
+        "backend/services/stitch.py:295"
+      ],
+      "backfill_chat_file_verdict": "WIRED",
+      "archive_twitch_inbound_prod_callers": [
+        {"file": "backend/routers/archive.py", "lines": [24]},
+        {"file": "backend/services/archive_scheduler.py", "lines": [251]},
+        {"file": "backend/services/archive_transcribe.py", "lines": [9641]}
+      ],
+      "backfill_chat_symbol_call_sites": {
+        "backend/routers/archive.py": [89, 183, 189, 310],
+        "backend/services/archive_scheduler.py": [25, 539, 571, 573],
+        "backend/services/archive_transcribe.py": [9641, 9646, 9650]
+      },
+      "symbol_read_inbound_prod_callers_field": "populated",
+      "historical_contradiction_reproduced": false,
+      "trace_funnel_help_documents_stdout_capture": true,
+      "trace_funnel_describes_stage_counters_drops_timings": true,
+      "trace_funnel_run_against_product_invocation": false,
+      "trace_critical_path_scope": "self_pipeline_store",
+      "trace_steps_scope": "self_pipeline_store",
+      "trace_eval_requires_external_hash_bound_phase_labels": true,
+      "health_help_scope": "static_code_quality_audit"
+    },
+    "field_flow_recheck": {
+      "repo_revision": "174d6c35",
+      "source_state": "clean HEAD before the current dirty working-tree edits",
+      "version": "14.0.0",
+      "dist_sha": "ec4ed4affc71",
+      "commands": [
+        "codeintel read backend/services/archive_db.py --symbol transcript_for --zoom 2",
+        "codeintel read backend/services/archive_db.py --symbol decode_transcript_words --zoom 2",
+        "codeintel read backend/services/archive_db.py --symbol transcript_rows_after --zoom 2",
+        "rg -n 'words_json|decode_transcript_words|encode_transcript_words' src backend --glob '!**/tests/**'"
+      ],
+      "transcript_for": {
+        "symbol_wiring": "WIRED",
+        "symbol_call_sites": "7/7",
+        "body_projection": "SELECT * returns words_json in each row dictionary"
+      },
+      "decode_transcript_words": {
+        "production_call_sites": "0/0",
+        "test_call_sites": "4/4"
+      },
+      "transcript_rows_after": {
+        "symbol_wiring": "WIRED",
+        "symbol_call_sites": "1/1",
+        "sole_production_consumer": "backend/services/entity_watch.py:242",
+        "fields_consumed": ["text", "platform", "video_id", "seg_idx", "start_sec", "id"],
+        "words_json_consumed": false
+      },
+      "interpretation": "SELECT * proves the field is carried, not consumed; zero decoder callers is consistent with the bounded source audit, not a confirmed false negative",
+      "raw_output_artifacts_saved": false,
+      "full_benchmark_run": false
+    },
+    "prior_semantic_recheck_ec4ed": {
+      "repo_revision": "174d6c35",
+      "version": "14.0.0",
+      "dist_sha": "ec4ed4affc71",
+      "commands": [
+        "codeintel read backend/routers/downloads.py --symbol download_join --zoom 2"
+      ],
+      "symbol": "backend/routers/downloads.py:download_join",
+      "symbol_verdict": "TEST_ONLY_UNWIRED",
+      "reported_inbound_prod_caller_count": 0,
+      "shared_state_siblings_actual_caller": "ContextJoinPopup",
+      "shared_state_siblings_route": "/api/download/join",
+      "confirmed_on_this_dist": true,
+      "applies_to_installed_dist": false,
+      "installed_dist_status": "a52ec2e8e6 version observed; semantic recheck pending",
+      "full_benchmark_run": false
+    }
+  },
+  "preview": {
+    "target": "twitch:2947815430",
+    "cold": {
+      "receipt": "browser-preview-twitch-cold-final.json",
+      "cache_ready": false,
+      "playlist_cached": false,
+      "session_available": false,
+      "first_composited_frame_ms": null,
+      "observation_window_ms": 22000,
+      "result": "timeout_without_frame"
+    },
+    "cached_but_slow": {
+      "receipt": "browser-preview-enter-twitch-warm.json",
+      "cache_ready": true,
+      "playlist_cached": true,
+      "session_available": true,
+      "first_composited_frame_ms": 6384
+    },
+    "post_frame_warm": {
+      "receipt": "browser-preview-twitch-post-frame.json",
+      "cache_ready": true,
+      "playlist_cached": true,
+      "session_available": true,
+      "first_composited_frame_ms": 1335,
+      "media_events_ms": {
+        "loadstart": 655,
+        "loadedmetadata": 1225,
+        "loadeddata": 1317,
+        "canplay": 1317,
+        "playing": 1329
+      }
+    },
+    "current_warm_status": {
+      "ready": false,
+      "bytes": 0,
+      "playlist_cached": false,
+      "session_available": false
+    }
+  },
+  "health": {
+    "api_ok": true,
+    "private_mb": 1160.4,
+    "private_ceiling_mb": 1200.0,
+    "process_private_mb": 1106.3,
+    "process_rss_mb": 467.9,
+    "threads": 135,
+    "busy": false,
+    "worker_alive": false,
+    "preview_executor_busy": 3,
+    "preview_stream_executor_busy": 2,
+    "preview_warm_executor_busy": 3,
+    "memory_values_are_snapshot_only": true
+  },
+  "cellbit_archive": {
+    "checked_chatless_twitch_vods": [
+      "2934089228",
+      "2935269602",
+      "2937631729",
+      "2938789341",
+      "2939657006",
+      "2941615587"
+    ],
+    "checked_message_rows_each": 0,
+    "chat_jobs": {
+      "state": "queued",
+      "progress": 0,
+      "attempts": 0
+    },
+    "transcribe_gate": "plugin_off",
+    "youtube_vod_ids": [
+      "Rxd7ycDz8PQ",
+      "jFvyZ0V2mIk",
+      "e8U06ikCmg8"
+    ],
+    "youtube_archive_rows": [
+      {
+        "video_id": "Rxd7ycDz8PQ",
+        "channel": "CellbitLives",
+        "title": "FUI ABDUZIDO POR ALIENS no GTA 6",
+        "duration_sec": 32265,
+        "created_at": "2026-11-30T18:50:13-03:00",
+        "started_at": null,
+        "ended_at": null,
+        "canonical_key": null
+      },
+      {
+        "video_id": "jFvyZ0V2mIk",
+        "channel": "CellbitLives",
+        "title": "INVESTIGANDO O CASO DO PRESIDENTE no GTA 6",
+        "duration_sec": 25571,
+        "created_at": "2026-11-30T18:50:13-03:00",
+        "started_at": null,
+        "ended_at": null,
+        "canonical_key": null
+      },
+      {
+        "video_id": "e8U06ikCmg8",
+        "channel": "CellbitLives",
+        "title": "Cellbit jogando a versão AMALDIÇOADA de GTA 6",
+        "duration_sec": 38698,
+        "created_at": "2026-11-30T18:50:13-03:00",
+        "started_at": null,
+        "ended_at": null,
+        "canonical_key": null
+      }
+    ],
+    "youtube_channel_filter_check": {
+      "platform": "youtube",
+      "channel_filter_cellbit_rows": 0,
+      "channel_filter_CellbitLives_rows": 3,
+      "matched_video_ids": ["Rxd7ycDz8PQ", "jFvyZ0V2mIk", "e8U06ikCmg8"],
+      "query_widened": false
+    },
+    "targeted_twitch_archive_row": {
+      "video_id": "2934089228",
+      "started_at": "2026-11-19T20:03:40Z",
+      "ended_at": null,
+      "duration_sec": 38950,
+      "canonical_key": "ao-vivo-gta-6-versao-amaldicoada-ate-de-madrugada-vem|2026-11-19",
+      "shared_key_with_selected_youtube_rows": false,
+      "sibling_mapping_proven": false
+    },
+    "twitch_candidate_rows": [
+      {
+        "video_id": "2934089228",
+        "title": "GTA 6 VERSÃO AMALDIÇOADA ATÉ DE MADRUGADA VEM",
+        "started_at": "2026-11-19T20:03:40Z",
+        "duration_sec": 38950,
+        "ended_at": null,
+        "canonical_key": "ao-vivo-gta-6-versao-amaldicoada-ate-de-madrugada-vem|2026-11-19",
+        "channel": "cellbit"
+      },
+      {
+        "video_id": "2935269602",
+        "title": "O SAVE VOLTOU… O CAÇADOR PARANORMAL DO GTA VI ESTÁ DE VOLTA…",
+        "started_at": "2026-11-20T19:50:07Z",
+        "duration_sec": 42980,
+        "ended_at": null,
+        "canonical_key": "o-save-voltou-o-cacador-paranormal-do-gta-vi-esta-de-volta-vamooooo|2026-11-20",
+        "channel": "cellbit"
+      },
+      {
+        "video_id": "2937631729",
+        "title": "busco padre exorcista para esconjurar jogo de video game gta 6 contato e pagamento na DM obrigado",
+        "started_at": "2026-11-22T19:30:56Z",
+        "duration_sec": 33780,
+        "ended_at": null,
+        "canonical_key": "busco-padre-exorcista-para-esconjurar-jogo-de-video-game-gta-6-contato-e-pagamento-na-dm-obrigado|2026-11-22",
+        "channel": "cellbit"
+      },
+      {
+        "video_id": "2938789341",
+        "title": "7 demonios ou mais todos os dias (GTA 6)",
+        "started_at": "2026-11-23T22:31:54Z",
+        "duration_sec": 26160,
+        "ended_at": null,
+        "canonical_key": "7-demonios-ou-mais-todos-os-dias-gta-6|2026-11-23",
+        "channel": "cellbit"
+      },
+      {
+        "video_id": "2939657006",
+        "title": "uma missão principal ou uma abdução alienígena misteriosa",
+        "started_at": "2026-11-24T20:18:04Z",
+        "duration_sec": 26350,
+        "ended_at": null,
+        "canonical_key": "uma-missao-principal-ou-uma-abducao-alienigena-misteriosa|2026-11-24",
+        "channel": "cellbit"
+      },
+      {
+        "video_id": "2941615587",
+        "title": "GTA 666",
+        "started_at": "2026-11-26T20:03:41Z",
+        "duration_sec": 31300,
+        "ended_at": null,
+        "canonical_key": "gta-666|2026-11-26",
+        "channel": "cellbit"
+      }
+    ],
+    "fresh_bounded_chat_checks": [
+      {
+        "platform": "youtube",
+        "video_id": "e8U06ikCmg8",
+        "offset_sec": 36900,
+        "half_sec": 30,
+        "limit": 20,
+        "returned_messages": 0,
+        "platforms": ["youtube"],
+        "truncated": false
+      },
+      {
+        "platform": "twitch",
+        "video_id": "2934089228",
+        "offset_sec": 36900,
+        "half_sec": 30,
+        "limit": 20,
+        "returned_messages": 0,
+        "platforms": ["twitch"],
+        "truncated": false
+      }
+    ],
+    "youtube_info_api_read": {
+      "route": "GET /api/info/video",
+      "video_id": "e8U06ikCmg8",
+      "title": "Cellbit jogando a versão AMALDIÇOADA de GTA 6",
+      "duration_sec": 38698,
+      "created_at": "2026-11-26T22:24:58-03:00",
+      "field_semantics": "player_microformat publishDate/uploadDate; not verified broadcast start",
+      "persisted_to_archive_started_at": false
+    },
+    "other_youtube_info_reads": {
+      "video_ids": ["Rxd7ycDz8PQ", "jFvyZ0V2mIk"],
+      "result": "not_attempted",
+      "reason": "Watcher light admission changed to degrade before the next request; no fetch failure is implied"
+    },
+    "youtube_actual_start_end_timestamps": null,
+    "youtube_transcripts": "thematically_coherent_knife_events",
+    "cross_platform_mapping": "unproven",
+    "narrative_hours": [
+      {"hour": 0, "video_id": "Rxd7ycDz8PQ", "title_source": "lfm2.5", "event": "knife discovery", "source_offsets_sec": [[50.68, 56.52]]},
+      {"hour": 6, "video_id": "jFvyZ0V2mIk", "title_source": "lfm2.5", "event": "still has cursed knife", "source_offsets_sec": [[22076.92, 22081.36], [24627.878, 24633.798]]},
+      {"hour": 8, "video_id": "Rxd7ycDz8PQ", "title_source": "lfm2.5", "event": "addresses Lucia about the knife", "source_offsets_sec": [[30725.04, 30734.238]]},
+      {"hour": 10, "video_id": "e8U06ikCmg8", "title_source": "lfm2.5", "event": "asks how knife is cursed; chest clue", "source_offsets_sec": [[36918.4, 36929.4], [36938.756, 36950.48], [36967.16, 36994.24]]}
+    ],
+    "chat_window_reads": {
+      "youtube_windows": 6,
+      "twitch_windows": 11,
+      "requested_row_ceiling_total": 520,
+      "returned_messages_total": 0,
+      "source": "VOD.RIP isolated API only"
+    },
+    "separate_synthetic_sibling_lead": {
+      "twitch_vod_id": "2936467645",
+      "documented_sibling_id": "twitch-live-cellbit-1795289737000",
+      "source_comment_documented_messages": 112825
+    },
+    "current_endpoint_event_windows_returned_messages": 0,
+    "current_chat_coverage_verified": false,
+    "chronology_verdict": "not_established"
+  },
+  "lfm_runtime": {
+    "gguf_file_present": true,
+    "configured_api": "http://127.0.0.1:9931/v1",
+    "api_reachable_at_snapshot": false,
+    "file_presence_proves_generation": false
+  },
+  "migration_history": {
+    "commits": [
+      "18bbe826",
+      "c5638a4b",
+      "174d6c35"
+    ],
+    "reported_compression_figures": {
+      "video_snapshot": 0.85,
+      "compact_transcript_text": 0.91,
+      "interpretation": "percentage denominator not pinned; cite original and encoded byte counts before claiming bytes saved"
+    },
+    "ratios_are_complete_legacy_removal_proof": false,
+    "remaining_proof": [
+      "all storage readers and writers migrated",
+      "search/review/mini-editor consume migrated data",
+      "legacy paths have no remaining consumers",
+      "end-to-end multi-moment edit and save"
+    ]
+  },
+  "codeintel_feedback": {
+    "working_tree_source_recheck": {
+      "source_state": "dirty worktree based on 174d6c35",
+      "evidence_type": "static source inspection only; no tests or real DB migration run",
+      "transcript_for_default_projection": "explicit column list excludes words_json; include_words=true opts in",
+      "transcript_rows_after_default_projection": "explicit column list excludes words_json; include_words=true opts in",
+      "new_words_writer": "insert_transcript encodes compressible word arrays",
+      "historical_words_json_backfill": "not present in inspected changes; old raw JSON rows remain",
+      "codeintel_rechecked_worktree": false
+    },
+    "confirmed_tool_defects": [
+      {
+        "id": "download-join-symbol-caller-missed",
+        "evidence": "On dist ec4ed4affc71, `codeintel read backend/routers/downloads.py --symbol download_join --zoom 2` returned TEST_ONLY_UNWIRED and zero callers, while shared_state_siblings lists ContextJoinPopup as the actual /api/download/join caller.",
+        "current_status": "confirmed on dist ec4ed4affc71; not rechecked on installed dist a52ec2e8e6",
+        "desired_behavior": "reconcile symbol caller results with route/UI sibling evidence; an empty caller list must not imply an unused route",
+        "benchmark_case": "B6"
+      }
+    ],
+    "historical_confirmed_tool_defects_not_reproduced_on_6853_scoped_check": [
+      {
+        "id": "wiring-summary-contradiction",
+        "evidence": "dist f077ba84ac9c reported UNWIRED while symbol reads exposed callers; the previous focused check on dist 6853dff74173 reported WIRED and populated inbound_prod_callers",
+        "current_status": "not reproduced for those scoped modules in the 6853 check; latest dist has a distinct active caller false negative",
+        "desired_behavior": "keep file summaries reconciled with symbol callers and expose dynamic/import-resolved edges",
+        "benchmark_case": "B6"
+      }
+    ],
+    "confirmed_investigation_or_instrumentation_misses": [
+      {
+        "id": "preview-harness-second-click-assumption",
+        "evidence": "recognized URL Enter path calls openPreview directly; harness now requires one session POST",
+        "benchmark_case": "B1"
+      },
+      {
+        "id": "health-is-not-readiness",
+        "evidence": "API healthy while selected VOD warm status was not ready and had no bytes, playlist, or session",
+        "benchmark_case": "B2/B3"
+      },
+      {
+        "id": "trace-mode-not-matched-to-question",
+        "evidence": "prior run used trace exec for process-tree measurements; trace funnel was advertised but not exercised",
+        "benchmark_case": "B3 live arm"
+      },
+      {
+        "id": "trace-wrapper-did-not-retain-product-verdict",
+        "evidence": "prior wrapper receipt preserved process measurements but not the useful test stdout/result explaining the exit",
+        "benchmark_case": "B3 live arm"
+      }
+    ],
+    "untested_capabilities": [
+      "correlate named Enter-to-first-composited-frame product phases",
+      "preserve child stdout, exit code, and counters in a real trace funnel receipt",
+      "join product failure stage with worker/executor queues, plugin gates, cache state, and player outcome",
+      "assemble archive chronology from timestamps, transcript/chat provenance, job state, and sibling mapping",
+      "prove migration through all readers/writers and search/review/edit-save consumers",
+      "trace column-level field flow and distinguish a value carried by SELECT * from a value read or parsed by the consumer",
+      "distinguish local model artifact presence from inference endpoint readiness"
+    ],
+    "aggregate_score": null,
+    "aggregate_score_reason": "No fresh controlled CodeIntel session has been scored; the a52ec2e8e6 observation was version-only, while semantic observations are pinned to prior distributions and clean HEAD source."
+  }
+}

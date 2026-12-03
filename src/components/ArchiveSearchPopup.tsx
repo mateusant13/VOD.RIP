@@ -96,8 +96,9 @@ interface ArchiveSearchPopupProps {
   /** Render as a plain flex container filling its parent — no floating
    *  positioning, no drag/resize chrome, no zIndex (player-embedded use). */
   embedded?: boolean;
-  /** Optional per-video scope: search only this archived video; channel + platform are implied. */
-  scope?: { videoId: string; title: string };
+  /** Optional per-video scope. Platform is required so context-join can keep
+   *  the video identity exact across Twitch/YouTube/Kick id namespaces. */
+  scope?: { videoId: string; title: string; platform: string };
   /** Optional saved channels (App state) — unioned into the channel dropdown. */
   savedChannels?: SavedChannel[];
   /** Floating-mode seed position (e.g. anchored next to the preview panel);
@@ -357,6 +358,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   // ~1-2s request storm). Effects depend on these primitives instead.
   const scopeActive = scope != null;
   const scopeVideoId = scope?.videoId ?? null;
+  const scopePlatform = scope?.platform ?? null;
   /** Keyboard-navigated hit row (−1 = none). Reset whenever the list changes. */
   const [activeIdx, setActiveIdx] = useState(-1);
   const hitRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -747,7 +749,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       // forever. The API applies the scope itself; only an explicit
       // dropdown channel (or the ✕ dismissal via hint=0) goes on the wire.
       channel: scopeActive ? null : channelFilter,
-      platforms: scopeActive ? null : platformFilter,
+      platforms: scopeActive && scopePlatform ? [scopePlatform] : platformFilter,
       kinds: kindFilter,
       source: sourceFilter,
       videoId: scopeVideoId,
@@ -956,12 +958,16 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
   const buildContextJoin = useCallback(async () => {
     const q = query.trim();
     if (!q || joinBusy) return;
+    if (scopeActive && !scopePlatform) {
+      setJoinError(t('The selected video is missing its platform'));
+      return;
+    }
     setJoinBusy(true);
     setJoinError(null);
     try {
       const res = await apiPost<ContextJoinPlan>('/api/archive/context-join', {
         query: q,
-        platform: scopeActive ? null : platformFilter.length === 1 ? platformFilter[0] : null,
+        platform: scopeActive ? scopePlatform : platformFilter.length === 1 ? platformFilter[0] : null,
         channel: scopeActive ? null : channelFilter.trim() || null,
         video_id: scopeVideoId,
         source: sourceFilter.join(','),
@@ -984,7 +990,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       if (mountedRef.current) setJoinBusy(false);
     }
   }, [
-    query, joinBusy, scopeActive, platformFilter, channelFilter, scopeVideoId,
+    query, joinBusy, scopeActive, scopePlatform, platformFilter, channelFilter, scopeVideoId,
     sourceFilter, searchMode, t,
   ]);
 

@@ -14,6 +14,9 @@ Contract (measured 2026-11-30, see runs/TC-20261130-db-rebuild.md):
 * pack-vod stores one VOD's video, chat, transcript and embedding rows in
   a Zstd-compressed SQLite snapshot. restore-vod checks the snapshot and
   restores it to a new SQLite path with its phrase indexes intact.
+* Pack manifest v2 records canonical table columns and row counts; pack refuses
+  source schemas that would silently default missing or extra fields, and
+  restore validates the recorded schema/counts. Version-1 packs remain readable.
 * This tool NEVER overwrites an existing archive and NEVER silently writes
   off the configured data root. Both refusals are typed (exit 3) and name
   the exact path. That guard is the permanent answer to the C: orphan: the
@@ -395,9 +398,17 @@ def _copy_pack_bytes(source, target, limit: int) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _snapshot_vod(source: Path, target: Path, key: tuple[str, str]) -> dict[str, int]:
-    from services import archive_db
+_PACK_TABLES = ("videos", "messages", "transcripts", "transcript_embeddings")
 
+
+def _schema_digest(schema: dict[str, list[str]]) -> str:
+    payload = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _snapshot_vod(
+    source: Path, target: Path, key: tuple[str, str]
+) -> tuple[dict[str, int], dict[str, list[str]]]:
     filters = {
         "videos": "platform=? AND video_id=?",
         "messages": "platform=? AND video_id=?",
@@ -415,26 +426,25 @@ def _snapshot_vod(source: Path, target: Path, key: tuple[str, str]) -> dict[str,
         def columns(conn: sqlite3.Connection, table: str) -> list[str]:
             return [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
 
-        if set(columns(src, "videos")) - set(columns(dst, "videos")):
-            for migrate in (
-                archive_db._ensure_channel_columns,
-                archive_db._ensure_broadcast_type_column,
-                archive_db._ensure_channel_language_column,
-                archive_db._ensure_captions_unavailable_column,
-                archive_db._ensure_captions_unavailable_kind_column,
-                archive_db._ensure_vod_unavailable_columns,
-                archive_db._ensure_transcript_kind_column,
-                archive_db._ensure_original_failed_column,
-                archive_db._ensure_original_columns,
-            ):
-                migrate(dst)
-
         counts = {}
+        schema = {}
         with dst:
             for table, where in filters.items():
                 fields = columns(src, table)
-                if not fields or set(fields) - set(columns(dst, table)):
-                    raise ValueError(f"unsupported source schema for {table}")
+                target_fields = columns(dst, table)
+                if not fields:
+                    raise ValueError(f"unsupported source schema for {table}: table missing")
+                if set(fields) != set(target_fields):
+                    missing = sorted(set(target_fields) - set(fields))
+                    extra = sorted(set(fields) - set(target_fields))
+                    raise ValueError(
+                        f"unsupported source schema for {table}: missing={missing}, extra={extra}; "
+                        "migrate the source DB before packing"
+                    )
+                # Record the canonical snapshot's column order. A source database
+                # with the same named columns in a different order is still safe
+                # because inserts name every source column explicitly.
+                schema[table] = target_fields
                 names = ", ".join(f'"{name}"' for name in fields)
                 placeholders = ", ".join("?" for _ in fields)
                 rows = src.execute(
@@ -449,7 +459,7 @@ def _snapshot_vod(source: Path, target: Path, key: tuple[str, str]) -> dict[str,
                     dst.executemany(f"INSERT INTO {table} ({names}) VALUES ({placeholders})", batch)
                 counts[table] = count
         dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    return counts
+    return counts, schema
 
 
 def cmd_pack_vod(args: argparse.Namespace) -> int:
@@ -465,12 +475,13 @@ def cmd_pack_vod(args: argparse.Namespace) -> int:
             snapshot = work / "archive.db"
             pack = work / "pack"
             pack.mkdir()
-            counts = _snapshot_vod(src, snapshot, (args.platform, args.video_id))
+            counts, schema = _snapshot_vod(src, snapshot, (args.platform, args.video_id))
             with snapshot.open("rb") as source, pa.output_stream(str(pack / _PACK_FILE), compression="zstd") as target:
                 size, digest = _copy_pack_bytes(source, target, _PACK_MAX_BYTES)
             (pack / "manifest.json").write_text(
-                json.dumps({"version": 1, "platform": args.platform, "video_id": args.video_id,
-                            "bytes": size, "sha256": digest, "rows": counts}),
+                json.dumps({"version": 2, "platform": args.platform, "video_id": args.video_id,
+                            "bytes": size, "sha256": digest, "rows": counts,
+                            "schema": schema, "schema_sha256": _schema_digest(schema)}),
                 encoding="utf-8",
             )
             pack.rename(out)
@@ -495,7 +506,7 @@ def cmd_restore_vod(args: argparse.Namespace) -> int:
             raise ValueError(reason)
         with (pack / "manifest.json").open("rb") as file:
             manifest = json.loads(file.read(4097))
-        if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        if not isinstance(manifest, dict) or manifest.get("version") not in (1, 2):
             raise ValueError("unsupported pack manifest")
         size = manifest.get("bytes")
         if type(size) is not int or not 0 < size <= _PACK_MAX_BYTES:
@@ -509,6 +520,28 @@ def cmd_restore_vod(args: argparse.Namespace) -> int:
             with closing(sqlite3.connect(staged.as_uri() + "?immutable=1", uri=True)) as conn:
                 if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
                     raise ValueError("snapshot failed SQLite quick_check")
+                rows = manifest.get("rows")
+                if not isinstance(rows, dict) or set(rows) != set(_PACK_TABLES):
+                    raise ValueError("invalid pack row-count manifest")
+                for table in _PACK_TABLES:
+                    expected_rows = rows[table]
+                    if type(expected_rows) is not int or expected_rows < 0:
+                        raise ValueError(f"invalid {table} row count in pack manifest")
+                    actual_rows = conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+                    if actual_rows != expected_rows:
+                        raise ValueError(
+                            f"{table} row-count mismatch: manifest={expected_rows}, snapshot={actual_rows}"
+                        )
+                if manifest.get("version") == 2:
+                    schema = manifest.get("schema")
+                    if not isinstance(schema, dict) or set(schema) != set(_PACK_TABLES):
+                        raise ValueError("invalid pack schema manifest")
+                    actual_schema = {
+                        table: [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
+                        for table in _PACK_TABLES
+                    }
+                    if schema != actual_schema or manifest.get("schema_sha256") != _schema_digest(schema):
+                        raise ValueError("snapshot schema does not match pack manifest")
             if reason := _sidecar_reason(db):
                 raise ValueError(reason)
             os.link(staged, db)

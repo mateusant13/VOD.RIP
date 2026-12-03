@@ -908,7 +908,7 @@ describe('ArchiveSearchPopup', () => {
         zIndex={10}
         onClose={() => {}}
         onOpenHit={() => {}}
-        scope={{ videoId: 'v1', title: 'VOD A' }}
+        scope={{ videoId: 'v1', title: 'VOD A', platform: 'twitch' }}
       />,
     );
     expect(screen.getByText(/Searching in this video: VOD A/i)).toBeInTheDocument();
@@ -924,6 +924,31 @@ describe('ArchiveSearchPopup', () => {
     expect(url).toContain('video_id=v1');
     expect(url).not.toContain('channel=');
     expect(url).not.toContain('platform=');
+  });
+
+  it('context join preserves platform when scoped to a video', async () => {
+    const fetchMock = mockFetch([HIT], {});
+    render(
+      <ArchiveSearchPopup
+        zIndex={10}
+        onClose={() => {}}
+        onOpenHit={() => {}}
+        scope={{ videoId: 'v1', title: 'VOD A', platform: 'twitch' }}
+      />,
+    );
+    const input = screen.getByPlaceholderText('SEARCH THIS VIDEO...');
+    await typeQuery(input, 'zebra');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
+
+    fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url]) => String(url) === '/api/archive/context-join',
+      );
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
+      expect(body).toMatchObject({ platform: 'twitch', video_id: 'v1' });
+    });
   });
 
   it('synthetic watchdog hits show nearby chat but never open the preview', async () => {
@@ -1089,7 +1114,7 @@ describe('ArchiveSearchPopup', () => {
         zIndex={10}
         onClose={() => {}}
         onOpenHit={() => {}}
-        scope={{ videoId: 'v1', title: 'VOD A' }}
+        scope={{ videoId: 'v1', title: 'VOD A', platform: 'twitch' }}
       />,
     );
     const input = screen.getByPlaceholderText('SEARCH THIS VIDEO...');
@@ -1107,7 +1132,7 @@ describe('ArchiveSearchPopup', () => {
         zIndex={10}
         onClose={() => {}}
         onOpenHit={() => {}}
-        scope={{ videoId: 'v1', title: 'VOD A' }}
+        scope={{ videoId: 'v1', title: 'VOD A', platform: 'twitch' }}
       />,
     );
     await expectQuiet(() => expect(localSearchCount()).toBe(countAfterSettle));
