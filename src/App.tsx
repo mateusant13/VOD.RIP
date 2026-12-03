@@ -5123,19 +5123,13 @@ export default function App() {
     // same YouTube create answers in 0.17 s and paints in 1.9 s. The channel
     // wave listens to this event; so does every `backgroundSignal()` caller.
     try { window.dispatchEvent(new Event(PREVIEW_INTENT_EVENT)); } catch { /* no window */ }
-    // §86: Enter is the FIRST moment the app knows this URL, and the preview
-    // seeds only when its button is pressed - 1 500 ms later at the earliest,
-    // usually much later on a cold paste whose extract takes 3.3-5.6 s. The
-    // backend warm is coalesced and best-effort, so starting the resolve (and
-    // its first-segment prefetch) HERE buys exactly that head start.
+    if (urlWarmTimerRef.current !== null) {
+      window.clearTimeout(urlWarmTimerRef.current);
+      urlWarmTimerRef.current = null;
+    }
     const warmTarget = (override ?? url).trim();
     if (warmTarget) {
-      warmTwitchVodPreview(warmTarget, 0);
       if (detectUrlPlatform(warmTarget) === 'youtube') {
-        if (urlWarmTimerRef.current !== null) {
-          window.clearTimeout(urlWarmTimerRef.current);
-          urlWarmTimerRef.current = null;
-        }
         // An immediate open resolves its own stream. Let idle URL prewarming
         // fill the cache only while the user is still deciding to open it.
         cancelWarmYoutubePreviewFull(warmTarget);
@@ -7101,20 +7095,12 @@ export default function App() {
         // also queue a full-VOD mux so first preview open is instant.
         warmYoutubePreviewFull(trimmed, 1500);
       }, 300);
-    } else if (trimmed.length >= 12) {
-      // Twitch/Kick VOD: the click used to pay the whole serial
-      // GQL -> Usher chain (measured 2026-10-31: gql_ms=3203 on a
-      // pasted VOD at 98% CPU) because nothing warmed it - the row
-      // warm only fires for channel rows. Start it at the PASTE with
-      // no delay; the click then joins the same resolve (single
-      // flight on the server) instead of paying a second one.
-      //
-      // A PASTED CLIP goes to its own warm: `warmTwitchVodPreview` refuses clips
-      // by design, so before 2026-11-12 a pasted clip warmed NOTHING and the
-      // paste-then-click path paid the 3.3 s resolve (the gate's clip arm: 4 852
-      // ms to playing). Same 90 s backend coalescer, same single flight.
-      if (isClipUrl(trimmed)) warmClipPreview(trimmed, 0);
-      else warmTwitchVodPreview(trimmed, 0);
+    } else if (trimmed.length >= 12 && detectUrlPlatform(trimmed)) {
+      urlWarmTimerRef.current = window.setTimeout(() => {
+        urlWarmTimerRef.current = null;
+        if (isClipUrl(trimmed)) warmClipPreview(trimmed, 0);
+        else warmTwitchVodPreview(trimmed, 0);
+      }, 300);
     }
   }, []);
 

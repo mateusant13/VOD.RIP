@@ -659,7 +659,10 @@ def stitch_events(
     }
     (gallery_dir / "chapters.json").write_text(
         json.dumps(
-            {k: receipt[k] for k in ("id", "quality", "pad_sec", "total_sec", "codec_mode", "chapters", "narrative", "stats")},
+            {
+                **{k: receipt[k] for k in ("id", "quality", "pad_sec", "codec_mode", "chapters", "narrative", "stats")},
+                "duration_sec": total_sec,
+            },
             ensure_ascii=False, indent=2,
         ),
         encoding="utf8",

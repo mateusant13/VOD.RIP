@@ -117,7 +117,10 @@ def test_gallery_entry_round_trips_source_hour_narrative(client, gallery_root):
     assert detail.status_code == 200
     assert detail.json()["narrative"] == narrative
     assert detail.json()["duration_sec"] == 630
+    persisted = (directory / "chapters.json").read_bytes()
+    assert json.loads(persisted) == {"duration_sec": 630, "chapters": [], "narrative": narrative}
     assert client.get("/api/gallery").json()["entries"][0]["duration_sec"] == 630
+    assert (directory / "chapters.json").read_bytes() == persisted
 
 
 def test_gallery_whole_archive_passes_no_broadcast_date_filter(monkeypatch):

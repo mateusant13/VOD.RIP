@@ -23,6 +23,7 @@ producing a partial video.
 from __future__ import annotations
 import asyncio
 import hashlib
+from contextlib import suppress
 
 import importlib
 import inspect
@@ -147,8 +148,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _read_manifest(path: Path) -> Optional[Dict[str, Any]]:
+    manifest = _read_json(path)
+    if manifest is None or "total_sec" not in manifest:
+        return manifest
+    old_duration = manifest.pop("total_sec")
+    manifest.setdefault("duration_sec", old_duration)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        logger.warning("could not migrate gallery manifest %s", path, exc_info=True)
+    finally:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+    return manifest
+
+
 def _entry_manifest(entry_id: str) -> Dict[str, Any]:
-    manifest = _read_json(gallery_root() / entry_id / "chapters.json")
+    manifest = _read_manifest(gallery_root() / entry_id / "chapters.json")
     if manifest is None:
         raise HTTPException(status_code=404, detail="gallery entry not found")
     return manifest
@@ -164,7 +183,7 @@ def list_gallery() -> Dict[str, Any]:
         for directory in sorted(root.iterdir()):
             if not directory.is_dir() or not _ID_RE.fullmatch(directory.name):
                 continue
-            manifest = _read_json(directory / "chapters.json")
+            manifest = _read_manifest(directory / "chapters.json")
             if manifest is None:
                 continue
             if len(entries) >= GALLERY_LIST_LIMIT:
@@ -177,7 +196,7 @@ def list_gallery() -> Dict[str, Any]:
                 {
                     "id": directory.name,
                     "title": manifest.get("title") or directory.name,
-                    "duration_sec": manifest.get("duration_sec", manifest.get("total_sec", 0)),
+                    "duration_sec": manifest.get("duration_sec", 0),
                     "chapter_count": len(chapters),
                     "thumbnail": manifest.get("thumbnail") or first.get("thumbnail"),
                     "video_url": f"/api/gallery/{directory.name}/video"
@@ -197,7 +216,7 @@ def get_gallery_entry(entry_id: str) -> Dict[str, Any]:
     return {
         **manifest,
         "id": entry,
-        "duration_sec": manifest.get("duration_sec", manifest.get("total_sec", 0)),
+        "duration_sec": manifest.get("duration_sec", 0),
         "has_video": (gallery_root() / entry / "video.mp4").is_file(),
         "chapters": chapters if isinstance(chapters, list) else [],
         "narrative": narrative if isinstance(narrative, list) else [],

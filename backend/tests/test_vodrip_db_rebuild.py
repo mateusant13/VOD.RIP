@@ -293,3 +293,130 @@ def test_verify_reports_typed_facts(scratch: Path):
     assert cli.cmd_rebuild(_args(target=str(target), allow_path="test")) == 0
     rc = cli.cmd_verify(_args(db=str(target), allow_path="test"))
     assert rc == 0
+
+
+def _pack_vod_source(path: Path) -> dict[str, tuple]:
+    """Create one canonical, richly populated archive row per content table."""
+    conn = cli._connect(path)
+    expected = {
+        "videos": (
+            "twitch", "v", "streamer", "pack metadata phrase", "2026-01-02T03:04:05Z",
+            "2026-01-02T04:04:05Z", 3600.0, "archive/v.mp4", "canonical-v",
+            "a" * 64, "original title", "pt", "ready", "vod", "created", "updated",
+        ),
+        "messages": (
+            701, "twitch", "v", 12.5, "user-9", "chat-handle", "Display Name",
+            "pack chat phrase", '["vip"]', '["Kappa"]', "2026-01-02T03:04:17Z",
+            "#12ABEF", 3,
+        ),
+        "transcripts": (
+            901, "twitch", "v", 4, 20.25, 22.75, "pack transcript phrase",
+            '[{"word":"phrase","start":21.0,"end":21.4}]', "pt",
+        ),
+        "transcript_embeddings": (901, bytes(range(256)) * 6),
+    }
+    try:
+        conn.execute(
+            "INSERT INTO videos (platform,video_id,channel,title,started_at,ended_at,"
+            "duration_sec,archive_path,canonical_key,content_sha256,original_title,"
+            "original_language,status,kind,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            expected["videos"],
+        )
+        conn.execute(
+            "INSERT INTO messages (id,platform,video_id,offset_sec,user_id,username,"
+            "display_name,text,badges,emotes,ts,color,spam_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            expected["messages"],
+        )
+        conn.execute(
+            "INSERT INTO transcripts (id,platform,video_id,seg_idx,start_sec,end_sec,"
+            "text,words_json,lang) VALUES (?,?,?,?,?,?,?,?,?)",
+            expected["transcripts"],
+        )
+        conn.execute(
+            "INSERT INTO transcript_embeddings (transcript_id,vec) VALUES (?,?)",
+            expected["transcript_embeddings"],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return expected
+
+
+def _table_rows(path: Path, table: str) -> list[tuple]:
+    conn = sqlite3.connect(str(path))
+    try:
+        return [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+    finally:
+        conn.close()
+
+
+def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
+    src = scratch / "pack-source.db"
+    expected = _pack_vod_source(src)
+    pack = scratch / "vod-pack"
+    assert cli.main([
+        "--allow-path", "test: pack fixture in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+
+    restored = scratch / "restored.db"
+    assert cli.main([
+        "--allow-path", "test: restore fixture in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(restored),
+    ]) == 0
+    for table in ("videos", "messages", "transcripts", "transcript_embeddings"):
+        assert _table_rows(restored, table) == [expected[table]]
+
+    conn = sqlite3.connect(str(restored))
+    try:
+        chat_hits = conn.execute(
+            "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?",
+            ('"chat phrase"',),
+        ).fetchone()[0]
+        transcript_hits = conn.execute(
+            "SELECT count(*) FROM transcripts_fts WHERE transcripts_fts MATCH ?",
+            ('"transcript phrase"',),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert chat_hits == transcript_hits == 1
+
+
+def test_restore_vod_refuses_existing_target_without_changes(scratch: Path, capsys):
+    src = scratch / "refuse-source.db"
+    _pack_vod_source(src)
+    pack = scratch / "refuse-pack"
+    assert cli.main([
+        "--allow-path", "test: pack fixture in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+    target = scratch / "already-there.db"
+    marker = b"preserve existing target bytes"
+    target.write_bytes(marker)
+
+    assert cli.main([
+        "--allow-path", "test: restore fixture in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(target),
+    ]) == 3
+    capsys.readouterr()
+    assert target.read_bytes() == marker
+
+
+def test_restore_vod_rejects_corrupt_pack_before_creating_target(scratch: Path, capsys):
+    src = scratch / "corrupt-source.db"
+    _pack_vod_source(src)
+    pack = scratch / "corrupt-pack"
+    assert cli.main([
+        "--allow-path", "test: pack fixture in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+    archive_pack = pack / "archive.db.zst"
+    archive_pack.write_bytes(archive_pack.read_bytes()[:24])
+    target = scratch / "rejected.db"
+
+    assert cli.main([
+        "--allow-path", "test: restore fixture in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(target),
+    ]) == 3
+    capsys.readouterr()
+    assert not target.exists()

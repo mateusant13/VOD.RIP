@@ -144,7 +144,7 @@ const PreviewTimelineBar = memo(function PreviewTimelineBar({
                 chat activity drawn along the same rail the needles use, twice
                 in a row with no second surface — the separate panel stays the
                 revert path because this only mounts when `heatmap` is given. */}
-            {heatmap?.videoId && (
+            {videoReady && heatmap?.videoId && (
               <div className="absolute inset-0 z-0 pointer-events-none">
                 <VodHeatmap
                   platform={heatmap.platform}

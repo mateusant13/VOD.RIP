@@ -1,4 +1,4 @@
-"""Rebuild and cold-export the canonical VOD.RIP archive.
+"""Rebuild, export and pack the canonical VOD.RIP archive.
 
 Contract (measured 2026-11-30, see runs/TC-20261130-db-rebuild.md):
 
@@ -11,6 +11,9 @@ Contract (measured 2026-11-30, see runs/TC-20261130-db-rebuild.md):
 * Parquet + zstd is a COLD EXPORT only: benchmark measured 784,238 B vs
   4,923,392 B (6.3x smaller) but 29.37 ms vs 0.68 ms token search. It is
   never the live SQL surface.
+* pack-vod stores one VOD's video, chat, transcript and embedding rows in
+  a Zstd-compressed SQLite snapshot. restore-vod checks the snapshot and
+  restores it to a new SQLite path with its phrase indexes intact.
 * This tool NEVER overwrites an existing archive and NEVER silently writes
   off the configured data root. Both refusals are typed (exit 3) and name
   the exact path. That guard is the permanent answer to the C: orphan: the
@@ -22,9 +25,13 @@ Exit codes: 0 success, 2 usage, 3 typed refusal, 4 verification failure.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import sqlite3
 import sys
+import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -42,6 +49,8 @@ _GIB = 1024 ** 3
 
 _MAX_EXPORT_ROWS = 200_000
 _EXPORT_CHUNK = 5_000
+_PACK_MAX_BYTES = 256 * 1024**2
+_PACK_FILE = "archive.db.zst"
 _EXPORT_COLUMNS = {
     "messages": ("platform", "video_id", "offset_sec", "text"),
     "transcripts": ("platform", "video_id", "start_sec", "text"),
@@ -374,6 +383,142 @@ def cmd_cold_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _copy_pack_bytes(source, target, limit: int) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    size = 0
+    while block := source.read(1024**2):
+        size += len(block)
+        if size > limit:
+            raise ValueError(f"snapshot exceeds byte limit ({limit})")
+        digest.update(block)
+        target.write(block)
+    return size, digest.hexdigest()
+
+
+def _snapshot_vod(source: Path, target: Path, key: tuple[str, str]) -> dict[str, int]:
+    from services import archive_db
+
+    filters = {
+        "videos": "platform=? AND video_id=?",
+        "messages": "platform=? AND video_id=?",
+        "transcripts": "platform=? AND video_id=?",
+        "transcript_embeddings": (
+            "transcript_id IN (SELECT id FROM transcripts WHERE platform=? AND video_id=?)"
+        ),
+    }
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src, closing(_connect(target)) as dst:
+        src.execute("BEGIN")
+        dst.execute(f"PRAGMA max_page_count={_PACK_MAX_BYTES // 4096}")
+        if not src.execute("SELECT 1 FROM videos WHERE platform=? AND video_id=?", key).fetchone():
+            raise ValueError(f"VOD {key!r} is missing from the source")
+
+        def columns(conn: sqlite3.Connection, table: str) -> list[str]:
+            return [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+
+        if set(columns(src, "videos")) - set(columns(dst, "videos")):
+            for migrate in (
+                archive_db._ensure_channel_columns,
+                archive_db._ensure_broadcast_type_column,
+                archive_db._ensure_channel_language_column,
+                archive_db._ensure_captions_unavailable_column,
+                archive_db._ensure_captions_unavailable_kind_column,
+                archive_db._ensure_vod_unavailable_columns,
+                archive_db._ensure_transcript_kind_column,
+                archive_db._ensure_original_failed_column,
+                archive_db._ensure_original_columns,
+            ):
+                migrate(dst)
+
+        counts = {}
+        with dst:
+            for table, where in filters.items():
+                fields = columns(src, table)
+                if not fields or set(fields) - set(columns(dst, table)):
+                    raise ValueError(f"unsupported source schema for {table}")
+                names = ", ".join(f'"{name}"' for name in fields)
+                placeholders = ", ".join("?" for _ in fields)
+                rows = src.execute(
+                    f"SELECT {names} FROM {table} WHERE {where} LIMIT ?",
+                    (*key, _MAX_EXPORT_ROWS + 1),
+                )
+                count = 0
+                while batch := rows.fetchmany(_EXPORT_CHUNK):
+                    count += len(batch)
+                    if count > _MAX_EXPORT_ROWS:
+                        raise ValueError(f"{table} exceeds {_MAX_EXPORT_ROWS} rows for this VOD")
+                    dst.executemany(f"INSERT INTO {table} ({names}) VALUES ({placeholders})", batch)
+                counts[table] = count
+        dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return counts
+
+
+def cmd_pack_vod(args: argparse.Namespace) -> int:
+    import pyarrow as pa
+
+    src, out = _target_path(args.db), Path(args.out).expanduser().absolute()
+    reason = _guard(src, args.allow_path, must_exist=True) or _guard(out, args.allow_path, must_exist=False)
+    try:
+        if reason:
+            raise ValueError(reason)
+        with tempfile.TemporaryDirectory(dir=out.parent) as directory:
+            work = Path(directory)
+            snapshot = work / "archive.db"
+            pack = work / "pack"
+            pack.mkdir()
+            counts = _snapshot_vod(src, snapshot, (args.platform, args.video_id))
+            with snapshot.open("rb") as source, pa.output_stream(str(pack / _PACK_FILE), compression="zstd") as target:
+                size, digest = _copy_pack_bytes(source, target, _PACK_MAX_BYTES)
+            (pack / "manifest.json").write_text(
+                json.dumps({"version": 1, "platform": args.platform, "video_id": args.video_id,
+                            "bytes": size, "sha256": digest, "rows": counts}),
+                encoding="utf-8",
+            )
+            pack.rename(out)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"VODRIP-DB REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"PACK {out} rows={counts} raw_bytes={size} compressed_bytes={(out / _PACK_FILE).stat().st_size}")
+    return 0
+
+
+def cmd_restore_vod(args: argparse.Namespace) -> int:
+    import pyarrow as pa
+
+    pack, db = Path(args.pack).expanduser(), Path(args.db).expanduser().absolute()
+    reason = (
+        _guard(pack, args.allow_path, must_exist=True)
+        or _guard(db, args.allow_path, must_exist=False)
+        or _sidecar_reason(db)
+    )
+    try:
+        if reason:
+            raise ValueError(reason)
+        with (pack / "manifest.json").open("rb") as file:
+            manifest = json.loads(file.read(4097))
+        if not isinstance(manifest, dict) or manifest.get("version") != 1:
+            raise ValueError("unsupported pack manifest")
+        size = manifest.get("bytes")
+        if type(size) is not int or not 0 < size <= _PACK_MAX_BYTES:
+            raise ValueError("invalid snapshot size")
+        with tempfile.TemporaryDirectory(dir=db.parent) as directory:
+            staged = Path(directory) / "archive.db"
+            with pa.input_stream(str(pack / _PACK_FILE), compression="zstd") as source, staged.open("wb") as target:
+                actual = _copy_pack_bytes(source, target, size)
+            if actual != (size, manifest.get("sha256")):
+                raise ValueError("snapshot size or SHA-256 mismatch")
+            with closing(sqlite3.connect(staged.as_uri() + "?immutable=1", uri=True)) as conn:
+                if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                    raise ValueError("snapshot failed SQLite quick_check")
+            if reason := _sidecar_reason(db):
+                raise ValueError(reason)
+            os.link(staged, db)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"VODRIP-DB REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"RESTORE {db} bytes={size}")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     src = _target_path(args.db)
     reason = _guard(src, args.allow_path or "", must_exist=True)
@@ -412,6 +557,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--video-id", default=None, help="required with --platform for a selected export")
 
     c.set_defaults(fn=cmd_cold_export)
+    pack = sub.add_parser("pack-vod")
+    pack.add_argument("--db")
+    pack.add_argument("--out", required=True)
+    pack.add_argument("--platform", required=True)
+    pack.add_argument("--video-id", required=True)
+    pack.set_defaults(fn=cmd_pack_vod)
+    restore = sub.add_parser("restore-vod")
+    restore.add_argument("--pack", required=True)
+    restore.add_argument("--db", required=True)
+    restore.set_defaults(fn=cmd_restore_vod)
     v = sub.add_parser("verify")
     v.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
     args = p.parse_args(argv)
