@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from deps import (
@@ -73,13 +73,12 @@ async def focus_app():
 
 
 @router.post("/api/exit")
-async def exit_app():
-    """Shut down all processes and kill the server."""
-    logger.warning("Exit requested via API — shutting down (caller traceback follows)")
-    import traceback as _tb
-    logger.warning("".join(_tb.format_stack(limit=8)))
+async def exit_app(background_tasks: BackgroundTasks):
+    """Acknowledge the request before running blocking shutdown work."""
     from services.app_lifecycle import request_app_exit
-    request_app_exit()
+
+    logger.info("Exit requested via API")
+    background_tasks.add_task(request_app_exit)
     return {"ok": True, "message": "Shutting down"}
 
 

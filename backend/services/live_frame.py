@@ -230,7 +230,9 @@ def frame_jpeg(src: str, bucket: Optional[int] = None) -> Optional[bytes]:
             base = src
         segments, _is_live = _parse_media_playlist(text, base)
         if segments:
-            target = segments[-1]["uri"]
+            # A fragmented MP4 segment needs the playlist's init map. Let
+            # FFmpeg resolve it through the same manifest the player uses.
+            target = base if "#EXT-X-MAP:" in text else segments[-1]["uri"]
         elif "<MPD" in text[:400] or text.lstrip().startswith("<?xml"):
             # YouTube live hands out a DASH manifest, not an HLS playlist, and it
             # carries no `#EXTINF` for `_parse_media_playlist` to read. ffmpeg

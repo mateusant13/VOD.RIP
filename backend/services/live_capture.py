@@ -973,8 +973,7 @@ def youtube_payload_owned_by(
         return True
     player_channel_id = _channel_handle(info.get("channel_id"))
     if page_channel_id and player_channel_id:
-        if player_channel_id == _channel_handle(page_channel_id):
-            return True
+        return player_channel_id == _channel_handle(page_channel_id)
     named = [
         _channel_handle(info.get(k))
         for k in ("uploader_id", "channel_url", "uploader_url", "channel", "uploader", "channel_id")
@@ -1001,7 +1000,7 @@ def _yt_live_payload(
     gave 144p or 1080p depending on list order.
     """
     if not youtube_payload_owned_by(info, handle, page_channel_id):
-        logger.warning(
+        logger.debug(
             "youtube_live_info(%r): refusing a live extract owned by %r "
             "(videoId %s, title %r) - the /live page named another channel",
             handle,
@@ -1101,7 +1100,7 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
     try:
         resp = _LIVE_HTTP.get(
             live_url,
-            headers=youtube_http_headers(extra={"Accept-Language": "en-US,en;q=0.9"}),
+            headers=youtube_http_headers(),
             timeout=15,
             allow_redirects=True,
         )

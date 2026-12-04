@@ -496,7 +496,7 @@ def _run_pass(channels, poll, sink_factory, restart_cooldown: float) -> dict:
 
         batch_started = time.monotonic()
         batch = batch_refresh_channel_live_status(
-            distinct, platform_pool=platform_pool)
+            distinct, platform_pool=platform_pool, stop_event=_stop)
         ready = batch["ready"]
 
         def _pass_lookup(ch, _warm=warm_pool, _plat=platform_pool,

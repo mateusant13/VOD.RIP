@@ -91,7 +91,7 @@ def _no_batch(monkeypatch) -> None:
     """Emulate the pre-change pass: no batched refresh, so every row fetches."""
     monkeypatch.setattr(
         live_router, "batch_refresh_channel_live_status",
-        lambda channels, *, platform_pool=None: {
+        lambda channels, *, platform_pool=None, stop_event=None: {
             "channels": len(channels or []), "refreshed": 0,
             "ready": set(), "twitch_batches": 0,
         },

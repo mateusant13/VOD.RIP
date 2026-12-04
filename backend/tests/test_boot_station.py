@@ -135,11 +135,11 @@ def test_a_foreign_listener_is_never_hijacked(monkeypatch, caplog):
 
 def test_a_free_port_is_bound_and_counted(caplog):
     port = _free_port()
-    with caplog.at_level(logging.WARNING, logger="VOD.RIP"):
+    with caplog.at_level(logging.INFO, logger="VOD.RIP"):
         sock = run._boot_station_bind("127.0.0.1", port)
     try:
         assert any(
-            "BOOT_STATION ok=1" in r.message and "cpu_s=" in r.message
+            r.levelno == logging.INFO and "BOOT_STATION ok=1" in r.message and "cpu_s=" in r.message
             for r in caplog.records
         ), f"missing the owned-boot counter: {[r.message for r in caplog.records]}"
         # A real listener, not just a bound socket: the app behind it can serve.
@@ -150,7 +150,7 @@ def test_a_free_port_is_bound_and_counted(caplog):
 
 
 def test_both_counters_carry_pid_and_cpu_seconds(caplog):
-    with caplog.at_level(logging.WARNING, logger="VOD.RIP"):
+    with caplog.at_level(logging.INFO, logger="VOD.RIP"):
         run._boot_station(True)
         run._boot_station(False, "some-reason")
     messages = [r.message for r in caplog.records]

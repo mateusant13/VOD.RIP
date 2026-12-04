@@ -304,7 +304,7 @@ def _boot_station(ok: bool, reason: str = "") -> None:
     logger = logging.getLogger("VOD.RIP")
     cpu_s = time.process_time()
     if ok:
-        logger.warning("%s ok=1 pid=%d cpu_s=%.1f", _BOOT_STATION, os.getpid(), cpu_s)
+        logger.info("%s ok=1 pid=%d cpu_s=%.1f", _BOOT_STATION, os.getpid(), cpu_s)
     else:
         logger.warning(
             "%s ok=0 pid=%d cpu_s=%.1f reason=%s",

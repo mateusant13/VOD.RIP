@@ -1475,7 +1475,8 @@ def _group_saved_channels(channels) -> list:
     return [(groups[key][0], groups[key][1]) for key in order]
 
 
-def batch_refresh_channel_live_status(channels, *, platform_pool=None) -> dict:
+def batch_refresh_channel_live_status(channels, *, platform_pool=None,
+                                      stop_event: threading.Event | None = None) -> dict:
     """Refresh a whole watchdog pass with ONE live-status request per platform.
 
     Twitch: every distinct login's GQL status arrives in ONE batch POST
@@ -1531,6 +1532,8 @@ def batch_refresh_channel_live_status(channels, *, platform_pool=None) -> dict:
     states: list[dict] = []
     pending: dict = {}
     for ch, cids in stale:
+        if stop_event is not None and stop_event.is_set():
+            break
         jobs = _submit_live_platform_fetches(
             ch, pool, twitch_statuses=statuses)
         state = {"ch": ch, "cids": cids, "infos": {}, "ok": 0,
@@ -1572,7 +1575,14 @@ def batch_refresh_channel_live_status(channels, *, platform_pool=None) -> dict:
             _land(state)
 
     while pending:
-        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        if stop_event is not None and stop_event.is_set():
+            for fut in pending:
+                fut.cancel()
+            break
+        done, _ = wait(
+            pending, timeout=0.25 if stop_event is not None else None,
+            return_when=FIRST_COMPLETED,
+        )
         for fut in done:
             state, plat, ident = pending.pop(fut)
             state["ok"] += _collect_live_fetch(

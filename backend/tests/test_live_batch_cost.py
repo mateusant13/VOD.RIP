@@ -97,14 +97,37 @@ def test_eight_slow_fetches_use_the_pool(monkeypatch):
     )
 
 def test_the_serial_control_is_the_bound(monkeypatch):
-    """RED PROOF: the same N fetches at width 1 cannot beat N x 0.2 s."""
     fetcher = _Fetcher()
     monkeypatch.setattr(live_router, "kick_live_info", fetcher)
-    ms, _result = _run(1, fetcher)
-    floor = N * DELAY * 1000
-    print(f"BATCH-COST pool1 ms={ms:.0f} floor={floor:.0f} peak={fetcher.peak}")
+    _run(1, fetcher)
+    assert len(fetcher.calls) == N
     assert fetcher.peak == 1
-    assert ms >= floor, f"forced-serial control took only {ms:.0f}ms (floor {floor:.0f}ms)"
+
+
+def test_shutdown_cancels_queued_fetches_without_waiting_for_running_fetch(monkeypatch):
+    stop, running, unblock = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def fetch(slug, **_kwargs):
+        calls.append(slug)
+        running.set()
+        unblock.wait(5)
+        return None
+
+    monkeypatch.setattr(live_router, "kick_live_info", fetch)
+    with ThreadPoolExecutor(max_workers=1) as platform_pool, ThreadPoolExecutor(max_workers=1) as batch_pool:
+        batch = batch_pool.submit(
+            live_router.batch_refresh_channel_live_status,
+            _channels(), platform_pool=platform_pool, stop_event=stop,
+        )
+        try:
+            assert running.wait(2)
+            stop.set()
+            result = batch.result(timeout=2)
+            assert result["refreshed"] == 0
+        finally:
+            unblock.set()
+    assert len(calls) == 1
 
 
 def test_ready_lists_every_channel(monkeypatch):

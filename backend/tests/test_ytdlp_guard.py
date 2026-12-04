@@ -18,6 +18,15 @@ def test_sanitize_fetch_pot_auto_or_never():
     assert out["extractor_args"]["youtube"]["fetch_pot"] in (["auto"], ["never"])
 
 
+def test_authenticated_youtube_clients_can_use_cookies():
+    opts = {"extractor_args": {"youtube": {"player_client": ["ios", "web_safari", "android"]}}}
+    authenticated = sanitize_ytdlp_opts({**opts, "cookiefile": "cookies.txt"})
+    assert authenticated["extractor_args"]["youtube"]["player_client"] == ["web_safari"]
+    assert sanitize_ytdlp_opts(opts)["extractor_args"]["youtube"]["player_client"] == [
+        "ios", "web_safari", "android",
+    ]
+
+
 def test_guarded_youtube_dl_channel_has_separate_lock():
     from services.ytdlp_guard import YTDLP_CHANNEL_LOCK, YTDLP_EXTRACT_LOCK
     import threading

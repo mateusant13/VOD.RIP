@@ -644,6 +644,15 @@ def test_an_expected_outcome_does_not_enter_the_error_ring(ydl_seam, acquires, c
     )
 
 
+def test_locale_diagnostic_does_not_count_as_warning(caplog):
+    log = ytdlp_guard.ytdlp_console_logger()
+    with caplog.at_level(logging.DEBUG, logger="services.ytdlp_guard"):
+        log.warning('[youtube:tab] Preferring "pt" translated fields. '
+                    'Note that some metadata extraction may fail or be incorrect.')
+        log.warning("Unexpected extraction problem in locale regression")
+    assert [record.levelno for record in caplog.records] == [logging.DEBUG, logging.WARNING]
+
+
 def test_an_unknown_outcome_does_enter_the_error_ring(error_ring):
     """The other half, and the one that must never regress: a line the
     vocabulary does not recognise is a real error and keeps its record."""

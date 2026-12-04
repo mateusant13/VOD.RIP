@@ -632,6 +632,18 @@ def sanitize_ytdlp_opts(opts: dict[str, Any]) -> dict[str, Any]:
     yt = dict(ext.get("youtube") or {})
     for key in _BLOCKED_YOUTUBE_KEYS:
         yt.pop(key, None)
+    clients = yt.get("player_client")
+    if clients and (out.get("cookiefile") or out.get("cookiesfrombrowser")):
+        from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+
+        compatible = [
+            client for client in clients
+            if client not in INNERTUBE_CLIENTS or INNERTUBE_CLIENTS[client]["SUPPORTS_COOKIES"]
+        ]
+        if compatible:
+            yt["player_client"] = compatible
+        else:
+            yt.pop("player_client")
     pot_up = _pot_auto_enabled()          # ONE ping per call, not two
     yt["fetch_pot"] = ["auto"] if pot_up else ["never"]
     bgutil = dict(ext.get("youtubepot-bgutilhttp") or {})
@@ -707,6 +719,14 @@ class _YtdlpConsoleLogger:
 
     def warning(self, msg):
         text = str(msg)
+        if re.fullmatch(
+            r'\[youtube(?::tab)?\] Preferring "[a-zA-Z-]+" translated fields\. '
+            r'Note that some metadata extraction may fail or be incorrect\.',
+            text,
+        ):
+            # The extractor is reporting the explicit VOD.RIP locale choice.
+            logger.debug("yt-dlp: %s", text)
+            return
         norm = _YTDLP_VIDEO_PREFIX_RE.sub("", text, count=1)
         if norm in self._seen_warnings:
             return
