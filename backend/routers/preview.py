@@ -369,7 +369,12 @@ def _kickoff_clip_metadata(session, url: str) -> None:
         logger.debug("clip metadata kickoff skipped", exc_info=True)
 
 
-def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPreviewSessionResponse:
+def _preview_session_response(
+    session,
+    resolve_ms: float = 0.0,
+    *,
+    warm_session_used: bool = False,
+) -> MirroredPreviewSessionResponse:
     master = f"/api/preview/hls/{session.session_id}/master.m3u8"
     if session.kind == "progressive":
         playback = f"/api/preview/hls/{session.session_id}/stream.mp4"
@@ -431,6 +436,7 @@ def _preview_session_response(session, resolve_ms: float = 0.0) -> MirroredPrevi
         mirror_kind=str(getattr(session, "mirror_kind", "vod") or "vod"),
         mirror_dvr_start_sec=float(getattr(session, "dvr_start_sec", 0.0) or 0.0),
         mirror_note=str(getattr(session, "mirror_note", "") or ""),
+        warm_session_used=warm_session_used,
     )
 
 def _resolve_error_and_evict_stale_live_badge(session) -> str:
@@ -2380,7 +2386,7 @@ async def preview_create_session(req: PreviewSessionCreateRequest):
             from services.preview.warm_refresher import note_preview_resolve
 
             note_preview_resolve(preview_url, getattr(warm, "platform", "") or "")
-            return _preview_session_response(warm, warm_ms)
+            return _preview_session_response(warm, warm_ms, warm_session_used=True)
 
         warm_response = await run_in_threadpool(_warm_click)
         if warm_response is not None:

@@ -66,6 +66,7 @@ async function pinnedChannelIsLive(base, pin) {
 // Every console program in this file (git-less: powershell, py, taskkill) goes
 // through the one hidden launcher — see scripts/lib/hidden-exec.mjs.
 import { hiddenExecFileSync as execFileSync } from './lib/hidden-exec.mjs';
+import { isWithinPreviewBudget } from './preview-budget-summary.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -80,6 +81,7 @@ let CPU_SNAPSHOT = null;
 const FETCH_SHA_CHARS = 16;
 const fetchSha = (body) => crypto.createHash('sha256').update(body).digest('hex').slice(0, FETCH_SHA_CHARS);
 const MEDIA_URL_RE = /\/api\/preview\/hls\/([0-9a-f]+)\/(?:resource\?id=([0-9a-f]+)|([^/?]+\.m3u8))/;
+const PREVIEW_SESSION_MEDIA_RE = /\/api\/preview\/hls\/([0-9a-f]+)\//i;
 import { supervisorRestartsBetween } from './devall_resources.mjs';
 
 /* THE PORT IS AN INPUT, AND A DEAD DEFAULT IS A LAUNCH DEFECT (2026-11-27).
@@ -138,6 +140,9 @@ const BASE = EXPLICIT_UI || await pickBase();
  * NO-VERDICT rc=3, because opening one is the thing this mode exists to avoid.
  */
 const ATTACH = (process.env.VODRIP_ATTACH || '').trim();
+const EXPECT_WARM_SESSION = process.env.VODRIP_EXPECT_WARM_SESSION === '1'
+  ? true
+  : process.env.VODRIP_EXPECT_WARM_SESSION === '0' ? false : null;
 // WHY A SECOND PLAYWRIGHT INSTANCE FOR ATTACH ONLY: measured 2026-11-09, the
 // `@playwright/test` build this repo pins completes the CDP websocket handshake
 // and then never receives the browser's context list from Chrome 156
@@ -223,6 +228,7 @@ if (!(CLI.watchMs > 0) || !(CLI.firstFrameLimit > 0) || !(CLI.stallMs > 0)) {
 }
 
 const LIMIT_MS = CLI.firstFrameLimit;
+const LIMIT_INCLUSIVE = process.env.VODRIP_PREVIEW_LIMIT_INCLUSIVE === '1';
 /**
  * EVERY waterfall stage, with its OWN name and threshold.
  *
@@ -399,6 +405,142 @@ function isRecognizedPlatformUrl(raw) {
   }
 }
 
+function youtubeVideoId(raw) {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      return url.pathname.split('/').filter(Boolean)[0] || null;
+    }
+    if (host === 'youtube.com' || host.endsWith('.youtube.com')
+      || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')) {
+      return url.searchParams.get('v')
+        || url.pathname.match(/\/(?:embed|shorts|live)\/([^/?#]+)/)?.[1]
+        || null;
+    }
+  } catch { /* invalid or non-YouTube URL */ }
+  return null;
+}
+
+function isInstantPreviewSource(raw) {
+  if (!raw) return false;
+  try {
+    return new URL(raw, 'http://127.0.0.1').pathname.includes('/api/previews/');
+  } catch {
+    return String(raw).includes('/api/previews/');
+  }
+}
+
+function previewTargetMatches(pinUrl, requestedUrl) {
+  if (!pinUrl || !requestedUrl) return false;
+  const pinYoutubeId = youtubeVideoId(pinUrl);
+  if (pinYoutubeId) return youtubeVideoId(requestedUrl) === pinYoutubeId;
+  const pinTwitchId = String(pinUrl).match(/twitch\.tv\/videos\/(\d+)/i)?.[1];
+  if (pinTwitchId) return String(requestedUrl).match(/twitch\.tv\/videos\/(\d+)/i)?.[1] === pinTwitchId;
+  return false;
+}
+
+function previewFrameMatchesPin({
+  sourceUrl,
+  frameKind,
+  sessionPosts,
+  sessionRequestMatchesPin,
+  sessionResponseMatchesPin,
+  sessionMediaMatch,
+  warmSessionMatches,
+  frameVisible,
+  stageVisible,
+}) {
+  if (
+    !sourceUrl || isInstantPreviewSource(sourceUrl) || sessionPosts !== 1 ||
+    sessionRequestMatchesPin !== true || sessionResponseMatchesPin !== true ||
+    sessionMediaMatch !== true || warmSessionMatches !== true ||
+    frameVisible !== true || stageVisible !== true
+  ) return false;
+  // The wired YouTube URL path uses VOD.RIP's proxied primary <video>. The
+  // iframe branch has no non-null writer in App.tsx and cannot stand in for a
+  // session-attributed product frame.
+  return frameKind === 'vodrip-primary-video';
+}
+
+function classifyUrlArmFailure({ inputProven, sessionStatus, sessionDetail }) {
+  if (!inputProven) {
+    return { verdict: 'CANNOT-MEASURE', reason: 'url-input-or-enter-not-proven' };
+  }
+  const text = typeof sessionDetail === 'string'
+    ? sessionDetail
+    : JSON.stringify(sessionDetail ?? '');
+  const unavailable = /(?:video|vod|broadcast).{0,100}(?:unavailable|not found|private|removed|deleted|gone|subscriber[- ]only|subscription|required sign.?in|age.?restrict)|(?:unavailable|not found|private|removed|deleted|gone|subscriber[- ]only|subscription|required sign.?in|age.?restrict).{0,100}(?:video|vod|broadcast)/i;
+  if ([401, 403, 404, 410].includes(Number(sessionStatus)) && unavailable.test(text)) {
+    return { verdict: 'CANNOT-MEASURE', reason: 'upstream-video-explicitly-unavailable' };
+  }
+  return { verdict: 'PRODUCT-FAIL', reason: 'preview-session-did-not-present-a-frame' };
+}
+
+// Passed into Playwright's page/frame execution context. Keep the most recent
+// compositor callback so the host can require a frame presented after the
+// session response and after blocking UI overlays cleared. Later reads expose
+// the same element's current playhead for the continuity check.
+function readCompositedVideoSample(video) {
+  if (!video) return null;
+  if (!video.__vodripFrameObserver && typeof video.requestVideoFrameCallback === 'function') {
+    video.__vodripFrameObserver = true;
+    const capture = (now, metadata) => {
+      const sourceUrl = video.currentSrc || video.querySelector('source')?.src || '';
+      const width = Number(metadata?.width || video.videoWidth || 0);
+      const height = Number(metadata?.height || video.videoHeight || 0);
+      const rect = video.getBoundingClientRect();
+      const style = getComputedStyle(video);
+      if (sourceUrl && width > 0 && height > 0) {
+        video.__vodripLatestPresentedFrame = {
+          epochMs: performance.timeOrigin + now,
+          mediaTime: Number(metadata?.mediaTime ?? video.currentTime) || 0,
+          width,
+          height,
+          sourceUrl,
+          videoVisible: Boolean(video.isConnected && rect.width > 0 && rect.height > 0
+            && style.display !== 'none' && style.visibility !== 'hidden'
+            && Number(style.opacity || 1) > 0),
+        };
+      }
+      video.requestVideoFrameCallback(capture);
+    };
+    video.requestVideoFrameCallback(capture);
+  }
+  return {
+    frame: video.__vodripLatestPresentedFrame ?? null,
+    currentTime: Number(video.currentTime) || 0,
+    paused: Boolean(video.paused),
+    sourceUrl: video.currentSrc || video.querySelector('source')?.src || '',
+    videoWidth: Number(video.videoWidth) || 0,
+    videoHeight: Number(video.videoHeight) || 0,
+    videoVisible: Boolean(video.isConnected && (() => {
+      const rect = video.getBoundingClientRect();
+      const style = getComputedStyle(video);
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+        && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0;
+    })()),
+    rVfcSupported: typeof video.requestVideoFrameCallback === 'function',
+  };
+}
+
+function buildFrameObserverScript() {
+  const readSample = readCompositedVideoSample.toString();
+  return `(() => {
+    const observeFrame = ${readSample};
+    const selector = '[data-testid="preview-stage"] video[data-testid="preview-primary-video"]';
+    const attach = () => document.querySelectorAll(selector).forEach((video) => observeFrame(video));
+    const install = () => {
+      attach();
+      const observer = new MutationObserver(attach);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      window.__vodripPreviewVideoObserver = observer;
+    };
+    if (document.documentElement) install();
+    else document.addEventListener('DOMContentLoaded', install, { once: true });
+  })();`;
+}
+
 async function selfTest() {
   const fail = [];
   const ok = (cond, name) => {
@@ -412,6 +554,41 @@ async function selfTest() {
   ok(isRecognizedPlatformUrl('https://www.twitch.tv/videos/2947815430'), 'Twitch VOD URL is recognized as direct-open');
   ok(isRecognizedPlatformUrl('https://youtu.be/Rxd7ycDz8PQ'), 'YouTube URL is recognized as direct-open');
   ok(!isRecognizedPlatformUrl('https://example.invalid/video'), 'unsupported URL keeps the one-CTA fallback');
+  ok(classifyUrlArmFailure({ inputProven: false }).verdict === 'CANNOT-MEASURE', 'an undelivered URL/Enter is a harness CANNOT-MEASURE');
+  ok(classifyUrlArmFailure({ inputProven: true, sessionStatus: 404, sessionDetail: 'Video is private or removed' }).verdict === 'CANNOT-MEASURE', 'an explicit unavailable upstream VOD is not counted as a playback failure');
+  ok(classifyUrlArmFailure({ inputProven: true, sessionStatus: 500, sessionDetail: 'Preview failed' }).verdict === 'PRODUCT-FAIL', 'an app session failure remains a product failure');
+  ok(youtubeVideoId('https://www.youtube.com/watch?v=Rxd7ycDz8PQ') === 'Rxd7ycDz8PQ', 'YouTube watch URL identity is extracted');
+  ok(youtubeVideoId('https://www.youtube-nocookie.com/embed/Rxd7ycDz8PQ?autoplay=1') === 'Rxd7ycDz8PQ', 'YouTube embed frame identity is extracted');
+  ok(previewTargetMatches('https://www.youtube.com/watch?v=Rxd7ycDz8PQ', 'https://youtu.be/Rxd7ycDz8PQ'), 'YouTube session request is matched to the pinned video id');
+  ok(previewTargetMatches('https://www.twitch.tv/videos/2947815430', 'https://www.twitch.tv/videos/2947815430?t=1h'), 'Twitch session request is matched to the pinned VOD id');
+  ok(!previewTargetMatches('https://www.twitch.tv/videos/2947815430', 'https://www.twitch.tv/videos/123'), 'a session request for another Twitch VOD is rejected');
+  ok(isInstantPreviewSource('/api/previews/clip-1.mp4'), 'local instant-preview media is identified as an overlay source');
+  ok(!previewFrameMatchesPin({
+    sourceUrl: '/api/previews/clip-1.mp4', frameKind: 'vodrip-primary-video', sessionPosts: 1,
+    sessionRequestMatchesPin: true, sessionResponseMatchesPin: true, sessionMediaMatch: true,
+    warmSessionMatches: true, frameVisible: true, stageVisible: true,
+  }), 'a local instant overlay cannot satisfy a remote cold-frame arm');
+  ok(previewFrameMatchesPin({
+    sourceUrl: 'blob:http://localhost/player', frameKind: 'vodrip-primary-video', sessionPosts: 1,
+    sessionRequestMatchesPin: true, sessionMediaMatch: true,
+    sessionResponseMatchesPin: true, warmSessionMatches: true, frameVisible: true, stageVisible: true,
+  }), 'a product video frame is attributed to its session media request');
+  ok(!previewFrameMatchesPin({
+    sourceUrl: 'blob:http://localhost/player', frameKind: 'vodrip-primary-video', sessionPosts: 1,
+    sessionRequestMatchesPin: true, sessionMediaMatch: false,
+    sessionResponseMatchesPin: true, warmSessionMatches: true, frameVisible: true, stageVisible: true,
+  }), 'a frame without media from the created session is rejected');
+  ok(!previewFrameMatchesPin({
+    sourceUrl: 'blob:https://www.youtube.com/player', frameKind: 'youtube-iframe', sessionPosts: 1,
+    sessionRequestMatchesPin: true, sessionResponseMatchesPin: false, sessionMediaMatch: false,
+    warmSessionMatches: false, frameVisible: true, stageVisible: true,
+  }), 'a YouTube iframe cannot stand in for the VOD.RIP primary video');
+  ok(!previewFrameMatchesPin({
+    sourceUrl: 'blob:http://localhost/player', frameKind: 'vodrip-primary-video', sessionPosts: 1,
+    sessionRequestMatchesPin: true, sessionResponseMatchesPin: true, sessionMediaMatch: true,
+    warmSessionMatches: true, frameVisible: true, stageVisible: false,
+  }), 'a session-attributed frame behind a visible stage blocker is rejected');
+  ok(buildFrameObserverScript().includes('requestVideoFrameCallback'), 'frame observer is a self-contained init script installed before navigation');
   ok(parseArgv(['--url-only']).urlOnly, '--url-only is a parsed, explicit arm selection');
   // ---- fake page clock and DOM ----
   let clock = 0;
@@ -2939,6 +3116,13 @@ if (!process.env.VODRIP_HEAVY_LOCK_HELD && !process.env.VODRIP_HEAVY_LOCK_TOKEN)
 }
 if (!ATTACH) ensureBrowserTemp();
 let browser;
+const previewTraceStartedAt = Date.now();
+const tracePreviewPhases = process.env.VODRIP_PREVIEW_PHASE_TRACE === '1';
+const reportPreviewPhase = (phase, fields = {}) => {
+  if (!tracePreviewPhases) return;
+  console.log(`PREVIEW_E2E_PHASE ${JSON.stringify({ phase, elapsed_ms: Date.now() - previewTraceStartedAt, ...fields })}`);
+};
+reportPreviewPhase('browser-launch-start');
 try {
   // ONE dynamic import serves both modes: attach already needed its own
   // (`playwright` is the package that completes the CDP handshake on this box,
@@ -2982,6 +3166,7 @@ try {
     // the number of LAUNCHES, which is why the url:card arm now takes a list.
   ],
   });
+  reportPreviewPhase('browser-launch-ready');
 } catch (err) {
   console.log('');
   console.log(`NO-VERDICT: the browser could not start — ${String(err && err.message || err).split('\n')[0]}`);
@@ -3463,6 +3648,7 @@ try {
   // navigation instead of a launch. `VODRIP_URL_PIN=a,b,c`.
   for (const [pinIndex, URL_PIN] of URL_PINS.entries()) {
     const arm = pinIndex === 0 ? 'url:card' : `url:card:${pinIndex + 1}`;
+    reportPreviewPhase('url-arm-start', { arm });
     markArm();
     const { ctx, page } = await newPage(browser);
     // THE ARM REPORTED A BARE NUMBER AND THAT IS HOW 8 108 ms STAYED UNATTRIBUTED.
@@ -3476,11 +3662,22 @@ try {
     const net = [];
     const netStart = new Map();
     const sessionPosts = [];
+    const sessionRequests = [];
+      const sessionResponsePromises = [];
+    const sessionMediaIds = new Set();
+    let inputProven = false;
+    let inputFailure = '';
     page.on('request', (r) => {
       if (!/\/api\//.test(r.url())) return;
       netStart.set(r, Date.now());
       if (r.method() === 'POST' && /\/api\/preview\/session(?:\?|$)/.test(r.url())) {
         sessionPosts.push(Date.now());
+        let requestedUrl = '';
+        try {
+          const body = r.postDataJSON();
+          requestedUrl = body?.url ?? body?.video_url ?? body?.vod_url ?? '';
+        } catch { /* a missing/unparseable request body fails attribution */ }
+        sessionRequests.push({ matchesPin: previewTargetMatches(URL_PIN, requestedUrl) });
       }
     });
     const netDone = (r) => {
@@ -3500,78 +3697,226 @@ try {
     // player bound a stream this session does not have".
     const kinds = [];
     page.on('response', async (r) => {
+      const request = r.request();
+      if (request.method() === 'POST' && /\/api\/preview\/session(?:\?|$)/.test(r.url())) {
+        sessionResponsePromises.push((async () => {
+          const record = {
+            ok: r.ok(), status: r.status(), sessionId: null,
+            warmSessionUsed: false, kind: null, detail: null, receivedAtMs: Date.now(),
+          };
+          try {
+            const body = await r.json();
+            const sessionId = body?.session_id ?? body?.session?.session_id;
+            if (typeof sessionId === 'string' && /^[0-9a-f]{8,}$/i.test(sessionId)) {
+              record.sessionId = sessionId.toLowerCase();
+            }
+            record.warmSessionUsed = body?.warm_session_used === true;
+            record.kind = typeof body?.kind === 'string' ? body.kind : null;
+            record.detail = body?.detail ?? null;
+          } catch { /* a missing/unparseable session body fails attribution */ }
+          reportPreviewPhase('preview-session-response', {
+            arm, status: record.status, ok: record.ok,
+            session_id_present: Boolean(record.sessionId),
+            warm_session_used: record.warmSessionUsed,
+            kind: record.kind,
+          });
+          return record;
+        })());
+      }
+      const mediaRoute = PREVIEW_SESSION_MEDIA_RE.exec(r.url());
+      if (mediaRoute && [200, 206].includes(r.status())) {
+        try {
+          const contentType = ((await r.headerValue('content-type')) || '')
+            .split(';', 1)[0].trim().toLowerCase();
+          if (/^(?:video\/|audio\/|application\/(?:octet-stream|mp4))/.test(contentType)) {
+            sessionMediaIds.add(mediaRoute[1].toLowerCase());
+          }
+        } catch { /* a media response without headers cannot establish attribution */ }
+      }
       if (!/\/api\/preview\/session\/[0-9a-f]+$/.test(r.url())) return;
       try {
         const b = await r.json();
         if (b?.kind) kinds.push(`${b.kind}${b.dash_window_hls ? '+mux' : ''}`);
       } catch { /* body not json */ }
     });
+    // addInitScript runs at document start in the app's main document, before
+    // the click inserts the player video into the React stage.
+    await page.addInitScript(buildFrameObserverScript()).catch(() => {});
+    reportPreviewPhase('navigation-start', { arm });
     const t0 = await navigate(page, arm);
-    await waitForStrip(page, t0);
-    const input = page.locator('input[placeholder*="LINK" i], input[placeholder*="VOD" i]').first();
-    await input.waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
-    await input.fill(URL_PIN).catch(() => {});
+    reportPreviewPhase('navigation-ready', { arm });
+    const inputSelector = 'input[placeholder*="LINK" i], input[placeholder*="VOD" i]';
+    const input = page.locator(inputSelector).first();
+    try {
+      const inputCount = await page.locator(inputSelector).count();
+      if (inputCount !== 1) throw new Error(`expected one URL input, found ${inputCount}`);
+      await input.waitFor({ state: 'visible', timeout: 20000 });
+      reportPreviewPhase('url-input-ready', { arm, input_count: inputCount });
+      await input.fill(URL_PIN);
+      const filledValue = await input.inputValue();
+      if (filledValue !== URL_PIN) throw new Error('URL input value did not match the pinned target');
+      reportPreviewPhase('url-input-filled', { arm, value_matches_pin: true });
+    } catch (error) {
+      inputFailure = `URL input could not be uniquely filled: ${String(error?.message || error).slice(0, 180)}`;
+    }
+    const PREVIEW_SCOPE = '[data-testid="preview-stage"]';
+    const expectedYoutubeId = youtubeVideoId(URL_PIN);
+    const primarySelector = `${PREVIEW_SCOPE} video[data-testid="preview-primary-video"]`;
+    const primaryVideo = page.locator(primarySelector).first();
     const clickAt = Date.now();
     const recognizedPlatformUrl = isRecognizedPlatformUrl(URL_PIN);
-    await input.press('Enter').catch(() => {});
+    if (!inputFailure) {
+      try {
+        reportPreviewPhase('enter-preview', { arm });
+        await input.press('Enter');
+        inputProven = true;
+        reportPreviewPhase('enter-dispatched', { arm, input_value_matches_pin: true });
+      } catch (error) {
+        inputFailure = `Enter could not be dispatched: ${String(error?.message || error).slice(0, 180)}`;
+      }
+    }
+    if (!inputProven) {
+      pushResult({
+        arm, attempted: true, ok: false, cannotMeasure: true, value: null,
+        note: `harness could not prove the URL plus Enter action (${inputFailure || 'unknown input failure'})`,
+      });
+      line(arm, `CANNOT-MEASURE ${inputFailure || 'URL plus Enter was not proven'}`);
+      await ctx.close();
+      continue;
+    }
     // Enter opens supported platform URLs directly (App.handleGetInfo); only
     // cards that submitted no session may use the later CTA. Readiness is the
     // first compositor callback on PreviewStage, never readyState or a strip
     // tile elsewhere in the page.
-    const PREVIEW_SCOPE = '[data-testid="preview-stage"]';
-    const waitForPresentedFrame = (timeout) =>
-      page
-        .waitForFunction(
-          // Register once per preview element. rVFC fires when the compositor
-          // presents a frame; HAVE_CURRENT_DATA can precede that by seconds.
-          (sel) => {
-            const video = document.querySelector(sel)?.querySelector('video');
-            if (!video) return false;
-            if (Number.isFinite(video.__vodripFirstFrameEpoch)) {
-              return { kind: 'frame', epochMs: video.__vodripFirstFrameEpoch };
-            }
-            if (typeof video.requestVideoFrameCallback !== 'function') {
-              return { kind: 'unsupported-rvfc' };
-            }
-            if (!video.__vodripFirstFrameWatch) {
-              video.__vodripFirstFrameWatch = true;
-              video.requestVideoFrameCallback((now, metadata) => {
-                video.__vodripFirstFrameEpoch = performance.timeOrigin + now;
-                video.__vodripFirstFrameMediaTime = metadata?.mediaTime ?? video.currentTime;
-              });
-            }
-            return false;
-          },
-          PREVIEW_SCOPE,
-          { timeout, polling: 50 },
-        )
-        .then((h) => h.jsonValue())
-        .catch(() => null);
+    let lastFrameFailure = 'no matching VOD.RIP player video';
+    let stageClearSince = null;
+    let stageVisibleReported = false;
+    const readStageEvidence = async () => page.evaluate((selector) => {
+      const stage = document.querySelector(selector);
+      if (!stage) return { visible: false, blockers: ['preview-stage-unavailable'] };
+      const visible = (element) => {
+        if (!element) return false;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+          && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0;
+      };
+      const blockers = ['preview-loading-overlay', 'preview-buffering-overlay', 'instant-preview-overlay']
+        .filter((testId) => visible(stage.querySelector(`[data-testid="${testId}"]`)));
+      return { visible: visible(stage), blockers };
+    }, PREVIEW_SCOPE).then((evidence) => {
+      if (evidence.visible && !stageVisibleReported) {
+        stageVisibleReported = true;
+        reportPreviewPhase('preview-stage-visible', { arm, blockers: evidence.blockers });
+      }
+      return evidence;
+    }).catch(() => ({ visible: false, blockers: ['preview-stage-unavailable'] }));
+    const readCandidateFrame = async () => {
+      const stageEvidence = await readStageEvidence();
+      if (stageEvidence.visible && stageEvidence.blockers.length === 0) {
+        if (stageClearSince === null) stageClearSince = Date.now();
+      } else {
+        stageClearSince = null;
+      }
+      const frameUrl = page.url();
+      const frameKind = 'vodrip-primary-video';
+      const sample = await primaryVideo.evaluate(readCompositedVideoSample, undefined, { timeout: 100 }).catch(() => null);
+      if (!sample) return null;
+      if (!sample.frame) {
+        lastFrameFailure = sample.rVfcSupported ? 'video has no compositor callback yet' : 'requestVideoFrameCallback unavailable';
+        return null;
+      }
+      const sessionResponses = await Promise.all(sessionResponsePromises);
+      const sessionResponse = sessionResponses.length === 1 ? sessionResponses[0] : null;
+      const sessionId = sessionResponse?.ok ? sessionResponse.sessionId : null;
+      const sessionRequestMatchesPin = sessionPosts.length === 1
+        && sessionRequests.length === 1 && sessionRequests[0].matchesPin === true;
+      const sessionResponseMatchesPin = Boolean(
+        sessionResponse?.ok && sessionId && sessionRequestMatchesPin,
+      );
+      const sessionMediaMatch = Boolean(sessionId && sessionMediaIds.has(sessionId));
+      const warmSessionMatches = EXPECT_WARM_SESSION === null
+        || sessionResponse?.warmSessionUsed === EXPECT_WARM_SESSION;
+      const sourceUrl = sample.frame.sourceUrl;
+      const frameEpochMatchesSession = Boolean(
+        sessionResponse?.receivedAtMs && sample.frame.epochMs >= sessionResponse.receivedAtMs,
+      );
+      const frameEpochAfterAction = sample.frame.epochMs >= clickAt;
+      const frameAfterVisibleStage = Boolean(stageClearSince && sample.frame.epochMs >= stageClearSince);
+      const frameVisible = Boolean(
+        sample.videoVisible && sample.frame.videoVisible
+          && sample.frame.sourceUrl.split('?')[0] === sample.sourceUrl.split('?')[0],
+      );
+      const stageVisible = Boolean(stageEvidence.visible && stageEvidence.blockers.length === 0);
+      const frameEvidence = {
+        frame_kind: frameKind,
+        pin_video_id: expectedYoutubeId || (URL_PIN.match(/twitch\.tv\/videos\/(\d+)/i)?.[1] ?? null),
+        source_class: isInstantPreviewSource(sourceUrl)
+          ? 'instant-preview-overlay'
+          : sourceUrl.startsWith('blob:') ? 'media-source-blob' : 'remote-or-product-media',
+        source_is_instant_overlay: isInstantPreviewSource(sourceUrl),
+        session_post_count: sessionPosts.length,
+        session_request_matches_pin: sessionRequestMatchesPin,
+        session_response_ok: Boolean(sessionResponse?.ok),
+        session_response_matches_pin: sessionResponseMatchesPin,
+        session_media_match: sessionMediaMatch,
+        warm_session_used: sessionResponse?.warmSessionUsed === true,
+        warm_session_matches_test: warmSessionMatches,
+        session_kind: sessionResponse?.kind ?? null,
+        input_value_matches_pin: inputProven,
+        frame_epoch_after_session: frameEpochMatchesSession,
+        frame_after_action: frameEpochAfterAction,
+        frame_after_visible_stage: frameAfterVisibleStage,
+        frame_visible: frameVisible,
+        stage_visible: stageVisible,
+        stage_blockers: stageEvidence.blockers,
+        frame_media_time: sample.frame.mediaTime,
+        frame_width: sample.frame.width,
+        frame_height: sample.frame.height,
+        frame_host: (() => { try { return new URL(frameUrl).hostname; } catch { return null; } })(),
+      };
+      const attributed = previewFrameMatchesPin({
+        sourceUrl,
+        frameKind,
+        sessionPosts: sessionPosts.length,
+        sessionRequestMatchesPin,
+        sessionResponseMatchesPin,
+        sessionMediaMatch,
+        warmSessionMatches,
+        frameVisible: frameVisible && frameEpochMatchesSession && frameEpochAfterAction && frameAfterVisibleStage,
+        stageVisible,
+      });
+      if (!attributed) {
+        lastFrameFailure = `unattributed frame (${frameKind}, blockers=${stageEvidence.blockers.join('|') || 'none'}, post=${sessionResponseMatchesPin}, media=${sessionMediaMatch}, warm=${warmSessionMatches}, visible=${frameVisible}, frame-after-session=${frameEpochMatchesSession}, frame-after-action=${frameEpochAfterAction})`;
+        return null;
+      }
+      return {
+        kind: 'frame',
+        epochMs: sample.frame.epochMs,
+        currentTime: sample.currentTime,
+        sourceUrl,
+        frameUrl,
+        frameKind,
+        frameEvidence,
+      };
+    };
+    const waitForPresentedFrame = async (timeout, { stopOnButton = true } = {}) => {
+      const deadline = Date.now() + timeout;
+      const previewButton = page.locator('button').filter({ hasText: /ver preview|watch preview/i }).first();
+      while (Date.now() < deadline) {
+        const frame = await readCandidateFrame();
+        if (frame) return frame;
+        const buttonReady = await previewButton.isEnabled().catch(() => false);
+        if (buttonReady && stopOnButton) return { kind: 'button' };
+        await page.waitForTimeout(50);
+      }
+      return null;
+    };
     let ms = null;
-    const ready = await page
-      .waitForFunction(
-        (sel) => {
-          const video = document.querySelector(sel)?.querySelector('video');
-          if (video && Number.isFinite(video.__vodripFirstFrameEpoch)) {
-            return { kind: 'frame', epochMs: video.__vodripFirstFrameEpoch };
-          }
-          if (video && !video.__vodripFirstFrameWatch && typeof video.requestVideoFrameCallback === 'function') {
-            video.__vodripFirstFrameWatch = true;
-            video.requestVideoFrameCallback((now, metadata) => {
-              video.__vodripFirstFrameEpoch = performance.timeOrigin + now;
-              video.__vodripFirstFrameMediaTime = metadata?.mediaTime ?? video.currentTime;
-            });
-          }
-          const btn = [...document.querySelectorAll('button')].some((b) =>
-            /ver preview|watch preview/i.test(b.textContent || '') && !b.disabled && b.getAttribute('aria-disabled') !== 'true',
-          );
-          return btn ? { kind: 'button' } : false;
-        },
-        PREVIEW_SCOPE,
-        { timeout: 45000, polling: 50 },
-      )
-      .then((h) => h.jsonValue())
-      .catch(() => null);
+    const frameWaitMs = Math.max(1, Math.min(60000, Number(process.env.VODRIP_PREVIEW_FRAME_WAIT_MS || 45000)));
+    reportPreviewPhase('first-frame-wait-start', { arm, timeout_ms: frameWaitMs });
+    const ready = await waitForPresentedFrame(frameWaitMs, { stopOnButton: !recognizedPlatformUrl });
+    reportPreviewPhase('first-frame-wait-end', { arm, frame: ready?.kind === 'frame', button: ready?.kind === 'button' });
     let sawFrame = ready?.kind === 'frame';
     const previewBtn = page
       .locator('button')
@@ -3589,11 +3934,14 @@ try {
         ctaAt = Date.now();
         await previewBtn.click({ timeout: 10000 }).catch(() => {});
       }
-      const frame = await waitForPresentedFrame(30000);
-      sawFrame = frame?.kind === 'frame';
-      if (sawFrame) ready.epochMs = frame.epochMs;
+        const remainingFrameMs = Math.max(0, frameWaitMs - (Date.now() - clickAt));
+        const frame = await waitForPresentedFrame(remainingFrameMs, { stopOnButton: false });
+        sawFrame = frame?.kind === 'frame';
+        if (sawFrame) Object.assign(ready, frame);
+        reportPreviewPhase('cta-frame-wait-end', { arm, frame: sawFrame, remaining_ms: remainingFrameMs });
     }
     if (sawFrame) ms = Math.round(ready.epochMs - clickAt);
+    reportPreviewPhase('frame-result', { arm, first_frame_ms: ms, session_posts: sessionPosts.length, reason: lastFrameFailure });
     // A FRAME IS NOT A PREVIEW. Everything above stops at the first
     // HAVE_CURRENT_DATA, so an arm can go green on a player that is torn down
     // one second later — which is exactly what happened. Measured 2026-11-22 on
@@ -3607,45 +3955,34 @@ try {
     const HOLD_MS = 1500;
     let continuity = 'not-checked';
     if (sawFrame) {
-      continuity = await page
-        .waitForFunction(
-          ([sel, holdMs]) => {
-            const v = document.querySelector(sel)?.querySelector('video');
-            if (!v) return 'detached';
-            const src0 = v.currentSrc || v.querySelector('source')?.getAttribute('src') || '';
-            const t0 = v.currentTime;
-            const startedAt = performance.now();
-            return new Promise((resolve) => {
-              const tick = () => {
-                const cur = document.querySelector(sel)?.querySelector('video');
-                if (!cur) return resolve('detached');
-                const src = cur.currentSrc || cur.querySelector('source')?.getAttribute('src') || '';
-                if (src0 && src && src.split('?')[0] !== src0.split('?')[0]) {
-                  return resolve(`rebound(${src.split('/').slice(-1)[0].slice(0, 18)})`);
-                }
-                if (performance.now() - startedAt >= holdMs) {
-                  const moved = cur.currentTime - t0;
-                  // A ~1.5 s window: a playing element advances ~1.4 s; a paused
-                  // or re-attached one advances ~0. 0.4 s tolerates a stall on a
-                  // loaded box without accepting a frozen player.
-                  return resolve(moved >= 0.4 ? 'playing' : `frozen(dt=${moved.toFixed(2)})`);
-                }
-                setTimeout(tick, 100);
-              };
-              setTimeout(tick, 100);
-            });
-          },
-          [PREVIEW_SCOPE, HOLD_MS],
-          { timeout: HOLD_MS + 12000, polling: 100 },
-        )
-        .then((h) => h.jsonValue())
-        .catch(() => 'timeout');
+      const startedAt = Date.now();
+      let latest = ready;
+      continuity = 'playing';
+      while (Date.now() - startedAt < HOLD_MS) {
+        await page.waitForTimeout(100);
+        const current = await readCandidateFrame();
+        if (!current) { continuity = lastFrameFailure || 'detached'; break; }
+        if (current.sourceUrl && ready.sourceUrl
+          && current.sourceUrl.split('?')[0] !== ready.sourceUrl.split('?')[0]) {
+          continuity = 'source-rebound';
+          break;
+        }
+        latest = current;
+      }
+      if (continuity === 'playing') {
+        const moved = latest.currentTime - ready.currentTime;
+        continuity = moved >= 0.4 ? 'playing' : `frozen(dt=${moved.toFixed(2)})`;
+      }
     }
     const continuous = !sawFrame || continuity === 'playing';
     const phases = openedFromCta
       ? `fallback-CTA=${ctaAt - clickAt}ms compositor-frame=${ms ?? 'n/a'}ms`
       : `Enter=compositor-frame ${ms ?? 'n/a'}ms`;
     const mediaCount = await page.evaluate(() => document.querySelectorAll('video').length);
+    const completedSessionResponses = await Promise.all(sessionResponsePromises);
+    const completedSessionResponse = completedSessionResponses.length === 1
+      ? completedSessionResponses[0]
+      : null;
     if (ms === null && process.env.VODRIP_DEBUG_URL) {
       // What the card actually offers after the extract, so the second click can
       // be named instead of guessed at.
@@ -3659,19 +3996,28 @@ try {
       })).catch(() => null);
       line(`${arm}:ui`, JSON.stringify(ui));
     }
+    const failureDisposition = ms === null
+      ? classifyUrlArmFailure({
+        inputProven,
+        sessionStatus: completedSessionResponse?.status,
+        sessionDetail: completedSessionResponse?.detail,
+      })
+      : null;
     pushResult({
       arm,
       attempted: true,
-      ok: ms !== null && ms < LIMIT_MS && continuous && sessionPosts.length === 1,
+      ok: isWithinPreviewBudget(ms, LIMIT_MS, LIMIT_INCLUSIVE) && continuous && sessionPosts.length === 1 && sawFrame,
+      ...(failureDisposition?.verdict === 'CANNOT-MEASURE' ? { cannotMeasure: true } : {}),
       value: ms,
+      frame_evidence: ready?.frameEvidence ?? null,
       note:
         ms === null
-          ? `no compositor-presented frame (videos in DOM: ${mediaCount}; rVFC=${await page.locator(`${PREVIEW_SCOPE} video`).evaluate((v) => typeof v.requestVideoFrameCallback === 'function').catch(() => false)})`
+          ? `${failureDisposition?.reason || 'no-session-attributed-compositor-frame'} (videos in DOM: ${mediaCount}; session_status=${completedSessionResponse?.status ?? 'no-response'}; reason=${lastFrameFailure})`
           : !continuous
           ? `${URL_PIN.slice(0, 40)} ${phases} but ${continuity} — the frame did not survive ${HOLD_MS} ms`
           : sessionPosts.length !== 1
           ? `${URL_PIN.slice(0, 40)} ${phases}; expected one preview-session POST, saw ${sessionPosts.length}`
-          : `${URL_PIN.slice(0, 40)} ${phases} ${continuity}`,
+          : `${URL_PIN.slice(0, 40)} ${phases} ${continuity}; ${JSON.stringify(ready.frameEvidence)}`,
     });
     line(
       arm,
@@ -3695,6 +4041,7 @@ try {
     }
     if (kinds.length) line(`${arm}:kind`, [...new Set(kinds)].join(','));
     await ctx.close();
+    reportPreviewPhase('url-arm-closed', { arm });
   }
 
   if (!CLI.urlOnly) {
@@ -4754,20 +5101,28 @@ console.log(`SURFACE (this verdict belongs to this surface alone): ${SURFACE}`);
 // of the arms that measured one (null when no arm produced a number, which the
 // budget folds as CANNOT-MEASURE, never as a pass) and the count of arms that
 // failed, so a rebuffer or a skipped arm is a non-zero value rather than prose.
-const playableValues = attempted
-  .filter((r) => r.value !== null && typeof r.value === 'number' && !r.arm.includes(':'))
-  .map((r) => r.value);
-const firstPlayable = playableValues.length ? Math.max(...playableValues) : null;
 const exitCode =
   failed.length === 0 && skipped.length === 0 && invalid.length === 0 &&
     unknown.length === 0 && attempted.length >= 1
     ? 0
     : 1;
+const { firstPlayableMs: summarizeFirstPlayableMs } = await import('./preview-budget-summary.mjs');
 const budgetJson = {
-  first_playable_ms: firstPlayable,
+  first_playable_ms: summarizeFirstPlayableMs(attempted),
+  first_playable_limit_ms: LIMIT_MS,
+  first_playable_comparator: LIMIT_INCLUSIVE ? '<=' : '<',
   arms_failed:
     attempted.filter((r) => !r.ok).length + skipped.length + invalid.length + unknown.length,
   surface: SURFACE,
+  preview_frame_arms: attempted
+    .filter((r) => typeof r.arm === 'string' && /^url:card(?::[1-9]\d*)?$/.test(r.arm))
+    .map((r) => ({
+      arm: r.arm,
+      first_frame_ms: r.value ?? null,
+      passed: r.ok === true,
+      frame_evidence: r.frame_evidence ?? null,
+      note: r.note,
+    })),
   rc: exitCode,
 };
 console.log(`BUDGET_JSON ${JSON.stringify(budgetJson)}`);

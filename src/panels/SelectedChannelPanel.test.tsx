@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SelectedChannelPanel from './SelectedChannelPanel';
 import type { AvatarPlatform } from '../channelAvatars';
@@ -7,6 +7,12 @@ import type { PlatformStyleKey } from '../platformStyles';
 import type { SavedChannel } from '../types';
 
 const avatarProps = vi.hoisted(() => [] as { channel?: string; platform?: string }[]);
+const warmStatusPrefetch = vi.hoisted(() => vi.fn());
+
+vi.mock('../previewWarmStatus', () => ({
+  CHANNEL_WARM_STATUS_BATCH_SIZE: 8,
+  prefetchWarmStatusBatch: warmStatusPrefetch,
+}));
 
 vi.mock('../components/ChannelAvatar', () => ({
   ChannelAvatar: (props: { channel?: string; platform?: string }) => {
@@ -75,6 +81,8 @@ function makeProps(): Props {
     onOpenExplore: vi.fn(),
     frameMode: false,
     url: '',
+    previewOpen: false,
+    appWarmStatusCoversFirstWave: true,
   } as unknown as Props;
 }
 
@@ -84,7 +92,61 @@ function chip(platform: AvatarPlatform): Element {
   return el;
 }
 
-beforeEach(() => { avatarProps.length = 0; });
+beforeEach(() => { avatarProps.length = 0; warmStatusPrefetch.mockReset().mockResolvedValue(new Map()); });
+
+describe('SelectedChannelPanel warm-status wave', () => {
+  it('schedules only the next eight eligible rows after the App wave', async () => {
+    const props = makeProps();
+    props.visibleChannelVideos = Array.from({ length: 18 }, (_, i) => ({
+      id: `vod-${i + 1}`,
+      platform: 'Twitch',
+      title: `VOD ${i + 1}`,
+      duration: 120,
+      duration_string: '2:00',
+      created_at: '2026-11-01T00:00:00Z',
+      views: 0,
+      thumbnail_url: null,
+      url: `https://www.twitch.tv/videos/${i + 1}`,
+      channel: 'cellbit',
+      content_kind: 'vod',
+      platformListIndex: i + 1,
+    }));
+
+    vi.useFakeTimers();
+    try {
+      render(<SelectedChannelPanel {...props} />);
+      await act(async () => { vi.advanceTimersByTime(1_200); await Promise.resolve(); });
+      expect(warmStatusPrefetch).toHaveBeenCalledTimes(1);
+      const [urls, height] = warmStatusPrefetch.mock.calls[0] as [string[], number];
+      expect(urls).toEqual(Array.from({ length: 8 }, (_, i) => `https://www.twitch.tv/videos/${i + 9}`));
+      expect(urls).toHaveLength(8);
+      expect(urls.every((url) => !props.visibleChannelVideos.slice(0, 8).some((v) => v.url === url))).toBe(true);
+      expect(height).toBe(360);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a scheduled status wave when a preview opens', async () => {
+    const props = makeProps();
+    props.visibleChannelVideos = Array.from({ length: 9 }, (_, i) => ({
+      id: `vod-${i + 1}`, platform: 'Twitch', title: `VOD ${i + 1}`, duration: 120,
+      duration_string: '2:00', created_at: '2026-11-01T00:00:00Z', views: 0,
+      thumbnail_url: null, url: `https://www.twitch.tv/videos/${i + 1}`,
+      channel: 'cellbit', content_kind: 'vod', platformListIndex: i + 1,
+    }));
+    vi.useFakeTimers();
+    try {
+      const view = render(<SelectedChannelPanel {...props} />);
+      await act(async () => { vi.advanceTimersByTime(600); });
+      view.rerender(<SelectedChannelPanel {...props} previewOpen />);
+      await act(async () => { vi.advanceTimersByTime(1_000); });
+      expect(warmStatusPrefetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('SelectedChannelPanel platform switcher', () => {
   it('a plain chip click switches platform; the big photo is not a control', () => {

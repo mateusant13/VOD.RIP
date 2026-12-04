@@ -116,6 +116,34 @@ async def test_archive_jobs_title_empty_when_video_row_absent():
 
 
 @pytest.mark.asyncio
+async def test_transcribe_gate_does_not_mark_chat_jobs_blocked(monkeypatch):
+    from services import queue_policy
+
+    monkeypatch.setattr(
+        queue_policy,
+        "transcribe_gate",
+        lambda: {
+            "enabled": False,
+            "plugin_on": False,
+            "setting_on": True,
+            "reason": "plugin_off",
+        },
+    )
+    archive_db.enqueue_job("gate-chat-1", "chat", "twitch", "gate-chat-video")
+    archive_db.enqueue_job("gate-transcribe-1", "transcribe", "twitch", "gate-transcribe-video")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/archive/jobs", timeout=10.0)
+
+    assert resp.status_code == 200
+    rows = {row["id"]: row for row in resp.json()["jobs"]}
+    assert "blocked" not in rows["gate-chat-1"]
+    assert rows["gate-transcribe-1"]["blocked"] == (
+        "plugin transcribe is off, so no worker consumes this queue"
+    )
+
+
+@pytest.mark.asyncio
 async def test_archive_jobs_clear_removes_only_terminal_rows():
     archive_db.enqueue_job("prog-ui-clr-done", "transcribe", "twitch", "prog-1001")
     archive_db.update_job("prog-ui-clr-done", status="done", progress=1)

@@ -10,7 +10,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import GalleryView, { GalleryApiError, toGalleryApiError } from './GalleryView';
+import GalleryView, { GalleryApiError, galleryJoinEntryId, toGalleryApiError } from './GalleryView';
 
 type FetchCall = { url: string; init?: RequestInit };
 
@@ -23,6 +23,9 @@ type Stub = {
   postResult?: unknown;
   postStatus?: number;
   postDetail?: string;
+  hourTitlesPostResult?: unknown;
+  hourTitlesPostStatus?: number;
+  hourTitlesPostDetail?: string;
   statusResult?: (id: string) => unknown;
   cutResult?: unknown;
   cutStatus?: number;
@@ -80,6 +83,12 @@ function stubFetch(stub: Stub): FetchCall[] {
         ? json(stub.postResult ?? { id: 'job-1', status: 'queued', status_url: '/api/gallery/job-1/status' })
         : json({ detail: stub.postDetail ?? 'request refused' }, status);
     }
+    if (url === '/api/gallery/hour-titles' && init?.method === 'POST') {
+      const status = stub.hourTitlesPostStatus ?? 202;
+      return status < 400
+        ? json(stub.hourTitlesPostResult ?? { id: 'titles-1', status: 'queued', status_url: '/api/gallery/titles-1/status' }, status)
+        : json({ detail: stub.hourTitlesPostDetail ?? 'hour-title request refused' }, status);
+    }
     const cutMatch = url.match(/^\/api\/gallery\/([^/]+)\/cut$/);
     if (cutMatch && init?.method === 'POST') {
       if (stub.cutReply) return stub.cutReply();
@@ -123,6 +132,33 @@ beforeEach(() => {
 });
 
 describe('GalleryView', () => {
+  it('refreshes and opens the exact completed context join even when it is beyond the list page', async () => {
+    const downloadId = 'join-download-42';
+    const testDigest = Uint8Array.from({ length: 32 }, (_, index) => index);
+    vi.stubGlobal('crypto', {
+      subtle: { digest: vi.fn().mockResolvedValue(testDigest.buffer) },
+    });
+    const joinId = await galleryJoinEntryId(downloadId);
+    expect(joinId).toBe('context-join-000102030405060708090a0b0c0d0e0f');
+    const calls = stubFetch({
+      entries: [entry('older-entry', 'Older entry')],
+      detail: (id) => id === joinId
+        ? { ...detail(joinId, 'Joined story from search', []), kind: 'context_join', join_segments: [] }
+        : detail(id, id, []),
+    });
+    const onFocusJoinHandled = vi.fn();
+
+    render(<GalleryView
+      focusJoinDownloadId={downloadId}
+      onFocusJoinHandled={onFocusJoinHandled}
+    />);
+
+    expect(await screen.findByRole('heading', { name: 'Joined story from search' })).toBeTruthy();
+    expect(calls.some((call) => call.url === '/api/gallery')).toBe(true);
+    expect(calls.some((call) => call.url === `/api/gallery/${joinId}`)).toBe(true);
+    expect(onFocusJoinHandled).toHaveBeenCalledWith(downloadId);
+  });
+
   it('swaps the chapter list and thumbnail when another stitched video is selected', async () => {
     const alpha = detail('v-a', 'Alpha night', [
       chapter(0, 'Alpha opening', '/thumbs/a0.jpg'),
@@ -206,6 +242,51 @@ describe('GalleryView', () => {
     expect(currentTime).toBe(1234);
     expect(within(chapters).getByText('Playhead 00:20:34')).toBeTruthy();
     expect(calls.some((call) => call.url === '/api/gallery/v-narrative')).toBe(true);
+  });
+
+  it('keeps joined source provenance visible while handing planned file offsets to the cut editor', async () => {
+    const calls = stubFetch({
+      entries: [{
+        ...entry('context-join-42', 'Joined story', 1),
+        kind: 'context_join',
+        video_url: '/api/gallery/context-join-42/video',
+      }],
+      detail: () => ({
+        ...detail('context-join-42', 'Joined story', []),
+        kind: 'context_join',
+        join_segments: [{
+          platform: 'twitch',
+          video_id: 'source-vod-42',
+          channel: 'example_channel',
+          source_title: 'The reveal',
+          source_start_sec: 600,
+          source_end_sec: 615,
+          planned_output_start_sec: 90,
+          planned_output_end_sec: 105,
+        }],
+      }),
+      cutResult: { download_url: `/api/gallery/context-join-42/cut/${'c'.repeat(32)}` },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    render(<GalleryView />);
+
+    const moments = await screen.findByRole('region', { name: 'Joined moments' });
+    expect(within(moments).getByText('twitch · VOD source-vod-42 · example_channel')).toBeTruthy();
+    expect(within(moments).getByText('Source 00:10:00 – 00:10:15')).toBeTruthy();
+    expect(within(moments).getByText('Planned video 00:01:30 – 00:01:45')).toBeTruthy();
+
+    const editor = screen.getByRole('region', { name: 'Cut editor' });
+    fireEvent.click(within(moments).getByRole('button', { name: 'Add joined moment 1 to cuts' }));
+    expect(within(editor).getByText(/00:01:30 – 00:01:45/)).toBeTruthy();
+    fireEvent.click(within(editor).getByRole('button', { name: 'Export 1 cut' }));
+
+    await waitFor(() => expect(calls.some((call) => (
+      call.url === '/api/gallery/context-join-42/cut' && call.init?.method === 'POST'
+    ))).toBe(true));
+    const post = calls.find((call) => call.url === '/api/gallery/context-join-42/cut' && call.init?.method === 'POST');
+    expect(JSON.parse(String(post?.init?.body))).toEqual({
+      ranges: [{ start_sec: 90, end_sec: 105 }],
+    });
   });
 
   it('selects multiple playhead ranges in order and posts them for a native download', async () => {
@@ -439,5 +520,92 @@ describe('GalleryView', () => {
 
     expect(await screen.findByText(/the final boss appears/i, {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.getByRole('region', { name: /chapters/i }).textContent).toMatch(/select a video/i);
+  });
+
+  it('generates an hourly narrative from unique research VODs and renders source provenance', async () => {
+    const calls = stubFetch({
+      entries: [],
+      postResult: { id: 'search-1', status: 'queued', status_url: '/api/gallery/search-1/status' },
+      statusResult: (id) => id === 'search-1' ? {
+        id,
+        status: 'done',
+        text_only: true,
+        events: [
+          { platform: 'twitch', video_id: '111', start_sec: 20, source: 'chat', snippet: 'the knife whispers' },
+          { platform: 'Twitch', video_id: '111', start_sec: 60, source: 'transcript', snippet: 'same source VOD' },
+        ],
+      } : {
+        id,
+        status: 'done',
+        result: {
+          status: 'complete',
+          oracle_status: 'not_run',
+          total_hours: 1,
+          videos: [{
+            platform: 'twitch',
+            video_id: '111',
+            channel: 'cellbit',
+            title: 'Night of the cursed knife',
+            started_at: '2026-11-18T19:00:00Z',
+            hours: [{
+              source_hour: 1,
+              wall_start_at: '2026-11-18T19:00:00Z',
+              timestamp_provenance: 'videos.started_at + source offset',
+              status: 'generated',
+              title: 'The curse moves to the chest',
+              title_source: 'lfm2.5',
+              evidence: [{
+                kind: 'chat',
+                platform: 'twitch',
+                video_id: 'chat-222',
+                requested_platform: 'twitch',
+                requested_video_id: '111',
+                excerpt: 'the knife is back in the chest',
+              }],
+            }],
+          }],
+        },
+      },
+    });
+    render(<GalleryView />);
+
+    fireEvent.change(screen.getByLabelText('Query'), { target: { value: 'cursed knife' } });
+    fireEvent.click(screen.getByLabelText('Só texto'));
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+    expect(await screen.findByText('the knife whispers', {}, { timeout: 5000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate hourly narrative' }));
+
+    await waitFor(() => expect(calls.some((call) => call.url === '/api/gallery/hour-titles' && call.init?.method === 'POST')).toBe(true));
+    const titlePost = calls.find((call) => call.url === '/api/gallery/hour-titles' && call.init?.method === 'POST');
+    expect(JSON.parse(String(titlePost?.init?.body))).toEqual({ videos: [{ platform: 'twitch', video_id: '111' }] });
+    expect(await screen.findByText('The curse moves to the chest', {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.getByText(/Requested source: twitch · VOD 111 · cellbit/)).toBeTruthy();
+    expect(screen.getByText(/Broadcast 2026-11-18 19:00:00 UTC/)).toBeTruthy();
+    expect(screen.getByText(/requested twitch VOD 111 · source twitch VOD chat-222/)).toBeTruthy();
+    expect(screen.getByText(/oracle not_run/)).toBeTruthy();
+  });
+
+  it('shows a typed failure when hourly narrative generation is refused', async () => {
+    const calls = stubFetch({
+      entries: [],
+      postResult: { id: 'search-1', status: 'queued', status_url: '/api/gallery/search-1/status' },
+      hourTitlesPostStatus: 503,
+      hourTitlesPostDetail: 'local model unavailable',
+      statusResult: (id) => ({
+        id,
+        status: 'done',
+        text_only: true,
+        events: [{ platform: 'twitch', video_id: '111', start_sec: 20, source: 'chat', snippet: 'the knife whispers' }],
+      }),
+    });
+    render(<GalleryView />);
+    fireEvent.change(screen.getByLabelText('Query'), { target: { value: 'cursed knife' } });
+    fireEvent.click(screen.getByLabelText('Só texto'));
+    fireEvent.click(screen.getByRole('button', { name: /start/i }));
+    expect(await screen.findByText('the knife whispers', {}, { timeout: 5000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate hourly narrative' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('503: local model unavailable');
+    expect(calls.some((call) => call.url === '/api/gallery/hour-titles' && call.init?.method === 'POST')).toBe(true);
   });
 });

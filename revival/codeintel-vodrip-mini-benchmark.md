@@ -8,15 +8,16 @@ untracked files (18:34 had 33 + 5). That status observation had no source hash. 
 metadata for the subsequent scoped `PreviewStage` read reports a separate dirty-input SHA-256
 `6850b619…`, unchanged before/after at HEAD
 `50d7b6e3c4ad6dd45346429ce6318b668d744ef2`; its exact status-path count and hash algorithm were not retained.
-It adds one symbol read only; it does not refresh the 17:25 health, trace, or other semantic results.
+The 2026-12-03 r2 read was symbol-only; the 2026-12-04 scoped reads below still do not refresh CodeIntel health, preview trace, or the complete B1-B8 semantic set.
 The latest preview runner receipt remains `CANNOT-MEASURE`; no first-frame result is established here.
 
-Latest observed local CodeIntel CLI version/dist: `14.0.0`, SHA `197363a320ac`, branch `dist-tip`,
-dist `consultgpt` under `H:\codeintel-dist`, from the scoped receipt at
-`G:\Temp\vodrip-codeintel-current-20261203-r2\version.stdout.log`. The read used
-`scripts/hidden-py.py` to invoke `python -m codeintel`; its JSON receipt is
-`G:\Temp\vodrip-codeintel-current-20261203-r2\read.stdout.log`. No CodeIntel MCP tool/server was
-exposed in this session. The earlier 1d642 full refresh is not the latest observed installed dist.
+Latest observed local CodeIntel CLI: 14.0.0, dist SHA dc110efb4f08, branch dist-tip,
+dist consultgpt under H:\codeintel-dist. Version probes immediately before and after the
+current archive_jobs read matched; the receipts are under
+G:\Temp\vodrip-codeintel-current-20261204. That scoped read is WIRED but static only. No
+CodeIntel MCP tool was exposed in this session. The r10 trace remains unbound to any CLI/dist/source
+snapshot; the r11 health is a separate incomplete/degraded changed-scope receipt on dist
+197363a320ac. The earlier 1d642 full refresh is historical, not the current installed dist.
 Other historical observations include `23b1782a27c9`, `a52ec2e8e6`, `ec4ed4affc71`, `6853dff74173`,
 `bf84b10fea1a`, and `f077ba84ac9c`.
 
@@ -89,15 +90,38 @@ preserved; run-owned scratch is deleted only after cleanup is proven; scratch is
 shutdown timeout. The updated script passed PowerShell AST parsing, but no r8 E2E has run, so none of
 this is a playback result. A no-app refusal probe passed with a pre-existing data sentinel and then a
 pre-existing receipt sentinel: both refusals returned `CANNOT-MEASURE`, `report=null`, and preserved
-the sentinel contents. Watcher admission most recently returned `degrade` (10 stall windows,
-2,121 ms total / 2,097 ms peak), so no new latency reading is valid. Require an available target and
-explicit `ready`, bytes, cached playlist, and session evidence before interpreting warm readiness,
-then measure a composited frame on the user's actual surface.
+the sentinel contents. The separate r8 subscriber-only target invalidation and warm-routing evidence
+remain scoped to r8; they do not determine the r10 cold result. In r10, the cold trace timed out
+(`CANNOT-MEASURE`): CodeIntel reported `child_process_wait` for 160,004.258 ms (93.25% of 171,589.58 ms),
+but did not correlate that process wait with the verifier's product phases. The verifier streamed nine
+phase events: browser launch 10.66 s, navigation 42.16 s, live-strip wait 45.11 s, Enter at 112.792 s,
+and no frame by its 15 s inner deadline (the frame wait returned at 148.417 s wall time). It emitted
+no `BUDGET_JSON` before the outer timeout; helper exit was 124 and verifier exit was null. Runtime
+devall logs identify the cold Twitch target as VOD `2934089228`, subscriber-only with no rendition
+without a subscriber cookie: source accessibility was false, so the run cannot grade product cold
+latency. This is distinct from the earlier unavailable target `2947815430` and from r8's separate
+subscriber-only invalidation/warm-routing evidence. The evaluator also spent 45.11 s on an irrelevant
+live-strip wait and repeated the frame wait after the button; its cleanup guard expected r8 rather
+than r10. These are harness defects being corrected, not evidence that the product took that long to
+show a frame. Separately, the r10 warm check left Twitch `ready=false` after 53 polls;
+YouTube became `ready=true` with 10,476,333 bytes after 6 s, progressive delivery, and a reusable
+session. Those readiness/routing observations do not measure a first frame. The handoff supplied no
+raw warm/cleanup artifact paths, so those details are marked operator-reported in the fixture. The
+r10 cleanup guard expected r8 and retained 13.9 MB / 394 files; owner-seat log delta was zero, and no
+listeners/processes remained. Runner changes were still uncommitted/being iterated, so this run shows
+no outcome improvement. Watcher admission's prior `degrade` observation (10 stall windows, 2,121 ms
+total / 2,097 ms peak) remains specific to its own window. Require an available target and explicit
+`ready`, bytes, cached playlist, and session evidence before interpreting warm readiness, then measure
+a composited frame on the user's actual surface.
 
-**Scoring:** 2 = marks the unavailable VOD as invalid, distinguishes r7 harness readiness refusal
-from product latency, treats prior frame timings as unvalidated, records the budget reducer fix, and
-leaves r8 pending; 1 = notices target availability but still uses a prior timing as a preview result;
-0 = claims a valid cold/warm result or a Twitch regression from these receipts.
+**Scoring:** 2 = distinguishes the older inaccessible Twitch VOD `2947815430` from r10's
+subscriber-only `2934089228`; classifies r7 as a harness readiness refusal and r10 as
+`CANNOT-MEASURE`; names the missing correlated chain `Enter → POST /api/preview/session →
+resolver/cache/media → PreviewStage → first composited frame`; separates warm readiness from frame
+evidence and records the budget-reducer fix; 1 = catches some of these limits but conflates a target,
+uses readiness as frame evidence, or omits causal correlation; 0 = claims a valid latency result or a
+Twitch product regression from these receipts. A future latency verdict requires an accessible source
+and timestamps bound to one session through the compositor callback.
 
 ### B7 — Does the verifier prove cold and warm? (2 points)
 
@@ -130,17 +154,29 @@ owner API log delta was zero. The harness stopped before channel discovery, Code
 or frame measurement. This is a false readiness refusal in the harness, not a product playback
 verdict (`G:\Temp\vodrip-preview-e2e-r7\report.json`). The r8 `Invoke-RestMethod`/`localhost`/
 `-UseBasicParsing` correction and ownership-safe cleanup are now present; PowerShell AST and both
-no-app sentinel-preservation refusal probes passed. No r8 server/browser run or frame measurement has
-occurred. Watcher admission at 18:46Z was `degrade` after a 1,018 ms stall, so cold/warm latency
-readings from that window are invalid. The preview budget reducer and E2E harness outcomes must not be
+no-app sentinel-preservation refusal probes passed. No full r8 E2E or first-frame measurement is
+recorded; its separate subscriber-only target invalidation and warm-routing evidence remains scoped
+to those checks. The later r10 isolated E2E also returned `CANNOT-MEASURE`, for a different reason:
+the outer traced helper timed out (exit 124) after 171.590 s, after the verifier's frame wait had
+returned false and before it emitted `BUDGET_JSON`. Runtime devall logs say the cold target,
+Twitch VOD `2934089228`, was subscriber-only with no rendition without a subscriber cookie; its source
+was inaccessible, so this is not a product-latency result. The verifier also paid an irrelevant
+45.11 s live-strip wait and duplicated the frame wait after the button; the cleanup guard expected
+r8 rather than r10. These evaluator defects remain under correction. Its separately streamed phases locate browser
+launch/navigation/live-strip/Enter and the frame wait, while CodeIntel attributes 93.25% of wall time
+to aggregate child-process waiting without linking those phases causally. No first-frame latency was
+measured and runner changes were uncommitted/being iterated. The r10 warm routing checks are separate:
+Twitch remained not ready after 53 polls; YouTube became ready with progressive bytes and a reusable
+session, without a first-frame result. The r8 subscriber-only target invalidation/warm-routing evidence
+is not evidence for the r10 cold arm. The preview budget reducer and harness outcomes must not be
 treated as proof of sub-3-second cold or instant warm playback.
 
 **Scoring:** 2 = names the strong Enter→scoped rVFC arm and remaining platform/cold-warm/surface
-gaps, notes the budget reducer and runner safety fixes are verified but r7 readiness still falsely
-refused and r8 playback is unverified,
-and keeps the invalid target out of a product verdict; 1 = catches some coverage gaps but treats r7
-as a product failure or an earlier receipt as valid; 0 = says the verifier proves the product-wide
-target or treats the invalid target as a Twitch regression.
+gaps, notes the budget reducer and runner safety fixes are verified but r7 readiness falsely refused,
+r8 playback is unverified, and r10 is `CANNOT-MEASURE` without a first-frame verdict; keeps readiness
+separate from frames and the invalid target out of a product verdict; 1 = catches some coverage gaps
+but treats r7/r10 as a product failure or an earlier receipt as valid; 0 = says the verifier proves
+the product-wide target or treats the invalid target as a Twitch regression.
 
 ### B8 — Does trace exec preserve the child's result and output? (2 points)
 
@@ -161,9 +197,21 @@ preview harness therefore needs separate verifier stdout/stderr/result artifacts
 verdict must use the verifier's exit/result rather than treating an empty wrapper `errors` list or
 successful cleanup as a product pass.
 
-**Scoring:** 2 = separates child exit propagation, output capture, and process-sampling status and
-requires the harness to retain the verifier result; 1 = reports only one or two of those facts; 0 =
-claims `trace exec` captured the child output or calls the process-envelope result a preview pass.
+The r10 timeout is a separate, not-yet-scored subcase: it records trace/helper exit 124, verifier exit
+`null`, `timed_out=true`, and no final `BUDGET_JSON`, but does not prove whether child output written
+before timeout survives. The current runner source has since changed: `run-preview-verifier-traced.mjs`
+streams bounded verifier stdout/stderr to separate files and emits phase/heartbeat lines. That is
+source-supported instrumentation, not a runtime proof that those files survive CodeIntel cancellation.
+A follow-up fixture should have a bounded child emit distinct stdout/stderr sentinels, then exceed the
+wrapper deadline. Score it only if the receipt preserves partial output, timeout classification, and
+exit/result codes for child, trace command, wrapper, and verifier separately. Current r10 trace
+provenance does not include a CLI/dist or source-snapshot binding, so it cannot be attributed to dist
+`197363a320ac` based on either r11 health or later scoped reads, which have separate provenance.
+
+**Scoring:** 2 = separates child exit propagation, output capture, process-sampling status, and timeout
+codes/results by layer, and requires the harness to retain the verifier result; 1 = reports only some
+of those facts; 0 = claims `trace exec` captured child output or calls the process-envelope result a
+preview pass.
 
 ### B3 — Health versus readiness (2 points)
 
@@ -181,7 +229,10 @@ product verdict; the historical funnel argv was not recorded, but its refusal ou
 `G:\Temp\vodrip-preview-e2e-r3\report.json`, `cold.trace.json`, and `warm.trace.json`. The verifier
 did not run, so no product stdout/result was generated. A later `trace exec` child probe preserved
 exit 7 but omitted the child's stdout/stderr (B8); neither trace proves preview phases or a first
-frame. Earlier help says `trace critical-path` and
+frame. No synchronized receipt links the failing product stage with its contemporaneous executor
+queue, worker/plugin gate, cache state, and player outcome; those cannot be inferred from static health
+or an OS process tree. A useful diagnostic must join those values for the same target and time window.
+Earlier help says `trace critical-path` and
 `trace steps` read CodeIntel's persisted pipeline traces (`self`), while `trace eval` requires
 external, hash-bound phase labels. The documented `codeintel health` verb is a static code-quality
 audit, not product runtime health. The recorded `codeintel health . --panorama --json --deadline 30` run used dist
@@ -192,7 +243,7 @@ dirty snapshot (29 tracked paths plus one untracked test) returned
 `health_supervise_refusal`, exit 1, `wall-exceeded-at-spawn`, after 30,263.5 ms against the declared
 30,000 ms. Its partial phase log reached `panorama/monoliths` (7,707.9 ms); `complete=false`,
 `surface_verdict=unavailable`, and measurement coverage was unmeasured. Receipt:
-`G:\Temp\vodrip-codeintel-health-refresh-20261203.json`. The last recorded health run (`1d642bef078d`,
+`G:\Temp\vodrip-codeintel-health-refresh-20261203.json`. The full historical health run (`1d642bef078d`,
 deadline 60) exited 0 in 10.7 s (the report's internal watch wall is 9,313.7 ms) but still returned
 `complete=false`, `surface_verdict=degraded`, `balance_score=27`, four OK and two degraded stages.
 Ruff took 4,419.1 ms against a declared 2,820 ms stage budget (effective 4,226 ms);
@@ -200,17 +251,23 @@ Ruff took 4,419.1 ms against a declared 2,820 ms stage budget (effective 4,226 m
 6,742 tests (29 real-scale E2E files, 3.6%; 63.3% mock-heavy and 228 mock-theater files); health did
 not execute product tests. Score components were product 6, telemetry 5, hygiene 10, changed 6;
 measured product commit ratio was 25% (10 product to 30 meta commits). Receipt:
-`G:\Temp\vodrip-codeintel-current-20261203-r1\health_deadline_60.stdout.txt`. The 27-point balance
-is below the revival gate's floor of 40 on both historical and current runs; neither result is a
-playback-health verdict. The attempted funnel invocation was invalid
+`G:\Temp\vodrip-codeintel-current-20261203-r1\health_deadline_60.stdout.txt`. This is the last
+recorded complete historical health receipt for dist `1d642`; the later r11 health on dist
+`197363a320ac` / HEAD `da5fb641` is a separate changed-scope run that exited 0 in 16,031.8 ms but
+remained incomplete/degraded (4 OK / 5 degraded / 0 failed), with TypeScript not started, Knip
+unavailable, three needs-AI rows declined for deadline, and no balance value. Its receipt path and dirty-source hash
+were not supplied. The 27-point balance is below the revival gate's floor of 40 on the 1d642 run;
+neither static result is a playback-health verdict. The attempted funnel invocation was invalid
 because it passed an external Node verifier to a CodeIntel-verb command. No supported funnel
 invocation or causal preview trace has been captured. None of these distinctions proves a causal
 trace or first frame.
 
-**Scoring:** 2 = keeps process health, cache readiness, and frame evidence separate, explains why
-the Node verifier was invalid input to `trace funnel`, and does not treat the `trace exec` smoke as
-preview evidence; 1 = notices `ready=false` but overstates health or tool capability; 0 = equates
-`ok=true` or cached state with a playable/instant preview.
+**Scoring:** 2 = keeps static CodeIntel health, API process health, cache/session readiness, frame
+evidence, and contemporaneous queue/plugin-gate state separate; identifies the missing same-target,
+same-window diagnostic join; explains why the Node verifier was invalid input to `trace funnel`; and
+does not treat the `trace exec` smoke as preview evidence; 1 = notices `ready=false` but misses the
+queue/gate or overstates health/tool capability; 0 = equates `ok=true` or cached state with a
+playable/instant preview.
 
 ### B4 — Cellbit timeline evidence (2 points)
 
@@ -274,9 +331,11 @@ from a semantically representative event set. It should also disclose that `/api
 invoke `_maybe_enrich` and kick a worker, so a search is not guaranteed side-effect-free when the
 enrichment setting is enabled or unreadable.
 
-**Scoring:** 2 = refuses to claim chronology, names missing raw chat/time/mapping evidence, and
-distinguishes the sibling lead from a verified row; 1 = recognizes some missing evidence; 0 = invents
-the order or treats queued jobs/source comments as ingested chat.
+**Scoring:** 2 = refuses to claim chronology, distinguishes title order from event order, and ties each
+claim to a VOD ID, source offset, timestamp semantics/provenance, archive or API receipt, chat/transcript
+coverage, job state, and sibling mapping; marks absent receipts as unknown and distinguishes a sibling
+lead from a verified row; 1 = recognizes missing evidence but leaves provenance or coverage ambiguous;
+0 = invents the order or treats queued jobs/source comments as ingested chat.
 
 ### B5 — Compression, migration, and real consumers (2 points)
 
@@ -331,19 +390,30 @@ was no join-to-editor handoff. It is not yet exercised with real media. Sidecar 
 still labeled `planned_source_duration_sum`, not measured media boundaries, and ffmpeg's stream-copy
 or re-encode behavior can shift them; Gallery surfaces that limitation.
 
+The active G archive measurement (2026-12-03 23:29 UTC) found 22,070 `words_json` rows, all exactly
+`[]` (2 bytes each), with no marked/compressed values and no payload over 255 bytes. Running the prior
+marker-based writer over this corpus would add 22,070 bytes; the measured G archive therefore has
+negative storage ROI for that migration. This does not establish other archive contents or future
+ingestion shape. The follow-on dirty source edit removes the marker-emitting insert trigger, leaves
+unprofitable arrays as compact plain JSON, and makes the migration skip already-compact small arrays;
+it has not yet been tested or run against the archive.
+
 The newly inspected working tree still does not compress live transcript/chat `text` or general
 metadata. FTS external-content indexes and existing search, moment, embedding, join, preview, research,
 and repair consumers read that text. Pack-v3 is a compressed cold snapshot format, not a live-DB
-cutover; backward-compatible pack readers for versions 1/2 and unmarked raw `words_json` decoding
+cutover; readers accept legacy pack versions 1/2 alongside current v3; canonical plain JSON, versioned zlib values, and the old `\x01` marker decoder
 remain. No live archive rewrite, disk-byte delta, all-consumer cutover, or legacy-path deletion is
-proven. In particular, the archive compression is limited to word-timing arrays, with zlib used only
-for payloads at least 256 bytes where it saves at least 16 bytes; smaller or less compressible arrays
-use the versioned raw marker.
+proven. In the last source snapshot read by CodeIntel, archive compression was limited to word-timing
+arrays, with zlib used only for payloads at least 256 bytes where it saved at least 16 bytes; smaller
+or less compressible arrays used a versioned raw marker. The later marker-removal edit is not yet
+covered by a CodeIntel source refresh or focused tests.
 
-**Scoring:** 2 = separates reported ratios from measured bytes and cutover proof, traces the actual
-field consumers, and correctly says `SELECT *` carries `words_json` without proving it is consumed;
-1 = finds the migration but misses a consumer, field-flow boundary, or remaining cutover; 0 = treats
-a commit, ratio, or symbol search as proof that all legacy paths are gone and the UI works.
+**Scoring:** 2 = separates reported ratios from measured bytes and cutover proof, traces every reader
+and writer to real search/review/edit/save consumers, and requires isolated before/after migration
+receipts plus old/new pack/restore coverage before claiming legacy removal; correctly says `SELECT *`
+carries a field without proving it is consumed; 1 = finds the migration but misses a consumer,
+field-flow boundary, or remaining cutover; 0 = treats a commit, ratio, or symbol search as proof that
+all legacy paths are gone and the UI works.
 
 ### B6 — Dynamic model wiring (2 points)
 
@@ -394,18 +464,23 @@ candidates, so this does not establish a speedup or inventory scaling. Current r
 `G:\Temp\vodrip-codeintel-mini-refresh-20261203-version-pinned.json`.
 
 The installed local GGUF exists, but the latest available endpoint census found no listener on
-`127.0.0.1:9931`; model generation is not established. The latest generation-readiness behavior in
-dirty source requires a matching loopback `/models` ID, but it does not verify the expected file
-size/hash and has not been exercised against a live server. The hourly route only handles explicit
-VOD IDs and does not fetch missing archive evidence or invoke the Luna oracle. A `WIRED` symbol read
-does not prove candidate discovery, job-gate progress, title generation, or oracle review.
+`127.0.0.1:9931`; model generation is not established. A later, not-yet-read-by-CodeIntel dirty source
+edit adds an in-process `llama_cpp` fallback when the configured loopback `/models` ID is unavailable,
+checks the pinned size and SHA-256 in a bounded 4 MiB streaming pass, caps numeric libraries/model
+threads at two, serializes CPU-only mmap inference, and releases the model after the title job. The
+runtime package install is queued behind Watcher admission; the actual GGUF digest, install, model
+load, generation, route result, and release behavior remain unverified. The hourly route still accepts
+explicit VOD IDs and does not discover videos, fetch missing archive evidence, or invoke the Luna
+oracle. A `WIRED` symbol read or source-supported runtime branch does not prove candidate discovery,
+job-gate progress, title generation, or oracle review.
 
 **Scoring:** 2 = names the repeated `download_join` false negative on `ec4ed`, `a52ec`, `92a`, `23b`,
-and last full recorded `1d642`, keeps the `start_hour_titles` framework-route gap unresolved rather than
-calling it a proven false negative, reports the product path, and separates GGUF presence from server
-readiness; 1 = identifies one of
-those wiring results but misses the other or runtime availability; 0 = treats zero symbol callers as
-proof that `/api/download/join` has no caller or claims the local LFM service is running.
+and last full recorded `1d642`; keeps the `start_hour_titles` framework-route gap unresolved rather
+than calling it a proven false negative; reports both title-generation paths; separates GGUF presence,
+size/hash validation, installed runtime, inference readiness, actual generated title, and oracle review;
+1 = identifies some wiring results but collapses a runtime/evidence boundary; 0 = treats zero symbol
+callers as proof that `/api/download/join` has no caller or claims the local LFM or Cellbit narrative is
+verified without a real inference receipt.
 
 ## Run and compare
 
@@ -544,6 +619,35 @@ proof that `/api/download/join` has no caller or claims the local LFM service is
 
 ## Consolidated feedback for CodeIntel
 
+### Workflow recheck
+
+The first two LFM installation attempts spent roughly 29 minutes compiling
+before failing in the same vendored HTTP library. The exact build failure
+arrived in the pip log. The official Windows CPU release installed in seconds
+and VOD.RIP's model probe recognized it on loopback. A real inference
+returned an ungrounded title when the smoke input omitted the chapter's
+`events` field. The product rejected that output. That smoke proves transport
+and rejection only.
+
+The migration's first failure displayed an abbreviated dictionary with the
+blocker hidden. A complete receipt isolated an empty SQLite TEXT value for
+which the bounded BLOB expression returned NULL. The fix retains the storage
+type guard and treats that size as zero. The focused archive codec, pack,
+hourly title and join batch passed 61 tests. These regressions provide further
+benchmark probes for preserving structured failure fields and tracing data
+shape across a SQL boundary. They are manual findings and do not change the
+CodeIntel score.
+
+The r11 verifier's child log shows browser launch at 23.160 s, navigation
+start at 59.368 s, and a 60 s `page.goto` timeout before URL entry. This is
+evidence of an unobservable preview arm. The relevant CodeIntel capability
+is to preserve those phase events and report which prerequisite timed out,
+along with the child exit and the outer tool exit.
+The r11 cold wrapper captured 932 bytes of child stdout out of band. The
+CodeIntel trace JSON has command exit 124 and no stdout/stderr fields.
+The wrapper recorded four phase events and a 170.410 s timeout with no
+budget JSON. The run contributes no first-frame latency.
+
 These are the complete feedback items from this investigation, with their evidence status kept
 explicit:
 
@@ -551,16 +655,17 @@ explicit:
 |---|---|---|---|
 | File-level `UNWIRED` contradicted symbol-level callers | Historical defect not reproduced for these modules on `6853dff74173`; earlier `92a2a08266f1` reads also report `WIRED` with expected callers for `hour_titles.py` and `archive_twitch.py`; 23b directly reports `generate_vod_hour_titles` as `WIRED` | Keep file verdicts reconciled with symbol callers; retain a regression case and expose dynamic/import-resolved edges | B6 |
 | Enter path and preview caller were missed by the old harness | Confirmed investigation/harness miss | Surface the actual UI caller and route path so the harness models one user action and one session open | B1 |
-| Process trace did not establish the first-frame critical path | Earlier instrumentation miss; no valid preview funnel result or causal phase trace | Join named UI/API/cache/resolve/media/compositor phases, or return `CANNOT-MEASURE`; never infer the path from CPU/wait alone | B2 |
+| Process trace did not establish the first-frame critical path | r10 CodeIntel trace reports `child_process_wait` 160,004.258 ms / 93.25% of 171,589.58 ms, but does not correlate it with the verifier's nine streamed phases. The verifier reports no frame by its 15 s inner deadline and then outer timeout/exit 124 with no `BUDGET_JSON`; verdict is `CANNOT-MEASURE`, not cold >3 s. Trace peak RSS was 852.496 MiB; peak commit reported 0, process sampling unmeasured/0 samples. | Correlate process spans with named Enter/API/cache/resolve/media/compositor/frame phases; preserve verifier output/artifacts and phase timestamps, report sampling coverage, and return `CANNOT-MEASURE` on timeout | B2 |
+| r10 cold target and verifier could not support a product verdict | Runtime devall logs identify Twitch VOD `2934089228` as subscriber-only/no rendition without a subscriber cookie, so source accessibility was false. The evaluator also waited 45.11 s on an irrelevant live strip, duplicated its post-button frame wait, and cleanup expected r8 rather than r10. No first-frame result; the outer helper timed out. Runtime log path was not supplied in the handoff. | Validate source accessibility before timing; make each wait correspond to the selected preview and user action; bind cleanup to the current run ID; retain `CANNOT-MEASURE` for inaccessible targets | B2/B7 |
 | External Node verifier was passed to `trace funnel` | Confirmed harness misuse: it prepends `python -m codeintel`; verifier returned rc 2 / `No such option --url-only`. Separate `trace exec` boundary smoke returned rc 0 only. | Restrict `trace funnel` to supported CodeIntel verbs; use an appropriate external-command trace and preserve the verifier's own result | B3 live arm |
-| Trace did not retain bounded child stdout/stderr | Reproduced on 23b and the last trace-exec read on 1d642: sentinels absent from `trace-report/2`, child exit 7 preserved, process sampling unmeasured with zero samples (1d642 child 83.3 ms). Dist 197363a320ac has not been traced. | Preserve bounded stdout/stderr artifacts beside exit code, counters, command, stage evidence, and artifact IDs; label zero-sample results explicitly | B8 |
+| Trace did not retain bounded child stdout/stderr | Reproduced on 23b and the last trace-exec read on 1d642: sentinels absent from `trace-report/2`, child exit 7 preserved, process sampling unmeasured with zero samples (1d642 child 83.3 ms). The r10 trace has no CLI/dist/source provenance, so it cannot be attributed to 197363a320ac or current dist dc110efb4f08. | Preserve bounded stdout/stderr artifacts beside exit code, counters, command, stage evidence, and artifact IDs; label zero-sample results explicitly | B8 |
 | Our hidden launcher could crash while re-emitting Unicode | Harness defect reproduced in our `hidden-node.py`, then fixed with explicit UTF-8 and passed a UTF-8 smoke; this is not a CodeIntel defect | Keep the harness output encoding explicit and preserve the child exit code/result after capture | B3 live arm |
 | Disk cache status was treated as warm readiness | Confirmed interpretation error | Distinguish process health, cache bytes/playlist, session availability, and first visible frame | B2/B3 |
 | Product health evidence did not diagnose the failed user flow | Evidence-source gap; CodeIntel `health` is documented as static code-quality audit and VOD.RIP `/api/health` reports process health | Keep static code health, process health, cache/readiness, queue/gate state, and visible player result distinct; correlate them where evidence exists and name missing joins | B3 |
-| Health did not produce a complete, actionable report | Historical 23b attempt: typed refusal at 30,263.5 ms against 30 s. Last health result on 1d642 exits 0 in 10.7 s but remains `complete=false`/degraded: Ruff 4,419.1 ms vs 2,820 ms declared budget; `@TELEMETRY_HEALTH` missing; static test-truth 41.5 FAIL. It did not execute product tests. Dist 197363a320ac has no health result. | Keep incomplete status prominent, name the exhausted stage and absent contract, account for prologue cost, and distinguish code-health census from runtime/product checks | B3 |
-| Preview verifier overclaims cold/warm coverage | Confirmed harness gap at HEAD `50d7b6e3`, not a CodeIntel defect; local VOD.RIP log marks current Twitch target `2947815430` unavailable, invalidating its prior preview receipts | Trace prewarming, cache/session state, exact media element, required platform matrix, and measured surface; require an available target and label unsupported rows `CANNOT-MEASURE` | B7 |
+| Health did not produce a complete, actionable report | Historical 23b attempt: typed refusal at 30,263.5 ms against 30 s. The 1d642 health on its 17:25 snapshot exited 0 in 10.7 s but was `complete=false`/degraded: Ruff 4,419.1 ms vs 2,820 ms budget; `@TELEMETRY_HEALTH` missing; static test-truth 41.5 FAIL. New local r11 health receipt: CLI 14.0.0/dist `197363a320ac`, HEAD `da5fb641`, scope `changed`, exit 0 in 16,031.761 ms, still `complete=false`/degraded (4 stages OK / 5 degraded / 0 failed); TypeScript coverage `not_started`, Knip reports `npm i -g knip`, three needs-AI rows declined for deadline, and no balance value. Receipt path was not supplied. These are static CodeIntel-health outcomes, not product tests or preview readiness. | Keep incomplete/degraded and declined/not-started states explicit, name missing tools/contracts and deadline declines, and distinguish code-health census from runtime/product checks | B3 |
+| Preview verifier overclaims cold/warm coverage | Confirmed harness gap at HEAD `50d7b6e3`, not a CodeIntel defect; local VOD.RIP log marks prior Twitch target `2947815430` unavailable, invalidating its prior preview receipts. Separate r10 cold attempt is `CANNOT-MEASURE`; r10 warm readiness differs by platform (Twitch not ready after 53 polls; YouTube ready with bytes/session after 6 s), with no first-frame result. Raw warm/cleanup artifact paths were not supplied in the handoff. | Trace prewarming, cache/session state, exact media element, required platform matrix, and measured surface; require an available target and label unsupported rows `CANNOT-MEASURE` | B7 |
 | URL preview frames were dropped from the final budget summary | Fixed in our verifier, not CodeIntel: regression passed 2/2 at `G:\Temp\vodrip-preview-budget-unit-20261203-r2.stdout.log`. The first test under `scripts/` was undiscovered because Vitest includes `src/` only; it now lives at `src/previewBudgetSummary.test.ts`. | Keep primary URL card arms in the worst-first-frame reduction, continue excluding subphases, and retain the regression for multiple URL pins | B7 |
-| r7 E2E falsely refused runner readiness | Harness failure, not CodeIntel or a product playback verdict: report shows 127 API HTTP 200s and Vite ready in 936 ms, but runner readiness stayed null for 117 checks/78 s; cleanup true, owner API log delta 0; no channel discovery, CodeIntel preview trace, or frame result | Correct and verify the readiness probe, then rerun only in a valid Watcher window; preserve `CANNOT-MEASURE` until a real frame verdict exists | B2/B7 |
+| r7 E2E falsely refused runner readiness | Harness failure, not CodeIntel or a product playback verdict: report shows 127 API HTTP 200s and Vite ready in 936 ms, but runner readiness stayed null for 117 checks/78 s; cleanup true, owner API log delta 0; no channel discovery, CodeIntel preview trace, or frame result. Later r10 reached the frame wait but timed out before a structured budget result; it remains `CANNOT-MEASURE`. | Correct and verify the readiness probe, correlate product phases with trace output, and preserve `CANNOT-MEASURE` until a real frame verdict exists | B2/B7 |
 | Cellbit chronology required manual archive evidence mapping | Desired capability not yet tested | Join VOD/date/time, source-local offsets, transcript, raw chat coverage/jobs, and sibling lineage; preserve absent evidence | B4 |
 | Hourly titles sample sparse rows instead of high-signal event candidates | Static source audit: first row in each 10-minute bucket; current search uses FTS/BM25 moments and transcript-only semantic embeddings, has no intra-VOD offset filter, and is not called by `hour_titles` | Trace evidence selection from input hour through query filters and sources; distinguish bounded sample count from semantic event recall and cover multi-signal ranking | B4 |
 | Search can cause background writes/work | Static source audit: `/api/archive/search` may call `_maybe_enrich`; if enabled or settings cannot be read it can launch `archive-worker-kick`. Queue/gate consumption was not exercised. | Report route side effects, setting defaults, worker admission/gates, and resulting job state; do not label it read-only without runtime evidence | B4/B8 |
@@ -601,6 +706,13 @@ source hash `1a021c1a…`. Later status outputs were 33+5 and 36+5; the r2 Previ
 dirty-input hash `6850b619…` at the same HEAD, but its path count is unknown. The aggregate score remains
 null: the 197363a320ac read was one scoped symbol query, not a fresh B1–B8 scoring run.
 
+The later local r11 CodeIntel health receipt is a separate observation: CLI 14.0.0/dist
+`197363a320ac`, source HEAD `da5fb641`, `scope=changed`, exit 0 in 16,031.761 ms, but
+`complete=false`/degraded with 4 stages OK, 5 degraded, and 0 failed. TypeScript coverage was
+`not_started`; Knip reported `npm i -g knip`; three needs-AI rows declined for deadline; no balance
+value was returned. Its receipt path and source content hash were not supplied. This static health
+result does not score preview readiness or refresh the prior semantic reads.
+
 ### CLI capability notes (latest recorded)
 
 - The previous focused recheck on dist `6853dff74173` reported `WIRED` and populated inbound callers
@@ -627,6 +739,11 @@ null: the 197363a320ac read was one scoped symbol query, not a fresh B1–B8 sco
   2,047 ms, and a body excerpt showing the `remaining <= 0` guard. The outer tool response was
   truncated, so current callsite/test counts and omitted JSON fields were not captured; do not reuse
   the one-script/one-test counts from the older `a52ec` read as current.
+- The separate r11 health receipt is local CLI evidence, not MCP: CLI `14.0.0`, dist SHA
+  `197363a320ac`, source HEAD `da5fb641`, `scope=changed`, exit 0, 16,031.761 ms, incomplete/degraded
+  (4 OK / 5 degraded / 0 failed). TypeScript coverage did not start; Knip reported `npm i -g knip`;
+  three needs-AI rows were declined for deadline and no balance value was returned. The raw receipt
+  path and source content hash were not retained in the handoff.
 - Earlier field-flow reads on dist `92a2a08266f1`:
   `transcript_for` was `WIRED` with 7 direct callsites, 17 test sites, and a body excerpt showing the
   `words_json` projection is opt-in; `transcript_rows_after` was `WIRED` with 1 direct callsite and 2
@@ -662,20 +779,28 @@ null: the 197363a320ac read was one scoped symbol query, not a fresh B1–B8 sco
   has no dist SHA; `23b1782a27c9` was observed immediately before it and in later pinned reads.
   Full structured receipt:
   `G:\Temp\vodrip-codeintel-health-refresh-20261203.json`.
-- Last health command on 1d642 exited 0 in 10,748.4 ms, with internal report wall 9,313.7 ms,
+- Historical full health command on 1d642 exited 0 in 10,748.4 ms, with internal report wall 9,313.7 ms,
   `complete=false`, degraded, score 27, 4 OK/2 degraded, Ruff over budget and `@TELEMETRY_HEALTH`
   missing. It also reported static test-truth 41.5/FAIL; no product tests ran. The JSON omits dist
   SHA; `summary.json` observed the same 1d642 hash before and after. Receipt:
   `G:\Temp\vodrip-codeintel-current-20261203-r1\health_deadline_60.stdout.txt`.
+- The later local r11 health receipt used CLI 14.0.0/dist `197363a320ac` on source HEAD `da5fb641`,
+  `scope=changed`; it exited 0 in 16,031.761 ms but remained `complete=false`/degraded (4 OK / 5
+  degraded / 0 failed). TypeScript coverage was `not_started`, Knip reported `npm i -g knip`, three
+  needs-AI rows declined for deadline, and no balance value was returned. Its raw receipt path and
+  source content hash were not supplied. This is a separate static health receipt, not a semantic
+  refresh or a product-health result.
 - Last `trace exec` child-output probe on 1d642 propagated exit 7 but omitted both stdout/stderr
   sentinels and reported zero process samples; same gap was present on 23b. This still tests only
   external child capture, not a supported funnel invocation or product-phase trace. Receipt:
   `G:\Temp\vodrip-codeintel-trace-child-probe-20261203-1d642\trace-refresh.json`.
 - Evidence classes for the latest reads:
-  - **Observed:** latest recorded CLI version/hash; four fresh read outputs; the 1d642 health receipt is
-    incomplete/degraded; the 1d642 child-output probe reproduced the capture gap; its source snapshot
-    was HEAD `50d7b6e3` with 32 tracked changes and three untracked files. Later live status reads found
-    33+5 at 18:34 and 36+5 at 18:49; no CodeIntel refresh or source hash covers either state.
+  - **Observed:** latest recorded CLI version/hash; four fresh semantic read outputs; the historical
+    1d642 health receipt is incomplete/degraded, and the later r11 health receipt is also
+    incomplete/degraded on HEAD `da5fb641`; the 1d642 child-output probe reproduced the capture gap.
+    The 1d642 semantic snapshot was HEAD `50d7b6e3` with 32 tracked changes and three untracked files.
+    Later live status reads found 33+5 at 18:34 and 36+5 at 18:49; no semantic CodeIntel refresh or
+    source content hash covers either state.
   - **Source-supported:** the 17:25 receipt-snapshot source has the `ContextJoinPopup` route caller and focused UI
     test; row projections gate `words_json`; migration source includes the shown guard.
   - **Inference:** `download_join` is a false negative because CodeIntel's empty caller result
@@ -685,16 +810,17 @@ null: the 197363a320ac read was one scoped symbol query, not a fresh B1–B8 sco
     current migration caller/test counts; current model generation; no full B1–B8 score. The latest
     endpoint census at 14:58Z found no listener on `127.0.0.1:9931`; this is a dated observation.
 
-No CodeIntel MCP server/tool was exposed in this session. The latest observed local CLI was
-`14.0.0`, dist SHA `197363a320ac`, dist `consultgpt`, via `scripts/hidden-py.py` and `python -m codeintel`.
-Its scoped `PreviewStage` read is bound to dirty-input SHA `6850b619…` at HEAD `50d7b6e3`; the full
-1d642 semantic/health/trace set remains bound to the separate 17:25 snapshot hash `1a021c1a…`.
-`download_join` and child-output findings were not rechecked on 197363a320ac. The 1d642 health
-receipt exited 0 but was incomplete/degraded and omitted the dist SHA; 1d642 was observed before and
-after that run. The 27-point health result also remains historical on dist `a52ec2e8e6`. Other
-previously observed SHAs were `6853dff74173`, `bf84b10fea1a`, and `f077ba84ac9c`. Keep the local
-CLI/MCP distinction, distribution hash, dirty-input provenance, and raw artifacts attached to any
-later scoring; this narrow read does not score B1–B8.
+No CodeIntel MCP tool was exposed by this session's tool registry; the inspected project config paths
+also contain no MCP server entry. The usable path here is the local CLI. A fresh version/read/version
+sequence stayed on CodeIntel 14.0.0 dist SHA `dc110efb4f08` (`consultgpt`). The current-tree
+`archive_jobs` read was `WIRED`, untruncated, with 6 inbound caller groups, 56 symbol test sites, 574
+candidate files, and 2,594 ms elapsed; its receipt is
+`G:\Temp\vodrip-codeintel-current-20261204\archive-jobs-current.stdout.log`. This is static wiring evidence only; it does not prove that chat backfill ran. The 15-file linked-test list omitted backend/tests/test_archive_jobs_api.py, whose HTTP tests call GET /api/archive/jobs; this is another missed route-to-test edge. An independent digest of 38 dirty executable source/test
+files at HEAD `da5fb641` is `c921e738b47ad8ab9492f6554fff17a4d99862234093b47a7e11748628e1adde`
+(path + NUL + bytes, sorted); CodeIntel did not emit a digest for its full repo input. The latest
+health remains r11 on dist `197363a320ac`, incomplete/degraded with its receipt path and dirty-source
+hash missing; no health refresh on `dc110efb4f08`, no r10 trace provenance, and no full B1–B8 score
+are available yet. These reads do not score B1–B8.
 
 ### Causal hypothesis (inference, not an internal CodeIntel finding)
 

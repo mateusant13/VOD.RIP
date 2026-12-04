@@ -63,9 +63,35 @@ function mockFetch(
   remote: unknown = undefined,
   deep: unknown = undefined,
   avatars: unknown = { items: [] },
+  joinRoutes: {
+    plan?: unknown;
+    downloadStatus?: unknown;
+  } = {},
 ) {
-  const fn = vi.fn(async (input: RequestInfo | URL) => {
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url === '/api/archive/context-join' && init?.method === 'POST') {
+      return new Response(JSON.stringify(joinRoutes.plan ?? { segments: [] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === '/api/download/join' && init?.method === 'POST') {
+      return new Response(JSON.stringify({ download_id: 'join-download-1', segments: 1, total_sec: 30 }), {
+        status: 202, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === '/api/download/join-download-1') {
+      return new Response(JSON.stringify(joinRoutes.downloadStatus ?? { status: 'Queued', progress: 0 }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === '/api/preview/session' && init?.method === 'POST') {
+      return new Response(JSON.stringify({
+        session_id: 'search-join-preview',
+        master_url: '/api/preview/hls/search-join-preview/master.m3u8',
+        kind: 'progressive',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (url.includes('/api/archive/search/deep')) {
       const body = typeof deep === 'function' ? (deep as (u: string) => unknown)(url) : deep ?? { job_id: 'job-1' };
       if (body instanceof Response) return body; // deep handlers may fake non-200 HTTP
@@ -923,7 +949,9 @@ describe('ArchiveSearchPopup', () => {
     const url = searchUrlWith(fetchMock, 'q=zebra')!;
     expect(url).toContain('video_id=v1');
     expect(url).not.toContain('channel=');
-    expect(url).not.toContain('platform=');
+    // The controls are hidden in video scope, while the request keeps the
+    // known platform to disambiguate the video id at the backend.
+    expect(url).toContain('platform=twitch');
   });
 
   it('context join preserves platform when scoped to a video', async () => {
@@ -949,6 +977,99 @@ describe('ArchiveSearchPopup', () => {
       const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
       expect(body).toMatchObject({ platform: 'twitch', video_id: 'v1' });
     });
+  });
+
+  it('context join forwards the active archive filters without widening them', async () => {
+    const fetchMock = mockFetch([
+      { ...HIT, lang: 'pt' },
+      { ...HIT, platform: 'youtube', video_id: 'yt2', offset_sec: 90, lang: 'en' },
+    ]);
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
+    await typeQuery(input, 'zebra');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter platform twitch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter platform kick' }));
+    fireEvent.click(screen.getByRole('button', { name: 'VOD' }));
+    fireEvent.click(screen.getByRole('button', { name: 'CLIP' }));
+    fireEvent.change(screen.getByLabelText('From date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'EXACT' }));
+    fireEvent.change(screen.getByLabelText('Chat author'), { target: { value: '@Alice,bob' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'PT-BR' }));
+
+    fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url]) => String(url) === '/api/archive/context-join',
+      );
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
+      expect(body).toMatchObject({
+        query: 'zebra', platform: 'twitch,kick', kind: 'vod,clip',
+        source: 'transcript,chat', date_from: '2026-11-01', date_to: '2026-11-30',
+        lang: 'pt', username: 'Alice,bob', hint: true, semantic: false,
+        remote_hit_count: 0, mode: 'exact', limit: 300,
+      });
+    });
+  });
+
+  it('context join forwards semantic mode and the semantic UI limit', async () => {
+    const fetchMock = mockFetch([HIT]);
+    render(<ArchiveSearchPopup zIndex={10} onClose={() => {}} onOpenHit={() => {}} />);
+    const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
+    await typeQuery(input, 'zebra');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'CONTEXT', exact: true }));
+    fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([url]) => String(url) === '/api/archive/context-join',
+      );
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
+      expect(body).toMatchObject({ semantic: true, mode: 'semantic', limit: 30 });
+    });
+  });
+
+  it('propagates a completed join through the Gallery review callback', async () => {
+    const plan = {
+      query: 'zebra', mode: 'broad', mode_requested: 'broad', source: 'transcription',
+      hits: 1, window_sec: 150, max_sec: 3600, total_sec: 30, truncated: false,
+      skipped_unplayable: 0, chronology: 'chronological', skipped_no_moment: 0,
+      remote_hits_excluded: 0,
+      segments: [{
+        platform: 'twitch', video_id: 'v1', channel: 'srdogg', title: 'VOD A',
+        url: 'https://www.twitch.tv/videos/v1', start_sec: 10, end_sec: 40,
+        duration_sec: 30, hits: 1, texts: ['zebra stripes'], text: 'zebra stripes', score: 1,
+      }],
+    };
+    const fetchMock = mockFetch([HIT], {}, undefined, undefined, undefined, {
+      plan,
+      downloadStatus: { download_id: 'join-download-1', status: 'Completed', progress: 100 },
+    });
+    const onReviewJoinInGallery = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <ArchiveSearchPopup
+        zIndex={10}
+        onClose={onClose}
+        onOpenHit={() => {}}
+        onReviewJoinInGallery={onReviewJoinInGallery}
+      />,
+    );
+    await typeQuery(screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...'), 'zebra');
+    await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
+    fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download joined cut' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Review in Gallery' }));
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/download/join-download-1')).toBe(true);
+    expect(onClose).toHaveBeenCalled();
+    expect(onReviewJoinInGallery).toHaveBeenCalledWith('join-download-1');
   });
 
   it('synthetic watchdog hits show nearby chat but never open the preview', async () => {

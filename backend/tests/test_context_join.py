@@ -10,10 +10,12 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
 from services.hidden_spawn import no_window_kwargs
+import pytest
 
 
 from routers import archive
@@ -65,6 +67,117 @@ def test_plan_drops_unplayable_synthetic_capture():
     )
     assert plan["segments"] == []
     assert plan["skipped_unplayable"] == 1
+
+
+def test_plan_does_not_turn_title_match_offset_zero_into_a_clip():
+    plan = archive.build_context_join_segments(
+        [{**_hit("title-only", 0.0, "stream title"), "kind": "title"}],
+        window_sec=60, max_sec=600, max_segments=10,
+    )
+    assert plan["segments"] == []
+    assert plan["skipped_no_moment"] == 1
+    assert plan["chronology"] == "unknown"
+
+
+def test_plan_sorts_vods_by_event_time_not_vod_start(monkeypatch):
+    monkeypatch.setattr(archive, "_retarget_resolved_to_mirrors", lambda _rows: [])
+    hits = [
+        {**_hit("z-later-event", 8000.0, "late"), "date": "2026-11-23T20:00:00+00:00"},
+        {**_hit("a-earlier-event", 1200.0, "early"), "date": "2026-11-23T21:00:00+00:00"},
+    ]
+    plan = archive.build_context_join_segments(
+        hits, window_sec=20, max_sec=600, max_segments=10,
+    )
+
+    assert plan["chronology"] == "chronological"
+    assert [s["video_id"] for s in plan["segments"]] == [
+        "a-earlier-event", "z-later-event",
+    ]
+    assert [s["event_at"] for s in plan["segments"]] == [
+        "2026-11-23T21:20:00.000Z", "2026-11-23T22:13:20.000Z",
+    ]
+
+
+def test_plan_marks_missing_start_as_unknown_and_keeps_source_order(monkeypatch):
+    monkeypatch.setattr(archive, "_retarget_resolved_to_mirrors", lambda _rows: [])
+    hits = [
+        {**_hit("z-first", 100.0, "first"), "date": None},
+        {**_hit("a-second", 200.0, "second"), "date": "2026-11-23T21:00:00"},
+    ]
+    plan = archive.build_context_join_segments(
+        hits, window_sec=20, max_sec=600, max_segments=10,
+    )
+
+    assert plan["chronology"] == "unknown"
+    assert [s["video_id"] for s in plan["segments"]] == ["z-first", "a-second"]
+    assert [s["event_at"] for s in plan["segments"]] == [None, None]
+
+
+def test_plan_does_not_treat_youtube_release_time_as_broadcast_start(monkeypatch):
+    monkeypatch.setattr(archive, "_retarget_resolved_to_mirrors", lambda _rows: [])
+    hit = {**_hit("youtube-vod", 100.0, "moment"), "platform": "youtube"}
+    plan = archive.build_context_join_segments(
+        [hit], window_sec=20, max_sec=600, max_segments=10,
+    )
+
+    assert plan["chronology"] == "unknown"
+    assert plan["segments"][0]["event_at"] is None
+
+
+def test_context_join_search_receives_the_same_filters(monkeypatch):
+    captured = {}
+
+    def fake_search(query, **kwargs):
+        captured.update(query=query, **kwargs)
+        return []
+
+    monkeypatch.setattr(archive.archive_db, "search", fake_search)
+    request = archive.ContextJoinRequest(
+        query="zebra", platform="twitch,youtube", channel="alice,bob",
+        kind="vod,clip", source="transcript,chat", date_from="2026-11-01",
+        date_to="2026-11-30", lang="pt-BR", username="@alice,bob",
+        hint=False, semantic=False, mode="exact", limit=29,
+        remote_hit_count=3,
+    )
+    result = asyncio.run(archive.archive_context_join(request))
+
+    assert captured == {
+        "query": "zebra", "platform": "twitch,youtube", "channel": "alice,bob",
+        "date_from": "2026-11-01", "date_to": "2026-11-30", "kind": "vod,clip",
+        "source": "transcript,chat", "video_id": None, "lang": "pt",
+        "username": "@alice,bob", "limit": 29, "semantic": False, "mode": "exact",
+        "_channel_hint_out": None, "_semantic_out": {},
+    }
+    assert result["remote_hits_excluded"] == 3
+
+
+def test_context_join_refuses_semantic_degradation(monkeypatch):
+    def fake_search(_query, **kwargs):
+        kwargs["_semantic_out"].update(served=False, reason="empty_index")
+        return []
+
+    monkeypatch.setattr(archive.archive_db, "search", fake_search)
+    request = archive.ContextJoinRequest(
+        query="zebra", source="transcript", semantic=True, mode="semantic", limit=30,
+    )
+    with pytest.raises(archive.HTTPException) as error:
+        asyncio.run(archive.archive_context_join(request))
+    assert error.value.status_code == 503
+    assert "empty_index" in error.value.detail
+
+
+def test_context_join_refuses_semantic_search_without_a_verdict(monkeypatch):
+    monkeypatch.setattr(
+        archive.archive_db, "search",
+        lambda _query, **_kwargs: [_hit("v1", 100, "author")],
+    )
+    request = archive.ContextJoinRequest(
+        query="", username="alice", source="transcript,chat",
+        semantic=True, mode="semantic", limit=30,
+    )
+    with pytest.raises(archive.HTTPException) as error:
+        asyncio.run(archive.archive_context_join(request))
+    assert error.value.status_code == 503
 
 
 def _seed_siblings(key: str, capture: str, names: tuple[str, str]) -> None:

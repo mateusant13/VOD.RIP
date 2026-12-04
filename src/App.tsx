@@ -118,7 +118,7 @@ import {
   type WarmCandidate,
 } from './previewPlayerUtils';
 import { PreviewTiming, waitVideoPlayable, notePreviewGesture } from './previewTiming';
-import { prefetchWarmStatusBatch } from './previewWarmStatus';
+import { CHANNEL_WARM_STATUS_BATCH_SIZE, prefetchWarmStatusBatch } from './previewWarmStatus';
 import { noteDiag } from './previewDiag';
 import { createPlaybackStallWatchdog } from './playbackStallWatchdog';
 import { createChannelWave, holdingForPreview, waveYieldEnabled, CHANNEL_WAVE_INTENT_HOLD_MS, type ChannelWaveHandle, type ChannelWaveTask } from './lib/channelWave';
@@ -384,6 +384,7 @@ export default function App() {
   }, []);
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>('url');
+  const [galleryJoinDownloadId, setGalleryJoinDownloadId] = useState<string | null>(null);
 
   // URL mode
   const [url, setUrl] = useState('');
@@ -2627,7 +2628,7 @@ export default function App() {
   // When the two disagree the backend evicts an entry the frontend still
   // believes is warm, and that click pays a cold extract instead of opening
   // instantly — the exact stall the warm tier exists to remove.
-  const YOUTUBE_WARM_VOD_LIMIT = 8;
+  const YOUTUBE_WARM_VOD_LIMIT = CHANNEL_WARM_STATUS_BATCH_SIZE;
 
   // Warm YouTube extract cache while user reads the page (no UI update until Extract Info).
   useEffect(() => {
@@ -2684,7 +2685,7 @@ export default function App() {
     // has no video to warm (the row is not clickable).
     const probeUrls = visibleChannelVideos
       .filter((v) => isPublicVideo(v) && v.content_kind !== 'clip' && !isSyntheticArchiveId(v.id))
-      .slice(0, YOUTUBE_WARM_VOD_LIMIT)
+      .slice(0, CHANNEL_WARM_STATUS_BATCH_SIZE)
       .map((v) => buildVodUrl(v));
     const probeTimer = probeUrls.length
       ? window.setTimeout(() => {
@@ -2703,7 +2704,7 @@ export default function App() {
       cancelAnimationFrame(raf);
       cleanup?.();
     };
-  }, [tab, selectedChannelId, youtubeEnabled, visibleChannelVideos, url, channelContentFilter]);
+  }, [tab, selectedChannelId, youtubeEnabled, visibleChannelVideos, url, channelContentFilter, previewOpen]);
 
   // Twitch/Kick: warm the rows the channel list just RENDERED, not only the ones
   // a pointer happens to cross. The list appears on the expand click, so a fast
@@ -7432,6 +7433,19 @@ export default function App() {
     bringPopupToFront(TWITCH_CLIP_POPUP_ID);
   }, [videoInfo?.channel, isLive, url, vodDurationSec, previewTrimStart, previewTrimEnd, showClipOpenNotice, bringPopupToFront]);
 
+  const handleReviewJoinInGallery = useCallback((downloadId: string) => {
+    setGalleryJoinDownloadId(downloadId);
+    setArchiveSearchOpen(false);
+    setArchiveSearchChannel(null);
+    setPreviewSearchOpen(false);
+    dropPopupZ(ARCHIVE_SEARCH_POPUP_ID);
+    dropPopupZ(PREVIEW_SEARCH_POPUP_ID);
+    setTab('gallery');
+  }, [dropPopupZ]);
+  const handleGalleryJoinFocused = useCallback((downloadId: string) => {
+    setGalleryJoinDownloadId((current) => current === downloadId ? null : current);
+  }, []);
+
   const previewTimelineUi = (
     <PreviewTimelineBar
       trimView={previewTrimView}
@@ -7555,6 +7569,9 @@ export default function App() {
       onOpenExplore={openExplorePlayer}
       frameMode={frameMode}
       url={url}
+      previewOpen={previewOpen}
+      appWarmStatusCoversFirstWave={tab === 'channels' && Boolean(selectedChannelId)
+        && youtubeEnabled && !previewOpen && detectUrlPlatform(url.trim()) !== 'twitch'}
     />
   ) : null;
 
@@ -8001,7 +8018,12 @@ export default function App() {
           />
         )}
 
-        {tab === 'gallery' && <GalleryView />}
+        {tab === 'gallery' && (
+          <GalleryView
+            focusJoinDownloadId={galleryJoinDownloadId}
+            onFocusJoinHandled={handleGalleryJoinFocused}
+          />
+        )}
 
         {tab === 'settings' && (
           <SettingsTab
@@ -8057,6 +8079,7 @@ export default function App() {
               onUnregisterSilence={unregisterExploreSilence}
               onBringToFront={() => bringPopupToFront(entry.id)}
               onOpenHit={openArchiveHit}
+              onReviewJoinInGallery={handleReviewJoinInGallery}
             />
             </div>
           ))}
@@ -8158,6 +8181,7 @@ export default function App() {
           onBringToFront={() => bringPopupToFront(ARCHIVE_SEARCH_POPUP_ID)}
           onClose={() => { setArchiveSearchOpen(false); setArchiveSearchChannel(null); dropPopupZ(ARCHIVE_SEARCH_POPUP_ID); }}
           onOpenHit={openArchiveHit}
+          onReviewJoinInGallery={handleReviewJoinInGallery}
           savedChannels={savedChannels}
           initialChannel={archiveSearchChannel ?? undefined}
         />
@@ -8171,6 +8195,7 @@ export default function App() {
           onOpenHit={openArchiveHit}
           onSeekHit={previewSearchScope ? (hit) => handlePreviewChatSeek(hit.offset_sec) : undefined}
           onSeekOffset={previewSearchScope ? (sec) => handlePreviewChatSeek(sec) : undefined}
+          onReviewJoinInGallery={handleReviewJoinInGallery}
           scope={previewSearchScope}
           savedChannels={savedChannels}
         />

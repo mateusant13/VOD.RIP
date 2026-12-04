@@ -661,6 +661,8 @@ export interface ContextJoinSegment {
   channel?: string | null;
   title: string;
   date?: string | null;
+  /** Absolute matching-event time (source start + hit offset), absent without provenance. */
+  event_at?: string | null;
   /** Playable platform URL (synthetic live-capture ids never reach here). */
   url: string;
   start_sec: number;
@@ -686,4 +688,10 @@ export interface ContextJoinPlan {
   total_sec: number;
   truncated: boolean;
   skipped_unplayable: number;
+  /** Unknown means at least one returned window lacks an absolute event timestamp. */
+  chronology: 'chronological' | 'unknown';
+  /** Local title hits have no moment offset and cannot become a clip window. */
+  skipped_no_moment: number;
+  /** Visible remote YouTube title hits are outside the local archived planner. */
+  remote_hits_excluded: number;
 }

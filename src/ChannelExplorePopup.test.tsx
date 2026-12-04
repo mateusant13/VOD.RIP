@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ChannelExplorePopup, { type ExplorePopupVod } from "./ChannelExplorePopup";
+import { clearGetCache } from "./hooks/useApiClient";
 
 // jsdom has no ResizeObserver; the popup uses it for row-height pinning.
 class ResizeObserverStub {
@@ -40,8 +41,18 @@ function stubFetch(opts: {
   aiEnabled?: boolean;
   askResponse?: unknown;
   askStatus?: number;
+  searchHits?: unknown[];
+  joinPlan?: unknown;
+  joinStatus?: unknown;
 } = {}) {
-  const { aiEnabled = false, askResponse = null, askStatus = 200 } = opts;
+  const {
+    aiEnabled = false,
+    askResponse = null,
+    askStatus = 200,
+    searchHits = [],
+    joinPlan = { segments: [] },
+    joinStatus = { download_id: 'join-download-1', status: 'Completed', progress: 100 },
+  } = opts;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -62,6 +73,30 @@ function stubFetch(opts: {
         return new Response(JSON.stringify(askResponse), {
           status: askStatus,
           headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes('/api/archive/search/stream')) {
+        return new Response(`${JSON.stringify({ kind: 'meta', hits: searchHits })}\n`, {
+          status: 200,
+          headers: { 'Content-Type': 'application/x-ndjson' },
+        });
+      }
+      if (url === '/api/archive/context-join' && init?.method === 'POST') {
+        return new Response(JSON.stringify(joinPlan), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/download/join' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ download_id: 'join-download-1', segments: 1, total_sec: 30 }), {
+          status: 202,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/download/join-download-1') {
+        return new Response(JSON.stringify(joinStatus), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
         });
       }
       return new Response(JSON.stringify({}), {
@@ -117,6 +152,10 @@ function renderPopup() {
 
 beforeEach(() => {
   vi.unstubAllGlobals();
+  // Settings GETs are cached for five seconds by the shared API client.
+  // Each test installs its own fetch stub, so a prior answer must not leak
+  // across tests and make the next stub appear to be ignored.
+  clearGetCache();
   // The plugin store (src/lib/plugins.tsx) keeps its per-plugin booleans in
   // localStorage under 'vodrip.plugins'. Clearing it here keeps one test's
   // plugin choice from leaking into the next one.
@@ -561,5 +600,56 @@ describe("ChannelExplorePopup instant create", () => {
       const source = document.querySelector("video source");
       expect(source?.getAttribute("src") ?? "").toContain("resolved.mp4");
     });
+  });
+});
+
+describe('ChannelExplorePopup Gallery review handoff', () => {
+  it('forwards a completed joined cut from its embedded video search to the app callback', async () => {
+    const plan = {
+      query: 'zebra', mode: 'broad', mode_requested: 'broad', source: 'transcription',
+      hits: 1, window_sec: 150, max_sec: 3600, total_sec: 30, truncated: false,
+      skipped_unplayable: 0, chronology: 'chronological', skipped_no_moment: 0,
+      remote_hits_excluded: 0,
+      segments: [{
+        platform: 'twitch', video_id: '123456', channel: 'cellbit', title: VOD.title,
+        url: VOD.url, start_sec: 10, end_sec: 40, duration_sec: 30,
+        hits: 1, texts: ['zebra stripes'], text: 'zebra stripes', score: 1,
+      }],
+    };
+    stubFetch({
+      searchHits: [{
+        kind: 'transcript', platform: 'twitch', video_id: '123456',
+        offset_sec: 42, text: 'zebra stripes', score: 1, channel: 'cellbit',
+      }],
+      joinPlan: plan,
+    });
+    const onReviewJoinInGallery = vi.fn();
+    render(
+      <ChannelExplorePopup
+        id="popup-1"
+        vod={VOD}
+        zIndex={100}
+        stackIndex={0}
+        onClose={() => {}}
+        onHandoffToMain={() => {}}
+        onRegisterSilence={() => {}}
+        onUnregisterSilence={() => {}}
+        onBringToFront={() => {}}
+        onOpenHit={() => {}}
+        onReviewJoinInGallery={onReviewJoinInGallery}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search this video' }));
+    const input = await screen.findByPlaceholderText('SEARCH THIS VIDEO...');
+    fireEvent.change(input, { target: { value: 'zebra' } });
+    // The matching word is wrapped in <mark>, so query the row's accessible
+    // name rather than a single text node spanning both highlighted pieces.
+    await screen.findByRole('button', { name: /zebra stripes/i });
+    fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download joined cut' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review in Gallery' }));
+
+    expect(onReviewJoinInGallery).toHaveBeenCalledWith('join-download-1');
   });
 });

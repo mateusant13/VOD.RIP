@@ -101,6 +101,8 @@ interface ArchiveSearchPopupProps {
   scope?: { videoId: string; title: string; platform: string };
   /** Optional saved channels (App state) — unioned into the channel dropdown. */
   savedChannels?: SavedChannel[];
+  /** Open a completed context join in the Gallery for review. */
+  onReviewJoinInGallery?: (downloadId: string) => void;
   /** Floating-mode seed position (e.g. anchored next to the preview panel);
    *  defaults to the viewport top-right. Ignored in embedded mode. */
   initialPos?: PanelPos;
@@ -219,7 +221,7 @@ export function ArchiveSearchPopup(props: ArchiveSearchPopupProps) {
   return <ArchiveSearchPopupBody {...props} />;
 }
 
-function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekOffset, embedded = false, scope, savedChannels, initialPos, initialChannel, onBringToFront }: ArchiveSearchPopupProps) {
+function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekOffset, embedded = false, scope, savedChannels, initialPos, initialChannel, onBringToFront, onReviewJoinInGallery }: ArchiveSearchPopupProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const posRef = useRef<PanelPos | null>(null);
@@ -719,6 +721,11 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
     const gen = ++searchGenRef.current;
     setStatus('loading');
     setError(null);
+    if (remoteStreamEnabled) {
+      setRemoteHits([]);
+      setRemoteStatus('idle');
+      setRemoteError(null);
+    }
     // NOTE: the previous hits stay in state during the refetch — the list is
     // gated on `status !== 'loading'` below instead of being cleared here.
     // Clearing would also drop `langsPresent` (derived from `hits`), which
@@ -957,28 +964,47 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
    *  previews the raw cut and the user removes windows before asking for it. */
   const buildContextJoin = useCallback(async () => {
     const q = query.trim();
-    if (!q || joinBusy) return;
+    const username = userFilter.trim().replace(/^@/, '');
+    if ((!q && !username) || joinBusy) return;
     if (scopeActive && !scopePlatform) {
       setJoinError(t('The selected video is missing its platform'));
       return;
     }
+    const rangeActive = !everyDay;
+    const fromOk = rangeActive && isValidDateParam(dateFrom);
+    const toOk = rangeActive && isValidDateParam(dateTo);
     setJoinBusy(true);
     setJoinError(null);
     try {
       const res = await apiPost<ContextJoinPlan>('/api/archive/context-join', {
         query: q,
-        platform: scopeActive ? scopePlatform : platformFilter.length === 1 ? platformFilter[0] : null,
+        platform: scopeActive ? scopePlatform : platformFilter.length ? platformFilter.join(',') : null,
         channel: scopeActive ? null : channelFilter.trim() || null,
         video_id: scopeVideoId,
+        kind: kindFilter.join(',') || null,
         source: sourceFilter.join(','),
+        date_from: fromOk ? dateFrom : null,
+        date_to: toOk ? dateTo : fromOk ? todayIso() : null,
+        lang: langFilter || null,
+        username: username || null,
+        hint: !hintDisabled,
+        semantic: searchMode === 'semantic' && sourceFilter.includes('transcript'),
+        remote_hit_count: remoteStreamEnabled && remoteStatus === 'done' ? remoteHits.length : 0,
         mode: searchMode,
+        limit: searchMode === 'semantic' ? SEARCH_LIMIT_SEMANTIC : SEARCH_LIMIT_LITERAL,
         window_sec: 150,
         max_sec: 3600,
         max_segments: 40,
       });
       if (!mountedRef.current) return;
       if (!res.segments.length) {
-        setJoinError(t('No playable recording for these hits'));
+        const omissions = [
+          res.skipped_no_moment > 0
+            ? `${res.skipped_no_moment} local result(s) have no usable moment offset` : '',
+          res.remote_hits_excluded > 0
+            ? `${res.remote_hits_excluded} remote title result(s) have no archived moment timestamp` : '',
+        ].filter(Boolean);
+        setJoinError(omissions.join('; ') || t('No playable recording for these hits'));
         return;
       }
       setJoinPlan(res);
@@ -990,8 +1016,9 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       if (mountedRef.current) setJoinBusy(false);
     }
   }, [
-    query, joinBusy, scopeActive, scopePlatform, platformFilter, channelFilter, scopeVideoId,
-    sourceFilter, searchMode, t,
+    query, userFilter, joinBusy, scopeActive, scopePlatform, platformFilter, channelFilter,
+    scopeVideoId, kindFilter, sourceFilter, dateFrom, dateTo, everyDay, langFilter,
+    hintDisabled, searchMode, remoteStreamEnabled, remoteStatus, remoteHits.length, t,
   ]);
 
   const cancelDeepSearch = useCallback(async () => {
@@ -1378,6 +1405,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
                   <button
                     key={p}
                     type="button"
+                    aria-label={t('Filter platform {platform}', { platform: p })}
                     aria-pressed={platformFilter.includes(p)}
                     onClick={() => togglePlatform(p)}
                     className={`flex items-center gap-1 px-1.5 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold border transition-colors ${
@@ -1523,7 +1551,7 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
             <button
               type="button"
               onClick={() => void buildContextJoin()}
-              disabled={joinBusy || !query.trim()}
+              disabled={joinBusy || (!query.trim() && !userFilter.trim())}
               title={t('Join every moment of this query into one raw cut — preview first, remove what you do not want, then download')}
               className="ml-auto px-2 py-0.5 text-[8px] font-mono uppercase tracking-widest font-bold border-2 border-white text-white transition-colors hover:bg-white hover:text-black disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -2237,7 +2265,15 @@ function ArchiveSearchPopupBody({ zIndex, onClose, onOpenHit, onSeekHit, onSeekO
       )}
       </div>{/* /RESULTS REGION */}
       {joinPlan && (
-        <ContextJoinPopup plan={joinPlan} onClose={() => setJoinPlan(null)} />
+        <ContextJoinPopup
+          plan={joinPlan}
+          onClose={() => setJoinPlan(null)}
+          onReviewInGallery={onReviewJoinInGallery ? (downloadId) => {
+            setJoinPlan(null);
+            onClose();
+            onReviewJoinInGallery(downloadId);
+          } : undefined}
+        />
       )}
       {!embedded && (
         <PanelResizeHandles onPointerDown={onResizeStart} />

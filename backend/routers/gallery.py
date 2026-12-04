@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from services.disk_hygiene import data_dir
+from services.hour_titles import MAX_VOD_TARGETS
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["gallery"])
@@ -59,6 +60,8 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 # than left to whatever the service lane happens to do with threads.
 _JOB_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gallery-stitch")
 _JOB_LOCK = threading.Lock()
+_HOUR_TITLE_REQUEST_LOCK = threading.Lock()
+_ACTIVE_HOUR_TITLE_JOBS: Dict[str, tuple[str, str]] = {}
 # Gallery cuts reuse the existing stitched MP4. One bounded worker prevents
 # concurrent local muxes; completed files are download-once and expire if the
 # client never fetches them.
@@ -78,6 +81,8 @@ JOB_RUNNING = "running"
 JOB_DONE = "done"
 JOB_ERROR = "error"
 CANNOT_MEASURE = "CANNOT-MEASURE"
+_JOIN_ENTRY_PREFIX = "context-join-"
+_JOIN_HISTORY_SCAN_LIMIT = 500
 
 
 class StitchRequest(BaseModel):
@@ -86,6 +91,15 @@ class StitchRequest(BaseModel):
     platforms: List[str] = Field(default_factory=lambda: list(ALLOWED_PLATFORMS))
     titles: bool = False
     stitch: bool = True
+
+
+class HourTitleVideoRef(BaseModel):
+    platform: str
+    video_id: str = Field(..., min_length=1, max_length=128)
+
+
+class HourTitlesRequest(BaseModel):
+    videos: List[HourTitleVideoRef] = Field(..., min_length=1, max_length=MAX_VOD_TARGETS)
 
 
 class GalleryCutRange(BaseModel):
@@ -173,6 +187,160 @@ def _entry_manifest(entry_id: str) -> Dict[str, Any]:
     return manifest
 
 
+def _join_download_records() -> List[Any]:
+    """Return a bounded snapshot of current and persisted download states.
+
+    Join jobs use a local sidecar as their URL, so the generic downloads list
+    intentionally filters them out as non-VOD URLs. Gallery reads the manager's
+    already-loaded history snapshot instead; it never opens the archive DB.
+    """
+    try:
+        from deps import download_mgr
+
+        rows = list(download_mgr.get_all())
+        persistence = getattr(download_mgr, "_db", None)
+        history = getattr(persistence, "history", [])
+        rows.extend(history if isinstance(history, list) else [])
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        logger.warning("could not read completed join history", exc_info=True)
+        return []
+
+    unique: Dict[str, Any] = {}
+    for row in rows:
+        download_id = _download_value(row, "download_id")
+        if not isinstance(download_id, str) or not download_id:
+            continue
+        unique.setdefault(download_id, row)
+        if len(unique) >= _JOIN_HISTORY_SCAN_LIMIT:
+            break
+    return list(unique.values())
+
+
+def _download_value(row: Any, name: str) -> Any:
+    return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
+
+
+def _join_clip_root() -> Path:
+    from deps import settings_mgr
+    from utils import download_kind_dir
+
+    return Path(download_kind_dir(settings_mgr.get(), "clip")).resolve()
+
+
+def _join_entry_id(download_id: str) -> str:
+    token = hashlib.sha256(download_id.encode("utf-8")).hexdigest()[:32]
+    return f"{_JOIN_ENTRY_PREFIX}{token}"
+
+
+def _valid_join_segments(manifest: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    raw_segments = manifest.get("segments")
+    if not isinstance(raw_segments, list) or not 1 <= len(raw_segments) <= 64:
+        return None
+    segments: List[Dict[str, Any]] = []
+    for item in raw_segments:
+        if not isinstance(item, dict):
+            return None
+        values = (
+            item.get("start_sec"), item.get("end_sec"),
+            item.get("planned_output_start_sec"), item.get("planned_output_end_sec"),
+        )
+        try:
+            source_start, source_end, output_start, output_end = map(float, values)
+        except (TypeError, ValueError):
+            return None
+        if not all(map(math.isfinite, (source_start, source_end, output_start, output_end))):
+            return None
+        if source_start < 0 or source_end <= source_start or output_start < 0 or output_end <= output_start:
+            return None
+        segments.append({
+            "platform": item.get("platform") if isinstance(item.get("platform"), str) else None,
+            "video_id": item.get("video_id") if isinstance(item.get("video_id"), str) else None,
+            "channel": item.get("channel") if isinstance(item.get("channel"), str) else None,
+            "source_title": item.get("source_title") if isinstance(item.get("source_title"), str) else None,
+            "source_start_sec": source_start,
+            "source_end_sec": source_end,
+            "planned_output_start_sec": output_start,
+            "planned_output_end_sec": output_end,
+        })
+    return segments
+
+
+def _completed_join_artifacts() -> List[Dict[str, Any]]:
+    """Resolve only completed joins whose MP4 and v2 source manifest agree."""
+    try:
+        clip_root = _join_clip_root()
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        logger.warning("could not resolve clip download root", exc_info=True)
+        return []
+
+    artifacts: List[Dict[str, Any]] = []
+    for row in _join_download_records():
+        download_id = _download_value(row, "download_id")
+        if (
+            _download_value(row, "type") != "join"
+            or _download_value(row, "status") != "Completed"
+            or not isinstance(download_id, str)
+        ):
+            continue
+        raw_output = _download_value(row, "output_file")
+        if not isinstance(raw_output, str) or not raw_output:
+            continue
+        output = Path(raw_output)
+        try:
+            if output.is_symlink() or output.suffix.lower() != ".mp4":
+                continue
+            resolved = output.resolve(strict=True)
+            if resolved.parent != clip_root or not resolved.is_file() or resolved.stat().st_size <= 0:
+                continue
+            sidecar = resolved.with_suffix(".segments.json")
+            if sidecar.is_symlink() or sidecar.resolve(strict=True).parent != clip_root:
+                continue
+            manifest = _read_json(sidecar)
+        except OSError:
+            continue
+        if not manifest or manifest.get("schema_version") != 2 or manifest.get("kind") != "vodrip.context_join":
+            continue
+        segments = _valid_join_segments(manifest)
+        if segments is None:
+            continue
+        try:
+            planned_duration = float(manifest.get("planned_duration_sec"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(planned_duration) or planned_duration <= 0:
+            continue
+        artifacts.append({
+            "id": _join_entry_id(download_id),
+            "download_id": download_id,
+            "output_path": resolved,
+            "title": str(manifest.get("title") or _download_value(row, "title") or "Context join"),
+            "duration_sec": planned_duration,
+            "segments": segments,
+            "timeline_kind": manifest.get("timeline_kind") or "planned_source_duration_sum",
+        })
+    return artifacts
+
+
+def _find_join_artifact(entry_id: str) -> Optional[Dict[str, Any]]:
+    if not entry_id.startswith(_JOIN_ENTRY_PREFIX):
+        return None
+    return next((item for item in _completed_join_artifacts() if item["id"] == entry_id), None)
+
+
+def _gallery_video_path(entry_id: str) -> Path:
+    joined = _find_join_artifact(entry_id)
+    if joined is not None:
+        return joined["output_path"]
+    root = gallery_root().resolve()
+    entry_dir = root / entry_id
+    if entry_dir.is_symlink() or entry_dir.resolve().parent != root:
+        raise HTTPException(status_code=404, detail="gallery video not found")
+    video = entry_dir / "video.mp4"
+    if video.is_symlink() or not video.is_file():
+        raise HTTPException(status_code=404, detail="gallery video not found")
+    return video
+
+
 @router.get("/api/gallery")
 def list_gallery() -> Dict[str, Any]:
     """Summaries of finished entries only; job-only directories stay hidden."""
@@ -195,6 +363,7 @@ def list_gallery() -> Dict[str, Any]:
             entries.append(
                 {
                     "id": directory.name,
+                    "kind": "stitched",
                     "title": manifest.get("title") or directory.name,
                     "duration_sec": manifest.get("duration_sec", 0),
                     "chapter_count": len(chapters),
@@ -204,12 +373,39 @@ def list_gallery() -> Dict[str, Any]:
                     else None,
                 }
             )
+    for joined in _completed_join_artifacts():
+        if len(entries) >= GALLERY_LIST_LIMIT:
+            omitted += 1
+            continue
+        entries.append({
+            "id": joined["id"],
+            "kind": "context_join",
+            "title": joined["title"],
+            "duration_sec": joined["duration_sec"],
+            "chapter_count": len(joined["segments"]),
+            "segment_count": len(joined["segments"]),
+            "thumbnail": None,
+            "video_url": f"/api/gallery/{joined['id']}/video",
+        })
     return {"entries": entries, "omitted": omitted}
 
 
 @router.get("/api/gallery/{entry_id}")
 def get_gallery_entry(entry_id: str) -> Dict[str, Any]:
     entry = _validate_id(entry_id)
+    joined = _find_join_artifact(entry)
+    if joined is not None:
+        return {
+            "id": entry,
+            "kind": "context_join",
+            "title": joined["title"],
+            "duration_sec": joined["duration_sec"],
+            "has_video": True,
+            "timeline_kind": joined["timeline_kind"],
+            "join_segments": joined["segments"],
+            "chapters": [],
+            "narrative": [],
+        }
     manifest = _entry_manifest(entry)
     chapters = manifest.get("chapters")
     narrative = manifest.get("narrative")
@@ -243,9 +439,7 @@ def _range_bounds(header: str, size: int) -> tuple[int, int]:
 @router.get("/api/gallery/{entry_id}/video")
 def gallery_video(entry_id: str, request: Request):
     entry = _validate_id(entry_id)
-    video = gallery_root() / entry / "video.mp4"
-    if not video.is_file():
-        raise HTTPException(status_code=404, detail="gallery video not found")
+    video = _gallery_video_path(entry)
     size = video.stat().st_size
     header = request.headers.get("range")
     if header:
@@ -454,13 +648,7 @@ async def create_gallery_cut(entry_id: str, req: GalleryCutRequest) -> Dict[str,
     final: Path | None = None
     worker_future = None
     try:
-        entry_dir = gallery_root() / entry
-        root_resolved = gallery_root().resolve()
-        if entry_dir.is_symlink() or entry_dir.resolve().parent != root_resolved:
-            raise HTTPException(status_code=404, detail="gallery video not found")
-        source = entry_dir / "video.mp4"
-        if source.is_symlink() or not source.is_file():
-            raise HTTPException(status_code=404, detail="gallery video not found")
+        source = _gallery_video_path(entry)
         loop = asyncio.get_running_loop()
         worker_future = loop.run_in_executor(_CUT_EXECUTOR, _probe_gallery_video, source)
         try:
@@ -730,6 +918,53 @@ def _run_stitch_job(job_id: str, payload: Dict[str, Any]) -> None:
         )
 
 
+def _run_hour_titles_job(job_id: str, payload: Dict[str, Any], attempt_token: str) -> None:
+    """Generate source-hour title/evidence packets without downloading media."""
+    _patch_job(job_id, status=JOB_RUNNING)
+    try:
+        from services.hour_titles import generate_vod_hour_titles
+        packet = generate_vod_hour_titles(
+            payload["videos"],
+            on_progress=lambda progress: _patch_job(job_id, progress=dict(progress)),
+        )
+        _patch_job(
+            job_id,
+            status=JOB_DONE,
+            result_status=packet["status"],
+            result=packet,
+            error=None,
+        )
+    except Exception as exc:  # the job MUST end in a typed state, never hang
+        code = CANNOT_MEASURE if getattr(exc, "code", None) == CANNOT_MEASURE else "HOUR_TITLES_FAILED"
+        if code != CANNOT_MEASURE:
+            logger.exception("gallery hour-title job %s failed", job_id)
+        _patch_job(
+            job_id,
+            status=JOB_ERROR,
+            error={"code": code, "message": str(exc) or type(exc).__name__},
+        )
+    finally:
+        try:
+            from services.hour_titles import release_local_model
+            release_local_model()
+        except Exception:
+            logger.exception("failed to release local LFM runtime after job %s", job_id)
+        _forget_hour_title_job(job_id, payload, attempt_token)
+
+
+def _hour_title_request_digest(payload: Dict[str, Any]) -> str:
+    identity = {"kind": "vodrip.hour_titles", "version": 1, **payload}
+    digest = json.dumps(identity, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(digest.encode("utf-8")).hexdigest()
+
+
+def _forget_hour_title_job(job_id: str, payload: Dict[str, Any], attempt_token: str) -> None:
+    digest = _hour_title_request_digest(payload)
+    with _HOUR_TITLE_REQUEST_LOCK:
+        if _ACTIVE_HOUR_TITLE_JOBS.get(digest) == (job_id, attempt_token):
+            _ACTIVE_HOUR_TITLE_JOBS.pop(digest, None)
+
+
 @router.post("/api/gallery/stitch", status_code=202)
 def start_stitch(req: StitchRequest) -> Dict[str, Any]:
     query = req.query.strip()
@@ -780,4 +1015,79 @@ def start_stitch(req: StitchRequest) -> Dict[str, Any]:
         "status_url": f"/api/gallery/{job_id}/status",
         "platforms": list(record.get("platforms") or payload["platforms"]),
         "only_platform": record.get("only_platform"),
+    }
+
+
+@router.post("/api/gallery/hour-titles", status_code=202)
+def start_hour_titles(req: HourTitlesRequest) -> Dict[str, Any]:
+    """Queue bounded LFM titles for explicitly selected archive VODs."""
+    if not req.videos or len(req.videos) > MAX_VOD_TARGETS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"videos must contain between 1 and {MAX_VOD_TARGETS} VOD IDs",
+        )
+    videos: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in req.videos:
+        platform = item.platform.strip().lower()
+        video_id = item.video_id.strip()
+        if platform not in ALLOWED_PLATFORMS:
+            raise HTTPException(status_code=422, detail=f"unsupported platform: {platform}")
+        if not _ID_RE.fullmatch(video_id):
+            raise HTTPException(status_code=422, detail=f"invalid VOD ID: {video_id}")
+        key = (platform, video_id)
+        if key in seen:
+            raise HTTPException(status_code=422, detail=f"duplicate VOD ID: {platform}/{video_id}")
+        seen.add(key)
+        videos.append({"platform": platform, "video_id": video_id})
+
+    payload = {"videos": videos}
+    digest = _hour_title_request_digest(payload)
+    base_job_id = "titles-" + digest[:16]
+    submit_job = False
+    attempt_token = ""
+    with _HOUR_TITLE_REQUEST_LOCK:
+        active = _ACTIVE_HOUR_TITLE_JOBS.get(digest)
+        active_job_id = active[0] if active else None
+        active_record = _job_record(active_job_id) if active_job_id else None
+        if active_record and active_record.get("status") in {JOB_QUEUED, JOB_RUNNING}:
+            job_id = active_job_id
+        else:
+            _ACTIVE_HOUR_TITLE_JOBS.pop(digest, None)
+            # Only the process-local active marker proves that an identical
+            # request is still queued/running. Every other disk record is a
+            # prior attempt with no archive content revision attached, so
+            # overwrite it and perform fresh reads before returning a result.
+            job_id = base_job_id
+            _write_job(
+                job_id,
+                {
+                    "id": job_id,
+                    "kind": "hour_titles",
+                    "status": JOB_QUEUED,
+                    **payload,
+                    "created_at": _now(),
+                    "updated_at": _now(),
+                    "error": None,
+                },
+            )
+            attempt_token = uuid.uuid4().hex
+            _ACTIVE_HOUR_TITLE_JOBS[digest] = (job_id, attempt_token)
+            submit_job = True
+    if submit_job:
+        try:
+            _JOB_EXECUTOR.submit(_run_hour_titles_job, job_id, payload, attempt_token)
+        except Exception as exc:
+            _forget_hour_title_job(job_id, payload, attempt_token)
+            _patch_job(
+                job_id,
+                status=JOB_ERROR,
+                error={"code": "HOUR_TITLES_QUEUE_FAILED", "message": str(exc)},
+            )
+    record = _job_record(job_id) or {"status": JOB_QUEUED}
+    return {
+        "id": job_id,
+        "status": record.get("status", JOB_QUEUED),
+        "status_url": f"/api/gallery/{job_id}/status",
+        "videos": videos,
     }

@@ -164,8 +164,8 @@ describe('requestWarmStatus — one bounded poll per row', () => {
 
 describe('prefetchWarmStatusBatch — one request for a whole wave', () => {
   let realFetch: typeof global.fetch;
-  beforeEach(() => { realFetch = global.fetch; });
-  afterEach(() => { global.fetch = realFetch; });
+  beforeEach(() => { realFetch = global.fetch; __resetWarmStatusGuard(); });
+  afterEach(() => { global.fetch = realFetch; __resetWarmStatusGuard(); });
 
   it('answers every distinct row from ONE POST, minting nothing', async () => {
     const calls: Array<{ url: string; body: { urls: string[]; prefer_height: number } }> = [];
@@ -212,6 +212,20 @@ describe('prefetchWarmStatusBatch — one request for a whole wave', () => {
     expect(calls).toBe(1);
     expect(a.size).toBe(0);
     expect(b.size).toBe(0);
+  });
+
+  it('a repeated panel selection reuses the completed status batch', async () => {
+    let calls = 0;
+    global.fetch = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ rows: [
+        { url: 'https://www.twitch.tv/videos/9', status: { session_available: false } },
+      ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof global.fetch;
+    const rows = ['https://www.twitch.tv/videos/9'];
+    await prefetchWarmStatusBatch(rows, 360);
+    await prefetchWarmStatusBatch(rows, 360);
+    expect(calls).toBe(1);
   });
 
   it('an empty list costs no request at all', async () => {

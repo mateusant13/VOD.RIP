@@ -537,6 +537,10 @@ class PreviewSessionResponse(BaseModel):
     # the retry UI); it is never a timeout, it is a real answer.
     resolving: bool = False
     resolve_error: str = ""
+    # True only when this body was rebuilt from an already-warm disk
+    # snapshot/head; instrumentation can distinguish a warm hit from a cold
+    # resolve that happened after a warm-status probe.
+    warm_session_used: bool = False
 
 
 class PreviewSeekRequest(BaseModel):

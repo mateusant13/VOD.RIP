@@ -6,9 +6,11 @@ Parquet/zstd export round-trips rows and refuses an unbounded walk.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -351,6 +353,76 @@ def _table_rows(path: Path, table: str) -> list[tuple]:
         conn.close()
 
 
+def _table_column_values(path: Path, table: str, column: str) -> set:
+    conn = sqlite3.connect(str(path))
+    try:
+        columns = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
+        assert column in columns, f"{column!r} is not a column in {table!r}"
+        index = columns.index(column)
+        return {row[index] for row in conn.execute(f'SELECT * FROM "{table}"')}
+    finally:
+        conn.close()
+
+
+def _unpack_pack_to_file(pack: Path, snapshot: Path) -> int:
+    """Stream one bounded test snapshot without requiring Arrow read_all()."""
+    import pyarrow as pa
+
+    copied = 0
+    with pa.input_stream(str(pack / cli._PACK_FILE), compression="zstd") as source, snapshot.open("wb") as target:
+        while block := source.read(1024 * 1024):
+            copied += len(block)
+            if copied > cli._PACK_MAX_BYTES:
+                raise ValueError("fixture pack exceeds the snapshot byte budget")
+            target.write(block)
+    return copied
+
+
+def _pack_transcript_words(pack: Path) -> list[tuple[int, str]]:
+    with tempfile.TemporaryDirectory(dir=pack.parent) as directory:
+        snapshot = Path(directory) / "archive.db"
+        _unpack_pack_to_file(pack, snapshot)
+        conn = sqlite3.connect(str(snapshot))
+        try:
+            return [
+                (int(row[0]), str(row[1]))
+                for row in conn.execute(
+                    "SELECT id, words_json FROM transcripts ORDER BY id"
+                )
+            ]
+        finally:
+            conn.close()
+
+
+def _rewrite_pack_transcript_words(pack: Path, replacements: dict[int, str]) -> None:
+    """Turn a current fixture pack into a legacy-format v3 restore fixture."""
+    import pyarrow as pa
+
+    manifest_path = pack / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory(dir=pack.parent) as directory:
+        snapshot = Path(directory) / "archive.db"
+        _unpack_pack_to_file(pack, snapshot)
+        conn = sqlite3.connect(str(snapshot))
+        try:
+            for row_id, words_json in replacements.items():
+                conn.execute(
+                    "UPDATE transcripts SET words_json=? WHERE id=?",
+                    (words_json, row_id),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        payload = snapshot.read_bytes()
+        with pa.output_stream(
+            str(pack / cli._PACK_FILE), compression="zstd"
+        ) as target:
+            target.write(payload)
+    manifest["bytes"] = len(payload)
+    manifest["sha256"] = hashlib.sha256(payload).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
 def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
     src = scratch / "pack-source.db"
     expected = _pack_vod_source(src)
@@ -360,10 +432,10 @@ def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
         "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
     ]) == 0
     manifest = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == 2
+    assert manifest["version"] == 3
     assert manifest["schema_sha256"]
     assert set(manifest["schema"]) == {
-        "videos", "messages", "transcripts", "transcript_embeddings"
+        "videos", "messages", "transcripts", "transcript_embeddings", "video_aliases"
     }
 
     restored = scratch / "restored.db"
@@ -371,8 +443,20 @@ def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
         "--allow-path", "test: restore fixture in scratch", "restore-vod",
         "--pack", str(pack), "--db", str(restored),
     ]) == 0
+    from services import archive_db
+
     for table in ("videos", "messages", "transcripts", "transcript_embeddings"):
-        assert _table_rows(restored, table) == [expected[table]]
+        rows = _table_rows(restored, table)
+        if table == "transcripts":
+            assert rows[0][:7] == expected[table][:7]
+            assert rows[0][8:] == expected[table][8:]
+            expected_words = json.loads(expected[table][7])
+            assert rows[0][7] == archive_db.encode_transcript_words(expected_words)
+            assert archive_db.decode_transcript_words(rows[0][7]) == json.loads(
+                expected[table][7]
+            )
+        else:
+            assert rows == [expected[table]]
 
     conn = sqlite3.connect(str(restored))
     try:
@@ -387,6 +471,178 @@ def test_pack_vod_restore_preserves_full_rows_and_search(scratch: Path):
     finally:
         conn.close()
     assert chat_hits == transcript_hits == 1
+
+
+def test_pack_restore_normalizes_legacy_and_keeps_versioned_words(scratch: Path):
+    from services import archive_db
+
+    src = scratch / "mixed-words-source.db"
+    expected = _pack_vod_source(src)
+    current_words = [{"word": "current", "start": 30.0, "end": 30.4}] * 100
+    conn = sqlite3.connect(str(src))
+    try:
+        conn.execute(
+            "INSERT INTO transcripts "
+            "(platform,video_id,seg_idx,start_sec,end_sec,text,words_json,lang) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "twitch", "v", 5, 30.0, 31.0, "already versioned",
+                archive_db.encode_transcript_words(current_words), "pt",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pack = scratch / "mixed-words-pack"
+    assert cli.main([
+        "--allow-path", "test: mixed words pack in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+    packed_words = _pack_transcript_words(pack)
+    assert [row_id for row_id, _value in packed_words] == [901, 902]
+    expected_legacy_words = json.loads(expected["transcripts"][7])
+    expected_legacy_storage = archive_db.encode_transcript_words(expected_legacy_words)
+    assert packed_words[0][1] == expected_legacy_storage
+    assert packed_words[1][1] == archive_db.encode_transcript_words(current_words)
+    assert archive_db.decode_transcript_words(packed_words[0][1]) == json.loads(
+        expected["transcripts"][7]
+    )
+    assert archive_db.decode_transcript_words(packed_words[1][1]) == current_words
+
+    # A v3 pack from an older producer may still contain raw JSON. Restore must
+    # normalize that staged snapshot before it is linked into place.
+    _rewrite_pack_transcript_words(
+        pack, {901: "\x01" + expected["transcripts"][7]}
+    )
+    restored = scratch / "mixed-words-restored.db"
+    assert cli.main([
+        "--allow-path", "test: legacy words restore in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(restored),
+    ]) == 0
+    values = _table_column_values(restored, "transcripts", "words_json")
+    assert expected_legacy_storage in values
+    assert archive_db.encode_transcript_words(current_words) in values
+    assert archive_db.decode_transcript_words(expected_legacy_storage) == expected_legacy_words
+    assert archive_db.decode_transcript_words(next(value for value in values if value.startswith("zlib1:"))) == current_words
+
+
+def test_pack_words_normalizer_rejects_oversize_before_selecting_payload(
+    scratch: Path, monkeypatch
+):
+    from services import archive_db
+
+    staged = scratch / "oversize-words.db"
+    conn = sqlite3.connect(str(staged))
+    try:
+        conn.execute(
+            "CREATE TABLE transcripts (id INTEGER PRIMARY KEY, words_json TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO transcripts (id, words_json) VALUES (1, ?)",
+            ("[123456789]",),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(archive_db, "_WORDS_JSON_MAX_DECODE_BYTES", 8)
+    statements: list[str] = []
+    connect = cli.sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(cli.sqlite3, "connect", traced_connect)
+    try:
+        cli._normalize_staged_transcript_words(staged)
+    except ValueError as exc:
+        assert "normalization limit" in str(exc)
+    else:
+        raise AssertionError("oversize plain words payload should be refused")
+
+    assert any("length(substr(CAST(words_json AS BLOB), 1," in sql for sql in statements)
+    assert not any(
+        "SELECT words_json FROM transcripts WHERE id" in sql for sql in statements
+    )
+
+
+def test_pack_vod_includes_linked_chat_and_transcript_sources_only(scratch: Path):
+    src = scratch / "linked-pack-source.db"
+    conn = cli._connect(src)
+    try:
+        videos = [
+            ("twitch", "vod", "cellbit", "requested", "group-1", "vod", 7200.0),
+            ("twitch", "twitch-live-cellbit-1", "cellbit", "capture", "group-1", "live", 0.0),
+            # Same group, lower chat-row priority, and an unrelated transcript.
+            ("twitch", "unrelated-sibling", "cellbit", "other", "group-1", "vod", 3600.0),
+            # Alias overrides this row's own key, and supplies the selected
+            # VOD's canonical group with the transcript source.
+            ("youtube", "yt-mirror", "cellbit", "mirror", "different-key", "vod", 7200.0),
+        ]
+        for platform, video_id, channel, title, canonical, kind, duration in videos:
+            conn.execute(
+                """INSERT INTO videos
+                   (platform,video_id,channel,title,canonical_key,kind,duration_sec,
+                    created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,'created','updated')""",
+                (platform, video_id, channel, title, canonical, kind, duration),
+            )
+        conn.execute(
+            "INSERT INTO video_aliases(platform,video_id,canonical_key,note) VALUES(?,?,?,?)",
+            ("youtube", "yt-mirror", "group-1", "fixture link"),
+        )
+        conn.execute(
+            """INSERT INTO messages(platform,video_id,offset_sec,username,text)
+               VALUES('twitch','twitch-live-cellbit-1',12.0,'viewer','synthetic chat')"""
+        )
+        conn.execute(
+            """INSERT INTO messages(platform,video_id,offset_sec,username,text)
+               VALUES('twitch','unrelated-sibling',13.0,'viewer','must be excluded')"""
+        )
+        conn.execute(
+            """INSERT INTO transcripts(platform,video_id,seg_idx,start_sec,end_sec,text)
+               VALUES('youtube','yt-mirror',1,22.0,24.0,'linked transcript')"""
+        )
+        conn.execute(
+            """INSERT INTO transcripts(platform,video_id,seg_idx,start_sec,end_sec,text)
+               VALUES('twitch','unrelated-sibling',1,32.0,34.0,'must be excluded')"""
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pack = scratch / "linked-vod-pack"
+    assert cli.main([
+        "--allow-path", "test: linked-source pack in scratch", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "vod",
+    ]) == 0
+    manifest = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["provenance"] == {
+        "requested": {"platform": "twitch", "video_id": "vod"},
+        "chat_storage": {"platform": "twitch", "video_id": "twitch-live-cellbit-1"},
+        "transcript_storage": {"platform": "youtube", "video_id": "yt-mirror"},
+    }
+
+    restored = scratch / "linked-restored.db"
+    assert cli.main([
+        "--allow-path", "test: linked-source restore in scratch", "restore-vod",
+        "--pack", str(pack), "--db", str(restored),
+    ]) == 0
+    assert {row[1] for row in _table_rows(restored, "videos")} == {
+        "vod", "twitch-live-cellbit-1", "yt-mirror",
+    }
+    assert {row[2] for row in _table_rows(restored, "messages")} == {
+        "twitch-live-cellbit-1",
+    }
+    assert _table_column_values(restored, "transcripts", "video_id") == {
+        "yt-mirror",
+    }
+    assert _table_rows(restored, "video_aliases") == [
+        ("youtube", "yt-mirror", "group-1", "fixture link"),
+    ]
 
 
 def test_pack_vod_refuses_source_with_missing_columns(scratch: Path, capsys):
@@ -408,6 +664,56 @@ def test_pack_vod_refuses_source_with_missing_columns(scratch: Path, capsys):
     assert not pack.exists()
 
 
+def test_compress_words_cli_runs_bounded_resumable_batches(
+    scratch: Path, monkeypatch, capsys
+):
+    from services import archive_db
+
+    db = scratch / "words-cli.db"
+    conn = cli._connect(db)
+    try:
+        legacy = json.dumps(
+            [{"word": "eco", "start": 1.0, "end": 1.25}] * 300,
+            separators=(",", ":"),
+        )
+        small_legacy = '[{"word":"ok","start":0,"end":0.2}]'
+        conn.executemany(
+            "INSERT INTO transcripts "
+            "(platform, video_id, seg_idx, start_sec, end_sec, text, words_json) "
+            "VALUES ('youtube', 'v', ?, ?, ?, ?, ?)",
+            [(0, 0.0, 1.0, "line 0", legacy), (1, 1.0, 2.0, "line 1", small_legacy)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("VODRIP_ARCHIVE_DB", str(db))
+    archive_db.close_connections()
+    args = _args(
+        db=str(db), allow_path="test: bounded words migration in scratch",
+        max_batches=1, rows=1, bytes=1024, pause_ms=0, max_seconds=1.0,
+        require_complete=False,
+    )
+    try:
+        assert cli.cmd_compress_words(args) == 0
+        first = json.loads(capsys.readouterr().out.removeprefix("WORDS-MIGRATION "))
+        assert first["state"] == "pending"
+        assert first["examined"] == 1
+
+        assert cli.cmd_compress_words(args) == 0
+        second = json.loads(capsys.readouterr().out.removeprefix("WORDS-MIGRATION "))
+        assert second["state"] == "complete"
+        assert second["total_rewritten"] == 1
+        rows = archive_db.query(
+            "SELECT words_json FROM transcripts WHERE platform='youtube' AND video_id='v' ORDER BY id"
+        )
+        assert rows[0]["words_json"].startswith("zlib1:")
+        assert rows[1]["words_json"] == small_legacy
+        assert archive_db.decode_transcript_words(rows[1]["words_json"]) == json.loads(small_legacy)
+    finally:
+        archive_db.close_connections()
+
+
 def test_restore_vod_refuses_row_count_manifest_mismatch(scratch: Path, capsys):
     src = scratch / "count-source.db"
     _pack_vod_source(src)
@@ -427,6 +733,28 @@ def test_restore_vod_refuses_row_count_manifest_mismatch(scratch: Path, capsys):
         "--pack", str(pack), "--db", str(target),
     ]) == 3
     assert "transcripts row-count mismatch" in capsys.readouterr().err
+    assert not target.exists()
+
+
+def test_restore_vod_refuses_linked_source_missing_from_snapshot(scratch: Path, capsys):
+    src = scratch / "linked-ref-source.db"
+    _pack_vod_source(src)
+    pack = scratch / "linked-ref-pack"
+    assert cli.main([
+        "--allow-path", "test: pack linked-reference fixture", "pack-vod",
+        "--db", str(src), "--out", str(pack), "--platform", "twitch", "--video-id", "v",
+    ]) == 0
+    manifest_path = pack / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["provenance"]["chat_storage"]["video_id"] = "missing-source-row"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    target = scratch / "linked-ref-target.db"
+    assert cli.main([
+        "--allow-path", "test: reject dangling linked-source receipt", "restore-vod",
+        "--pack", str(pack), "--db", str(target),
+    ]) == 3
+    assert "linked chat_storage rows do not match provenance" in capsys.readouterr().err
     assert not target.exists()
 
 

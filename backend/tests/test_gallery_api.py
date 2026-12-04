@@ -215,6 +215,77 @@ def test_gallery_cut_uses_local_montage_in_requested_order_and_download_deletes_
     assert client.get(download_url).status_code == 404
 
 
+def test_completed_context_join_is_listed_reviewable_and_cuttable(
+    client, gallery_root, tmp_path, monkeypatch,
+):
+    clips = tmp_path / "downloads" / "Clips"
+    clips.mkdir(parents=True)
+    source = clips / "Narrative_join.mp4"
+    source.write_bytes(b"completed context join")
+    manifest = {
+        "schema_version": 2,
+        "kind": "vodrip.context_join",
+        "title": "Narrative join",
+        "timeline_kind": "planned_source_duration_sum",
+        "planned_duration_sec": 15,
+        "segments": [{
+            "platform": "twitch",
+            "video_id": "source-vod-42",
+            "channel": "example_channel",
+            "source_title": "The reveal",
+            "url": "https://www.twitch.tv/videos/source-vod-42",
+            "start_sec": 600,
+            "end_sec": 615,
+            "planned_output_start_sec": 0,
+            "planned_output_end_sec": 15,
+        }],
+    }
+    source.with_suffix(".segments.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(gallery, "_join_clip_root", lambda: clips.resolve())
+    monkeypatch.setattr(gallery, "_join_download_records", lambda: [{
+        "download_id": "join-download-42",
+        "type": "join",
+        "status": "Completed",
+        "output_file": str(source),
+        "title": "Narrative join",
+    }])
+
+    entry_id = gallery._join_entry_id("join-download-42")
+    listing = client.get("/api/gallery").json()["entries"]
+    joined = next(row for row in listing if row["id"] == entry_id)
+    assert joined["kind"] == "context_join"
+    assert joined["segment_count"] == 1
+    assert joined["video_url"] == f"/api/gallery/{entry_id}/video"
+
+    detail = client.get(f"/api/gallery/{entry_id}").json()
+    assert detail["join_segments"] == [{
+        "platform": "twitch",
+        "video_id": "source-vod-42",
+        "channel": "example_channel",
+        "source_title": "The reveal",
+        "source_start_sec": 600.0,
+        "source_end_sec": 615.0,
+        "planned_output_start_sec": 0.0,
+        "planned_output_end_sec": 15.0,
+    }]
+    assert client.get(f"/api/gallery/{entry_id}/video").content == b"completed context join"
+
+    seen = {}
+    monkeypatch.setattr(gallery, "_probe_gallery_video", lambda path: ("ffmpeg-test", 15.0, False))
+
+    def fake_cut(ffmpeg, has_audio, cut_source, work, final, ranges, cancel_event):
+        seen.update(source=cut_source, ranges=[(item.start_sec, item.end_sec) for item in ranges])
+        final.write_bytes(b"cut output")
+
+    monkeypatch.setattr(gallery, "_run_gallery_cut", fake_cut)
+    cut = client.post(
+        f"/api/gallery/{entry_id}/cut",
+        json={"ranges": [{"start_sec": 0, "end_sec": 15}]},
+    )
+    assert cut.status_code == 200, cut.text
+    assert seen == {"source": source.resolve(), "ranges": [(0, 15)]}
+
+
 def test_gallery_cut_rejects_invalid_ranges_before_ffmpeg(client, gallery_root, monkeypatch):
     directory = _entry(gallery_root, "demo")
     (directory / "video.mp4").write_bytes(b"existing gallery montage")

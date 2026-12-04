@@ -330,6 +330,7 @@ export interface SavedChannel {
 
 export interface PreviewSessionResponse {
   session_id: string;
+  warm_session_used?: boolean;
   master_url: string;
   playback_url?: string;
   kind?: string;

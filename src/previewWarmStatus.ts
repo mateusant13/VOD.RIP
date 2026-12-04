@@ -224,6 +224,8 @@ const _batchInflight = new Map<string, Promise<Map<string, WarmStatusAnswer>>>()
  * need. Short on purpose: a row warmed after the probe must not look cold long.
  */
 const WARM_STATUS_BATCH_TTL_MS = 5_000;
+/** Number of channel rows covered by each status wave. */
+export const CHANNEL_WARM_STATUS_BATCH_SIZE = 8;
 const _batchAnswers = new Map<string, { at: number; answers: Map<string, WarmStatusAnswer> }>();
 
 /**

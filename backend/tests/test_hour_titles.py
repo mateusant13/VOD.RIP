@@ -2,13 +2,19 @@
 
 The real generator is exercised in every test. Only the chat-completions
 transport (the same boundary as routers.ai._post_chat_completion) and the
-on-disk model-presence probe are replaced by in-memory fakes: no HTTP, no
-model bytes, no writes outside this test process. A missing model MUST raise
+loopback model readiness probe are replaced by in-memory fakes: no external
+HTTP, no model bytes, no writes outside this test process. A missing model or
+server MUST raise
 the typed CANNOT-MEASURE refusal instead of inventing a title.
 """
 from __future__ import annotations
 
 import sys
+import io
+import json
+import hashlib
+import os
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -41,6 +47,33 @@ async def test_local_adapter_ignores_general_ai_settings_and_disables_proxy(monk
     monkeypatch.setenv("VODRIP_LFM_BASE_URL", "https://external.invalid/v1")
     with pytest.raises(hour_titles.CannotMeasure, match="model-server-not-local"):
         await hour_titles._default_adapter("local", {})
+
+
+@pytest.mark.asyncio
+async def test_in_process_runtime_transport_is_selected_when_available(monkeypatch, tmp_path):
+    calls = []
+
+    async def local_adapter(model_path, payload):
+        calls.append((model_path, payload))
+        return _Response("Ranking anunciado no chat")
+
+    async def http_adapter(*_args, **_kwargs):
+        raise AssertionError("in-process runtime must not call the HTTP server")
+
+    monkeypatch.setattr(hour_titles, "_local_adapter", local_adapter)
+    monkeypatch.setattr(hour_titles, "_default_adapter", http_adapter)
+    local = lambda _path: hour_titles.ModelAvailability(
+        True, tmp_path / "model.gguf", model_id="lfm.gguf", transport="python",
+    )
+
+    titles = await hour_titles.agenerate_hour_titles(
+        _chapters()[:1], availability_probe=local,
+    )
+
+    assert titles == ["Ranking anunciado no chat"]
+    assert len(calls) == 1
+    assert calls[0][0] == tmp_path / "model.gguf"
+    assert "messages" in calls[0][1]
 
 
 class _Response:
@@ -114,6 +147,13 @@ def _present(model_dir: Path) -> hour_titles.ModelAvailability:
     return hour_titles.ModelAvailability(True, model_dir)
 
 
+def _fixture_model_bytes(monkeypatch) -> bytes:
+    payload = b"fixture"
+    monkeypatch.setattr(hour_titles, "EXPECTED_SIZE", len(payload))
+    monkeypatch.setattr(hour_titles, "EXPECTED_SHA256", hashlib.sha256(payload).hexdigest())
+    return payload
+
+
 @pytest.fixture(autouse=True)
 def _clean_title_cache():
     hour_titles.clear_cache()
@@ -182,6 +222,133 @@ def test_missing_model_refuses_with_typed_cannot_measure():
 
     assert caught.value.code == "CANNOT-MEASURE"
     assert caught.value.reason.startswith("model-not-present")
+
+
+def test_model_probe_requires_expected_local_server_model(tmp_path, monkeypatch):
+    fixture = _fixture_model_bytes(monkeypatch)
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    gguf = model_dir / hour_titles.GGUF_FILE
+    gguf.write_bytes(fixture)
+    monkeypatch.setenv("VODRIP_LFM_BASE_URL", "http://127.0.0.1:9931/v1")
+    # This test isolates server model matching from any installed local runtime.
+    monkeypatch.setattr(hour_titles.importlib.util, "find_spec", lambda _name: None)
+
+    class _Opener:
+        def open(self, request, *, timeout):
+            assert request.full_url == "http://127.0.0.1:9931/v1/models"
+            assert request.get_method() == "GET"
+            assert timeout == 0.75
+            return io.BytesIO(json.dumps({"data": [{"id": hour_titles.GGUF_FILE}]}).encode())
+
+    monkeypatch.setattr(hour_titles.urllib.request, "build_opener", lambda *_: _Opener())
+    ready = hour_titles.probe_local_model(model_dir)
+    assert ready.present is True
+    assert ready.path == gguf
+    assert ready.model_id == hour_titles.GGUF_FILE
+
+    class _WrongModelOpener:
+        def open(self, request, *, timeout):
+            return io.BytesIO(json.dumps({"data": [{"id": "some-other-model"}]}).encode())
+
+    monkeypatch.setattr(hour_titles.urllib.request, "build_opener", lambda *_: _WrongModelOpener())
+    mismatch = hour_titles.probe_local_model(model_dir)
+    assert mismatch.present is False
+    assert mismatch.reason == "model-server-model-mismatch"
+
+
+def test_model_probe_falls_back_to_installed_local_runtime(tmp_path, monkeypatch):
+    fixture = _fixture_model_bytes(monkeypatch)
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    gguf = model_dir / hour_titles.GGUF_FILE
+    gguf.write_bytes(fixture)
+    original_find_spec = hour_titles.importlib.util.find_spec
+    monkeypatch.setattr(
+        hour_titles.importlib.util,
+        "find_spec",
+        lambda name: object() if name == "llama_cpp" else original_find_spec(name),
+    )
+
+    class _UnavailableOpener:
+        def open(self, request, *, timeout):
+            raise urllib.error.URLError(ConnectionRefusedError("no local server"))
+
+    monkeypatch.setattr(hour_titles.urllib.request, "build_opener", lambda *_: _UnavailableOpener())
+    availability = hour_titles.probe_local_model(model_dir)
+
+    assert availability.present is True
+    assert availability.path == gguf
+    assert availability.transport == "python"
+    assert availability.reason.startswith("in-process-runtime:model-server-unreachable")
+
+
+def test_in_process_model_load_is_bounded_cached_and_released(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    fixture = _fixture_model_bytes(monkeypatch)
+    model_path = tmp_path / hour_titles.GGUF_FILE
+    model_path.write_bytes(fixture)
+    constructor_calls = []
+
+    class _FakeLlama:
+        def __init__(self, **kwargs):
+            constructor_calls.append(kwargs)
+
+    monkeypatch.setitem(sys.modules, "llama_cpp", SimpleNamespace(Llama=_FakeLlama))
+    numeric_env = (
+        "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+    )
+    for key in numeric_env:
+        monkeypatch.setenv(key, "20")
+    hour_titles.release_local_model()
+    try:
+        first = hour_titles._load_local_model(model_path)
+        second = hour_titles._load_local_model(model_path)
+
+        assert first is second
+        assert len(constructor_calls) == 1
+        assert constructor_calls[0] == {
+            "model_path": str(model_path.resolve()),
+            "n_ctx": 2048,
+            "n_threads": 2,
+            "n_threads_batch": 2,
+            "n_batch": 128,
+            "n_gpu_layers": 0,
+            "use_mmap": True,
+            "verbose": False,
+        }
+        assert all(
+            os.environ[key] == "2"
+            for key in numeric_env
+        )
+    finally:
+        hour_titles.release_local_model()
+
+    assert hour_titles._LOCAL_MODEL is None
+    assert hour_titles._LOCAL_MODEL_PATH is None
+
+
+def test_model_probe_reports_unreachable_server_before_generation(tmp_path, monkeypatch):
+    fixture = _fixture_model_bytes(monkeypatch)
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / hour_titles.GGUF_FILE).write_bytes(fixture)
+    monkeypatch.setattr(hour_titles.importlib.util, "find_spec", lambda _name: None)
+
+    class _UnavailableOpener:
+        def open(self, request, *, timeout):
+            raise urllib.error.URLError(ConnectionRefusedError("no local server"))
+
+    monkeypatch.setattr(hour_titles.urllib.request, "build_opener", lambda *_: _UnavailableOpener())
+    with pytest.raises(hour_titles.CannotMeasure) as caught:
+        hour_titles.generate_hour_titles(
+            _chapters(), adapter=object(), model_dir=model_dir,
+            availability_probe=hour_titles.probe_local_model,
+        )
+    assert caught.value.reason == "model-server-not-ready"
+    assert "model-server-unreachable" in caught.value.detail
 
 
 @pytest.mark.parametrize("title", ["Nova Alegria na Sala de Jogo", "Objetivo em jogo, tensão crescente"])

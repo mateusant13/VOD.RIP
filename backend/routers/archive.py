@@ -6,6 +6,7 @@ and the search UI.
 import asyncio
 import json
 import logging
+import math
 import re
 import sqlite3
 import sys
@@ -1555,6 +1556,11 @@ async def archive_search_remote(
     return {"hits": hits, "error": None}
 
 
+MAX_CANONICAL_CHAT_WINDOW_MEMBERS = 8
+MAX_CHAT_WINDOW_RESPONSE_BYTES = 1_048_576
+MAX_CHAT_ORACLE_TEXT_BYTES_PER_ROW = 8_192
+
+
 @router.get("/api/archive/videos/{platform}/{video_id}/chat")
 def archive_chat_window(
     platform: str,
@@ -1563,13 +1569,15 @@ def archive_chat_window(
     half: float = 30.0,
     limit: Annotated[int, Query(ge=1, le=50_000)] = archive_db.CHAT_FROM_OFFSET_LIMIT,
     offsets: str | None = None,
+    max_response_bytes: Annotated[int | None, Query(ge=256, le=MAX_CHAT_WINDOW_RESPONSE_BYTES)] = None,
 ):
     """Chat for the video's whole canonical dedupe group, merged by offset.
 
-    half > 0 → the classic ±half nearby window per member, merged; truncated
-    reports any member hitting its per-member row cap. half <= 0 → "from
-    offset onward" per member, merged by
-    offset_sec (platform order breaks equal-offset ties) and sliced to
+    half > 0 → the classic ±half nearby window across at most
+    MAX_CANONICAL_CHAT_WINDOW_MEMBERS, merged and sliced to a global maximum
+    of CHAT_WINDOW_HALF_LIMIT rows; `truncated` reports either member or row
+    caps. half <= 0 → "from offset onward" per member, merged by
+    offset_sec (member order breaks equal-offset ties) and sliced to
     `limit` rows — truncated reports the cut. Pagination is a per-platform
     keyset: the response's `next_offsets` carries each member's last
     delivered offset_sec, and the next request echoes them back as
@@ -1577,9 +1585,49 @@ def archive_chat_window(
     resume from the global `offset`. platform/video_id stay on every row so
     the client can filter per platform. Single-platform groups behave
     exactly like the pre-group endpoint (one member, offsets map has one
-    entry)."""
+    entry). Opt-in nearby oracle responses set `max_response_bytes` (256 to
+    1,048,576) to receive compact UTF-8 JSON with explicit provenance and
+    truncation reasons. The byte budget is rejected for full-history windows;
+    full-history requests refuse canonical groups larger than the same
+    eight-member source bound."""
     _require_platform(platform)
-    members = archive_db.chat_group_members(platform, video_id)
+    nearby = half is not None and half > 0
+    if max_response_bytes is not None:
+        max_response_bytes = int(max_response_bytes)
+        if not 256 <= max_response_bytes <= MAX_CHAT_WINDOW_RESPONSE_BYTES:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "invalid_max_response_bytes",
+                    "min": 256,
+                    "max": MAX_CHAT_WINDOW_RESPONSE_BYTES,
+                },
+            )
+    if max_response_bytes is not None and not nearby:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "byte_budget_requires_nearby_window", "parameter": "half"},
+        )
+    if nearby:
+        members = archive_db.chat_group_members(
+            platform, video_id, limit=MAX_CANONICAL_CHAT_WINDOW_MEMBERS,
+        )
+        group_truncated = len(members) > MAX_CANONICAL_CHAT_WINDOW_MEMBERS
+        members = members[:MAX_CANONICAL_CHAT_WINDOW_MEMBERS]
+    else:
+        members = archive_db.chat_group_members(
+            platform, video_id, limit=MAX_CANONICAL_CHAT_WINDOW_MEMBERS,
+        )
+        if len(members) > MAX_CANONICAL_CHAT_WINDOW_MEMBERS:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "canonical_group_member_limit_exceeded",
+                    "max_members": MAX_CANONICAL_CHAT_WINDOW_MEMBERS,
+                    "discovered_at_least": MAX_CANONICAL_CHAT_WINDOW_MEMBERS + 1,
+                },
+            )
+        group_truncated = False
     platforms = [m["platform"] for m in members]
     # Per-member resume offsets ("twitch:100.5,kick:20"); unknown platforms
     # are dropped, malformed segments ignored — absent members use `offset`.
@@ -1596,28 +1644,176 @@ def archive_chat_window(
                 resume[p] = float(raw)
             except ValueError:
                 continue
-    order = {p: i for i, p in enumerate(platforms)}
-    if half is not None and half > 0:
+    order = {(m["platform"], m["video_id"]): i for i, m in enumerate(members)}
+    if nearby:
+        cap = min(max(1, int(limit)), archive_db.CHAT_WINDOW_HALF_LIMIT)
         window: list[dict] = []
-        truncated = False
+        truncated = group_truncated
+        any_cut = False
+        text_projection_cap = None
+        if max_response_bytes is not None:
+            # Bound SQLite's text projection as well as the final wire body.
+            # Leave a small per-row floor so a tiny response budget can still
+            # expose useful text from the first few rows.
+            text_projection_cap = max(
+                64,
+                min(
+                    MAX_CHAT_ORACLE_TEXT_BYTES_PER_ROW,
+                    max_response_bytes // max(1, cap * len(members)),
+                ),
+            )
         for m in members:
-            msgs, cut = archive_db.chat_window(m["platform"], m["video_id"], offset, half, limit)
+            if text_projection_cap is None:
+                msgs, cut = archive_db.chat_window(
+                    m["platform"], m["video_id"], offset, half, cap,
+                )
+            else:
+                msgs, cut = archive_db.chat_window(
+                    m["platform"], m["video_id"], offset, half, cap,
+                    max_text_bytes=text_projection_cap,
+                )
             window.extend(msgs)
+            any_cut = any_cut or cut
             truncated = truncated or cut
-        window.sort(key=lambda r: (r["offset_sec"], order[r["platform"]]))
-        return {"messages": window, "truncated": truncated, "platforms": platforms, "next_offsets": {}}
+        window.sort(key=lambda r: (r["offset_sec"], order[(r["platform"], r["video_id"])]))
+        truncated = truncated or len(window) > cap
+        if max_response_bytes is not None:
+            reasons: set[str] = set()
+            if group_truncated:
+                reasons.add("canonical_member_limit")
+            if any_cut:
+                reasons.add("per_member_row_limit")
+            if len(window) > cap:
+                reasons.add("global_row_limit")
+
+            payload: dict[str, Any] = {
+                "messages": [],
+                "truncated": bool(reasons),
+                "truncation_reasons": sorted(reasons),
+                "platforms": platforms,
+                "next_offsets": {},
+                "provenance": {
+                    "source": "archive.messages",
+                    "requested_video": {"platform": platform, "video_id": video_id},
+                    "window": {"offset_sec": offset, "half_sec": half},
+                    "canonical_members": [
+                        {"platform": m["platform"], "video_id": m["video_id"]}
+                        for m in members
+                    ],
+                    "member_limit": MAX_CANONICAL_CHAT_WINDOW_MEMBERS,
+                    "row_limit": cap,
+                    "response_byte_limit": max_response_bytes,
+                    "db_text_projection_bytes_per_row": text_projection_cap,
+                    "omitted_message_fields": [
+                        "user_id", "display_name", "badges", "emotes", "color",
+                    ],
+                    "serialized_bytes": 0,
+                },
+            }
+
+            def render_bounded_payload() -> bytes:
+                provenance = payload["provenance"]
+                body = b""
+                for _ in range(4):
+                    body = json.dumps(
+                        payload, ensure_ascii=False, separators=(",", ":"),
+                    ).encode("utf-8")
+                    size = len(body)
+                    if provenance["serialized_bytes"] == size:
+                        return body
+                    provenance["serialized_bytes"] = size
+                return json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":"),
+                ).encode("utf-8")
+
+            body = render_bounded_payload()
+            if len(body) > max_response_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "code": "response_byte_budget_too_small",
+                        "max_response_bytes": max_response_bytes,
+                    },
+                )
+
+            for source_row in window[:cap]:
+                text = str(source_row.get("text") or "")
+                text_bytes = text.encode("utf-8")
+                row_has_db_text_truncation = bool(source_row.get("text_truncated"))
+                had_delivered_db_text_truncation = "db_text_projection_limit" in reasons
+                if row_has_db_text_truncation:
+                    reasons.add("db_text_projection_limit")
+                    payload["truncation_reasons"] = sorted(reasons)
+                    payload["truncated"] = True
+                row = {
+                    "id": source_row["id"],
+                    "platform": source_row["platform"],
+                    "video_id": source_row["video_id"],
+                    "offset_sec": source_row["offset_sec"],
+                    "username": source_row.get("username") or "",
+                    "text": text,
+                    "spam_count": source_row.get("spam_count"),
+                    "ts": source_row.get("ts"),
+                    "text_bytes_original": int(source_row.get("text_bytes_original") or len(text_bytes)),
+                    "text_bytes_returned": len(text_bytes),
+                    "text_truncated": bool(source_row.get("text_truncated")),
+                    "username_truncated": bool(source_row.get("username_truncated")),
+                    "timestamp_truncated": bool(source_row.get("timestamp_truncated")),
+                }
+                payload["messages"].append(row)
+                body = render_bounded_payload()
+                if len(body) <= max_response_bytes:
+                    continue
+
+                payload["messages"].pop()
+                reasons.update(("serialized_byte_budget", "message_text_clipped"))
+                payload["truncated"] = True
+                payload["truncation_reasons"] = sorted(reasons)
+                full_text = row["text"]
+                row["text"] = ""
+                row["text_bytes_returned"] = 0
+                row["text_truncated"] = True
+                payload["messages"].append(row)
+                if len(render_bounded_payload()) > max_response_bytes:
+                    payload["messages"].pop()
+                    if row_has_db_text_truncation and not had_delivered_db_text_truncation:
+                        reasons.discard("db_text_projection_limit")
+                        payload["truncation_reasons"] = sorted(reasons)
+                    break
+
+                low, high = 0, len(full_text)
+                best = 0
+                while low <= high:
+                    middle = (low + high) // 2
+                    row["text"] = full_text[:middle]
+                    row["text_bytes_returned"] = len(row["text"].encode("utf-8"))
+                    if len(render_bounded_payload()) <= max_response_bytes:
+                        best = middle
+                        low = middle + 1
+                    else:
+                        high = middle - 1
+                row["text"] = full_text[:best]
+                row["text_bytes_returned"] = len(row["text"].encode("utf-8"))
+                body = render_bounded_payload()
+                if len(body) > max_response_bytes:
+                    payload["messages"].pop()
+                break
+
+            payload["truncation_reasons"] = sorted(reasons)
+            payload["truncated"] = bool(reasons) or len(payload["messages"]) < len(window)
+            body = render_bounded_payload()
+            if len(body) > max_response_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail={"code": "response_byte_budget_too_small", "max_response_bytes": max_response_bytes},
+                )
+            return Response(content=body, media_type="application/json")
+        return {"messages": window[:cap], "truncated": truncated, "platforms": platforms, "next_offsets": {}}
     cap = max(1, int(limit))
-    fetched: list[dict] = []
-    truncated = False
-    for m in members:
-        msgs, cut = archive_db.chat_window(
-            m["platform"], m["video_id"], resume.get(m["platform"], offset), 0.0, cap,
-        )
-        fetched.extend(msgs)
-        truncated = truncated or cut
-    fetched.sort(key=lambda r: (r["offset_sec"], order[r["platform"]]))
-    delivered = fetched[:cap]
-    truncated = truncated or len(fetched) > cap
+    delivered, truncated = archive_db.chat_group_window(
+        members, offset, resume, cap,
+    )
+    truncated = truncated or group_truncated
     next_offsets: dict[str, float] = {}
     for m in members:
         own = [r for r in delivered if r["platform"] == m["platform"]]
@@ -1689,7 +1885,12 @@ def archive_jobs(limit: int = Query(50, ge=1, le=500)):
             else "autonomous transcription is off in settings, so nothing is queued"
         )
         for j in jobs:
-            if j.get("status") == "queued":
+            # This gate is specific to autonomous transcription. Twitch/live
+            # chat has its own ALWAYS_ON capability and can be consumed by the
+            # archive worker even when the transcribe plugin is disabled.
+            # Applying it to every queue row made chat backfills look blocked
+            # while the preview-panel backfill path was actively fetching.
+            if j.get("status") == "queued" and j.get("kind") == "transcribe":
                 j["blocked"] = message
     return {"jobs": jobs, "transcribe_gate": gate}
 
@@ -3609,12 +3810,20 @@ class ContextJoinRequest(BaseModel):
     platform: Optional[str] = None
     channel: Optional[str] = None
     video_id: Optional[str] = None
+    kind: Optional[str] = None
     source: str = "both"
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    lang: Optional[str] = None
+    username: Optional[str] = None
+    hint: bool = True
+    semantic: bool = False
+    remote_hit_count: int = 0
     mode: str = "broad"
     window_sec: float = _CONTEXT_JOIN_DEFAULT_WINDOW_SEC
     max_sec: float = _CONTEXT_JOIN_DEFAULT_MAX_SEC
     max_segments: int = 40
-    limit: int = 200
+    limit: int = 300
 
 
 def _context_join_url(platform: Optional[str], video_id: str, channel: Optional[str]) -> str:
@@ -3626,6 +3835,8 @@ def _context_join_url(platform: Optional[str], video_id: str, channel: Optional[
     vid = (video_id or "").strip()
     if not vid or re.match(r"^[a-z]+-live-[a-z0-9_]+-\d+$", vid):
         return ""
+
+
     if p == "twitch":
         return f"https://www.twitch.tv/videos/{re.sub(r'^v', '', vid)}"
     if p == "youtube":
@@ -3634,6 +3845,30 @@ def _context_join_url(platform: Optional[str], video_id: str, channel: Optional[
     return f"https://kick.com/{slug}/videos/{vid}" if slug else f"https://kick.com/videos/{vid}"
 
 
+def _context_event_time(
+    started_at: Any, offset_sec: float, platform: Optional[str]
+) -> tuple[Optional[float], Optional[str]]:
+    """Return event time only from trusted starts; YouTube stores release/detection time."""
+    if (platform or "").strip().lower() not in ("twitch", "kick"):
+        return None, None
+    raw = str(started_at or "").strip()
+    if not raw:
+        return None, None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        started = datetime.fromisoformat(raw)
+        if started.tzinfo is None or started.utcoffset() is None:
+            return None, None
+        epoch = started.timestamp() + offset_sec
+        if not math.isfinite(epoch):
+            return None, None
+        event_at = datetime.fromtimestamp(epoch, timezone.utc).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+        return epoch, event_at
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None, None
 
 
 def _context_join_source_rows(windows: list[dict]) -> dict[tuple[str, str], dict]:
@@ -3786,14 +4021,24 @@ def build_context_join_segments(
     """
     pad = max(1.0, float(window_sec)) / 2.0
     windows: list[dict] = []
+    skipped_no_moment = 0
     for h in hits:
+        # Title hits have a placeholder offset=0, not a match moment.
+        if str(h.get("kind") or "").lower() in ("title", "youtube"):
+            skipped_no_moment += 1
+            continue
         try:
             t = float(h.get("offset_sec"))
         except (TypeError, ValueError):
+            skipped_no_moment += 1
             continue
         vid = str(h.get("video_id") or "")
-        if not vid or t < 0:
+        if not vid or not math.isfinite(t) or t < 0:
+            skipped_no_moment += 1
             continue
+        event_epoch, event_at = _context_event_time(
+            h.get("date"), t, h.get("platform")
+        )
         windows.append({
             "platform": str(h.get("platform") or ""),
             "video_id": vid,
@@ -3806,10 +4051,13 @@ def build_context_join_segments(
             "text": str(h.get("text") or ""),
             "title": str(h.get("title") or ""),
             "date": h.get("date"),
+            "event_at": event_at,
+            "_event_epoch": event_epoch,
         })
     if not windows:
         return {"segments": [], "skipped_unplayable": 0, "truncated": False,
-                "total_sec": 0.0, "mirrored": []}
+                "total_sec": 0.0, "mirrored": [], "chronology": "unknown",
+                "skipped_no_moment": skipped_no_moment}
 
     resolved = archive_db.resolve_moment_targets(windows)
     mirrored = _retarget_resolved_to_mirrors(resolved)
@@ -3832,6 +4080,8 @@ def build_context_join_segments(
             "platform": row["platform"], "video_id": row["video_id"],
             "channel": row.get("channel"), "title": row.get("title") or "",
             "date": row.get("date"), "url": row["url"],
+            "event_at": row.get("event_at"),
+            "_event_epoch": row.get("_event_epoch"),
             "start_sec": float(row["start_sec"]), "end_sec": float(row["end_sec"]),
             "hits": 1, "texts": [row["text"]] if row.get("text") else [],
             "score": float(row.get("score") or 0.0),
@@ -3853,15 +4103,26 @@ def build_context_join_segments(
                 if r.get("text"):
                     cur["texts"].append(str(r["text"]))
                 cur["score"] = max(cur["score"], float(r.get("score") or 0.0))
+                if cur["_event_epoch"] is None or r.get("_event_epoch") is None:
+                    cur["_event_epoch"] = None
+                    cur["event_at"] = None
+                elif float(r["_event_epoch"]) < float(cur["_event_epoch"]):
+                    cur["_event_epoch"] = float(r["_event_epoch"])
+                    cur["event_at"] = r.get("event_at")
             else:
                 merged.append(cur)
                 cur = _head(r)
         if cur is not None:
             merged.append(cur)
 
-    # Chronological within each video, videos in first-seen order (stable).
-    merged.sort(key=lambda s: (str(s.get("date") or ""), str(s["video_id"]),
-                               float(s["start_sec"])))
+    # Sort across VODs only when every segment has a trusted start plus offset.
+    chronology = "chronological" if merged and all(
+        seg.get("_event_epoch") is not None for seg in merged
+    ) else "unknown"
+    if chronology == "chronological":
+        merged.sort(key=lambda s: (
+            float(s["_event_epoch"]), str(s["video_id"]), float(s["start_sec"])
+        ))
 
     budget = max(1.0, float(max_sec))
     kept: list[dict] = []
@@ -3883,6 +4144,7 @@ def build_context_join_segments(
         seg["duration_sec"] = round(dur, 2)
         seg["texts"] = list(dict.fromkeys(seg["texts"]))[:4]
         seg["text"] = max(seg["texts"], key=len) if seg["texts"] else ""
+        seg.pop("_event_epoch", None)
         kept.append(seg)
         used += dur
         if truncated:
@@ -3894,6 +4156,8 @@ def build_context_join_segments(
         "truncated": truncated,
         "total_sec": round(used, 2),
         "mirrored": mirrored,
+        "chronology": chronology,
+        "skipped_no_moment": skipped_no_moment,
     }
 
 
@@ -3902,8 +4166,14 @@ async def archive_context_join(req: ContextJoinRequest):
     """Plan a raw context cut from the current search (no media fetched)."""
     _t0 = time.perf_counter()
     q = (req.query or "").strip()
-    if not q:
-        raise HTTPException(status_code=400, detail="query is required")
+    username = (req.username or "").strip()
+    remote_hit_count = min(10_000, max(0, int(req.remote_hit_count)))
+    if not q and not username:
+        raise HTTPException(status_code=400, detail="query or username is required")
+    if q and len(q) < 2:
+        raise HTTPException(status_code=400, detail="query needs at least 2 characters")
+    if len(q) > 500:
+        raise HTTPException(status_code=400, detail="query too long (max 500 characters)")
     mode = (req.mode or "broad").strip().lower()
     if mode not in ("exact", "broad", "semantic"):
         raise HTTPException(status_code=400, detail="mode must be exact, broad or semantic")
@@ -3915,10 +4185,37 @@ async def archive_context_join(req: ContextJoinRequest):
         source = "both"
     if req.video_id and not req.platform:
         raise HTTPException(status_code=400, detail="platform is required with video_id")
+    if req.channel and any(not s.strip() for s in req.channel.split(",")):
+        raise HTTPException(status_code=400, detail="channel must be non-empty slugs")
+    for label, value in (("date_from", req.date_from), ("date_to", req.date_to)):
+        if value and not _is_iso_date(value):
+            raise HTTPException(status_code=400, detail=f"{label} must be YYYY-MM-DD")
+    if req.kind:
+        valid_kinds = set(archive_db.KINDS) | {"video"}
+        bad_kinds = [k.strip().lower() for k in req.kind.split(",")
+                     if k.strip() and k.strip().lower() not in valid_kinds]
+        if bad_kinds:
+            raise HTTPException(status_code=400, detail=f"kind must be one of {archive_db.KINDS}")
+    lang = (req.lang or "").strip().lower()
+    if lang:
+        lang = lang.split("-")[0].split("_")[0]
+        if lang not in ("pt", "es", "en"):
+            raise HTTPException(status_code=400, detail="lang must be one of pt, es, en")
+    if username:
+        un_tokens = [token.lstrip("@") for token in username.split(",") if token.strip()]
+        if any(len(token) > 120 for token in un_tokens):
+            raise HTTPException(status_code=400, detail="username too long")
+        if not un_tokens:
+            username = ""
+    if not q and not username:
+        raise HTTPException(status_code=400, detail="query or username is required")
     window = min(_CONTEXT_JOIN_MAX_WINDOW_SEC, max(20.0, float(req.window_sec)))
     max_sec = min(_CONTEXT_JOIN_MAX_SEC, max(30.0, float(req.max_sec)))
     max_segments = min(_CONTEXT_JOIN_MAX_SEGMENTS, max(1, int(req.max_segments)))
-    limit = min(400, max(20, int(req.limit)))
+    limit = min(1000, max(1, int(req.limit)))
+    semantic = bool(req.semantic or mode == "semantic")
+    if semantic:
+        limit = min(limit, 100)
     if req.platform:
         for p in req.platform.split(","):
             if p.strip():
@@ -3930,27 +4227,30 @@ async def archive_context_join(req: ContextJoinRequest):
             q,
             platform=req.platform or None,
             channel=req.channel or None,
+            date_from=req.date_from or None,
+            date_to=req.date_to or None,
+            kind=req.kind or None,
             video_id=req.video_id or None,
+            lang=lang or None,
+            username=username or None,
             source=source,
             limit=limit,
-            semantic=(search_mode == "semantic"),
+            semantic=semantic,
             mode=search_mode,
+            _channel_hint_out=[] if req.hint else None,
             _semantic_out=box,
         )
         return rows, box
 
     mode_used = mode
-    note = None
     hits, sem = await asyncio.wait_for(
         asyncio.to_thread(_search, mode), timeout=_SEARCH_TIMEOUT_S
     )
-    if mode == "semantic" and sem.get("served") is False:
-        # A semantic request that degraded to lexical is answered as lexical,
-        # explicitly: the cut is still useful and the UI can say so.
-        note = str(sem.get("reason") or "semantic_unavailable")
-        mode_used = "broad"
-        hits, _ = await asyncio.wait_for(
-            asyncio.to_thread(_search, "broad"), timeout=_SEARCH_TIMEOUT_S
+    if semantic and not sem.get("served"):
+        # A fallback or missing verdict is not proof the semantic set was served.
+        raise HTTPException(
+            status_code=503,
+            detail=f"Semantic context search is unavailable: {sem.get('reason') or 'semantic_unavailable'}",
         )
     plan = await asyncio.to_thread(
         build_context_join_segments,
@@ -3959,10 +4259,9 @@ async def archive_context_join(req: ContextJoinRequest):
         max_sec=max_sec,
         max_segments=max_segments,
     )
-    # One success line per plan: mode ACTUALLY used (semantic → broad is a
-    # degradation worth seeing), hit count, window/sec budget and the elapsed
-    # ms — the baseline a degraded answer (0 hits, all unplayable) is compared
-    # against. `q` itself is never logged.
+    # One success line per plan: requested mode, hit count, window/sec budget
+    # and elapsed ms. A degraded answer (0 hits, all unplayable) is compared
+    # against this baseline. `q` itself is never logged.
     logger.info(
         "context-join: mode=%s requested=%s hits=%d segments=%d "
         "skipped=%d truncated=%s window=%.0fs budget=%.0fs elapsed_ms=%.1f",
@@ -3974,9 +4273,10 @@ async def archive_context_join(req: ContextJoinRequest):
         "query": q,
         "mode": mode_used,
         "mode_requested": mode,
-        "note": note,
+        "note": None,
         "source": source,
         "hits": len(hits),
+        "remote_hits_excluded": remote_hit_count,
         "window_sec": window,
         "max_sec": max_sec,
         **plan,

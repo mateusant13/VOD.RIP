@@ -20,7 +20,7 @@ invocation**, and a launcher that cannot be caged gets its `--jobs` /
 This is that launcher, as one command, so the rule stops being a habit:
 
     pythonw.exe scripts/hidden-py.py -m pytest backend/tests/test_x.py -q
-    pythonw.exe scripts/hidden-py.py --cpu 15 probe.py --arg
+    pythonw.exe scripts/hidden-py.py --cpu 15 --io very-low probe.py --arg
     pythonw.exe scripts/hidden-py.py --cpu 0 script.py      # no floor: prints why
 
 * `--cpu N` is the hard cap (a Windows Job Object the children inherit); the
@@ -50,8 +50,9 @@ DEFAULT_CPU_PERCENT = 20
 WATCHER_ROOT = Path("I:/!watcher")
 
 
-def _parse(argv: list[str]) -> tuple[float, list[str]]:
+def _parse(argv: list[str]) -> tuple[float, str, list[str]]:
     cpu = float(DEFAULT_CPU_PERCENT)
+    io = "normal"
     rest: list[str] = []
     i = 0
     while i < len(argv):
@@ -66,12 +67,36 @@ def _parse(argv: list[str]) -> tuple[float, list[str]]:
             cpu = float(arg.split("=", 1)[1])
             i += 1
             continue
-        rest.append(arg)
-        i += 1
-    return cpu, rest
+        if arg == "--io":
+            if i + 1 >= len(argv):
+                raise SystemExit("hidden-py: --io needs normal or very-low")
+            io = argv[i + 1]
+            if io not in {"normal", "very-low"}:
+                raise SystemExit(f"hidden-py: unsupported --io profile {io!r}; use normal or very-low")
+            i += 2
+            continue
+        if arg.startswith("--io="):
+            io = arg.split("=", 1)[1]
+            if io not in {"normal", "very-low"}:
+                raise SystemExit(f"hidden-py: unsupported --io profile {io!r}; use normal or very-low")
+            i += 1
+            continue
+        # Wrapper flags belong before the child command. Once argv reaches the
+        # command, preserve every remaining token verbatim: nested hidden-py
+        # calls and the child's own `--cpu`/`--io` options must survive.
+        rest = argv[i:]
+        break
+    return cpu, io, rest
 
 
 def main(argv: list[str]) -> int:
+    # Child output is decoded as UTF-8 below. Re-emit it through UTF-8 too;
+    # otherwise a Python parent using the Windows CP1252 default can crash
+    # after the child has completed and discard the captured result.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", errors="replace")
     if not argv:
         print(
             "hidden-py: nothing to run\n"
@@ -79,7 +104,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    cpu, rest = _parse(argv)
+    cpu, io, rest = _parse(argv)
     if not rest:
         print("hidden-py: --cpu given but no command", file=sys.stderr)
         return 2
@@ -109,7 +134,7 @@ def main(argv: list[str]) -> int:
         env["PYTHONPATH"] = os.pathsep.join(
             [str(WATCHER_ROOT), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(WATCHER_ROOT)]
         )
-        cmd = [py, "-m", "watcher", "run", "--cpu", str(int(cpu)), "--", *cmd]
+        cmd = [py, "-m", "watcher", "run", "--cpu", str(int(cpu)), "--io", io, "--", *cmd]
     else:
         print(
             f"hidden-py: CEILING DISABLED (cpu={cpu:g}, watcher_reachable={watcher_reachable}) — "

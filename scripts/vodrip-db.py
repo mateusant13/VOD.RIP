@@ -6,17 +6,25 @@ Contract (measured 2026-11-30, see runs/TC-20261130-db-rebuild.md):
   external-content FTS5. Page_size=4096, auto_vacuum=NONE, WAL and the Q8
   vector sidecar are kept: a 20k-row A/B measured 4096 fastest on token
   (1.88 ms) and range (4.32 ms) queries, 8192/16384 only 1.4% smaller and
-  slower; FTS5 detail=column/none breaks quoted-phrase MATCH; per-row zlib
-  EXPANDS chat rows (measured ratio 0.2 on words_json). No caller rewrite.
+  slower; FTS5 detail=column/none breaks quoted-phrase MATCH. The measured
+  per-row zlib ratio of 0.2 applies to transcript ``words_json`` only; chat
+  and transcript ``text`` remain plain because the external-content FTS5
+  indexes and their triggers consume those columns. ``compress-words`` stores
+  profitable larger word arrays as versioned zlib payloads and migrates only
+  values that shrink in bounded resumable batches. Small arrays stay plain
+  JSON; receipts report signed byte deltas.
 * Parquet + zstd is a COLD EXPORT only: benchmark measured 784,238 B vs
   4,923,392 B (6.3x smaller) but 29.37 ms vs 0.68 ms token search. It is
   never the live SQL surface.
 * pack-vod stores one VOD's video, chat, transcript and embedding rows in
   a Zstd-compressed SQLite snapshot. restore-vod checks the snapshot and
   restores it to a new SQLite path with its phrase indexes intact.
-* Pack manifest v2 records canonical table columns and row counts; pack refuses
-  source schemas that would silently default missing or extra fields, and
-  restore validates the recorded schema/counts. Version-1 packs remain readable.
+* compress-words is an explicit bounded/resumable maintenance pass for
+  profitable old transcript word arrays; it never runs during app startup.
+* Pack manifest v3 records canonical table columns, row counts and requested-to-
+  storage provenance for linked chat/transcript rows. Packs refuse source
+  schemas that would silently default fields; restore validates schema, counts
+  and linked row references. Version-1 and version-2 packs remain readable.
 * This tool NEVER overwrites an existing archive and NEVER silently writes
   off the configured data root. Both refusals are typed (exit 3) and name
   the exact path. That guard is the permanent answer to the C: orphan: the
@@ -34,6 +42,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -398,7 +407,87 @@ def _copy_pack_bytes(source, target, limit: int) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-_PACK_TABLES = ("videos", "messages", "transcripts", "transcript_embeddings")
+_PACK_TABLES_V1_V2 = ("videos", "messages", "transcripts", "transcript_embeddings")
+_PACK_TABLES = (*_PACK_TABLES_V1_V2, "video_aliases")
+_TRANSCRIPT_PRIORITY = {"youtube": 0, "twitch": 1, "kick": 2}
+
+
+def _version_words_payload(value: str | bytes | None) -> str:
+    """Normalize legacy or current transcript words to the current encoding."""
+    from services import archive_db
+
+    return archive_db.encode_transcript_words(archive_db.decode_transcript_words(value))
+
+
+def _normalize_staged_transcript_words(path: Path) -> None:
+    """Normalize only the disposable pack/restore snapshot, never its source DB.
+
+    Process one bounded payload at a time. The codec refuses payloads above its
+    2 MiB decode ceiling; row ids and transactions make an interrupted stage
+    harmless because callers discard the temporary directory on failure.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        from services import archive_db
+
+        columns = {row[1] for row in conn.execute('PRAGMA table_info("transcripts")')}
+        if "words_json" not in columns:
+            # Older pack schemas without word timings contain nothing to
+            # normalize; the normal archive schema migration handles the field.
+            return
+        cursor = 0
+        in_transaction = False
+        pending_updates = 0
+        while True:
+            candidate = conn.execute(
+                "SELECT id, CASE WHEN words_json IS NOT NULL THEN "
+                "coalesce(length(substr(CAST(words_json AS BLOB), 1, ?)), 0) END AS payload_bytes "
+                "FROM transcripts WHERE id > ? ORDER BY id LIMIT 1",
+                (archive_db._WORDS_JSON_MAX_DECODE_BYTES + 1, cursor),
+            ).fetchone()
+            if candidate is None:
+                break
+            row_id = int(candidate[0])
+            payload_bytes = candidate[1]
+            if (
+                payload_bytes is None
+                or int(payload_bytes) > archive_db._WORDS_JSON_MAX_DECODE_BYTES
+            ):
+                raise ValueError(
+                    f"transcript words payload exceeds the "
+                    f"{archive_db._WORDS_JSON_MAX_DECODE_BYTES}-byte pack normalization limit "
+                    f"at row {row_id}"
+                )
+            row = conn.execute(
+                "SELECT words_json FROM transcripts WHERE id = ?", (row_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"transcript words row {row_id} disappeared while normalizing")
+            stored = row[0]
+            encoded = _version_words_payload(stored)
+            if encoded != stored:
+                if not in_transaction:
+                    conn.execute("BEGIN")
+                    in_transaction = True
+                changed = conn.execute(
+                    "UPDATE transcripts SET words_json = ? WHERE id = ? AND words_json IS ?",
+                    (encoded, row_id, stored),
+                )
+                if changed.rowcount != 1:
+                    raise ValueError(f"transcript words changed while normalizing row {row_id}")
+                pending_updates += 1
+            cursor = row_id
+            if pending_updates >= 128 and in_transaction:
+                conn.commit()
+                in_transaction = False
+                pending_updates = 0
+        if in_transaction:
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _schema_digest(schema: dict[str, list[str]]) -> str:
@@ -406,22 +495,124 @@ def _schema_digest(schema: dict[str, list[str]]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _snapshot_vod(
-    source: Path, target: Path, key: tuple[str, str]
-) -> tuple[dict[str, int], dict[str, list[str]]]:
-    filters = {
-        "videos": "platform=? AND video_id=?",
-        "messages": "platform=? AND video_id=?",
-        "transcripts": "platform=? AND video_id=?",
-        "transcript_embeddings": (
-            "transcript_id IN (SELECT id FROM transcripts WHERE platform=? AND video_id=?)"
+def _pack_source_ids(
+    src: sqlite3.Connection, key: tuple[str, str]
+) -> dict[str, Any]:
+    """Resolve the same chat/transcript storage rows as archive_db readers.
+
+    These bounded indexed lookups mirror ``chat_row_id`` and
+    ``transcript_source`` without rebinding archive_db's process-global
+    connection away from the user's live archive. The requested row identity
+    is always retained separately from the storage row in the manifest.
+    """
+    platform, video_id = key
+    chat_source = key
+    if not src.execute(
+        "SELECT 1 FROM messages WHERE platform=? AND video_id=? LIMIT 1", key
+    ).fetchone():
+        chat_video = src.execute(
+            """SELECT sibling.video_id
+               FROM videos requested
+               JOIN videos sibling ON sibling.platform=requested.platform
+                 AND sibling.canonical_key=requested.canonical_key
+               WHERE requested.platform=? AND requested.video_id=?
+                 AND requested.canonical_key IS NOT NULL
+                 AND sibling.video_id<>requested.video_id
+                 AND EXISTS (SELECT 1 FROM messages m
+                             WHERE m.platform=sibling.platform
+                               AND m.video_id=sibling.video_id)
+               ORDER BY (sibling.kind='live') DESC, sibling.duration_sec DESC
+               LIMIT 1""",
+            key,
+        ).fetchone()
+        if chat_video:
+            chat_source = (platform, str(chat_video[0]))
+
+    transcript_source: tuple[str, str] | None = None
+    if src.execute(
+        "SELECT 1 FROM transcripts WHERE platform=? AND video_id=? LIMIT 1", key
+    ).fetchone():
+        transcript_source = key
+    elif platform in _TRANSCRIPT_PRIORITY:
+        canonical = src.execute(
+            """SELECT COALESCE(a.canonical_key, v.canonical_key)
+               FROM videos v LEFT JOIN video_aliases a USING(platform, video_id)
+               WHERE v.platform=? AND v.video_id=?""",
+            key,
+        ).fetchone()
+        canonical_key = canonical[0] if canonical else None
+        if canonical_key:
+            members: dict[tuple[str, str], None] = {}
+            # Keep both branches indexable, matching archive_db._group_members
+            # and its alias-overrides-video rule.
+            for row in src.execute(
+                """SELECT v.platform, v.video_id FROM video_aliases a
+                   JOIN videos v USING(platform, video_id)
+                   WHERE a.canonical_key=?""",
+                (canonical_key,),
+            ):
+                members[(str(row[0]), str(row[1]))] = None
+            for row in src.execute(
+                """SELECT v.platform, v.video_id FROM videos v
+                   WHERE v.canonical_key=? AND NOT EXISTS (
+                     SELECT 1 FROM video_aliases a
+                     WHERE a.platform=v.platform AND a.video_id=v.video_id)""",
+                (canonical_key,),
+            ):
+                members[(str(row[0]), str(row[1]))] = None
+            candidates = sorted(
+                (member for member in members if member[0] in _TRANSCRIPT_PRIORITY),
+                key=lambda member: (_TRANSCRIPT_PRIORITY[member[0]], member[1]),
+            )
+            for candidate in candidates:
+                if src.execute(
+                    "SELECT 1 FROM transcripts WHERE platform=? AND video_id=? LIMIT 1",
+                    candidate,
+                ).fetchone():
+                    transcript_source = candidate
+                    break
+
+    return {
+        "requested": {"platform": platform, "video_id": video_id},
+        "chat_storage": {"platform": chat_source[0], "video_id": chat_source[1]},
+        "transcript_storage": (
+            {"platform": transcript_source[0], "video_id": transcript_source[1]}
+            if transcript_source else None
         ),
     }
+
+
+def _snapshot_vod(
+    source: Path, target: Path, key: tuple[str, str]
+) -> tuple[dict[str, int], dict[str, list[str]], dict[str, Any]]:
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src, closing(_connect(target)) as dst:
         src.execute("BEGIN")
         dst.execute(f"PRAGMA max_page_count={_PACK_MAX_BYTES // 4096}")
         if not src.execute("SELECT 1 FROM videos WHERE platform=? AND video_id=?", key).fetchone():
             raise ValueError(f"VOD {key!r} is missing from the source")
+        provenance = _pack_source_ids(src, key)
+        linked = [
+            (item["platform"], item["video_id"])
+            for item in (provenance["chat_storage"], provenance["transcript_storage"])
+            if item is not None
+        ]
+        video_keys = list(dict.fromkeys([key, *linked]))
+        video_clause = "(platform,video_id) IN (" + ",".join("(?,?)" for _ in video_keys) + ")"
+        video_params = tuple(part for pair in video_keys for part in pair)
+        filters = {
+            "videos": (video_clause, video_params),
+            "video_aliases": (video_clause, video_params),
+            "messages": ("platform=? AND video_id=?", tuple(provenance["chat_storage"].values())),
+            "transcripts": (
+                "platform=? AND video_id=?" if provenance["transcript_storage"] else "0",
+                tuple(provenance["transcript_storage"].values()) if provenance["transcript_storage"] else (),
+            ),
+            "transcript_embeddings": (
+                "transcript_id IN (SELECT id FROM transcripts WHERE platform=? AND video_id=?)"
+                if provenance["transcript_storage"] else "0",
+                tuple(provenance["transcript_storage"].values()) if provenance["transcript_storage"] else (),
+            ),
+        }
 
         def columns(conn: sqlite3.Connection, table: str) -> list[str]:
             return [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
@@ -429,7 +620,7 @@ def _snapshot_vod(
         counts = {}
         schema = {}
         with dst:
-            for table, where in filters.items():
+            for table, (where, params) in filters.items():
                 fields = columns(src, table)
                 target_fields = columns(dst, table)
                 if not fields:
@@ -449,7 +640,7 @@ def _snapshot_vod(
                 placeholders = ", ".join("?" for _ in fields)
                 rows = src.execute(
                     f"SELECT {names} FROM {table} WHERE {where} LIMIT ?",
-                    (*key, _MAX_EXPORT_ROWS + 1),
+                    (*params, _MAX_EXPORT_ROWS + 1),
                 )
                 count = 0
                 while batch := rows.fetchmany(_EXPORT_CHUNK):
@@ -458,8 +649,9 @@ def _snapshot_vod(
                         raise ValueError(f"{table} exceeds {_MAX_EXPORT_ROWS} rows for this VOD")
                     dst.executemany(f"INSERT INTO {table} ({names}) VALUES ({placeholders})", batch)
                 counts[table] = count
+        _normalize_staged_transcript_words(target)
         dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    return counts, schema
+    return counts, schema, provenance
 
 
 def cmd_pack_vod(args: argparse.Namespace) -> int:
@@ -475,13 +667,14 @@ def cmd_pack_vod(args: argparse.Namespace) -> int:
             snapshot = work / "archive.db"
             pack = work / "pack"
             pack.mkdir()
-            counts, schema = _snapshot_vod(src, snapshot, (args.platform, args.video_id))
+            counts, schema, provenance = _snapshot_vod(src, snapshot, (args.platform, args.video_id))
             with snapshot.open("rb") as source, pa.output_stream(str(pack / _PACK_FILE), compression="zstd") as target:
                 size, digest = _copy_pack_bytes(source, target, _PACK_MAX_BYTES)
             (pack / "manifest.json").write_text(
-                json.dumps({"version": 2, "platform": args.platform, "video_id": args.video_id,
+                json.dumps({"version": 3, "platform": args.platform, "video_id": args.video_id,
                             "bytes": size, "sha256": digest, "rows": counts,
-                            "schema": schema, "schema_sha256": _schema_digest(schema)}),
+                            "schema": schema, "schema_sha256": _schema_digest(schema),
+                            "provenance": provenance}),
                 encoding="utf-8",
             )
             pack.rename(out)
@@ -506,7 +699,7 @@ def cmd_restore_vod(args: argparse.Namespace) -> int:
             raise ValueError(reason)
         with (pack / "manifest.json").open("rb") as file:
             manifest = json.loads(file.read(4097))
-        if not isinstance(manifest, dict) or manifest.get("version") not in (1, 2):
+        if not isinstance(manifest, dict) or manifest.get("version") not in (1, 2, 3):
             raise ValueError("unsupported pack manifest")
         size = manifest.get("bytes")
         if type(size) is not int or not 0 < size <= _PACK_MAX_BYTES:
@@ -521,9 +714,10 @@ def cmd_restore_vod(args: argparse.Namespace) -> int:
                 if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
                     raise ValueError("snapshot failed SQLite quick_check")
                 rows = manifest.get("rows")
-                if not isinstance(rows, dict) or set(rows) != set(_PACK_TABLES):
+                pack_tables = _PACK_TABLES if manifest.get("version") == 3 else _PACK_TABLES_V1_V2
+                if not isinstance(rows, dict) or set(rows) != set(pack_tables):
                     raise ValueError("invalid pack row-count manifest")
-                for table in _PACK_TABLES:
+                for table in pack_tables:
                     expected_rows = rows[table]
                     if type(expected_rows) is not int or expected_rows < 0:
                         raise ValueError(f"invalid {table} row count in pack manifest")
@@ -532,16 +726,58 @@ def cmd_restore_vod(args: argparse.Namespace) -> int:
                         raise ValueError(
                             f"{table} row-count mismatch: manifest={expected_rows}, snapshot={actual_rows}"
                         )
-                if manifest.get("version") == 2:
+                if manifest.get("version") in (2, 3):
                     schema = manifest.get("schema")
-                    if not isinstance(schema, dict) or set(schema) != set(_PACK_TABLES):
+                    if not isinstance(schema, dict) or set(schema) != set(pack_tables):
                         raise ValueError("invalid pack schema manifest")
                     actual_schema = {
                         table: [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
-                        for table in _PACK_TABLES
+                        for table in pack_tables
                     }
                     if schema != actual_schema or manifest.get("schema_sha256") != _schema_digest(schema):
                         raise ValueError("snapshot schema does not match pack manifest")
+                if manifest.get("version") == 3:
+                    provenance = manifest.get("provenance")
+                    if not isinstance(provenance, dict) or not isinstance(provenance.get("requested"), dict):
+                        raise ValueError("invalid linked-source provenance")
+                    for source_field, table in (("chat_storage", "messages"), ("transcript_storage", "transcripts")):
+                        source = provenance.get(source_field)
+                        if source is None and source_field == "transcript_storage":
+                            continue
+                        if not isinstance(source, dict) or not all(
+                            isinstance(source.get(field), str) and source[field]
+                            for field in ("platform", "video_id")
+                        ):
+                            raise ValueError(f"invalid {source_field} provenance")
+                        if conn.execute(
+                            f'SELECT 1 FROM "{table}" WHERE platform=? AND video_id=? LIMIT 1',
+                            (source["platform"], source["video_id"]),
+                        ).fetchone() is None and rows[table] > 0:
+                            raise ValueError(f"linked {source_field} rows do not match provenance")
+                        if conn.execute(
+                            'SELECT 1 FROM videos WHERE platform=? AND video_id=? LIMIT 1',
+                            (source["platform"], source["video_id"]),
+                        ).fetchone() is None:
+                            raise ValueError(f"linked {source_field} video row is missing")
+                    requested = provenance["requested"]
+                    if not all(
+                        isinstance(requested.get(field), str) and requested[field]
+                        for field in ("platform", "video_id")
+                    ) or conn.execute(
+                        'SELECT 1 FROM videos WHERE platform=? AND video_id=? LIMIT 1',
+                        (requested["platform"], requested["video_id"]),
+                    ).fetchone() is None:
+                        raise ValueError("requested VOD row is missing from snapshot")
+                    dangling = {
+                        "video_aliases": "SELECT 1 FROM video_aliases a LEFT JOIN videos v USING(platform,video_id) WHERE v.video_id IS NULL LIMIT 1",
+                        "messages": "SELECT 1 FROM messages m LEFT JOIN videos v USING(platform,video_id) WHERE v.video_id IS NULL LIMIT 1",
+                        "transcripts": "SELECT 1 FROM transcripts t LEFT JOIN videos v USING(platform,video_id) WHERE v.video_id IS NULL LIMIT 1",
+                        "transcript_embeddings": "SELECT 1 FROM transcript_embeddings e LEFT JOIN transcripts t ON t.id=e.transcript_id WHERE t.id IS NULL LIMIT 1",
+                    }
+                    for table, sql in dangling.items():
+                        if conn.execute(sql).fetchone() is not None:
+                            raise ValueError(f"{table} contains a dangling linked row reference")
+            _normalize_staged_transcript_words(staged)
             if reason := _sidecar_reason(db):
                 raise ValueError(reason)
             os.link(staged, db)
@@ -576,6 +812,65 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compress_words(args: argparse.Namespace) -> int:
+    if not 1 <= args.max_batches <= 32:
+        print("VODRIP-DB REFUSED: max-batches must be between 1 and 32", file=sys.stderr)
+        return 2
+    if not 0 <= args.pause_ms <= 1000:
+        print("VODRIP-DB REFUSED: pause-ms must be between 0 and 1000", file=sys.stderr)
+        return 2
+    if not 0.1 <= args.max_seconds <= 30.0:
+        print("VODRIP-DB REFUSED: max-seconds must be between 0.1 and 30", file=sys.stderr)
+        return 2
+    db = _target_path(args.db)
+    reason = _guard(db, args.allow_path or "", must_exist=True)
+    if reason:
+        print(f"VODRIP-DB REFUSED: {reason}", file=sys.stderr)
+        return 3
+    os.environ["VODRIP_ARCHIVE_DB"] = str(db.resolve())
+    from services import archive_db
+
+    started = time.monotonic()
+    deadline = started + float(args.max_seconds)
+    batches = 0
+    latest: dict[str, Any] = {"state": "pending"}
+    try:
+        while batches < args.max_batches and time.monotonic() < deadline:
+            latest = archive_db.migrate_transcript_words_batch(
+                row_limit=args.rows,
+                byte_budget=args.bytes,
+            )
+            batches += 1
+            if latest["state"] in ("complete", "blocked"):
+                break
+            if args.pause_ms:
+                time.sleep(args.pause_ms / 1000.0)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"VODRIP-DB REFUSED: words migration failed: {exc}", file=sys.stderr)
+        return 3
+    finally:
+        archive_db.close_connections()
+
+    receipt = {
+        "path": str(db.resolve()),
+        "batches": batches,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+        "batch_budget_expired": (
+            latest.get("state") == "pending" and time.monotonic() >= deadline
+        ),
+        "batch_limit_reached": (
+            latest.get("state") == "pending" and batches >= args.max_batches
+        ),
+        **latest,
+    }
+    print("WORDS-MIGRATION " + json.dumps(receipt, sort_keys=True))
+    if latest.get("state") == "blocked":
+        return 4
+    if args.require_complete and latest.get("state") != "complete":
+        return 4
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--allow-path", default="", help="reason for a one-off off-root path")
@@ -600,6 +895,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     restore.add_argument("--pack", required=True)
     restore.add_argument("--db", required=True)
     restore.set_defaults(fn=cmd_restore_vod)
+    words = sub.add_parser(
+        "compress-words",
+        help="bounded, resumable transcript words_json compression pass",
+    )
+    words.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
+    words.add_argument("--max-batches", type=int, default=1, help="at most 32 small batches per invocation")
+    words.add_argument("--rows", type=int, default=128, help="rows per bounded batch (1..256)")
+    words.add_argument("--bytes", type=int, default=512 * 1024, help="stored bytes per batch (1..1048576)")
+    words.add_argument("--pause-ms", type=int, default=100, help="pause between batches (0..1000 ms)")
+    words.add_argument(
+        "--max-seconds", type=float, default=10.0,
+        help="soft wall budget between batches; an active bounded batch always finishes",
+    )
+    words.add_argument("--require-complete", action="store_true", help="return 4 if this invocation leaves work pending")
+    words.set_defaults(fn=cmd_compress_words)
     v = sub.add_parser("verify")
     v.add_argument("--db", default=None, help="defaults to live archive_db._db_path()")
     args = p.parse_args(argv)

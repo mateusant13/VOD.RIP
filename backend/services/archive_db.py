@@ -23,6 +23,7 @@ import contextlib
 import functools
 import gc
 import html
+import heapq
 import itertools
 import bisect
 import base64
@@ -1023,6 +1024,10 @@ def _init_schema() -> None:
         _ensure_jobs_video_lookup_index(_conn)
         _ensure_rate_limit_events(_conn)
         _ensure_youtube_channel_outcomes_table(_conn)
+        # Older builds wrapped every short words_json value in a raw marker.
+        # That added one byte even to the common empty array. Keep reading
+        # those rows, but remove the insert trigger that recreated the overhead.
+        _conn.execute("DROP TRIGGER IF EXISTS transcripts_words_json_default_ai")
         rebuilt = _migrate_fts_contentless(_conn)
         # One-time data migrations on transcripts (entity + lang backfill).
         # Runs after the FTS rebuild so the current trigger set re-indexes.
@@ -3920,11 +3925,12 @@ def chat_window(
     offset_sec: float,
     half: float = 30.0,
     limit: Optional[int] = None,
+    max_text_bytes: Optional[int] = None,
 ) -> tuple[list[dict], bool]:
     """Chat rows for a video, time-ordered. Returns (rows, truncated).
 
     half > 0 → the classic ±half window around offset_sec (BETWEEN, capped at
-    CHAT_WINDOW_HALF_LIMIT rows; truncated always False). half <= 0 → "from
+    CHAT_WINDOW_HALF_LIMIT rows, or a lower requested limit). half <= 0 → "from
     offset onward": every row with offset_sec >= offset_sec, capped at
     `limit` rows (default CHAT_FROM_OFFSET_LIMIT) — the popup's
     whole-history-from-hit view. Both caps probe LIMIT cap+1, so truncated
@@ -3936,14 +3942,49 @@ def chat_window(
     the run's tail), and the client dedupes by row identity. if
     archive data ever produces a run of identical offset_sec longer than the
     page cap, this would stall (the page never advances past the run) —
-    upgrade path: keyset pagination on (offset_sec, id)."""
+    upgrade path: keyset pagination on (offset_sec, id). Nearby callers may
+    pass max_text_bytes to project a bounded UTF-8 text prefix and the original
+    text byte length; the default path retains the full legacy row shape."""
     if half is not None and half > 0:
-        cap = CHAT_WINDOW_HALF_LIMIT
+        cap = CHAT_WINDOW_HALF_LIMIT if limit is None else min(
+            CHAT_WINDOW_HALF_LIMIT, max(1, int(limit)),
+        )
+        if max_text_bytes is not None:
+            text_cap = max(1, int(max_text_bytes))
+            rows = query(
+                """SELECT id, platform, video_id, offset_sec,
+                          substr(username, 1, 128) AS username,
+                          length(username) > 128 AS _username_truncated,
+                          substr(CAST(text AS BLOB), 1, ?) AS _text_prefix,
+                          length(CAST(text AS BLOB)) AS text_bytes_original,
+                          spam_count, substr(ts, 1, 64) AS ts,
+                          length(ts) > 64 AS _timestamp_truncated
+                   FROM messages
+                   WHERE platform = ? AND video_id = ?
+                     AND offset_sec BETWEEN ? AND ?
+                   ORDER BY offset_sec, id LIMIT ?""",
+                (text_cap, platform, video_id, offset_sec - half,
+                 offset_sec + half, cap + 1),
+            )
+            bounded: list[dict] = []
+            for row in rows[:cap]:
+                item = dict(row)
+                prefix = item.pop("_text_prefix") or b""
+                if isinstance(prefix, str):
+                    prefix_bytes = prefix.encode("utf-8", errors="replace")
+                else:
+                    prefix_bytes = bytes(prefix)
+                item["text"] = prefix_bytes.decode("utf-8", errors="ignore")
+                item["text_truncated"] = int(item["text_bytes_original"] or 0) > len(prefix_bytes)
+                item["username_truncated"] = bool(item.pop("_username_truncated"))
+                item["timestamp_truncated"] = bool(item.pop("_timestamp_truncated"))
+                bounded.append(item)
+            return bounded, len(rows) > cap
         rows = query(
             """SELECT * FROM messages
                WHERE platform = ? AND video_id = ?
                  AND offset_sec BETWEEN ? AND ?
-               ORDER BY offset_sec LIMIT ?""",
+               ORDER BY offset_sec, id LIMIT ?""",
             (platform, video_id, offset_sec - half, offset_sec + half, cap + 1),
         )
         return [dict(r) for r in rows[:cap]], len(rows) > cap
@@ -3958,12 +3999,81 @@ def chat_window(
     return [dict(r) for r in rows[:cap]], truncated
 
 
-def chat_group_members(platform: str, video_id: str) -> list[dict]:
+def chat_group_window(
+    members: list[dict],
+    offset_sec: float,
+    member_offsets: dict[str, float],
+    limit: int,
+) -> tuple[list[dict], bool]:
+    """Return one globally ordered full-history page for a bounded group.
+
+    The route caps groups at eight members. One ordered cursor per member is
+    merged lazily, so Python holds at most one pending row per member plus the
+    requested page instead of fetching `limit + 1` rows for every member.
+    Offset order is primary; member order breaks ties, then id makes ties
+    within a member stable. The extra row reports whether another page exists.
+    """
+    if not members:
+        return [], False
+    cap = max(1, int(limit))
+    cursors: list[sqlite3.Cursor] = []
+    heap: list[tuple[float, int, int, sqlite3.Row]] = []
+    result: list[dict] = []
+    truncated = False
+    started_at = time.perf_counter()
+    global _read_ops
+    with _read_ops_lock:
+        _read_ops += len(members)
+    try:
+        conn = _get_read_conn()
+        for index, member in enumerate(members):
+            platform = str(member["platform"])
+            video_id = str(member["video_id"])
+            cursor = conn.execute(
+                """SELECT * FROM messages
+                   WHERE platform = ? AND video_id = ? AND offset_sec >= ?
+                   ORDER BY offset_sec, id""",
+                _bind((platform, video_id, member_offsets.get(platform, offset_sec))),
+            )
+            cursors.append(cursor)
+            row = cursor.fetchone()
+            if row is not None:
+                heapq.heappush(heap, (float(row["offset_sec"]), index, int(row["id"]), row))
+
+        while heap:
+            _row_offset, index, _row_id, row = heapq.heappop(heap)
+            if len(result) >= cap:
+                truncated = True
+                break
+            result.append(dict(row))
+            next_row = cursors[index].fetchone()
+            if next_row is not None:
+                heapq.heappush(
+                    heap,
+                    (float(next_row["offset_sec"]), index, int(next_row["id"]), next_row),
+                )
+        return result, truncated
+    finally:
+        for cursor in cursors:
+            cursor.close()
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        if _SLOW_QUERY_MS and elapsed_ms >= _SLOW_QUERY_MS:
+            logger.warning(
+                "slow grouped chat read %.1fms (>=%dms) thread=%s members=%d limit=%d",
+                elapsed_ms, _SLOW_QUERY_MS, threading.current_thread().name,
+                len(members), cap,
+            )
+
+
+def chat_group_members(
+    platform: str, video_id: str, *, limit: int | None = None,
+) -> list[dict]:
     """Every (platform, video_id) member of the video's canonical dedupe
     group — the set of platforms where the same live/VOD exists (video_aliases
     overrides included), requested video first, then the rest in dedupe-view
-    order (platform name). Videos with no canonical key (orphan rows) return
-    just the requested video, so single-platform behavior is unchanged."""
+    order. A supplied limit returns at most limit+1 rows so a caller can report
+    that a bounded group was cut. Videos with no canonical key (orphan rows)
+    return just the requested video, so single-platform behavior is unchanged."""
     rows = query(
         """SELECT v.platform, v.video_id,
                   COALESCE(a.canonical_key, v.canonical_key) AS key
@@ -3975,16 +4085,28 @@ def chat_group_members(platform: str, video_id: str) -> list[dict]:
     if not rows or not rows[0]["key"]:
         return [{"platform": platform, "video_id": video_id}]
     key = rows[0]["key"]
-    members = query(
-        """SELECT v.platform, v.video_id
-           FROM videos v
-           LEFT JOIN video_aliases a USING (platform, video_id)
-           WHERE COALESCE(a.canonical_key, v.canonical_key) = ?
-           ORDER BY v.platform""",
-        (key,),
-    )
+    if limit is None:
+        members = query(
+            """SELECT v.platform, v.video_id
+               FROM videos v
+               LEFT JOIN video_aliases a USING (platform, video_id)
+               WHERE COALESCE(a.canonical_key, v.canonical_key) = ?
+               ORDER BY v.platform, v.video_id""",
+            (key,),
+        )
+    else:
+        members = query(
+            """SELECT v.platform, v.video_id
+               FROM videos v
+               LEFT JOIN video_aliases a USING (platform, video_id)
+               WHERE COALESCE(a.canonical_key, v.canonical_key) = ?
+               ORDER BY (v.platform = ? AND v.video_id = ?) DESC,
+                        v.platform, v.video_id
+               LIMIT ?""",
+            (key, platform, video_id, max(1, int(limit)) + 1),
+        )
     out = [dict(r) for r in members]
-    out.sort(key=lambda m: (m["platform"] != platform, m["platform"]))
+    out.sort(key=lambda m: (m["platform"] != platform or m["video_id"] != video_id, m["platform"], m["video_id"]))
     return out
 
 
@@ -4523,7 +4645,18 @@ def chat_slice_for(
 # the live archive), and it keeps idx_transcripts_video seekable.
 _SEGMENT_START_EPS = 0.0005
 _WORDS_JSON_COMPRESSION_PREFIX = "zlib1:"
+_WORDS_JSON_RAW_PREFIX = "\x01"
 _WORDS_JSON_MAX_DECODE_BYTES = 2 * 1024 * 1024
+_WORDS_MIGRATION_CURSOR_KEY = "transcript_words_v2_cursor"
+_WORDS_MIGRATION_UPPER_KEY = "transcript_words_v2_upper_id"
+_WORDS_MIGRATION_STATUS_KEY = "transcript_words_v2_status"
+_WORDS_MIGRATION_TOTAL_ROWS_KEY = "transcript_words_v2_total_rows"
+_WORDS_MIGRATION_TOTAL_REWRITTEN_KEY = "transcript_words_v2_total_rewritten"
+_WORDS_MIGRATION_TOTAL_PAYLOAD_DELTA_KEY = "transcript_words_v2_total_payload_delta_bytes"
+_WORDS_MIGRATION_BLOCKER_KEY = "transcript_words_v2_blocker"
+_WORDS_MIGRATION_MAX_ROW_BYTES = _WORDS_JSON_MAX_DECODE_BYTES
+_WORDS_MIGRATION_MAX_BATCH_ROWS = 256
+_WORDS_MIGRATION_MAX_BATCH_BYTES = 1024 * 1024
 
 
 def _normalize_lang(lang: Any) -> Optional[str]:
@@ -4541,34 +4674,46 @@ def _normalize_lang(lang: Any) -> Optional[str]:
 
 
 def encode_transcript_words(words: Any) -> str:
-    """Store word timing JSON compactly while keeping legacy rows readable.
+    """Compress word timings only when the stored representation gets smaller.
 
-    Small payloads remain ordinary JSON. Larger payloads use a versioned,
-    base64-wrapped zlib value in the existing TEXT column; callers that need
-    the list must use ``decode_transcript_words``. No new dependency or archive
-    table rewrite is needed, and old JSON rows remain valid input to the decoder.
+    Profitable larger payloads use versioned, base64-wrapped zlib. Small or
+    poorly compressible arrays stay as compact plain JSON. Historical raw
+    markers remain readable, but the encoder never emits their one-byte cost.
     """
     raw = json.dumps(words or [], ensure_ascii=False, separators=(",", ":"))
     raw_bytes = raw.encode("utf-8")
-    if len(raw_bytes) < 256:
-        return raw
-    # Fast zlib mode keeps per-segment CPU bounded; the data is small and
-    # highly repetitive, so the storage gain does not need max compression.
-    packed = base64.b64encode(zlib.compress(raw_bytes, level=1)).decode("ascii")
-    encoded = f"{_WORDS_JSON_COMPRESSION_PREFIX}{packed}"
-    # Avoid making small arrays larger just to save a handful of bytes.
-    if len(encoded) + 16 > len(raw_bytes):
-        return raw
-    return encoded
+    if len(raw_bytes) >= 256:
+        # Fast zlib mode keeps per-segment CPU bounded; the data is small and
+        # highly repetitive, so the storage gain does not need max compression.
+        packed = base64.b64encode(zlib.compress(raw_bytes, level=1)).decode("ascii")
+        encoded = f"{_WORDS_JSON_COMPRESSION_PREFIX}{packed}"
+        # Avoid making poorly compressible arrays larger than the raw JSON.
+        if len(encoded) + 16 <= len(raw_bytes):
+            return encoded
+    return raw
 
 
 def decode_transcript_words(value: str | bytes | None) -> list[Any]:
-    """Decode current compressed values and legacy raw JSON arrays safely."""
-    if value is None or value == "":
+    """Decode current versioned values and pre-migration raw JSON rows safely."""
+    if value is None or value == "" or value == b"":
         return []
+    # Current versioned values are smaller than their source JSON. Refuse an
+    # oversized stored representation before UTF-8 decoding or base64
+    # allocation; the decompressed payload has its own separate limit.
+    stored_limit = _WORDS_JSON_MAX_DECODE_BYTES + len(_WORDS_JSON_COMPRESSION_PREFIX)
+    if isinstance(value, bytes) and len(value) > stored_limit:
+        raise ValueError("transcript words payload exceeds the decode limit")
+    if isinstance(value, str) and len(value) > stored_limit:
+        raise ValueError("transcript words payload exceeds the decode limit")
     if isinstance(value, bytes):
         value = value.decode("utf-8")
-    if value.startswith(_WORDS_JSON_COMPRESSION_PREFIX):
+    if value.startswith(_WORDS_JSON_RAW_PREFIX):
+        value = value[len(_WORDS_JSON_RAW_PREFIX):]
+        if not value:
+            return []
+        if len(value.encode("utf-8")) > _WORDS_JSON_MAX_DECODE_BYTES:
+            raise ValueError("transcript words payload exceeds the decode limit")
+    elif value.startswith(_WORDS_JSON_COMPRESSION_PREFIX):
         token = value[len(_WORDS_JSON_COMPRESSION_PREFIX):]
         try:
             packed = base64.b64decode(token, validate=True)
@@ -4586,6 +4731,10 @@ def decode_transcript_words(value: str | bytes | None) -> list[Any]:
             value = raw.decode("utf-8")
         except (ValueError, UnicodeDecodeError, zlib.error) as exc:
             raise ValueError("invalid compressed transcript words JSON") from exc
+    # Plain JSON is the canonical uncompressed representation; older archives
+    # use the same bytes, so the reader needs no copy or migration for it.
+    if len(value.encode("utf-8")) > _WORDS_JSON_MAX_DECODE_BYTES:
+        raise ValueError("transcript words payload exceeds the decode limit")
     words = json.loads(value)
     if not isinstance(words, list):
         raise ValueError("transcript words JSON must contain an array")
@@ -4692,6 +4841,271 @@ def insert_transcript(
     return count
 
 
+def migrate_transcript_words_batch(
+    *, row_limit: int = 128, byte_budget: int = 512 * 1024
+) -> dict[str, Any]:
+    """Resumably compress old word-timing JSON without scanning on app boot.
+
+    One call materializes at most ``row_limit`` payloads and ordinarily at most
+    ``byte_budget`` stored bytes. It probes each candidate with a bounded SQL
+    prefix before loading its value, so one oversized row cannot be copied
+    without limit into Python. The first row may use up to the decode bound.
+    The migration snapshots MAX(id) on its first call, then walks the INTEGER
+    PRIMARY KEY forward; new transcript writes already use the current encoder
+    and cannot extend this cycle.
+
+    Rewritten rows and the cursor commit in the same transaction. An invalid or
+    oversized value parks the cursor at that row and returns ``blocked`` with
+    its id, so a later repair can resume without skipping evidence. Only
+    profitable arrays are rewritten; small or poorly compressible values stay
+    plain JSON. Payload delta is signed. V2 state keys prevent a prior
+    compression-only completion from skipping unmarked rows. This maintenance
+    function is explicit; it is never called by schema init or a request path.
+    """
+    row_limit = int(row_limit)
+    byte_budget = int(byte_budget)
+    if not 1 <= row_limit <= _WORDS_MIGRATION_MAX_BATCH_ROWS:
+        raise ValueError(
+            f"row_limit must be between 1 and {_WORDS_MIGRATION_MAX_BATCH_ROWS}"
+        )
+    if not 1 <= byte_budget <= _WORDS_MIGRATION_MAX_BATCH_BYTES:
+        raise ValueError(
+            f"byte_budget must be between 1 and {_WORDS_MIGRATION_MAX_BATCH_BYTES}"
+        )
+
+    examined = rewritten = before_bytes = after_bytes = 0
+    blocker_id: Optional[int] = None
+    blocker_reason: Optional[str] = None
+    with write_transaction() as conn:
+        def meta(key: str) -> Optional[str]:
+            row = conn.execute(
+                "SELECT value FROM semantic_meta WHERE key = ?", (key,)
+            ).fetchone()
+            return str(row[0]) if row else None
+
+        def put(key: str, value: str) -> None:
+            conn.execute(
+                "INSERT INTO semantic_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+        status = meta(_WORDS_MIGRATION_STATUS_KEY)
+        cursor = int(meta(_WORDS_MIGRATION_CURSOR_KEY) or 0)
+        upper_raw = meta(_WORDS_MIGRATION_UPPER_KEY)
+        if upper_raw is None:
+            upper = int(
+                conn.execute("SELECT COALESCE(MAX(id), 0) FROM transcripts").fetchone()[0]
+                or 0
+            )
+            put(_WORDS_MIGRATION_UPPER_KEY, str(upper))
+            put(_WORDS_MIGRATION_CURSOR_KEY, str(cursor))
+            put(_WORDS_MIGRATION_STATUS_KEY, "pending")
+            status = "pending"
+        else:
+            upper = int(upper_raw)
+
+        totals = {
+            "total_rows": int(meta(_WORDS_MIGRATION_TOTAL_ROWS_KEY) or 0),
+            "total_rewritten": int(meta(_WORDS_MIGRATION_TOTAL_REWRITTEN_KEY) or 0),
+            "total_payload_bytes_delta": int(
+                meta(_WORDS_MIGRATION_TOTAL_PAYLOAD_DELTA_KEY) or 0
+            ),
+        }
+        totals["total_payload_bytes_saved"] = totals["total_payload_bytes_delta"]
+        if status == "complete":
+            return {
+                "state": "complete", "cursor": cursor, "upper_id": upper,
+                "examined": 0, "rewritten": 0, "payload_bytes_delta": 0,
+                "payload_bytes_saved": 0,
+                "blocker_id": None, **totals,
+            }
+
+        last_good_id = cursor
+        consumed_bytes = 0
+        saw_row = False
+        scan_id = cursor
+        completed_rows = 0
+        while examined < row_limit:
+            remaining = byte_budget - consumed_bytes
+            if examined and remaining <= 0:
+                # The first row may legitimately exceed the ordinary batch
+                # budget up to the row ceiling. Defer the next row instead of
+                # deriving a zero/negative SQLite substr length from it.
+                break
+            # The first row may use the larger per-row ceiling. Later rows
+            # need only a `remaining + 1` byte prefix to prove they do not fit
+            # this batch; leave them for the next call without loading them.
+            sample_limit = (
+                _WORDS_MIGRATION_MAX_ROW_BYTES + 1
+                if examined == 0
+                else min(_WORDS_MIGRATION_MAX_ROW_BYTES + 1, remaining + 1)
+            )
+            row = conn.execute(
+                "SELECT id, typeof(words_json) AS storage_type, "
+                "coalesce(length(substr(CAST(words_json AS BLOB), 1, ?)), 0) AS sample_bytes "
+                "FROM transcripts WHERE id > ? AND id <= ? ORDER BY id LIMIT 1",
+                (sample_limit, scan_id, upper),
+            ).fetchone()
+            if row is None:
+                break
+            saw_row = True
+            row_id = int(row["id"])
+            sample_bytes = row["sample_bytes"]
+            storage_type = str(row["storage_type"])
+            if sample_bytes is None or storage_type not in ("text", "blob"):
+                blocker_id = row_id
+                blocker_reason = (
+                    "stored value is NULL or not text/blob "
+                    f"(storage_type={storage_type}, sample_bytes={sample_bytes!r})"
+                )
+                break
+            sample_bytes = int(sample_bytes)
+            if examined and sample_bytes > remaining:
+                # This sample ends at remaining + 1, so the full value would
+                # exceed this batch even if its exact size is not yet known.
+                break
+            if sample_bytes > _WORDS_MIGRATION_MAX_ROW_BYTES:
+                blocker_id = row_id
+                blocker_reason = "stored value exceeds the bounded migration row limit"
+                break
+
+            value_row = conn.execute(
+                "SELECT substr(CAST(words_json AS BLOB), 1, ?) AS words_bytes "
+                "FROM transcripts WHERE id = ?",
+                (sample_bytes, row_id),
+            ).fetchone()
+            if value_row is None:
+                blocker_id = row_id
+                blocker_reason = "row disappeared during bounded read; retry this row"
+                break
+            stored_bytes = bytes(value_row["words_bytes"] or b"")
+            try:
+                raw = stored_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                blocker_id = row_id
+                blocker_reason = "stored value is not valid UTF-8"
+                break
+            raw_bytes = stored_bytes
+            if len(raw_bytes) != sample_bytes:
+                blocker_id = row_id
+                blocker_reason = "stored value changed during bounded read; retry this row"
+                break
+            consumed_bytes += len(raw_bytes)
+            examined += 1
+
+            if raw.startswith(_WORDS_JSON_COMPRESSION_PREFIX):
+                try:
+                    # Validate current rows too: a corrupt marker must not be
+                    # counted as migrated merely because its prefix matches.
+                    decode_transcript_words(raw)
+                except (TypeError, ValueError, RecursionError):
+                    blocker_id = row_id
+                    blocker_reason = "stored versioned value is invalid"
+                    break
+                encoded = raw
+            else:
+                was_raw_marked = raw.startswith(_WORDS_JSON_RAW_PREFIX)
+                json_value = (
+                    raw[len(_WORDS_JSON_RAW_PREFIX):] if was_raw_marked else raw
+                )
+                if not json_value:
+                    # The decoder has always treated an empty stored value as
+                    # an empty word array. Historical builds could prefix that
+                    # empty value too; canonicalize it instead of blocking the
+                    # resumable pass on JSON's stricter empty-string rule.
+                    words = []
+                else:
+                    try:
+                        words = json.loads(json_value)
+                    except (TypeError, ValueError, RecursionError):
+                        blocker_id = row_id
+                        blocker_reason = "stored value is not valid JSON"
+                        break
+                if not isinstance(words, list):
+                    blocker_id = row_id
+                    blocker_reason = "stored JSON is not a word array"
+                    break
+
+                encoded = encode_transcript_words(words)
+                if not encoded.startswith(_WORDS_JSON_COMPRESSION_PREFIX):
+                    # Keep the exact plain JSON bytes when compression is not
+                    # profitable; for old marked rows, strip only the obsolete
+                    # marker so the migration saves that byte without reformatting.
+                    if was_raw_marked:
+                        encoded = json_value
+                    elif not raw:
+                        encoded = "[]"
+                    else:
+                        encoded = raw
+            encoded_bytes = encoded.encode("utf-8")
+            if encoded != raw or storage_type != "text":
+                # Recreate the original SQLite storage class for the
+                # compare-and-swap predicate. TEXT and BLOB are not equal in
+                # SQLite even when their byte content matches.
+                original_value: str | bytes = raw if storage_type == "text" else raw_bytes
+                cur = conn.execute(
+                    "UPDATE transcripts SET words_json = ? "
+                    "WHERE id = ? AND typeof(words_json) = ? AND words_json IS ?",
+                    (encoded, row_id, storage_type, original_value),
+                )
+                if not cur.rowcount:
+                    # Do not advance past a row whose representation changed
+                    # since it was read. The next invocation re-reads it.
+                    blocker_id = row_id
+                    blocker_reason = "row changed during migration; retry this row"
+                    break
+                rewritten += 1
+                before_bytes += len(raw_bytes)
+                after_bytes += len(encoded_bytes)
+            last_good_id = row_id
+            scan_id = row_id
+            completed_rows += 1
+
+        if blocker_id is not None:
+            # The invalid row itself is deliberately not included in the
+            # cursor. Rows before it in this transaction remain safe and
+            # resumable; the malformed value remains untouched.
+            state = "blocked"
+            put(_WORDS_MIGRATION_BLOCKER_KEY, f"{blocker_id}:{blocker_reason}")
+        else:
+            put(_WORDS_MIGRATION_BLOCKER_KEY, "")
+            if not saw_row or last_good_id >= upper:
+                state = "complete"
+                last_good_id = upper
+            else:
+                state = "pending"
+
+        cursor = last_good_id
+        put(_WORDS_MIGRATION_CURSOR_KEY, str(cursor))
+        put(_WORDS_MIGRATION_STATUS_KEY, state)
+        totals["total_rows"] += completed_rows
+        totals["total_rewritten"] += rewritten
+        payload_bytes_saved = before_bytes - after_bytes
+        totals["total_payload_bytes_delta"] += payload_bytes_saved
+        totals["total_payload_bytes_saved"] = totals["total_payload_bytes_delta"]
+        put(_WORDS_MIGRATION_TOTAL_ROWS_KEY, str(totals["total_rows"]))
+        put(_WORDS_MIGRATION_TOTAL_REWRITTEN_KEY, str(totals["total_rewritten"]))
+        put(
+            _WORDS_MIGRATION_TOTAL_PAYLOAD_DELTA_KEY,
+            str(totals["total_payload_bytes_delta"]),
+        )
+
+    return {
+        "state": state,
+        "cursor": cursor,
+        "upper_id": upper,
+        "examined": examined,
+        "rewritten": rewritten,
+        "payload_bytes_delta": before_bytes - after_bytes,
+        # Retained as a signed compatibility alias; negative means growth.
+        "payload_bytes_saved": before_bytes - after_bytes,
+        "blocker_id": blocker_id,
+        "blocker_reason": blocker_reason,
+        **totals,
+    }
+
+
 def invalidate_tally_for_video(platform: str, video_id: str) -> None:
     """Drop the channel's cached transcript tally after a transcript write.
 
@@ -4733,6 +5147,17 @@ def delete_transcripts(platform: str, video_id: str) -> int:
     return cur.rowcount
 
 
+_TRANSCRIPT_READ_MAX_ROWS = 200_000
+
+
+def _checked_transcript_read_limit(limit: int) -> int:
+    if type(limit) is not int or not 1 <= limit <= _TRANSCRIPT_READ_MAX_ROWS:
+        raise ValueError(
+            f"transcript read limit must be between 1 and {_TRANSCRIPT_READ_MAX_ROWS}"
+        )
+    return limit
+
+
 def transcript_for(
     platform: str,
     video_id: str,
@@ -4772,6 +5197,7 @@ def transcript_for(
     The cap mirrors chat_for's: a 10h ASR VOD is tens of thousands of rows
     and a download worker thread has no reason to materialize more (a
     sidecar writer that wants a tighter bound passes a smaller limit)."""
+    limit = _checked_transcript_read_limit(limit)
     columns = (
         "id, platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang"
         if include_words
@@ -6706,6 +7132,7 @@ def transcript_rows_after(
     ``include_words=True`` returns the stored ``words_json`` representation;
     decode it with ``decode_transcript_words`` before using the word array.
     """
+    limit = _checked_transcript_read_limit(limit)
     columns = (
         "id, platform, video_id, seg_idx, start_sec, end_sec, text, words_json, lang"
         if include_words

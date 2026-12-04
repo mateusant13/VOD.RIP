@@ -299,6 +299,7 @@ export default function PreviewStage(props: PreviewStageProps) {
               <iframe
                 ref={youtube.iframeRef}
                 className="youtube-embed-frame pointer-events-none"
+                data-testid="youtube-preview-frame"
                 src={youtube.src}
                 title={t('YouTube trim preview')}
                 allow="autoplay; encrypted-media; picture-in-picture"
@@ -310,6 +311,7 @@ export default function PreviewStage(props: PreviewStageProps) {
           ) : (
             <video
               ref={video.ref}
+              data-testid="preview-primary-video"
               className="w-full h-full object-contain pointer-events-none"
               muted={video.muted}
               playsInline
@@ -323,6 +325,7 @@ export default function PreviewStage(props: PreviewStageProps) {
           {!youtube && instant.show && instant.matched && (
             <video
               ref={instant.videoRef}
+              data-testid="instant-preview-overlay"
               className="absolute inset-0 w-full h-full object-contain pointer-events-none z-30"
               src={instant.matched.media_url}
               autoPlay
@@ -334,7 +337,7 @@ export default function PreviewStage(props: PreviewStageProps) {
             />
           )}
           {loading && !ready && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 z-20 pointer-events-none">
+            <div data-testid="preview-loading-overlay" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60 z-20 pointer-events-none">
               <Loader2 size={40} className="animate-spin text-zinc-300" />
               {!hasPlayback && (
                 <span className="text-zinc-300 text-xs font-mono">
@@ -344,7 +347,7 @@ export default function PreviewStage(props: PreviewStageProps) {
             </div>
           )}
           {buffering && ready && !loading && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/35 z-20 pointer-events-none">
+            <div data-testid="preview-buffering-overlay" className="absolute inset-0 flex items-center justify-center bg-black/35 z-20 pointer-events-none">
               <Loader2 size={32} className="animate-spin text-zinc-200/90" />
             </div>
           )}

@@ -158,6 +158,8 @@ interface ChannelExplorePopupProps {
   onBringToFront: () => void;
   /** Open an archive hit in the explore-player flow (App owns the popup stack). */
   onOpenHit: (hit: ArchiveSearchHit, video: ArchiveVideoRow | undefined) => void;
+  /** Open a completed context-join output in Gallery for review. */
+  onReviewJoinInGallery?: (downloadId: string) => void;
   /** When set, popup is snapped into a frame grid cell (frame mode). */
   frameSnapRect?: FrameRect | null;
   frameMode?: boolean;
@@ -195,6 +197,7 @@ function ChannelExplorePopupInner({
   onUnregisterSilence,
   onBringToFront,
   onOpenHit,
+  onReviewJoinInGallery,
   frameSnapRect = null,
   frameMode = false,
   onUnsnap,
@@ -2816,6 +2819,7 @@ function ChannelExplorePopupInner({
             onOpenHit={onOpenHit}
             onSeekHit={(hit) => seekVideo(hit.offset_sec)}
             onSeekOffset={(sec) => seekVideo(sec)}
+            onReviewJoinInGallery={onReviewJoinInGallery}
             scope={{ videoId: vod.videoId, title: vod.title, platform }}
           />
         )}

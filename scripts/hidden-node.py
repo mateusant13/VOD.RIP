@@ -33,6 +33,13 @@ from lib import hidden_exec  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
+    # Child output is decoded as UTF-8 below. Re-emit it through UTF-8 too;
+    # otherwise a Python parent using the Windows CP1252 default can crash
+    # after the child has completed and discard the captured result.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", errors="replace")
     if not argv:
         print("hidden-node: nothing to run", file=sys.stderr)
         return 2

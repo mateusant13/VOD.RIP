@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import { Download, Eye, ExternalLink, Loader2, Pencil } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
@@ -8,6 +8,7 @@ import {
   CHANNEL_EXPAND_STEP,
   hiddenPlatformCounts,
   isMembersOnlyVideo,
+  isPublicVideo,
   isSyntheticArchiveId,
   isYoutubePlatformLabel,
 } from '../channelUtils';
@@ -20,12 +21,15 @@ import {
   channelRowWarmKind,
   initialPreviewPreferHeight,
   measurePlayerHeightCap,
+  PREVIEW_FAST_START_HEIGHT,
+  seedWarmSessionAvailable,
   startEarlyPreviewSession,
   warmSessionAvailable,
   warmTwitchVodPreview,
   warmYoutubePreview,
   warmYoutubePreviewFull,
 } from '../previewPlayerUtils';
+import { CHANNEL_WARM_STATUS_BATCH_SIZE, prefetchWarmStatusBatch } from '../previewWarmStatus';
 import ChannelClipThumb from '../components/ChannelClipThumb';
 import ChannelListIndexBadge from '../components/ChannelListIndexBadge';
 import PlatformVodIcon from '../components/PlatformVodIcon';
@@ -145,6 +149,8 @@ interface Props {
   onOpenExplore: (video: ListedChannelVideo) => void;
   frameMode: boolean;
   url: string;
+  previewOpen: boolean;
+  appWarmStatusCoversFirstWave: boolean;
 }
 
 export default function SelectedChannelPanel({
@@ -193,8 +199,27 @@ export default function SelectedChannelPanel({
   onOpenExplore: openExplorePlayer,
   frameMode,
   url,
+  previewOpen,
+  appWarmStatusCoversFirstWave,
 }: Props) {
   const { t } = useI18n();
+  useEffect(() => {
+    if (previewOpen) return;
+    // App's first status wave covers the first eight eligible rows. This pane
+    // fills only the next bounded page; the batch helper dedupes repeated opens.
+    const eligible = visibleChannelVideos
+      .filter((v) => isPublicVideo(v) && v.content_kind !== 'clip' && !isSyntheticArchiveId(v.id))
+      .map((v) => buildVodUrl(v))
+      .filter(Boolean);
+    const covered = appWarmStatusCoversFirstWave ? CHANNEL_WARM_STATUS_BATCH_SIZE : 0;
+    const probeUrls = eligible.slice(covered, covered + CHANNEL_WARM_STATUS_BATCH_SIZE);
+    if (!probeUrls.length) return;
+    const timer = window.setTimeout(() => {
+      void prefetchWarmStatusBatch(probeUrls, PREVIEW_FAST_START_HEIGHT).then(seedWarmSessionAvailable);
+    }, 1_200);
+    return () => window.clearTimeout(timer);
+  }, [appWarmStatusCoversFirstWave, previewOpen, visibleChannelVideos]);
+
   // The photo is a READ of the focus, never the switcher: each platform is
   // keyed by its own slug, so Kick's picture is not hidden behind the composite
   // name that starts with the Twitch handle.

@@ -46,7 +46,7 @@
     "codeintel_receipt_matches_this_status": false,
     "note": "The 18:49 status output is 36+5 and contains no source hash. Parent-provided run metadata for the later scoped PreviewStage read supplies a separate dirty-input SHA-256 at the same HEAD, but no matching status-path count; it does not refresh the 17:25 full 1d642 set."
   },
-  "surface": "r7 E2E returned CANNOT-MEASURE at harness readiness; cleanup succeeded; r8 probe and ownership-safe cleanup fixes are present and AST-parsed, but r8 E2E has not run and no valid preview latency evidence exists",
+  "surface": "r7 falsely refused readiness; r8 probe/cleanup fixes are AST-parsed but full r8 E2E remains unrun; r10 cold returned CANNOT-MEASURE after trace timeout with no first-frame result. VOD 2934089228 was subscriber-only/no rendition without a subscriber cookie, so source accessibility was false; the verifier also had an irrelevant live-strip wait, duplicate frame wait, and wrong-run cleanup expectation. Separate r10 warm readiness: Twitch stayed not ready after 53 polls; YouTube became ready with 10,476,333 progressive bytes and reusable session after 6 s. No valid cold first-frame latency evidence exists.",
   "sanitized": true,
   "case_ids": [
     "B1",
@@ -96,12 +96,12 @@
   },
   "codeintel_baseline": {
     "version": "14.0.0",
-    "dist_sha": "197363a320ac",
+    "dist_sha": "dc110efb4f08",
     "observation_time_local": null,
-    "observation_date_local": "2026-12-03",
-    "observation_scope": "latest observed local CLI version plus scoped PreviewStage read in r2; exact time not retained and this is not a full refresh",
+    "observation_date_local": "2026-12-04",
+    "observation_scope": "current local CLI version is 14.0.0/dist dc110efb4f08; fresh static archive_jobs read completed 2026-12-04; no current full health, trace, or B1-B8 score",
     "mcp_tool_exposed_in_session": false,
-    "interface_note": "No CodeIntel MCP tool/server was exposed in the session. The latest scoped read used scripts/hidden-py.py to invoke local python -m codeintel; earlier full semantic, health, and trace receipts used dist 1d642.",
+    "interface_note": "No CodeIntel MCP tool/server was exposed in the session. The latest scoped PreviewStage read used scripts/hidden-py.py to invoke local python -m codeintel. Historical full semantic/health/trace receipts used dist 1d642; the later r11 changed-scope health receipt used dist 197363a320ac but remains incomplete/degraded and does not refresh the prior semantic/trace set.",
     "dist_root": "H:\\codeintel-dist",
     "branch": "dist-tip",
     "dist_name": "consultgpt",
@@ -865,7 +865,7 @@
       "shared_state_siblings_route": "/api/download/join",
       "confirmed_on_this_dist": true,
       "applies_to_installed_dist": false,
-      "installed_dist_status": "The download_join false negative reproduced on a52ec2e8e6, 92a2a08266f1, historical 23b1782a27c9, and the last full semantic read on dist 1d642bef078d. That read has 132 candidates and both ContextJoinPopup and GalleryView route siblings; the later scoped 197363a320ac read did not query download_join. Health receipts are separate: 23b produced a typed 30 s refusal; the last recorded 1d642 health exited 0 but remains incomplete/degraded, with its dist SHA observed before and after rather than embedded in health JSON. No newer health run exists on 197363a320ac.",
+      "installed_dist_status": "The download_join false negative reproduced on a52ec2e8e6, 92a2a08266f1, historical 23b1782a27c9, and the last full semantic read on dist 1d642bef078d. That read has 132 candidates and both ContextJoinPopup and GalleryView route siblings; the later scoped 197363a320ac read did not query download_join. Health receipts are separate: 23b produced a typed 30 s refusal; the last recorded 1d642 health exited 0 but remains incomplete/degraded, with its dist SHA observed before and after rather than embedded in health JSON. A later r11 changed-scope health exists on 197363a320ac; it is incomplete/degraded and does not resolve this finding.",
       "full_benchmark_run": false
     },
     "historical_semantic_recheck_23b": {
@@ -969,6 +969,107 @@
           "runtime_tested": false
         }
       },
+      "r10": {
+        "verdict": "CANNOT-MEASURE",
+        "codeintel_trace_provenance": {
+          "cli_version": null,
+          "dist_sha": null,
+          "source_head": null,
+          "dirty_state": null,
+          "note": "Neither the r11 health receipt nor the later dc110 version/read receipts bind this r10 trace to a CLI dist; trace CLI and source snapshot metadata were not supplied."
+        },
+        "timeout_partial_output_capture": {
+          "child_emitted_sentinels_before_timeout": false,
+          "partial_stdout_capture_tested": false,
+          "partial_stderr_capture_tested": false,
+          "current_runner_source_streams_bounded_logs": true,
+          "current_runner_trace_cancellation_survival_tested": false,
+          "layered_exit_codes": {
+            "codeintel_cli_exit": 0,
+            "trace_report_child_exit": 124,
+            "verifier_helper_exit": 124,
+            "verifier_process_exit": null,
+            "outer_codeintel_cli_exit_source": "outer Start-Trace process result; nested trace-report child exit is separately 124"
+          },
+          "interpretation": "Timeout layering was observed, but this run predates the current streaming helper and does not test whether its bounded files survive CodeIntel cancellation."
+        },
+        "cold_trace_receipt": "G:\\Temp\\vodrip-preview-e2e-r10\\cold.trace.json",
+        "verifier_receipt": "G:\\Temp\\vodrip-preview-e2e-r10\\cold.verifier.result.json",
+        "trace": {
+          "exit_code": 124,
+          "wall_ms": 171589.58,
+          "top_attribution": "child_process_wait",
+          "child_process_wait_ms": 160004.258,
+          "child_process_wait_wall_fraction_percent": 93.25,
+          "peak_rss_mib": 852.496,
+          "reported_peak_commit_mib": 0,
+          "process_sampling": "unmeasured",
+          "process_sample_count": 0
+        },
+        "verifier": {
+          "timed_out": true,
+          "helper_exit_code": 124,
+          "verifier_exit_code": null,
+          "budget_json_line_count": 0,
+          "phase_count": 9,
+          "first_frame_observed": false,
+          "first_frame_inner_deadline_ms": 15000,
+          "frame_wait_returned_wall_ms": 148417,
+          "budget_json_emitted": false
+        },
+        "streamed_phase_observations": {
+          "browser_launch_ms": 10660,
+          "page_navigation_ms": 42160,
+          "live_strip_wait_ms": 45110,
+          "enter_wall_ms": 112792,
+          "frame_wait_returned_wall_ms": 148417
+        },
+        "interpretation": "CodeIntel attributed aggregate process waiting but did not correlate it with the verifier's product phases. Runtime devall logs identify cold Twitch VOD 2934089228 as subscriber-only/no rendition without a subscriber cookie, so source accessibility was false. The verifier saw no frame by its inner deadline and the outer helper timed out before BUDGET_JSON. This is not a cold greater-than-3-second product verdict and supplies no first-frame latency.",
+        "source_accessibility": {
+          "target": "twitch:2934089228",
+          "accessible_without_subscriber_cookie": false,
+          "reported_condition": "subscriber-only; no rendition without subscriber cookie",
+          "product_regression_inferred": false,
+          "evidence_provenance": "parent-reported runtime devall logs; exact log path was not supplied",
+          "scope_note": "Distinct from prior invalid target twitch:2947815430 and from r8 subscriber-only target invalidation/warm-routing evidence."
+        },
+        "evaluator_defects": {
+          "irrelevant_live_strip_wait_ms": 45110,
+          "duplicate_second_frame_wait_after_button": true,
+          "cleanup_guard_expected_run": "r8",
+          "actual_run": "r10",
+          "assessment": "evaluator defects under correction; not measured product frame latency"
+        },
+        "warm_readiness": {
+          "twitch": {
+            "ready": false,
+            "poll_count": 53,
+            "first_frame_ms": null,
+            "evidence_provenance": "parent-reported final-run summary; raw warm receipt path was not supplied"
+          },
+          "youtube": {
+            "ready": true,
+            "bytes": 10476333,
+            "elapsed_seconds": 6,
+            "progressive": true,
+            "reusable_session": true,
+            "first_frame_ms": null,
+            "evidence_provenance": "parent-reported final-run summary; raw warm receipt path was not supplied"
+          },
+          "scope_note": "Readiness/routing observations are not first-frame measurements and remain separate from the r8 subscriber-only target invalidation and warm-routing evidence."
+        },
+        "cleanup": {
+          "status": "scratch_retained",
+          "reason": "cleanup guard expected r8",
+          "retained_size_mb": 13.9,
+          "retained_file_count": 394,
+          "owner_seat_log_delta_lines": 0,
+          "listeners_or_processes_remaining": false,
+          "evidence_provenance": "parent-reported final-run summary; raw cleanup receipt path was not supplied"
+        },
+        "runner_changes_committed": false,
+        "outcome_improvement_claimed": false
+      },
       "watcher_admission_latest_observed_2026_12_03": {
         "status": "degrade",
         "cause": "10 stall windows; 2,121 ms total / 2,097 ms peak gap",
@@ -1042,7 +1143,7 @@
       "evidence_scope": "previous recorded status snapshot; does not make the unavailable target a valid test"
     },
     "corrected_full_run": {
-      "status": "pending",
+      "status": "r10_attempt_completed_cannot_measure_frame",
       "valid_first_frame_measurement_available": false,
       "require_available_target": true
     }
@@ -1316,9 +1417,24 @@
   },
   "lfm_runtime": {
     "gguf_file_present": true,
+    "model_file_size_bytes": 730895168,
+    "pinned_expected_sha256": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5",
+    "actual_model_sha256_verified": false,
     "configured_api": "http://127.0.0.1:9931/v1",
     "api_reachable_at_snapshot": false,
     "latest_listener_census": "2026-12-03T14:58:00Z: no listener on 127.0.0.1:9931",
+    "local_runtime_install": {
+      "package": "llama-cpp-python",
+      "state": "queued_behind_watcher_heavy_admission",
+      "pid": 68272,
+      "observed_at_utc": "2026-12-03T23:58:05Z",
+      "watcher": "gaming; deadlock.exe in-match; 0 heavy grants / 1 queued",
+      "requested_budget": "CPU <=8% machine, 2 numeric threads, private envelope <=1536 MiB, very-low I/O, one heavy worker",
+      "waiting_process_private_mib": 12.56,
+      "installed": false
+    },
+    "source_supported_in_process_path": "hour_titles selects local llama_cpp when no matching loopback server exists, pins numeric library threads to 2, uses CPU-only mmap with n_ctx=2048/n_batch=128, caches one model, verifies pinned size/SHA on first load, then releases after gallery title job",
+    "source_tested": false,
     "generation_proven": false,
     "file_presence_proves_generation": false
   },
@@ -1335,17 +1451,28 @@
     },
     "ratios_are_complete_legacy_removal_proof": false,
     "current_dirty_tree_implementation": {
-      "words_json_new_writes": "versioned zlib/base64 only when raw payload is at least 256 bytes and compression saves at least 16 bytes; otherwise versioned raw marker",
+      "last_codeintel_read_words_json_new_writes": "versioned zlib/base64 only when raw payload is at least 256 bytes and compression saves at least 16 bytes; otherwise versioned raw marker",
+      "followup_unrechecked_words_json_writer": "profitable payloads use versioned zlib/base64; small or poorly-compressible payloads stay plain compact JSON; no raw marker is emitted",
+      "followup_unrechecked_words_json_migration": "skips byte-identical small JSON and strips historical raw markers while preserving legacy JSON formatting; focused tests not yet rerun",
+      "active_g_archive_measurement": {
+        "measured_at_utc": "2026-12-03T23:29:27Z",
+        "words_json_rows": 22070,
+        "empty_array_rows": 22070,
+        "all_values_exactly": "[]",
+        "eligible_compression_rows": 0,
+        "payload_bytes_delta_if_old_marker_writer_used": 22070,
+        "migration_roi_for_this_archive": "negative; do not run",
+        "scope": "active resolved G archive only; H archive refused because bounded ID lookup would scan tables/indexes",
+        "database_bytes_before_after_migration": "not applicable; migration not run"
+      },
       "existing_words_backfill": "bounded, resumable compress-words migration command exists in source; not run on a real archive",
       "live_transcript_chat_text_compressed": false,
       "general_metadata_compressed": false,
       "text_consumers": "FTS external-content index plus search, moments, embeddings, join, preview, research, repair/export paths",
       "pack_v3_scope": "compressed cold snapshot format, not live archive DB cutover",
       "legacy_readers_or_fallbacks_remain": true,
-      "pack_reader_legacy_versions": [
-        1,
-        2
-      ],
+      "pack_reader_supported_versions": [1, 2, 3],
+      "pack_reader_legacy_versions": [1, 2],
       "database_bytes_before_after_measured": false,
       "all_consumer_cutovers_proven": false,
       "source_supported_search_join_gallery_editor_chain": "ArchiveSearchPopup -> /api/archive/search -> ranked/resolved moments -> /api/archive/context-join -> ContextJoinPopup -> /api/download/join -> schema-v2 sidecar + MP4 -> validated synthetic Gallery entry -> Gallery multi-cut -> /api/gallery/{entry}/cut -> downloadable artifact; App focuses completed join in Gallery",
@@ -1360,6 +1487,47 @@
     ]
   },
   "codeintel_feedback": {
+        "current_2026_12_04_cli_reads": {
+      "mcp_tool_exposed_in_session": false,
+      "project_mcp_config_paths_checked": [".mcp.json", "mcp.json", ".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml"],
+      "cli": {
+        "version": "14.0.0",
+        "dist_sha": "dc110efb4f08",
+        "dist_root": "H:\\codeintel-dist",
+        "branch": "dist-tip",
+        "dist_name": "consultgpt",
+        "version_before_receipt": "G:\\Temp\\vodrip-codeintel-current-20261204\\archive-jobs-version-before.stdout.log",
+        "version_after_receipt": "G:\\Temp\\vodrip-codeintel-current-20261204\\archive-jobs-version-after.stdout.log"
+      },
+      "read": {
+        "command": "scripts/hidden-py.py --cpu 5 --io very-low -m codeintel read backend/routers/archive.py --symbol archive_jobs --zoom 2 --json",
+        "repo_head": "da5fb64122e9475cca03bde90877d05c25505058",
+        "dirty_path_count": 42,
+        "product_source_file_count": 38,
+        "product_source_total_bytes": 2710249,
+        "product_source_sha256": "c921e738b47ad8ab9492f6554fff17a4d99862234093b47a7e11748628e1adde",
+        "product_source_sha256_semantics": "SHA-256 over sorted dirty/untracked .py/.ts/.tsx/.mjs/.ps1 paths as UTF-8 path + NUL + file bytes; independent source-only digest, not CodeIntel full-repo input",
+        "codeintel_full_repo_input_sha256": null,
+        "receipt_root": "G:\\Temp\\vodrip-codeintel-current-20261204",
+        "stdout_receipt": "G:\\Temp\\vodrip-codeintel-current-20261204\\archive-jobs-current.stdout.log",
+        "stderr_receipt": "G:\\Temp\\vodrip-codeintel-current-20261204\\archive-jobs-current.stderr.log",
+        "exit_code": 0,
+        "elapsed_ms": 2594.0,
+        "symbol": "archive_jobs",
+        "wiring_verdict": "WIRED",
+        "scan_truncated": false,
+        "candidate_files_count": 574,
+        "inbound_prod_caller_groups": 6,
+        "symbol_test_sites": 56,
+        "linked_test_file_count": 15,
+        "archive_jobs_api_route_test_linked": false,
+        "missed_route_test_evidence": "backend/tests/test_archive_jobs_api.py calls GET /api/archive/jobs; linked_tests omitted the file",
+        "runtime_verified": false,
+        "consumer_test": {"file": "backend/tests/test_archive_jobs_api.py", "case": "test_transcribe_gate_does_not_mark_chat_jobs_blocked", "result": "7 passed", "exit_code": 0, "stdout_receipt": "G:\\Temp\\vodrip-test-jobs-20261204\\archive-jobs-test.stdout.log", "private_commit_measured": false}
+      },
+      "health_current_dist_run": false,
+      "full_benchmark_score": null
+    },
     "working_tree_source_recheck": {
       "source_state": "prior dirty worktree based on 174d6c35",
       "evidence_type": "bounded static source inspection for this prior tree; no real archive migration run",
@@ -1369,6 +1537,34 @@
       "historical_words_json_backfill": "bounded resumable batch path added to dirty tree; no real archive migration run; corpus migration and payload savings remain unmeasured",
       "codeintel_rechecked_worktree": false,
       "later_focused_codeintel_reads": "92a migration/field-flow/module reads and the three 23b reads are historical; the last full recorded semantic reads are under codeintel_baseline.last_full_refresh_1d642; the 1d642 trace probe is recorded there and in confirmed_tool_defects. These observations are against the 17:25 receipt snapshot, not the latest scoped PreviewStage read or later live worktree."
+    },
+    "health_r11": {
+      "evidence_type": "local CodeIntel CLI static health receipt; not runtime or product health",
+      "receipt_path": null,
+      "receipt_path_note": "Exact artifact path was not supplied in the handoff",
+      "cli_version": "14.0.0",
+      "dist_sha": "197363a320ac",
+      "source_head": "da5fb641",
+      "source_dirty_state": "not supplied",
+      "source_content_hash": null,
+      "provenance_status": "incomplete; HEAD and dist are known, but dirty path count/hash and receipt path are missing",
+      "scope": "changed",
+      "exit_code": 0,
+      "elapsed_ms": 16031.761,
+      "complete": false,
+      "status": "degraded",
+      "stage_counts": {
+        "ok": 4,
+        "degraded": 5,
+        "failed": 0
+      },
+      "coverage_typescript": "not_started",
+      "knip": {
+        "reported_message": "npm i -g knip"
+      },
+      "needs_ai_rows_declined_for_deadline": 3,
+      "balance": null,
+      "interpretation": "Incomplete/degraded static health; not evidence of preview readiness, product health, or a scored B1-B8 result."
     },
     "static_audit_findings_20261203": {
       "evidence_class": "source-supported static audit; no runtime, archive DB, or test run in this refresh",
@@ -1424,7 +1620,7 @@
       },
       {
         "id": "trace-exec-child-output-not-captured",
-        "evidence": "Version-pinned dist 23b1782a27c9 propagated the child's exit 7 in trace-report/2 but captured neither distinct stdout nor stderr sentinel; sampling was unmeasured with zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-23b\\trace-refresh.json. The last trace exec read on dist 1d642bef078d likewise propagated exit 7, omitted both sentinels, and had zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. Dist 197363a320ac has not been traced.",
+        "evidence": "Version-pinned dist 23b1782a27c9 propagated the child's exit 7 in trace-report/2 but captured neither distinct stdout nor stderr sentinel; sampling was unmeasured with zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-23b\\trace-refresh.json. The last trace exec read on dist 1d642bef078d likewise propagated exit 7, omitted both sentinels, and had zero process samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. No controlled child-output probe is linked to dist 197363a320ac, and the r10 preview trace has no linked CLI/dist/snapshot provenance.",
         "current_status": "reproduced on the last recorded trace reads on 1d642bef078d and historical 23b1782a27c9/92a; not rechecked on 197363a320ac",
         "desired_behavior": "retain bounded child stdout/stderr as artifacts and expose sample coverage separately from exit propagation",
         "benchmark_case": "B8"
@@ -1461,13 +1657,23 @@
         "benchmark_case": "B2/B7 live arm"
       },
       {
+        "id": "preview-trace-phase-correlation-missing",
+        "evidence": "In r10, CodeIntel trace attributed 160004.258 ms / 93.25% of 171589.58 ms to child_process_wait, while the verifier separately streamed nine product phase events. No correlation joined the aggregate wait to browser launch, navigation, live-strip wait, Enter, or the first-frame wait. The verifier timed out before BUDGET_JSON; first_frame_observed=false. Receipts: G:\\Temp\\vodrip-preview-e2e-r10\\cold.trace.json and G:\\Temp\\vodrip-preview-e2e-r10\\cold.verifier.result.json. Verdict CANNOT-MEASURE, not a cold >3 s product result.",
+        "benchmark_case": "B2"
+      },
+      {
+        "id": "r10-cold-source-and-evaluator-invalid",
+        "evidence": "Parent-reported runtime devall logs mark Twitch VOD 2934089228 subscriber-only/no rendition without a subscriber cookie, so source accessibility was false. The verifier additionally spent 45.11 s in an irrelevant live-strip wait, repeated the post-button frame wait, and cleanup expected r8 instead of r10. The run is CANNOT-MEASURE and neither source failure nor evaluator delay is a product latency verdict; exact devall log path was not supplied.",
+        "benchmark_case": "B2/B7"
+      },
+      {
         "id": "trace-exec-child-output-not-captured",
-        "evidence": "Child wrote distinct stdout/stderr sentinels and exited 7. Last recorded trace on dist 1d642 propagated exit 7 but retained neither sentinel; process sampling was unmeasured with zero samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. The earlier 23b probe showed the same gap; 197363a320ac has no trace result.",
+        "evidence": "Child wrote distinct stdout/stderr sentinels and exited 7. Last recorded trace on dist 1d642 propagated exit 7 but retained neither sentinel; process sampling was unmeasured with zero samples. Receipt: G:\\Temp\\vodrip-codeintel-trace-child-probe-20261203-1d642\\trace-refresh.json. The earlier 23b probe showed the same gap. The r10 preview trace has no linked CLI/dist/snapshot provenance, and no controlled stdout/stderr capture probe is recorded for dist 197363a320ac.",
         "benchmark_case": "B8"
       }
     ],
     "untested_capabilities": [
-      "correlate named Enter-to-first-composited-frame product phases",
+      "correlate CodeIntel process waits with named Enter-to-first-composited-frame phases; r10 streamed phase timings separately but supplied no causal join or first-frame verdict",
       "exercise a supported trace funnel invocation and determine whether it captures useful named product stages for the preview flow",
       "join product failure stage with worker/executor queues, plugin gates, cache state, and player outcome",
       "assemble archive chronology from timestamps, transcript/chat provenance, job state, and sibling mapping; validate the new narrative_sequence at a real VOD.RIP consumer",
@@ -1478,9 +1684,21 @@
       "distinguish response-byte limits from database row and object materialization bounds",
       "rank representative event candidates per hour and expose search side effects/worker gates"
     ],
+    "benchmark_rubric_followup_2026_12_03": {
+      "reviewer": "luna_benchmark_audit; read-only source/fixture review",
+      "changes": [
+        "B2 requires two distinct inaccessible-target identities, the Enter-to-frame causal chain, and accessible-source/session binding.",
+        "B3 requires same-target/time-window queue, worker/plugin gate, cache/readiness, and visible player outcome evidence.",
+        "B4 requires source receipts and timestamp semantics per VOD/offset; missing provenance scores unknown.",
+        "B5 requires measured isolated migration deltas, all readers/writers, supported old/new pack restore, and real search/review/edit/save consumers before legacy-removal claims.",
+        "B8 adds an unscored partial-output timeout subcase; r10 did not test sentinel preservation before timeout."
+      ],
+      "health_r11": "The 1d642 run is the last recorded complete historical health receipt; r11 is later local CLI evidence, incomplete/degraded, with missing receipt path and source hash.",
+      "r10_trace_provenance": "Unknown; do not attribute to dist 197363a320ac from the separate r11 health run."
+    },
     "working_hypothesis_not_internal_fact": "Observed misses align with system-boundary gaps: symbol indexing may not explain framework-route or row-field flow, OS tracing lacks product phase/frame linkage, static code health is not runtime health, and the wrapper loses child diagnostics. These observations do not establish CodeIntel's internal architecture; benchmark the boundary behaviors directly.",
     "aggregate_score": null,
-    "aggregate_score_reason": "Four focused 1d642 reads, incomplete/degraded static health, and a trace-exec sentinel probe are recorded against the 17:25 source receipt snapshot hash 1a021c1a…; later status outputs were 33+5 at 18:34 and 36+5 at 18:49 without hashes. The subsequent scoped PreviewStage read on dist 197363a320ac is bound to a separate dirty-input SHA-256 6850b619… and reports WIRED/3 inbound caller groups/0 linked tests, but does not refresh the 1d642 symbols, health, or trace. No complete fresh CodeIntel answer has been scored against all eight B1-B8 cases. The download_join caller false negative, comment-only route evidence, omitted untracked direct test, and trace child-output gap remain established only on their recorded snapshots. Health is incomplete, not unavailable: exit 0 but degraded with score 27 and missing telemetry. Preview causal phases, live archive migration, callable model generation, and the real Cellbit narrative remain unverified.",
+    "aggregate_score_reason": "Four focused 1d642 reads, incomplete/degraded static health, and a trace-exec sentinel probe are recorded against the 17:25 source receipt snapshot hash 1a021c1a…; later status outputs were 33+5 at 18:34 and 36+5 at 18:49 without hashes. The subsequent scoped PreviewStage read on dist 197363a320ac is bound to a separate dirty-input SHA-256 6850b619… and reports WIRED/3 inbound caller groups/0 linked tests, but does not refresh the 1d642 symbols, health, or trace. A later local r11 health receipt on dist 197363a320ac / HEAD da5fb641 is separately recorded as exit 0 but incomplete/degraded; it has no balance value and does not refresh semantic reads or preview runtime evidence. The r10 preview trace adds aggregate child-process wait attribution and separate verifier phase timings, but no causal phase join or first-frame result; its source target was inaccessible without a subscriber cookie and the verifier had wait/cleanup defects, so it is CANNOT-MEASURE and does not score B2/B7. No complete fresh CodeIntel answer has been scored against all eight B1-B8 cases. The download_join caller false negative, comment-only route evidence, omitted untracked direct test, and trace child-output gap remain established only on their recorded snapshots. Historical 1d642 health is incomplete, not unavailable: exit 0 but degraded with score 27 and missing telemetry. Preview causal correlation, live archive migration, callable model generation, and the real Cellbit narrative remain unverified.",
     "last_full_dist_quality_gaps_1d642": [
       {
         "id": "fastapi-route-edge-not-explained",

@@ -28,6 +28,25 @@ import { t } from '../i18n';
 import { previewResolveErrorKey } from '../previewResolveError';
 import { previewDeadlineVerdict } from '../previewRetry';
 
+export const JOIN_STATUS_POLL_MS = 5_000;
+
+interface JoinDownloadStatus {
+  download_id: string;
+  status: string;
+  progress?: number;
+  error?: string | null;
+}
+
+interface QueuedJoin {
+  id: string;
+  segments: number;
+  total: number;
+  status: string;
+  progress: number;
+  error: string | null;
+  statusUnavailable: boolean;
+}
+
 interface Row {
   seg: ContextJoinSegment;
   enabled: boolean;
@@ -51,9 +70,11 @@ interface JoinPlayback {
 export default function ContextJoinPopup({
   plan,
   onClose,
+  onReviewInGallery,
 }: {
   plan: ContextJoinPlan;
   onClose: () => void;
+  onReviewInGallery?: (downloadId: string) => void;
 }) {
   const [rows, setRows] = useState<Row[]>(() => plan.segments.map((seg) => ({
     seg,
@@ -65,11 +86,63 @@ export default function ContextJoinPopup({
   const [playback, setPlayback] = useState<JoinPlayback | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [queued, setQueued] = useState<{ id: string; segments: number; total: number } | null>(null);
+  const [queued, setQueued] = useState<QueuedJoin | null>(null);
   const [queueBusy, setQueueBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const sidRef = useRef<string | null>(null);
+
+  // The POST only acknowledges that the download was accepted. Observe the
+  // existing download resource until it reaches a terminal state; the work
+  // remains queued/running on the backend if this popup is closed. A slow job
+  // never expires in the UI, and the one outstanding status request is
+  // aborted when this popup unmounts.
+  useEffect(() => {
+    if (!queued?.id) return;
+    const id = queued.id;
+    let cancelled = false;
+    let timer: number | null = null;
+    let controller: AbortController | null = null;
+
+    const poll = async () => {
+      controller = new AbortController();
+      let terminal = false;
+      try {
+        const snapshot = await apiGet<JoinDownloadStatus>(
+          `/api/download/${encodeURIComponent(id)}`,
+          { signal: controller.signal },
+        );
+        if (cancelled) return;
+        const status = String(snapshot.status || 'Queued');
+        const normalized = status.trim().toLowerCase();
+        terminal = ['completed', 'failed', 'cancelled', 'interrupted'].includes(normalized);
+        setQueued((current) => current?.id === id ? {
+          ...current,
+          status,
+          progress: Number.isFinite(Number(snapshot.progress)) ? Number(snapshot.progress) : current.progress,
+          error: snapshot.error || null,
+          statusUnavailable: false,
+        } : current);
+      } catch (err: unknown) {
+        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        setQueued((current) => current?.id === id
+          ? { ...current, statusUnavailable: true }
+          : current);
+      } finally {
+        controller = null;
+      }
+      if (!cancelled && !terminal) {
+        timer = window.setTimeout(() => void poll(), JOIN_STATUS_POLL_MS);
+      }
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [queued?.id]);
 
   const enabledCount = useMemo(() => rows.filter((r) => r.enabled).length, [rows]);
   const enabledTotal = useMemo(
@@ -336,7 +409,15 @@ export default function ContextJoinPopup({
           })),
         },
       );
-      setQueued({ id: res.download_id, segments: res.segments, total: res.total_sec });
+      setQueued({
+        id: res.download_id,
+        segments: res.segments,
+        total: res.total_sec,
+        status: 'Queued',
+        progress: 0,
+        error: null,
+        statusUnavailable: false,
+      });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Could not queue the join');
     } finally {
@@ -360,6 +441,7 @@ export default function ContextJoinPopup({
           <span className="min-w-0 flex-1 truncate text-[10px] font-mono text-zinc-400">
             “{plan.query}” · {plan.mode_requested} · {plan.hits} hits → {plan.segments.length} windows
             {plan.truncated ? ` · capped at ${formatHmsFull(plan.max_sec)}` : ''}
+            {plan.chronology === 'chronological' ? ' · ordered by event time' : ''}
             {plan.note ? ` · ${plan.note}` : ''}
           </span>
           <button
@@ -375,6 +457,25 @@ export default function ContextJoinPopup({
         {plan.skipped_unplayable > 0 && (
           <p className="border-b border-zinc-800 px-3 py-1.5 text-[9px] font-mono text-yellow-300">
             {plan.skipped_unplayable} hit(s) had no playable recording (live capture without a VOD twin) and were left out.
+          </p>
+        )}
+        {plan.chronology === 'unknown' && (
+          <p
+            role="note"
+            data-testid="context-join-chronology"
+            className="border-b border-zinc-800 px-3 py-1.5 text-[9px] font-mono text-yellow-300"
+          >
+            {t('Chronology unknown: at least one window lacks a proven source start. Window order is not a verified timeline.')}
+          </p>
+        )}
+        {plan.skipped_no_moment > 0 && (
+          <p className="border-b border-zinc-800 px-3 py-1.5 text-[9px] font-mono text-yellow-300">
+            {plan.skipped_no_moment} local result(s) had no usable moment offset and were left out.
+          </p>
+        )}
+        {plan.remote_hits_excluded > 0 && (
+          <p className="border-b border-zinc-800 px-3 py-1.5 text-[9px] font-mono text-yellow-300">
+            {plan.remote_hits_excluded} remote title result(s) are outside the archived moment search and were left out.
           </p>
         )}
 
@@ -406,6 +507,9 @@ export default function ContextJoinPopup({
                       <div className={`mt-0.5 line-clamp-2 text-[10px] ${row.enabled ? 'text-zinc-300' : 'line-through'}`}>
                         {s.text || s.title}
                       </div>
+                      {s.event_at && (
+                        <div className="mt-0.5 text-[8px] font-mono text-zinc-500">{s.event_at}</div>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -485,9 +589,32 @@ export default function ContextJoinPopup({
             {enabledCount} window{enabledCount === 1 ? '' : 's'} · {formatHmsFull(enabledTotal)} joined
           </span>
           {queued ? (
-            <span className="text-[9px] font-mono text-green-400">
-              Queued {queued.id.slice(0, 8)} · {queued.segments} windows · {formatHmsFull(queued.total)}
-            </span>
+            <div className="flex items-center gap-2 text-[9px] font-mono">
+              <span
+                role={['failed', 'cancelled', 'interrupted'].includes(queued.status.toLowerCase()) ? 'alert' : 'status'}
+                className={queued.status.toLowerCase() === 'completed' ? 'text-green-400' : ['failed', 'cancelled', 'interrupted'].includes(queued.status.toLowerCase()) ? 'text-red-400' : 'text-zinc-400'}
+              >
+                {queued.status.toLowerCase() === 'completed'
+                  ? `Joined cut ready · ${queued.segments} windows · ${formatHmsFull(queued.total)}`
+                  : ['failed', 'cancelled', 'interrupted'].includes(queued.status.toLowerCase())
+                    ? `Join ${queued.status.toLowerCase()}: ${queued.error || 'download did not complete'}`
+                    : queued.statusUnavailable
+                      ? `Status unavailable; checking again · ${queued.id.slice(0, 8)}`
+                      : `${queued.status}${queued.progress > 0 && queued.status.toLowerCase() !== 'completed' ? ` ${queued.progress}%` : ''} · ${queued.id.slice(0, 8)}`}
+              </span>
+              {queued.status.toLowerCase() === 'completed' && onReviewInGallery ? (
+                <button
+                  type="button"
+                  className="border-2 border-white bg-white px-2 py-1 font-bold uppercase tracking-widest text-black"
+                  onClick={() => {
+                    onClose();
+                    onReviewInGallery(queued.id);
+                  }}
+                >
+                  Review in Gallery
+                </button>
+              ) : null}
+            </div>
           ) : (
             <button
               type="button"
