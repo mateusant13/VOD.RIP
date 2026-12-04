@@ -43,6 +43,13 @@ describe('ChannelAvatar with real URLs', () => {
     expect(screen.getByRole('img').getAttribute('src')).toBe(YT);
   });
 
+  it('starts on the YouTube photo when Twitch returns its default picture', () => {
+    const placeholder = 'https://static-cdn.jtvnw.net/user-default-pictures-uv/default-profile_image-300x300.png';
+    render(<ChannelAvatar channel="gaveta" cycleLabel="Switch profile photo" avatars={{ twitch: placeholder, youtube: YT }} />);
+    expect(screen.getByRole('img').getAttribute('src')).toBe(YT);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('honors an explicit platform without adding a control', () => {
     render(<ChannelAvatar channel="srdogg" platform="kick" avatars={{ youtube: YT, kick: KICK, twitch: TW }} />);
     expect(screen.getByRole('img').getAttribute('src')).toBe(KICK);

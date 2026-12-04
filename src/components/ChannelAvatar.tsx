@@ -81,7 +81,8 @@ export const ChannelAvatar = memo(function ChannelAvatar({
     const url = !external && platformKey
       ? getChannelAvatarState(platformKey)?.avatars?.[p]
       : state?.avatars?.[p];
-    return url && !url.includes("/default_profile") && !brokenUrls.has(url) ? [{ platform: p, url }] : [];
+    const isTwitchPlaceholder = p === 'twitch' && url && /\/(?:default_profile|user-default-pictures)/.test(url);
+    return url && !isTwitchPlaceholder && !brokenUrls.has(url) ? [{ platform: p, url }] : [];
   });
   const pending = !external && (!state || state.status === 'pending');
   const hue = hueFor(name.toLowerCase());
