@@ -39,9 +39,20 @@ import {
   videoInfoDurationSec,
   displayTitle,
   orderChannelsForSync,
+  preferReplayLiveEntries,
   shouldDropChannelFromLivePoll,
 } from './channelUtils';
 import type { ChannelVideo, SavedChannel, VideoInfo } from './types';
+
+it('prefers Kick and Twitch for live replay while keeping YouTube as fallback', () => {
+  const youtube = { platform: 'YouTube' };
+  const twitch = { platform: 'Twitch' };
+  const kick = { platform: 'kick' };
+  const entries = [youtube, twitch, kick];
+  expect(preferReplayLiveEntries(entries)).toEqual([twitch, kick, youtube]);
+  expect(entries[0]).toBe(youtube);
+  expect(preferReplayLiveEntries([youtube])).toEqual([youtube]);
+});
 
 const makeVod = (overrides: Partial<ChannelVideo> = {}): ChannelVideo => ({
   id: 'v123',

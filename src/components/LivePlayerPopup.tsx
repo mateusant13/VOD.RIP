@@ -57,6 +57,7 @@ import {
   liveDelay,
   liveDelayAimSec,
   liveDelayCorrection,
+  liveArchiveContext,
   liveStartPlacement,
   liveStartReady,
   liveStartSnap,
@@ -81,6 +82,7 @@ import { EnablePluginPrompt } from './EnablePluginPrompt';
 import TwitchLogoIcon from './TwitchLogoIcon';
 import TwitchClipPopup from './TwitchClipPopup';
 import CaptionOverlay from './CaptionOverlay';
+import LiveReplayPane from './LiveReplayPane';
 import { CAPTION_EXIT_SEC, captionLatencySec, captionCueOf, captionVisibleLines, captionMergeLines, type CaptionBlock, type CaptionCue } from '../captionCues';
 import { previewRetryAfterError, previewDeadlineVerdict, type PreviewRetryState } from '../previewRetry';
 import { attachPreviewBufferingListeners, bufferingPaintMsFor, isPermanentPreviewFailure, type PreviewBufferingHandle } from '../previewPlayerUtils';
@@ -965,6 +967,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   const serverClockOffsetRef = useRef<number | null>(null);
   const archiveReadyRef = useRef(false); // lazy archive resolved (replay rail usable)
   const [archiveReady, setArchiveReady] = useState(false);
+  const [parallelReplayOpen, setParallelReplayOpen] = useState(false);
   const [snapshotDuration, setSnapshotDuration] = useState(0); // replay: video.duration
   const [railTime, setRailTime] = useState(0);
   // Wheel-zoom on the replay rail — same precision UX as the main preview
@@ -1829,6 +1832,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // without it the governor held 1.1x on a 1.99 s buffer (one segment) and
       // every segment boundary was a dry `waiting`.
       forwardBufferSec: aheadSec,
+      buffered: bufferedRanges(video),
     });
     // INVARIANT: never let the playhead reach the live frontier at 1x. The
     // loader stops at the edge too, so there is no fragment left to append
@@ -2760,7 +2764,10 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       // channel's list already enumerated a VOD; otherwise the channel page is
       // the right thing to send — the backend treats a non-VOD URL as "resolve
       // by slug" rather than failing.
-      const archiveHint = vodUrl ?? channelSlug ?? undefined;
+      const context = liveArchiveContext(channel, activeEntry.platform);
+      const archiveHint = activeEntry === entry
+        ? vodUrl ?? context.channelSlug ?? channelSlug
+        : context.vodUrl ?? context.channelSlug;
       if (archiveHint) body.vod_url = archiveHint;
 
       // Consume a pre-warmed session (strip warm or channel hover) for this
@@ -2879,6 +2886,9 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
 
       sessionIdRef.current = res.session_id;
       sessionRef.current = res;
+      archiveReadyRef.current = false;
+      setArchiveReady(false);
+      setDvrCov(null);
       setSessionTick((t) => t + 1);
       sessionPlatformRef.current = (activeEntry.platform || '').toLowerCase();
       // A new session is a new broadcast: the rail's scale starts over, and the
@@ -2890,38 +2900,6 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       serverClockOffsetRef.current = null;
       delaySamplesRef.current = [];
       markVodLength(res.archive_duration ?? 0);
-
-      // Warm the LIVE rail: the backend resolves the DVR archive lazily on
-      // this snapshot request (off the playback critical path), so fetch it
-      // unconditionally and sum its EXTINF durations — the rail then spans
-      // the whole broadcast from the start instead of sitting at 1s until
-      // the first REPLAY switch. No archive → the request 404s and the rail
-      // stays off (same as a live stream with no DVR).
-      // MEASURED 2026-10-26 (real browser, own network timeline): with no DVR
-      // archive this request costs 2,756 ms to return 404 - the most expensive
-      // single request on the click path, more than preview/live (1,464 ms) or
-      // master.m3u8 (1,993 ms) - because the backend resolves the archive
-      // UPSTREAM only to discover there is none. It used to fire before the
-      // player attached, inside the exact window the owner waits in. It now
-      // runs after playback actually starts (or 4s later if it never does), so
-      // a negative answer can no longer queue ahead of the first frame.
-      let archiveProbeStarted = false;
-      const probeLiveArchive = () => {
-        if (archiveProbeStarted || isCancelled) return;
-        archiveProbeStarted = true;
-        fetch(replaySnapshotUrl(res.session_id))
-          .then((r) => { noteDiag('note', `replay_probe http=${r.status}`); return r.ok ? r.text() : ''; })
-          .then((text) => {
-            if (isCancelled) return;
-            const total = parsePlaylistTotalSec(text);
-            if (total > 0) {
-              markVodLength(total);
-              archiveReadyRef.current = true;
-              setArchiveReady(true);
-            }
-          })
-          .catch(() => {});
-      };
 
       const src = directApiUrl(res.master_url || res.playback_url);
       // Attach player to video element
@@ -2951,9 +2929,6 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         window.setTimeout(reattachWhenBound, 120);
         return;
       }
-      // The archive probe rides the first real playback, never the click.
-      video.addEventListener('playing', probeLiveArchive, { once: true });
-      window.setTimeout(probeLiveArchive, 4000);
       // Live sessions return playback_url == master_url (both .m3u8) — decide by kind, not presence.
       const isHls = res.kind === 'hls' || !!src && src.includes('.m3u8');
       if (src && !isHls) {
@@ -3024,7 +2999,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       liveSessionPrefetchRef?.current.delete(livePrefetchKey(activeEntry.url));
       destroyHls();
     };
-  }, [activeEntry.url, activeEntry.headers, activeEntry.platform, vodUrl, abortRef, createHlsPlayer, destroyHls, retryTick, markPreviewError, clearRetry, tryAdvanceEntry, liveSessionPrefetchRef, markVodLength, armed]);
+  }, [activeEntry.url, activeEntry.headers, activeEntry.platform, entry, channel, channelSlug, vodUrl, abortRef, createHlsPlayer, destroyHls, retryTick, markPreviewError, clearRetry, tryAdvanceEntry, liveSessionPrefetchRef, markVodLength, armed]);
 
   // Sync transport state from the video element
   useEffect(() => {
@@ -3894,6 +3869,41 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     captionEpochOf(videoRef.current?.currentTime ?? 0),
   );
 
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    const platform = activeEntry.platform?.toLowerCase();
+    if (!sid || (platform !== 'kick' && platform !== 'twitch')) return;
+    const controller = new AbortController();
+    let timer: number;
+    const video = videoRef.current;
+    const probe = async () => {
+      window.clearTimeout(timer);
+      video?.removeEventListener('playing', probe);
+      try {
+        const response = await fetch(replaySnapshotUrl(sid), { signal: controller.signal });
+        const duration = response.ok ? parsePlaylistTotalSec(await response.text()) : 0;
+        if (controller.signal.aborted || sessionIdRef.current !== sid) return;
+        if (duration > 0) {
+          markVodLength(duration);
+          archiveReadyRef.current = true;
+          setArchiveReady(true);
+          return;
+        }
+      } catch {
+        // Platform archive discovery can fail while the broadcast is growing.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(probe, 30_000);
+    };
+    // Discovery runs after the live player has had its first chance to paint.
+    timer = window.setTimeout(probe, 4_000);
+    video?.addEventListener('playing', probe, { once: true });
+    return () => {
+      video?.removeEventListener('playing', probe);
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [sessionTick, activeEntry.platform, replaySnapshotUrl, markVodLength]);
+
   const archiveAvailable = archiveReady;  // Live rail: pinned at the VOD edge; dragging back opens REPLAY.
   // THE rail's scale (see src/liveRailScale.ts). One origin — the broadcast's
   // FIRST second — and one length — the platform VOD up to the live edge.
@@ -4423,6 +4433,16 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
               )}
             </button>
           )}
+          {armed && mode === 'live' && (
+            <button
+              type="button"
+              aria-pressed={parallelReplayOpen}
+              onClick={() => setParallelReplayOpen((open) => !open)}
+              className="shrink-0 px-1 text-[10px] text-zinc-300 hover:text-white"
+            >
+              {t('Live replay')}
+            </button>
+          )}
           {/* ICON-ONLY live chat toggle (owner 2026-11-26: "é pra ter icone,
               e só"). MessageSquareText carries the mid-line inside the bubble
               that bare MessageSquare lacked. Same toggleChat/chatOpen state
@@ -4446,6 +4466,17 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           )}
         </div>
       </div>
+
+      {parallelReplayOpen && armed && mode === 'live' && (
+        <LiveReplayPane
+          key={sessionTick}
+          sessionId={sessionIdRef.current}
+          archiveUrlFor={archiveReady ? replaySnapshotUrl : null}
+          recordingUrlFor={dvrCov?.segments ? dvrReplayUrl : null}
+          t={t}
+          onClose={() => setParallelReplayOpen(false)}
+        />
+      )}
 
       {/* Video area + docked live chat — the chat panel takes its own column
           right of the video (same side-dock pattern as the archive preview's

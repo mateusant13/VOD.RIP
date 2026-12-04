@@ -992,10 +992,23 @@ export function liveDelayCorrection(opts: {
   forwardBufferSec?: number | null;
   /** Forward buffer required before any catch-up is allowed. */
   bufferReserveSec?: number;
+  buffered?: readonly { start: number; end: number }[];
 }): LiveDelayCorrection {
   const idle: LiveDelayCorrection = { rate: 1, seekTo: null };
   const { trueDelaySec, ceilingSec, currentTime, seekableEnd, msSinceLastSeek } = opts;
   if (!isFiniteNum(trueDelaySec)) return idle;
+  // Prefer a forward seek within buffered media to a cold seek near the edge.
+  // A stale playlist can keep the exact target outside the available runway.
+  const desired = currentTime + trueDelaySec - ceilingSec;
+  if (desired - currentTime >= 3 && msSinceLastSeek >= LIVE_DELAY_SEEK_URGENT_MIN_GAP_MS) {
+    const runway = 2;
+    let bufferedTarget = currentTime;
+    for (const { start, end } of opts.buffered ?? []) {
+      const target = Math.min(desired, end - runway, seekableEnd ?? Infinity);
+      if (target >= start && target > bufferedTarget) bufferedTarget = target;
+    }
+    if (bufferedTarget - currentTime >= 3) return { rate: 1, seekTo: bufferedTarget };
+  }
   const aim = liveDelayAimSec(ceilingSec, opts.edgeAgeSec);
   const miss = trueDelaySec - aim;
   const currentRate = isFiniteNum(opts.currentRate) ? opts.currentRate : 1;

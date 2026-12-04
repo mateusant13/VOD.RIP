@@ -112,3 +112,21 @@ def test_clips_sync_depth_truncates_via_url(monkeypatch) -> None:
     assert len(rows) == 45
     assert rows[0]["id"] == "c059"  # newest first
     assert all(r["content_kind"] == "clip" for r in rows)
+
+
+def test_live_archive_selection_excludes_previous_broadcasts(monkeypatch):
+    from services import kick_api_service as k
+
+    old = {"video": {"uuid": "finished"}, "source": "https://example.com/finished.m3u8"}
+    current = {
+        "is_live": True,
+        "video": {"uuid": "current"},
+        "source": "https://example.com/current.m3u8",
+    }
+    rows = [old, current]
+    monkeypatch.setattr(k, "_get_json", lambda *args, **kwargs: rows)
+
+    assert [video.id for video in k.list_channel_videos_api("gaveta")] == ["finished"]
+    assert [video.id for video in k.list_channel_videos_api("gaveta", in_progress=True)] == ["current"]
+    rows.pop()
+    assert k.list_channel_videos_api("gaveta", in_progress=True) == []

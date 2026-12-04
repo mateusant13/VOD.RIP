@@ -737,6 +737,12 @@ export function dedupeLiveEntries<T extends { url?: string; is_live?: boolean }>
   return out;
 }
 
+/** Default watch order. Keep the caller's order within each platform group. */
+export function preferReplayLiveEntries<T extends { platform?: string }>(entries: readonly T[]): T[] {
+  const replayCapable = (entry: T) => /^(kick|twitch)$/i.test(entry.platform ?? '');
+  return [...entries].sort((a, b) => Number(replayCapable(b)) - Number(replayCapable(a)));
+}
+
 /** Parse YouTube channel handle/id from a channel URL (not watch/shorts links). */
 export function youtubeSlugFromChannelUrl(raw: string): string {
   const trimmed = raw.trim();

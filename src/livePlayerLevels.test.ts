@@ -614,6 +614,16 @@ describe('liveDelayCorrection — the governor decision', () => {
     expect(c.seekTo! - base.currentTime).toBeCloseTo(40 - LIVE_DELAY_CEILING_SEC + 0.75, 6);
   });
 
+  it('recovers 19 seconds of delay to five when the target has buffered runway', () => {
+    const delayed = { ...base, trueDelaySec: 19, edgeAgeSec: 1, currentTime: 100 };
+    expect(liveDelayCorrection({ ...delayed, buffered: [{ start: 100, end: 117 }] }))
+      .toEqual({ rate: 1, seekTo: 114 });
+    expect(liveDelayCorrection({ ...delayed, buffered: [{ start: 100, end: 115 }] }).seekTo)
+      .toBe(113);
+    expect(liveDelayCorrection({ ...delayed, buffered: [{ start: 115, end: 117 }] }).seekTo)
+      .not.toBe(114);
+  });
+
   it('never seeks twice inside the minimum gap', () => {
     const c = liveDelayCorrection({ ...base, trueDelaySec: 40, msSinceLastSeek: 1_000 });
     expect(c.seekTo).toBeNull();

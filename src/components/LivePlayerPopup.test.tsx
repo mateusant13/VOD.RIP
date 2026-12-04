@@ -2270,6 +2270,29 @@ describe('LivePlayerPopup replay snapshot is rail state, not a fatal', () => {
     expect(document.querySelector('[data-live-transport]')).toBeTruthy();
   }
 
+  it('loads a separate replay video without replacing the live source', async () => {
+    const fetchMock = mockFetchWithLiveSrc();
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input) => String(input).includes('id=replay-playlist')
+      ? new Response('#EXTM3U\n#EXTINF:6,\nsegment.ts\n#EXT-X-ENDLIST')
+      : originalFetch(input));
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
+    renderPopup();
+    await waitForTransport();
+    const live = document.querySelector('[data-live-video-area] video')!;
+    const liveSource = live.getAttribute('src');
+    fireEvent.playing(live);
+    fireEvent.click(screen.getByRole('button', { name: /^Live replay$/ }));
+    const replay = await screen.findByLabelText('Live replay', { selector: 'video' });
+    expect(replay).toHaveAttribute('src', expect.stringContaining('id=replay-playlist'));
+    expect(replay).not.toBe(live);
+    expect(live.getAttribute('src')).toBe(liveSource);
+    fireEvent.click(screen.getByRole('button', { name: 'Close replay' }));
+    expect(replay.isConnected).toBe(false);
+    expect(live.isConnected).toBe(true);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/preview/live'))).toHaveLength(1);
+  });
+
   it('a replay-playlist 404 never paints the fatal overlay or a Retry button', async () => {
     // The rail probe is optional by contract (proxy.py:1596-1630). Before the
     // guard, any fatal carrying this id fell through to paintPlaybackError —

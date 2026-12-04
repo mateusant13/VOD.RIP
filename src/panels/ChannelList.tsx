@@ -12,7 +12,7 @@ import { Fragment, memo, useMemo, useState, type Dispatch, type MutableRefObject
 import { GripVertical, Loader2, Pencil, RefreshCw, Search, X } from 'lucide-react';
 import { applyListSort, loadListSort, saveListSort } from '../listSort';
 import { useI18n } from '../i18n';
-import { channelInsertIndex, dedupeLiveEntries, reorderChannelsById } from '../channelUtils';
+import { channelInsertIndex, dedupeLiveEntries, preferReplayLiveEntries, reorderChannelsById } from '../channelUtils';
 import { warmChannelRowVod } from '../previewPlayerUtils';
 import { BlockedBadge, LiveBadge } from '../components/LiveBadge';
 import ChannelPlatformLabel from '../components/ChannelPlatformLabel';
@@ -196,7 +196,7 @@ const ChannelRow = memo(function ChannelRow({
   const dropBelow = dragId != null && dropInsertIndex === savedChannelsLength && isLast;
   // Dedupe live entries by URL — a duplicate stream row would render a
   // duplicate badge and feed the popup duplicate fallback/platform entries.
-  const liveEntries = dedupeLiveEntries(liveStatus?.live ?? []);
+  const liveEntries = preferReplayLiveEntries(dedupeLiveEntries(liveStatus?.live ?? []));
   // THE TITLE MUST CLIP, NOT RUN UNDER THE BUTTONS. MEASURED 2026-11-26 at a
   // 294 px panel (scripts/verify-preview-ui-defects.mjs, D1a): the title node was
   // 26 px wide while its text painted 242.8 px, so "cellbit/CellbitLives"

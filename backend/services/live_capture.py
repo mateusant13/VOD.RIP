@@ -384,32 +384,17 @@ def twitch_archive_info(login: str) -> Optional[dict]:
 
 
 def kick_archive_info(slug: str) -> Optional[dict]:
-    """Resolve the channel's current (likely in-progress) VOD m3u8 URL.
-
-    DVR fallback for the live popup: the most recent channel VOD from the Kick
-    videos API. Returns {url, vod_id, platform} or None.
-    """
+    """Resolve the VOD Kick identifies as in progress for this channel."""
     slug = (slug or "").strip()
     if not slug:
         return None
     try:
         from services.kick_api_service import list_channel_videos_api
 
-        vids = list_channel_videos_api(slug, limit=1, origin="user")
+        vids = list_channel_videos_api(slug, limit=1, origin="user", in_progress=True)
         if not vids:
             return None
-        # Kick could apply the same previous-broadcast guard as the
-        # Twitch branch — list_channel_videos_api items carry created_at and
-        # the channel API's livestream dict carries the stream start — but
-        # KickChannel does not expose started_at yet, and that lives in
-        # kick_models.py / kick_api_service.py (outside this task's file set).
-        # Until then the newest Kick VOD may replay a previous broadcast while
-        # the channel is live. Upgrade path: add started_at to KickChannel,
-        # then return None here when live and
-        # abs(vod.created_at - stream.started_at) > 300s.
         m3u8 = (vids[0].m3u8_url or "").strip()
-        if not m3u8:
-            return None
         return {"url": m3u8, "vod_id": vids[0].id or "", "platform": "Kick"}
     except Exception as exc:
         logger.debug("kick_archive_info(%r) failed: %s", slug, exc)

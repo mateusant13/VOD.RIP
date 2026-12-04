@@ -5,6 +5,7 @@ import type { ChannelLiveStatus } from '../panels/ChannelList';
 import {
   loadStoredChannelLiveStatuses,
   persistChannelLiveStatuses,
+  preferReplayLiveEntries,
   type StoredChannelLiveStatus,
 } from '../channelUtils';
 
@@ -53,7 +54,7 @@ export function useChannelLiveStatus({
     if (!selectedChannelId) return null;
     const liveStatus = channelLiveStatuses[selectedChannelId];
     if (!liveStatus) return null;
-    const live = newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true));
+    const live = preferReplayLiveEntries(newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true && e.url)));
     return live[0] ?? null;
   }, [channelLiveStatuses, selectedChannelId]);
 
@@ -62,7 +63,7 @@ export function useChannelLiveStatus({
     if (!selectedChannelId) return [];
     const liveStatus = channelLiveStatuses[selectedChannelId];
     if (!liveStatus) return [];
-    return newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true && e.url));
+    return preferReplayLiveEntries(newestLiveFirst(liveStatus.live.filter((e) => e.is_live === true && e.url)));
   }, [channelLiveStatuses, selectedChannelId]);
 
   // Shared success path for live-status fetches (poll tick + add-channel

@@ -385,8 +385,6 @@ def _normalize_created_at(value: Any) -> Optional[str]:
 
 
 def _video_from_v2_list_item(item: dict, slug: str) -> Optional[KickVideo]:
-    if item.get("is_live"):
-        return None
     video = item.get("video") if isinstance(item.get("video"), dict) else {}
     video_id = video.get("uuid") or ""
     if not video_id:
@@ -522,7 +520,7 @@ def list_channel_clips_sync(
 
 
 def list_channel_videos_api(
-    slug: str, limit: int = 20, *, origin: str = "auto"
+    slug: str, limit: int = 20, *, origin: str = "auto", in_progress: bool = False
 ) -> List[KickVideo]:
     referer = f"{_BASE}/{slug}/videos"
     data = _get_json(f"/api/v2/channels/{slug}/videos", referer, origin=origin)
@@ -532,7 +530,7 @@ def list_channel_videos_api(
     out: List[KickVideo] = []
     seen: set[str] = set()
     for item in data:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or bool(item.get("is_live")) != in_progress:
             continue
         v = _video_from_v2_list_item(item, slug)
         if v and v.id not in seen:

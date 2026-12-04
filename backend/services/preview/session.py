@@ -1921,7 +1921,11 @@ class PreviewManager:
         platform = (session.platform or "").lower()
         master: Optional[str] = None
         if platform == "twitch":
-            if vod_url:
+            login = _twitch_login_from_master(session.master_url)
+            # The frontend sends a bare channel slug when no VOD is listed.
+            # Resolve the current broadcast by login instead of treating it as a VOD ID.
+            is_channel_hint = bool(vod_url and re.fullmatch(r"[a-zA-Z0-9_]+", vod_url) and not vod_url.isdigit())
+            if vod_url and not is_channel_hint:
                 from services.twitch_gql_service import (
                     get_channel_stream_status_sync,
                     get_vod_playback_sync,
@@ -1933,7 +1937,6 @@ class PreviewManager:
                 # the channel is live its current VOD is unpublished, so the
                 # URL the frontend lists resolves to a PREVIOUS broadcast →
                 # refuse replay. Stream offline / status failure → allow.
-                login = _twitch_login_from_master(session.master_url)
                 status = get_channel_stream_status_sync(login) if login else None
                 created = twitch_video_created_at(vod_url) if (status or {}).get("live") else None
                 if is_vod_previous_broadcast(created, status):
@@ -1952,98 +1955,33 @@ class PreviewManager:
             else:
                 from services.live_capture import twitch_archive_info
 
-                info = twitch_archive_info(_twitch_login_from_master(session.master_url))
+                info = twitch_archive_info(login or (vod_url if is_channel_hint else None))
                 master = (info or {}).get("url")
         elif platform == "kick":
-            if vod_url:
-                from services.kick_api_service import resolve_kick_stream_api
+            from services.http_fingerprint import BROWSER_USER_AGENT
+            from services.kick_api_service import resolve_kick_stream_api
+            from services.live_capture import kick_archive_info
 
-                # origin='user': this is the on-demand preview the user
-                # is watching, so a rate-limit row for it must not be
-                # labelled background work a policy lane would throttle.
-                #
-                # A `vod_url` that is NOT a VOD URL must fall through, not
-                # fail. The popup sends the channel page (`https://kick.com/
-                # <slug>`) when it has no VOD id, and `resolve_kick_stream_api`
-                # raises `ValueError: Not a Kick VOD URL` for it — measured
-                # 2026-11-15 — which aborted the whole archive resolve and left
-                # `archive_duration=0.0` / no rail. The slug fallback below
-                # recovers the channel from that same URL.
+            slug = _kick_slug_from_master(session.master_url) or _kick_slug_from_master(session.entry_url or "")
+            if not slug and vod_url:
+                slug = _kick_slug_from_master(vod_url)
+                if not slug and re.fullmatch(r"[a-zA-Z0-9_-]+", vod_url):
+                    slug = vod_url
+            info = kick_archive_info(slug) if slug else None
+            master = (info or {}).get("url")
+            vod_id = (info or {}).get("vod_id")
+            if vod_id:
                 try:
-                    info = resolve_kick_stream_api(vod_url, origin="user")
-                    master = info.m3u8_url
-                except ValueError:
-                    master = None
-            if not master:
-                from services.live_capture import kick_archive_info
-
-                # THE MASTER CANNOT CARRY A SLUG. Kick serves live video from
-                # `playback.live-video.net`, so `session.master_url` is a CDN
-                # URL with no `kick.com/` in it and `_kick_slug_from_master`
-                # answers None — measured 2026-11-15:
-                #   _kick_slug_from_master("https://fa723fc1b171.us-west-2.
-                #     playback.live-video.net/api/...channel.XQc...m3u8")
-                #   -> None
-                # so `kick_archive_info` was never called and the Kick DVR
-                # `replay-playlist` route 404'd on every channel. The slug is
-                # in the SESSION's page URLs (`vod_url`/`entry_url`), which is
-                # exactly what the branch above already uses.
-                slug = _kick_slug_from_master(session.master_url)
-                if not slug:
-                    for candidate in (vod_url, session.entry_url, session.vod_url):
-                        slug = _kick_slug_from_master(candidate or "")
-                        if slug:
-                            break
-                        # The popup may send the BARE slug or the channel page
-                        # (`kick.com/<slug>`), because a Kick master carries
-                        # none. A bare, sane slug is a valid answer — the
-                        # page-URL parser rejects `videos`/`clips`/`api`, which
-                        # is the only set that would mislead it.
-                        bare = (candidate or "").strip().strip("/")
-                        if bare and "/" not in bare and "." not in bare and bare.lower() not in (
-                            "videos", "clips", "api", "hls",
-                        ):
-                            slug = bare
-                            break
-                info = kick_archive_info(slug) if slug else None
-                master = (info or {}).get("url")
-                # kick_archive_info is missing two things, both measured against
-                # a real `stream.kick.com` archive on 2026-11-15:
-                #
-                #  1. NO USER-AGENT. The archive CDN answers **403** to a
-                #     request without a desktop Chrome UA and **200** with one —
-                #     same URL, same referer, four header sets tried:
-                #       {} -> 403 · Referer only -> 403 · live headers -> 403
-                #       · browser UA -> 200 (#EXT-X-STREAM-INF x5)
-                #     So the rail got a master it could never read a segment
-                #     from. The session's `http_headers` come from the LIVE
-                #     master response (Referer/Origin, no UA), so they must be
-                #     completed here rather than reused.
-                #  2. A STALE TOKEN: `list_channel_videos_api` returns the m3u8
-                #     captured at enumeration time. The VOD ID is stable, so
-                #     re-resolving it mints a fresh one (the `vod_url` branch
-                #     above does exactly this).
-                vod_id = (info or {}).get("vod_id")
-                if vod_id:
-                    try:
-                        from services.kick_api_service import resolve_kick_stream_api
-
-                        fresh = resolve_kick_stream_api(
-                            f"https://kick.com/{slug}/videos/{vod_id}", origin="user"
-                        )
-                        master = fresh.m3u8_url or master
-                    except Exception as exc:  # noqa: BLE001 - keep the listed URL
-                        logger.debug(
-                            "live session %s: fresh kick archive token failed: %s",
-                            session.session_id[:8],
-                            exc,
-                        )
-                if master:
-                    from services.http_fingerprint import BROWSER_USER_AGENT
-
-                    session.http_headers.setdefault("Referer", "https://kick.com/")
-                    session.http_headers.setdefault("Origin", "https://kick.com/")
-                    session.http_headers.setdefault("User-Agent", BROWSER_USER_AGENT)
+                    fresh = resolve_kick_stream_api(
+                        f"https://kick.com/{slug}/videos/{vod_id}", origin="user"
+                    )
+                    master = fresh.m3u8_url or master
+                except Exception as exc:  # noqa: BLE001 - keep the listed URL
+                    logger.debug("live session %s: fresh kick archive token failed: %s", session.session_id[:8], exc)
+            if master:
+                session.http_headers.setdefault("Referer", "https://kick.com/")
+                session.http_headers.setdefault("Origin", "https://kick.com/")
+                session.http_headers.setdefault("User-Agent", BROWSER_USER_AGENT)
         elif platform == "youtube":
             # YouTube live has no DVR archive in this app — rail stays disabled.
             return None

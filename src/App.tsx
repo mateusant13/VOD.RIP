@@ -130,7 +130,7 @@ import { actionBtnHover, platformCardShadow, platformVodPanelBtn, platformWatchP
 import { fmtDuration, formatClipDurationHuman, parseVideoTs, basename } from './formatters';
 import type { VideoInfo, ChannelVideo, ListedChannelVideo, SavedChannel, ChannelPreviewBadge, AppSettings, DownloadState, Tab, LayoutPanelBoundsInput, PersistedPanelLayout, PreviewSessionResponse, PanelPos } from './types';
 import { livePrefetchKey, livePrefetchUsable, type LivePrefetchEntry, type LivePrefetchMap } from './livePrefetch';
-import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, dedupeSavedChannels, normalizeSavedChannel, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
+import { isYoutubePlatformLabel, detectUrlPlatform, isClipUrl, detectVideoPlatform, bestAvailableQuality, channelVideoDurationSec, videoInfoDurationSec, syncDurationFromPreviewSession, isLikelyClip, isMembersOnlyVideo, isPublicVideo, channelClipsMissing, channelVodsMissing, channelStreamsMissing, channelHasCachedContent, effectivePlatformFlags, buildVodUrl, parseChannelInput, slugFromVideoUrl, isChannelAlreadySaved, dedupeLiveEntries, preferReplayLiveEntries, dedupeSavedChannels, normalizeSavedChannel, deriveChannelDisplayName, displayTitle, loadSavedChannels, orderChannelsForSync, persistChannels, resolveVideoThumbnail, findCachedVideoThumbnail, isSyntheticArchiveId, CHANNEL_INITIAL_VISIBLE, CHANNEL_EXPAND_STEP, CHANNEL_UI_STORAGE_KEY, loadStoredChannelUi, channelPlatformVisibleSlice, channelPlatformCanExpand, channelShowMoreNeedsFetch, nextChannelPage, sortChannelVideosByMode, CHANNEL_RECENT_DAYS, channelLinkDraftFromParsed, channelLinkDraftSlugs, type ChannelLinkDraft } from './channelUtils';
 import ChannelLinkCard from './components/ChannelLinkCard';
 import {
   isClipLikeFilter,
@@ -6431,11 +6431,13 @@ export default function App() {
     const name = channelName || entry.platform || 'Live';
     // Dedupe by URL so duplicated platform rows don't feed the popup duplicate
     // fallback/platform entries (matches ChannelRow's badge dedupe).
-    const deduped = dedupeLiveEntries(entries);
+    const candidates = dedupeLiveEntries([entry, ...entries]);
+    const deduped = opts?.chatOnly ? candidates : preferReplayLiveEntries(candidates);
+    entry = deduped[0] ?? entry;
     const item: LivePopupItem = {
       id: ++livePopupIdRef.current,
       entry,
-      entries: deduped.length > 0 ? deduped : [entry],
+      entries: deduped.length ? deduped : [entry],
       channelName: name,
       channel: channel ?? null,
       chatOnly: Boolean(opts?.chatOnly),
@@ -6826,7 +6828,7 @@ export default function App() {
     const out: LiveNowChannel[] = [];
     for (const [channelId, status] of Object.entries(channelLiveStatuses)) {
       if (!status?.live?.length) continue;
-      const live = dedupeLiveEntries(status.live).filter((e) => e.is_live === true);
+      const live = preferReplayLiveEntries(dedupeLiveEntries(status.live));
       if (!live.length) continue;
       out.push({
         channelId,
