@@ -39,6 +39,8 @@ export const ChannelAvatar = memo(function ChannelAvatar({
   size = 18,
   avatars,
   platform,
+  platformChannels,
+  cycleLabel,
 }: {
   channel?: string | null;
   size?: number;
@@ -47,32 +49,43 @@ export const ChannelAvatar = memo(function ChannelAvatar({
   avatars?: ChannelAvatarMap;
   /** Preferred photo when the caller knows which platform the row is about. */
   platform?: AvatarPlatform;
+  platformChannels?: ChannelAvatarMap;
+  cycleLabel?: string;
 }) {
   const key = channelAvatarKey(channel);
   const external = avatars !== undefined;
+  const twitchKey = channelAvatarKey(platformChannels?.twitch);
+  const kickKey = channelAvatarKey(platformChannels?.kick);
+  const youtubeKey = channelAvatarKey(platformChannels?.youtube);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (external || !key) return;
     const unsubscribe = subscribeChannelAvatars(rerender);
-    requestChannelAvatar(key);
+    for (const candidate of new Set([key, twitchKey, kickKey, youtubeKey])) {
+      if (candidate) requestChannelAvatar(candidate);
+    }
     return unsubscribe;
-  }, [key, external]);
+  }, [key, external, twitchKey, kickKey, youtubeKey]);
 
-  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const [brokenUrls, setBrokenUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const [selected, setSelected] = useState<AvatarPlatform | null>(null);
   const name = (channel ?? '').trim();
   if (!name) return null;
 
   const state = external
     ? { avatars, status: 'settled' as const }
     : getChannelAvatarState(key);
-  const photos = state?.avatars ?? undefined;
+  const platformKeys = { twitch: twitchKey, kick: kickKey, youtube: youtubeKey };
+  const candidates = ORDER.flatMap((p) => {
+    const platformKey = platformKeys[p];
+    const url = !external && platformKey
+      ? getChannelAvatarState(platformKey)?.avatars?.[p]
+      : state?.avatars?.[p];
+    return url && !url.includes("/default_profile") && !brokenUrls.has(url) ? [{ platform: p, url }] : [];
+  });
   const pending = !external && (!state || state.status === 'pending');
   const hue = hueFor(name.toLowerCase());
-  const chosen = (platform && photos?.[platform] ? platform : null)
-    ?? ORDER.find((p) => Boolean(photos?.[p]))
-    ?? null;
-  const url = chosen ? photos?.[chosen] ?? null : null;
-  const showImage = Boolean(url && brokenUrl !== url);
+  const photo = candidates.find((entry) => entry.platform === (selected ?? platform)) ?? candidates[0];
 
   const initials = (
     <span
@@ -88,17 +101,18 @@ export const ChannelAvatar = memo(function ChannelAvatar({
     </span>
   );
 
-  const body = showImage ? (
+  const body = photo ? (
     <img
-      src={url ?? undefined}
+      key={photo.url}
+      src={photo.url}
       alt={name}
       loading="lazy"
       width={size}
       height={size}
-      data-channel-avatar-platform={chosen ?? undefined}
+      data-channel-avatar-platform={photo.platform}
       className="shrink-0 rounded-full border border-white/20 object-cover"
       style={{ width: size, height: size }}
-      onError={() => setBrokenUrl(url)}
+      onError={() => setBrokenUrls((previous) => new Set(previous).add(photo.url))}
     />
   ) : pending ? (
     <span
@@ -109,5 +123,19 @@ export const ChannelAvatar = memo(function ChannelAvatar({
     />
   ) : initials;
 
-  return body;
+  if (!cycleLabel || !photo || candidates.length < 2) return body;
+  return (
+    <button
+      type="button"
+      aria-label={cycleLabel}
+      title={cycleLabel}
+      className="inline-flex shrink-0 rounded-full"
+      onClick={() => {
+        const next = (candidates.indexOf(photo) + 1) % candidates.length;
+        setSelected(candidates[next].platform);
+      }}
+    >
+      {body}
+    </button>
+  );
 });

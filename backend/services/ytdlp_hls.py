@@ -5282,7 +5282,7 @@ def youtube_audio_track_rank(fmt: dict) -> tuple:
 def _resolve_youtube_audio_format(info: dict) -> Optional[dict]:
     """Best HTTPS audio-only stream from InnerTube info - ORIGINAL track first."""
     tagged = info.get("_preview_audio_format")
-    if tagged and tagged.get("url"):
+    if tagged and tagged.get("url") and youtube_audio_track_rank(tagged)[0] > 0:
         return tagged
     candidates = [
         f
@@ -5291,6 +5291,7 @@ def _resolve_youtube_audio_format(info: dict) -> Optional[dict]:
         and (f.get("protocol") or "").lower() in ("https", "http")
         and f.get("acodec") not in (None, "none")
         and f.get("vcodec") in (None, "none")
+        and youtube_audio_track_rank(f)[0] > 0
     ]
     if not candidates:
         return None

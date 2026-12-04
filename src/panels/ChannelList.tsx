@@ -234,6 +234,16 @@ const ChannelRow = memo(function ChannelRow({
       >
         <GripVertical size={12} />
       </button>
+      <ChannelAvatar
+        channel={ch.displayName}
+        size={18}
+        cycleLabel={t('Switch profile photo')}
+        platformChannels={{
+          kick: ch.kickSlug || undefined,
+          twitch: ch.twitchSlug || undefined,
+          youtube: ch.youtubeSlug || undefined,
+        }}
+      />
       <div
         role="button"
         tabIndex={0}
@@ -257,7 +267,6 @@ const ChannelRow = memo(function ChannelRow({
         }}
         className="flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis text-left text-xs font-mono text-zinc-200 hover:text-white select-none cursor-pointer"
       >
-          <span className="mr-1 inline-flex items-center"><ChannelAvatar channel={ch.displayName} size={18} /></span>
           <ChannelPlatformLabel
             kickSlug={ch.kickSlug}
             twitchSlug={ch.twitchSlug}

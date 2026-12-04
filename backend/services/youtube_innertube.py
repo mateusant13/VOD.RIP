@@ -646,6 +646,8 @@ def _formats_from_streaming_progressive(streaming: dict[str, Any]) -> list[dict[
             # YouTube occasionally returns null entries (partial/bot-gated JSON) —
             # a crash here silently kills the anon fast path for the video.
             continue
+        if _is_auto_dubbed_audio(fmt):
+            continue
         url = (fmt.get("url") or "").strip()
         if not url or _is_sabr_stream_url(url):
             continue
@@ -806,8 +808,8 @@ def _is_original_audio(raw: dict) -> bool:
 def _pick_best_audio_format(streaming: dict[str, Any]) -> Optional[dict[str, Any]]:
     best_orig: Optional[dict[str, Any]] = None
     best_orig_br = -1
-    best_any: Optional[dict[str, Any]] = None
-    best_any_br = -1
+    best_other: Optional[dict[str, Any]] = None
+    best_other_br = -1
     for raw in streaming.get("adaptiveFormats") or []:
         mime = (raw.get("mimeType") or "").lower()
         if "audio" not in mime or "video" in mime:
@@ -818,19 +820,17 @@ def _pick_best_audio_format(streaming: dict[str, Any]) -> Optional[dict[str, Any
         br = int(raw.get("bitrate") or raw.get("averageBitrate") or 0)
         fmt = _format_from_raw_adaptive(raw, audio_only=True)
         if _is_auto_dubbed_audio(raw):
-            if br > best_any_br:
-                best_any_br = br
-                best_any = fmt
-        elif _is_original_audio(raw):
+            continue
+        if _is_original_audio(raw):
             # The ORIGINAL wins even when a dub is bigger: a dubbed preview is
             # a wrong preview, and the dub is usually the higher bitrate.
             if br > best_orig_br:
                 best_orig_br = br
                 best_orig = fmt
-        elif br > best_orig_br:
-            best_orig_br = br
-            best_orig = fmt
-    return best_orig or best_any
+        elif br > best_other_br:
+            best_other_br = br
+            best_other = fmt
+    return best_orig or best_other
 
 
 def _formats_from_player_streaming(data: dict) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]], Optional[str]]:

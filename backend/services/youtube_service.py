@@ -953,13 +953,29 @@ def list_channel_videos_sync(
     _tab_handle = tab_channel_handle(info)
     # The tab extract already carries the channel's own avatar thumbnails;
     # store them only under the identity the payload itself claims.
-    _tab_thumbs = (info or {}).get("thumbnails") or []
-    if _tab_thumbs and isinstance(_tab_thumbs[0], dict) and _tab_thumbs[0].get("url"):
+    avatar = next(
+        (
+            thumb["url"]
+            for thumb in (info or {}).get("thumbnails") or []
+            if isinstance(thumb, dict)
+            and thumb.get("url")
+            and (
+                thumb.get("id") == "avatar_uncropped"
+                or (
+                    thumb.get("preference", 0) not in (-10, -5)
+                    and isinstance(thumb.get("width"), int)
+                    and 0 < thumb["width"] == thumb.get("height")
+                )
+            )
+        ),
+        None,
+    )
+    if avatar and _tab_handle:
         from services import archive_db
 
-        archive_db.upsert_channel_avatar("youtube", _tab_handle, _tab_thumbs[0]["url"])
+        archive_db.upsert_channel_avatar("youtube", _tab_handle, avatar)
         if _tab_handle and _tab_handle == _channel_handle(channel_ref):
-            archive_db.upsert_channel_avatar("youtube", channel_ref, _tab_thumbs[0]["url"])
+            archive_db.upsert_channel_avatar("youtube", channel_ref, avatar)
     entries, _dropped = drop_foreign_entries(entries, _tab_handle)
     if _dropped:
         logger.warning(

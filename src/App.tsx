@@ -559,7 +559,6 @@ export default function App() {
     /** True for create_live_session sessions (live popup) — YouTube live tiers allowed. */
     isLive?: boolean;
     /** WS-3: detected channel language from the session response ('' = unknown). */
-    channelLanguage?: string;
   } | null>(null);
   /** Menu selection — may exceed on-screen playback height until fullscreen. */
   const previewRequestedHeightRef = useRef(0);
@@ -2353,7 +2352,6 @@ export default function App() {
         activeHeight,
         anonymous: res.anonymous === true,
         isLive: res.is_live === true,
-        channelLanguage: res.channel_language ?? '',
       };
       previewSessionIdRef.current = res.session_id;
       setPreviewSessionId(res.session_id);
@@ -2434,7 +2432,6 @@ export default function App() {
                 activeHeight: fresh.active_height ?? previewPreferHeight,
                 anonymous: fresh.anonymous === true,
                 isLive: fresh.is_live === true,
-                channelLanguage: fresh.channel_language ?? '',
               };
             }
           } catch {
@@ -7485,22 +7482,21 @@ export default function App() {
       onTogglePlay={togglePreviewPlay}
       volume={{
         level: previewVolume,
-        muted: previewMuted,
+        muted: previewMuted || (!previewYoutubeEmbedUrl && !previewAudible),
         // The element's `muted` is imperative state owned by the <video>, so the
         // toggle writes both the element and React's flag.
         onMuteToggle: () => {
-          setPreviewMuted((m) => {
-            const next = !m;
-            const video = previewVideoRef.current;
-            if (video) video.muted = next;
-            if (!next) {
-              // Unmuting is the user choosing this preview as the audible one.
-              setPreviewAudible(true);
-              noteUserUnpause();
-              claimAudioFocus(previewSilenceRef.current);
-            }
-            return next;
-          });
+          const next = !(previewMuted || (!previewYoutubeEmbedUrl && !previewAudible));
+          setPreviewMuted(next);
+          const video = previewVideoRef.current;
+          if (video) video.muted = next;
+          if (previewYoutubeEmbedUrl) postYoutubePreviewCommand(next ? 'mute' : 'unMute');
+          if (!next) {
+            setPreviewAudible(true);
+            noteUserUnpause();
+            claimAudioFocus(previewSilenceRef.current);
+            if (video && previewPlaying) void video.play().catch(() => setPreviewMuted(true));
+          }
         },
         onLevelChange: setPreviewVolumeLevel,
       }}
@@ -7511,7 +7507,7 @@ export default function App() {
         setMenuOpen: setPreviewQualityMenuOpen,
         onSelect: applyPreviewQuality,
       }}
-      onOpenTwitchClip={urlPlatform === 'twitch' && !isLive ? () => void openPreviewTwitchClip() : null}
+      onOpenTwitchClip={previewFullscreen && urlPlatform === 'twitch' && !isLive ? () => void openPreviewTwitchClip() : null}
       twitchClipDisabled={!videoInfo?.channel?.trim()}
       onSeekLiveEdge={isLive ? seekPreviewLiveEdge : null}
       onToggleFullscreen={() => void togglePreviewFullscreen()}
@@ -7636,14 +7632,6 @@ export default function App() {
                       {videoInfo.title}
                     </p>
                   )}
-                  {!isLive && previewSessionMetaRef.current?.channelLanguage ? (
-                    <span
-                      title={`Channel language: ${previewSessionMetaRef.current.channelLanguage}`}
-                      className="mt-0.5 inline-block border border-zinc-700 px-1 py-px text-[7px] font-bold uppercase tracking-wider text-zinc-400 leading-tight"
-                    >
-                      {previewSessionMetaRef.current.channelLanguage}
-                    </span>
-                  ) : null}
                   {isLive && (
                     <span className="inline-flex items-center gap-1 mt-0.5">
                       <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />

@@ -99,6 +99,7 @@ export default function LiveReplayPane({ sessionId, archiveUrlFor, recordingUrlF
           ref={videoRef}
           aria-label={t('Live replay')}
           controls
+          controlsList="nofullscreen"
           muted
           playsInline
           preload="metadata"

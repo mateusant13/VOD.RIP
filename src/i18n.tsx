@@ -659,7 +659,7 @@ const ptBR: Record<string, string> = {
   'Channel VOD explore player': 'Player de exploração de VOD do canal',
   'Channel clip explore': 'Exploração de clipe do canal',
   'Channel VOD explore': 'Exploração de VOD do canal',
-  'Channel language: {lang}': 'Idioma do canal: {lang}',
+  'Switch profile photo': 'Alternar foto de perfil',
   // ── Preview chat panel ────────────────────────────────────
   'Chat': 'Chat',
   'Transcript': 'Transcrição',
@@ -1680,7 +1680,7 @@ const es: Record<string, string> = {
   'Channel VOD explore player': 'Reproductor de exploración de VODs del canal',
   'Channel clip explore': 'Exploración de clips del canal',
   'Channel VOD explore': 'Exploración de VODs del canal',
-  'Channel language: {lang}': 'Idioma del canal: {lang}',
+  'Switch profile photo': 'Cambiar foto de perfil',
   'Chat': 'Chat',
   'Transcript': 'Transcripción',
   'Subtitles': 'Subtítulos',

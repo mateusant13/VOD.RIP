@@ -5,7 +5,7 @@ import { apiDelete, apiGet, apiPost } from '../hooks/useApiClient';
 import { archiveVideoIdFromUrl } from '../archiveScope';
 import { livePrefetchKey, livePrefetchUsable, type LivePrefetchMap } from '../livePrefetch';
 import { buildVodUrl } from '../channelUtils';
-import { useI18n } from '../i18n';
+import { langFamily, useI18n } from '../i18n';
 import type { PanelSize, PreviewSessionResponse, SavedChannel } from '../types';
 import ArchiveSearchPopup from './ArchiveSearchPopup';
 import type { ArchiveSearchHit, ArchiveVideoRow } from '../archiveSearchUtils';
@@ -533,7 +533,7 @@ export function LivePlayerPopup(props: LivePlayerPopupProps) {
 }
 
 function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug, channel, vodUrl, onOpenHit, onNotFoundChannel, savedChannels, cascadeIndex = 0, zIndex, onBringToFront, liveSessionPrefetchRef, popupId, frameMode = false, frameSnapRect = null, onUnsnap, onRecordLive, chatOnly = false, initialChatOpen }: LivePlayerPopupProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   // Plugin gates for the two surfaces INSIDE the player. Each one removes its
   // control from the screen when its plugin is off (the owner's "plugin
   // desligado = a coisa some da tela", never a greyed-out button). Declared
@@ -1145,8 +1145,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     }
   }, [captionFontSize]);
   // Caption translate-target override — the in-player selector (pt-BR /
-  // English / Español) reconnects the caption SSE with ?lang= so the backend
-  // NLLB target follows the selection; null = follow the app language.
+  // English / Español) overrides the app language for caption translation.
   const [captionLang, setCaptionLang] = useState<CaptionLang | null>(() => {
     try {
       const v = localStorage.getItem(CAPTION_LANG_STORAGE_KEY);
@@ -1164,6 +1163,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       /* storage blocked — the choice simply won't persist */
     }
   }, [captionLang]);
+  const captionTarget = captionLang ?? langFamily(lang);
   const [captionLangMenuOpen, setCaptionLangMenuOpen] = useState(false);
   const [captionFontSizeMenuOpen, setCaptionFontSizeMenuOpen] = useState(false);
   /** True once at least one caption was received via SSE — controls the
@@ -1461,9 +1461,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         kind: 'caption',
         platform: captionSource.platform,
         channel: captionSource.channel,
-        // Per-session translate-target override — the backend captioner
-        // follows the selector's family instead of the app language.
-        lang: captionLang || null,
+        lang: captionTarget,
       },
       (event, frame) => {
         if (frame.platform !== captionSource.platform || frame.channel !== captionSource.channel) return;
@@ -1565,7 +1563,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
       pendingCaptionsRef.current = [];
       lastAudioEndRef.current = 0;
     };
-  }, [captionSource, sseReady, captionEpochOf, captionClockSync, captionLang, captionSseTick]);
+  }, [captionSource, sseReady, captionEpochOf, captionClockSync, captionTarget, captionSseTick]);
 
   // Handle level selection (original hls.levels indices)
   const handleQualitySelect = useCallback((index: number) => {
@@ -1941,7 +1939,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
     || qualityMenuOpen || captionLangMenuOpen || captionFontSizeMenuOpen || isTransportTextFocused();
   const hideBlockedRef = useRef(hideBlocked);
   hideBlockedRef.current = hideBlocked;
-  const controlsHidden = !controlsVisible && !hideBlocked;
+  const controlsHidden = armed && !controlsVisible && !hideBlocked;
 
   /** Interaction anywhere in the popup — show the controls and restart the
    *  inactivity countdown (same bump-on-interaction UX as App's fullscreen
@@ -3846,7 +3844,8 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   // Transport buttons match the main preview player (platform accent when
   // docked, glass when the popup is fullscreen).
   const ctrlPlatform = (activeEntry.platform ?? 'kick') as PlatformStyleKey;
-  const transportBtn = platformPreviewCtrlBtn(ctrlPlatform, isFullscreen, false);
+  const transportBtn = platformPreviewCtrlBtn(ctrlPlatform, isFullscreen, isFullscreen);
+  const transportIconSize = isFullscreen ? 18 : 12;
   // A chat→watch re-fit (or a small viewport) leaves a narrow video stage.
   // Compact the transport instead of letting the buttons stack vertically.
   const compactTransport = size.w - chatDockW < 640;
@@ -4750,7 +4749,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                 title={paused ? t('Play') : t('Pause')}
                 className={transportBtn}
               >
-                {paused ? <Play size={15} /> : <Pause size={15} />}
+                {paused ? <Play size={transportIconSize} /> : <Pause size={transportIconSize} />}
               </button>
 
               <div
@@ -4766,7 +4765,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
                   title="Volume"
                   className={transportBtn}
                 >
-                  {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  {muted || volume === 0 ? <VolumeX size={transportIconSize} /> : <Volume2 size={transportIconSize} />}
                 </button>
                 {volumeMenuOpen && (
                   <div className="absolute left-full bottom-0 z-30 ml-1.5 flex items-center gap-2 border-2 border-zinc-600 bg-zinc-950 px-2.5 py-2 shadow-lg">
@@ -4985,7 +4984,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
           <CaptionOverlay
             lines={shownCaptionLines}
             fontSize={captionFontSize}
-            resetKey={`${captionSource.platform}:${captionSource.channel}:${sseReady}:${captionLang ?? ''}:${captionSseTick}`}
+            resetKey={`${captionSource.platform}:${captionSource.channel}:${sseReady}:${captionTarget}:${captionSseTick}`}
           />
         )}
       </div>

@@ -32,6 +32,17 @@ describe('ChannelAvatar with real URLs', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('cycles available photos and skips the platform whose image fails', () => {
+    render(<ChannelAvatar channel="gaveta" cycleLabel="Switch profile photo" avatars={{ youtube: YT, kick: KICK, twitch: TW }} />);
+    const button = screen.getByRole('button', { name: 'Switch profile photo' });
+    fireEvent.click(button);
+    expect(screen.getByRole('img').getAttribute('src')).toBe(KICK);
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.getByRole('img').getAttribute('src')).toBe(TW);
+    fireEvent.click(button);
+    expect(screen.getByRole('img').getAttribute('src')).toBe(YT);
+  });
+
   it('honors an explicit platform without adding a control', () => {
     render(<ChannelAvatar channel="srdogg" platform="kick" avatars={{ youtube: YT, kick: KICK, twitch: TW }} />);
     expect(screen.getByRole('img').getAttribute('src')).toBe(KICK);

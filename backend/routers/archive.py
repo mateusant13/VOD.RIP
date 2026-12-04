@@ -268,16 +268,20 @@ def _kick_backfill(
     # the user asking NOW — a recently-failed row is retried, not ignored.
     if _chat_job_guard("twitch", video_id, retry_fresh_failed=True):
         return "already"
+    with _backfill_lock:
+        if video_id in _backfill_inflight:
+            return "running"
+        _backfill_inflight.add(video_id)
+    coroutine = None
     try:
-        with _backfill_lock:
-            _backfill_inflight.add(video_id)
+        running_loop = asyncio.get_running_loop() if loop is None else None
         coroutine = _run_backfill(
             video_id, channel, seed_offset_sec=seed_offset_sec
         )
-        if loop is None:
-            asyncio.get_running_loop().create_task(coroutine)
-        else:
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(coroutine, loop)
+        elif running_loop is not None:
+            running_loop.create_task(coroutine)
         return "queued"
     except Exception:
         logger.exception("could not start chat backfill for twitch/%s", video_id)
@@ -285,10 +289,8 @@ def _kick_backfill(
             _backfill_inflight.discard(video_id)
         # If task submission failed before ownership transferred to a loop,
         # close the coroutine so the failed request does not leak it.
-        try:
+        if coroutine is not None:
             coroutine.close()
-        except (NameError, UnboundLocalError):
-            logger.debug("archive: swallowed in a best-effort path", exc_info=True)
         return "failed"
 
 def kick_preview_backfill(

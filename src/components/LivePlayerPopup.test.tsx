@@ -227,6 +227,9 @@ function mockFetchWithArchive(sec = 100) {
     if (url.includes('/api/preview/live')) {
       return new Response(JSON.stringify({ session_id: 's1' }), { status: 200 });
     }
+    if (url.includes('/api/preview/session/s1/status')) {
+      return new Response(JSON.stringify({ ready: true }), { status: 200 });
+    }
     if (url.includes('/api/preview/hls/s1/resource')) {
       const half = sec / 2;
       return new Response(
@@ -1127,8 +1130,8 @@ describe('LivePlayerPopup live captions', () => {
     const view = renderPopup();
     await screen.findByTitle('Hide captions');
     await waitFor(() => expect(captionSubs()).toHaveLength(1));
-    // Default: no lang on the declared sub — the backend follows the app language.
-    expect(captionSubs()[0].lang ?? null).toBeNull();
+    // The test app starts in English.
+    expect(captionSubs()[0].lang).toBe('en');
 
     // The selector lives in the player, next to the CC toggle (same cluster).
     fireEvent.click(screen.getByTitle('Caption language'));
@@ -3705,8 +3708,15 @@ describe('LivePlayerPopup live DVR caption cache', () => {
     await waitFor(() => expect(rail.disabled).toBe(false));
     const video = document.querySelector('video') as HTMLVideoElement;
     act(() => { video.currentTime = 42; fireEvent(video, new Event('timeupdate')); });
+    const probe = window as unknown as { __livePopupHls?: InstanceType<typeof FakeHls> };
+    const beforeReplay = probe.__livePopupHls;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    await waitFor(() => expect(screen.getByRole('slider', { name: 'Seek within replay' })).toBeTruthy());
+    await waitFor(() => {
+      expect(probe.__livePopupHls).toBeTruthy();
+      expect(probe.__livePopupHls).not.toBe(beforeReplay);
+    });
+    await act(async () => { probe.__livePopupHls!.trigger(FakeHls.Events.MANIFEST_PARSED); });
+    expect(screen.getByRole('slider', { name: 'Seek within replay' })).toBeTruthy();
     // No fragBuffered/PDT anchor in this arm: the replay clock is unmapped.
     act(() => { fireEvent(video, new Event('timeupdate')); });
     const blocksCall = fn.mock.calls.find((c) => String(c[0]).includes('/api/live/captions/blocks'));

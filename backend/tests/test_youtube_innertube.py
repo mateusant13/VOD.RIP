@@ -68,6 +68,7 @@ def test_pick_audio_prefers_original_over_auto_dub():
     picked = _pick_best_audio_format(streaming)
     assert picked is not None
     assert "orig.m4a" in picked["url"]
+    assert _pick_best_audio_format({"adaptiveFormats": streaming["adaptiveFormats"][:1]}) is None
 
 
 def test_extract_video_id_watch():

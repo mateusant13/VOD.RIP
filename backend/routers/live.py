@@ -848,6 +848,10 @@ def _collect_live_fetch(channel: dict, plat: str, ident: str, fut: "Future",
     """
     try:
         info = fut.result()
+    except kick_api_service.KickNotFound:
+        # A removed or mistyped linked Kick account is an expected lookup
+        # outcome. Keep the other platform results and leave the link editable.
+        return 0
     except Exception as exc:
         logger.warning(
             "live status %s fetch failed for channel %s: %s",

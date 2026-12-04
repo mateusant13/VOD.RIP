@@ -2169,7 +2169,7 @@ function ChannelExplorePopupInner({
     {/* The in-preview MINI EDITOR: pick a range, then clip it to Twitch or cut
         and download it without leaving this window. Rendered inside timelineUi
         so it appears in BOTH the normal and the fullscreen preview. */}
-    {clipEditorOn && (
+    {fullscreen && clipEditorOn && (
     <PreviewMiniEditor
       url={vod.url}
       title={vod.title}
@@ -2461,14 +2461,6 @@ function ChannelExplorePopupInner({
                 </p>
                 <p className="text-[9px] font-mono text-zinc-500 truncate leading-tight mt-0.5">
                   {channelVodSubline(vod)}
-                  {vod.channel_language ? (
-                    <span
-                      className="ml-1 border border-zinc-700 px-1 py-px text-[7px] font-bold uppercase tracking-wider text-zinc-400"
-                      title={t('Channel language: {lang}', { lang: vod.channel_language })}
-                    >
-                      {vod.channel_language}
-                    </span>
-                  ) : null}
                 </p>
               </div>
             </div>
@@ -2694,8 +2686,7 @@ function ChannelExplorePopupInner({
                 className="youtube-embed-frame pointer-events-none"
                 src={youtubeEmbed}
                 title={t('YouTube mini preview')}
-                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                allowFullScreen
+                allow="autoplay; encrypted-media; picture-in-picture"
                 onLoad={() => {
                   setReady(true);
                   setLoading(false);
@@ -2835,7 +2826,6 @@ function ChannelExplorePopupInner({
                   {playing ? <Pause size={18} /> : <Play size={18} />}
                 </button>
                 {volumeUi(false)}
-                {showClipButton && exploreClipBtn(false)}
                 <button
                   type="button"
                   onClick={() => onHandoffToMain(

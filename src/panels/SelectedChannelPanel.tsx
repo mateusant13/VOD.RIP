@@ -735,14 +735,6 @@ export default function SelectedChannelPanel({
                     <PlatformVodIcon platform={v.platform} />
                     <span className="truncate">
                       {v.title || t('Untitled')}
-                      {v.channel_language ? (
-                        <span
-                          title={`Channel language: ${v.channel_language}`}
-                          className="ml-1 shrink-0 border border-zinc-700 px-1 py-px text-[8px] font-bold uppercase tracking-wider text-zinc-400"
-                        >
-                          {v.channel_language}
-                        </span>
-                      ) : null}
                     </span>
                   </span>
                   {subline && (

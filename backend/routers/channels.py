@@ -1239,7 +1239,7 @@ async def channel_videos(
             return {**r, **canon}
 
         # --- index state -------------------------------------------------
-        index_by_platform = _index_rows_by_platform()
+        index_by_platform = await asyncio.to_thread(_index_rows_by_platform)
 
         def _idx(label: str) -> list:
             return index_by_platform.get(_LABEL_TO_ARCHIVE[label], [])
