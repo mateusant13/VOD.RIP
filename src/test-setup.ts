@@ -22,3 +22,11 @@ if (typeof g.MediaError === "undefined") {
   }
   g.MediaError = MediaErrorShim;
 }
+
+
+// jsdom has no media pipeline. Tests that need playback state provide their
+// own media model; routine element cleanup needs these two DOM methods.
+if (typeof HTMLMediaElement !== "undefined" && navigator.userAgent.includes("jsdom")) {
+  HTMLMediaElement.prototype.pause = () => {};
+  HTMLMediaElement.prototype.load = () => {};
+}

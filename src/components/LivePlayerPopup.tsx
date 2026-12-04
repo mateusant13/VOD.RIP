@@ -4981,7 +4981,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
         {/* Live captions overlay — same component the YouTube VOD preview uses.
             Drag/reset and reveal styling live in CaptionOverlay; the live clock
             and cue construction stay here. */}
-        {liveSubtitlesOn && captionsHeard && captionsEnabled && shownCaptionLines.length > 0 && !error && (
+        {liveSubtitlesOn && captionSource && captionsHeard && captionsEnabled && shownCaptionLines.length > 0 && !error && (
           <CaptionOverlay
             lines={shownCaptionLines}
             fontSize={captionFontSize}

@@ -2473,7 +2473,7 @@ function ChannelExplorePopupInner({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-1 justify-end min-w-0 shrink @max-[360px]:justify-start">
-              {vod.videoId && (
+              {vod.videoId && platform && (
                 <button
                   type="button"
                   onClick={() => setArchiveSearchOpen((o) => !o)}
@@ -2812,7 +2812,7 @@ function ChannelExplorePopupInner({
             </div>
           )}
         </div>
-        {!fullscreen && archiveSearchOpen && vod.videoId && (
+        {!fullscreen && archiveSearchOpen && vod.videoId && platform && (
           <ArchiveSearchPopup
             zIndex={zIndex + 50}
             onClose={() => setArchiveSearchOpen(false)}

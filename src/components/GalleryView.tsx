@@ -828,7 +828,7 @@ export default function GalleryView({ focusJoinDownloadId = null, onFocusJoinHan
               : `Hourly narrative ${hourTitleJob.id}: ${hourTitleJob.status}`}</div>}
           {narrativeSequence.length ? (
             <section className="gv-narrative" aria-label="Cross-live narrative sequence">
-              <h3 className="gv-narrative-heading">Cross-live sequence · {hourlyResult.chronology_status ?? 'chronology unknown'}</h3>
+              <h3 className="gv-narrative-heading">Cross-live sequence · {hourlyResult?.chronology_status ?? 'chronology unknown'}</h3>
               <p className="gv-muted">Global order follows verified Twitch/Kick broadcast starts plus VOD offsets. Entries without a verified start stay grouped by source VOD in source-hour order.</p>
               <ol className="gv-narrative-list">
                 {narrativeSequence.map((item) => (

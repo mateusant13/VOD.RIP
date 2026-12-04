@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyPolicyHeights,
+  activePanelRowIndex,
   previewAttachStartPosition,
   hlsLevelExistsForHeight,
   longVodWindowOwnsTimeline,
@@ -910,5 +911,18 @@ describe('warmBatchGapMs — the batch rests a duty cycle of what it cost', () =
     expect(warmBatchGapMs(0)).toBe(0);
     expect(warmBatchGapMs(-5)).toBe(WARM_BATCH_GAP_MAX_MS);
     expect(warmBatchGapMs(Number.NaN)).toBe(WARM_BATCH_GAP_MAX_MS);
+  });
+});
+
+
+describe('activePanelRowIndex', () => {
+  it.each([
+    [-1, -1], [0, 0], [6, 1], [10.5, 3], [999, 4], [Number.NaN, -1],
+  ])('selects the active row at %s seconds', (time, expected) => {
+    expect(activePanelRowIndex([0, 5, 10, 10.5, 20], time)).toBe(expected);
+  });
+
+  it('has no selection for an empty panel', () => {
+    expect(activePanelRowIndex([], 5)).toBe(-1);
   });
 });

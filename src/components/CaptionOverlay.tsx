@@ -41,7 +41,7 @@ export default function CaptionOverlay({
 
   return (
     <div
-      {...{ [dataAttr]: '' }}
+      {...{ ["data-" + dataAttr]: '' }}
       className="pointer-events-auto absolute inset-x-0 bottom-16 z-[5] flex justify-center px-4 select-none"
       style={{
         transform: offset.x !== 0 || offset.y !== 0

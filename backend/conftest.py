@@ -435,35 +435,6 @@ def _wipe_vodrip_scratch(min_age_s: float, root: Path | None = None) -> ScratchR
             UserWarning,
             stacklevel=2,
         )
-    if kept_young:
-        # Report the floor that was ACTUALLY applied to these nodes, which is
-        # not always min_age_s: a live temp-namespace dir is held to
-        # _STALE_MIN_AGE_S even when the sweep asked for min_age_s=0.0 (see
-        # the _LIVE_NAMESPACE_PREFIXES guard above). Printing min_age_s there
-        # would say "younger than the 0.0s floor" for a node that was in fact
-        # held to 6h — a message that contradicts the decision it reports.
-        kept_live = [n for n in kept_young if n.startswith(_LIVE_NAMESPACE_PREFIXES)]
-        kept_ordinary = [n for n in kept_young
-                         if not n.startswith(_LIVE_NAMESPACE_PREFIXES)]
-        bits = []
-        if kept_ordinary:
-            bits.append(
-                "%d node(s) younger than the %.1fs floor (expected while "
-                "another process is live): %s"
-                % (len(kept_ordinary), min_age_s, _name_list(kept_ordinary))
-            )
-        if kept_live:
-            bits.append(
-                "%d live temp-namespace dir(s) held to the %.1fs staleness "
-                "floor (a live session keeps its mtime fresh; a dead one ages "
-                "out and is reaped): %s"
-                % (len(kept_live), _STALE_MIN_AGE_S, _name_list(kept_live))
-            )
-        warnings.warn(
-            "conftest scratch reaper kept " + "; ".join(bits),
-            UserWarning,
-            stacklevel=2,
-        )
     return ScratchReap(
         removed=tuple(removed),
         kept_young=tuple(kept_young),

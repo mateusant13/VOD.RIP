@@ -1022,7 +1022,7 @@ describe('ArchiveSearchPopup', () => {
     const input = screen.getByPlaceholderText('SEARCH TRANSCRIPTS + CHAT...');
     await typeQuery(input, 'zebra');
     await waitFor(() => expect(searchUrlWith(fetchMock, 'q=zebra')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'CONTEXT', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^CONTEXT$/ }));
     fireEvent.click(screen.getByTitle(/Join every moment of this query into one raw cut/i));
 
     await waitFor(() => {

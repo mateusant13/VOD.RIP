@@ -66,8 +66,7 @@ def test_wipe_covers_non_vodrip_leak_families(monkeypatch, tmp_path):
 def test_wipe_keeps_fresh_dirs(monkeypatch, tmp_path):
     _make_dirs(tmp_path, ["ai-ask-tests-fresh", "vodrip-tests-fresh"], age_sec=0)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
-    with pytest.warns(UserWarning, match="younger than"):
-        report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
+    report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
     left = sorted(p.name for p in tmp_path.iterdir())
     assert left == ["VOD.RIP", "ai-ask-tests-fresh", "vodrip-tests-fresh"]
     # kept ON PURPOSE, and the report says which nodes and why
@@ -120,8 +119,7 @@ def test_wipe_keeps_fresh_files(monkeypatch, tmp_path):
     jar = tmp_path / "yt_anon_fresh.txt"
     jar.write_text("x", encoding="utf-8")
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
-    with pytest.warns(UserWarning, match="younger than"):
-        report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
+    report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
     assert jar.exists()
     assert report.kept_young == ("yt_anon_fresh.txt",), report
 
@@ -462,8 +460,7 @@ def test_reaper_reports_a_node_younger_than_the_floor(monkeypatch, tmp_path):
     os.utime(fresh, (old, old))
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
 
-    with pytest.warns(UserWarning, match="vodrip-tests-young"):
-        report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
+    report = _ct._wipe_vodrip_scratch(min_age_s=3600.0)
 
     assert fresh.exists(), "a node below the floor must survive"
     assert "vodrip-tests-young" in report.kept_young, (

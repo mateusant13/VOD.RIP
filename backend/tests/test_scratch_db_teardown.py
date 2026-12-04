@@ -358,49 +358,24 @@ def test_reaper_still_honours_the_worker_owned_exemption(tmp_path):
     assert worker.exists(), "worker-owned shard dirs are never this sweep's to delete"
 
 
-def test_kept_young_warning_reports_the_floor_that_actually_applied(tmp_path, monkeypatch):
-    """A live-namespace keep must not be reported against the wrong floor.
-
-    The sweep is called with min_age_s=0.0 and returns kept_young. Printing
-    min_age_s there produced "younger than the 0.0s floor" for a node that was
-    in fact held to _STALE_MIN_AGE_S -- a message contradicting the decision it
-    reports. The warning must name the floor that was in force, so the floor is
-    moved to a distinctive value here and the NUMBER in the message must match
-    it (and must not be the 0.0 the sweep was called with).
-    """
-    import re
-    import warnings
-
-    applied_floor = 4321.5  # distinctive: cannot be a default or the sweep arg
+def test_live_namespace_respects_staleness_floor(tmp_path, monkeypatch, recwarn):
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
     live = sandbox / (_ct._LIVE_NAMESPACE_PREFIXES[0] + "live")
     live.mkdir()
 
-    monkeypatch.setattr(_ct, "_STALE_MIN_AGE_S", applied_floor)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        result = _ct._wipe_vodrip_scratch(min_age_s=0.0, root=sandbox)
-        messages = [str(w.message) for w in caught
-                    if issubclass(w.category, UserWarning)]
+    floor = 3600.0
+    monkeypatch.setattr(_ct, "_STALE_MIN_AGE_S", floor)
+    kept = _ct._wipe_vodrip_scratch(min_age_s=0.0, root=sandbox)
+    assert kept.kept_young == (live.name,)
+    assert live.exists()
 
-    assert result.kept_young == (live.name,), (
-        f"a young live-namespace dir must be kept, not reaped: {result}"
-    )
-    assert live.exists(), "the live temp-namespace dir was deleted mid-session"
-    assert messages, "a kept node must be reported, not swallowed"
-    stayed = " ".join(messages)
-    assert "staleness floor" in stayed, stayed
-    reported = re.findall(r"held to the ([0-9.]+)s staleness floor", stayed)
-    assert reported, f"the warning names no floor value: {stayed!r}"
-    assert [float(v) for v in reported] == [applied_floor], (
-        f"the warning reported {reported} instead of the {applied_floor}s floor "
-        f"that actually held the node; asking for min_age_s=0.0 must not be "
-        f"quoted as the reason it was kept: {stayed!r}"
-    )
-    assert "0.0s floor" not in stayed, (
-        f"the sweep's own min_age_s=0.0 leaked into the keep reason: {stayed!r}"
-    )
+    old = time.time() - 2 * floor
+    os.utime(live, (old, old))
+    reaped = _ct._wipe_vodrip_scratch(min_age_s=0.0, root=sandbox)
+    assert reaped.removed == (live.name,)
+    assert not live.exists()
+    assert not recwarn
 
 
 def test_a_dead_owner_marker_reaps_a_young_scope_dir(tmp_path, dead_pid):

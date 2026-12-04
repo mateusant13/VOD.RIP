@@ -18,10 +18,7 @@
  * `LivePlayerPopup.correctLiveDelay` is the catch-up that actually runs.
  */
 import { twitchAdBlockHlsConfig } from './twitchAdBlock';
-import {
-  LIVE_DELAY_CEILING_SEC,
-  LIVE_DELAY_MAX_LATENCY_SEC,
-} from './livePlayerLevels';
+import { LIVE_DELAY_MAX_LATENCY_SEC } from './livePlayerLevels';
 
 /** hls.js's `liveSyncDuration` is BOTH the startup target and the point up to
  *  which it keeps loading media (liveSyncPosition = edge - this value). It
