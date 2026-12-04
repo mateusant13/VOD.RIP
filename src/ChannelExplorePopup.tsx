@@ -952,7 +952,7 @@ function ChannelExplorePopupInner({
       if (video) {
         detachProgressivePreview(video);
       }
-      if (document.fullscreenElement === containerRef.current) {
+      if (containerRef.current !== null && document.fullscreenElement === containerRef.current) {
         void document.exitFullscreen().catch(() => {});
       }
       setYoutubeEmbed(null);
@@ -1545,7 +1545,7 @@ function ChannelExplorePopupInner({
   useEffect(() => {
     const onFullscreenChange = () => {
       fsGateRef.current?.sync();
-      const fs = document.fullscreenElement === containerRef.current;
+      const fs = containerRef.current !== null && document.fullscreenElement === containerRef.current;
       setFullscreen(fs);
       // Show the transport on enter and on exit; on enter, arm the auto-hide
       // so idle fullscreen still clears the overlay (mirrors App.tsx main

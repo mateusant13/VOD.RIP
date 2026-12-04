@@ -3390,7 +3390,7 @@ function LivePlayerPopupBody({ entry, entries, channelName, onClose, channelSlug
   useEffect(() => {
     const onFsChange = () => {
       fsGateRef.current?.sync();
-      setIsFullscreen(document.fullscreenElement === popupRef.current);
+      setIsFullscreen(popupRef.current !== null && document.fullscreenElement === popupRef.current);
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);

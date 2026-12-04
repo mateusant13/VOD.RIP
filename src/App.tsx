@@ -4178,7 +4178,7 @@ export default function App() {
       previewFsGateRef.current?.sync();
       // Always derive state from the browser. The old YouTube-only "fake"
       // fullscreen left the controls locked after Escape.
-      const fs = document.fullscreenElement === previewContainerRef.current;
+      const fs = previewContainerRef.current !== null && document.fullscreenElement === previewContainerRef.current;
       const wasFs = previewFsActiveRef.current;
       previewFsActiveRef.current = fs;
       setPreviewFullscreen(fs);
