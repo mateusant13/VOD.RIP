@@ -351,6 +351,36 @@ def test_pass_download_failure_leaves_no_sidecar(_previews, monkeypatch):
     assert not list(_previews.glob("*.json"))
 
 
+def test_terminal_kick_vod_is_remembered_and_not_retried(_previews, monkeypatch):
+    """A definitive upstream 404 is terminal state, not a transient backoff loop."""
+    vid = "e11ad0e8-0ffa-47af-82b8-d069304396ff"
+    url = f"https://kick.com/titiltei?video={vid}"
+    row = {
+        "platform": "kick", "title": "deleted", "vod_url": url,
+        "vod_id": vid, "video_id": None, "duration_sec": 600,
+        "created_at": None,
+    }
+    attempts = []
+
+    def _fail(download_url, output_path, start_sec, end_sec):
+        attempts.append(download_url)
+        raise RuntimeError(
+            f"ERROR: [kick:vod] {vid}: NOT_FOUND: Requested resource not found"
+        )
+
+    monkeypatch.setattr(instant_preview, "_fetch_recent_vods", lambda ch, p, limit=8: [row])
+    monkeypatch.setattr(instant_preview, "_download_range", _fail)
+    monkeypatch.setattr(instant_preview, "_backoff_remaining", lambda key: 0.0)
+
+    instant_preview.run_pass([_channel(kick="k1")])
+    instant_preview.run_pass([_channel(kick="k1")])
+
+    from services.vod_availability import fresh_verdict
+
+    assert attempts == [url], "the second pass must not re-pay a proved terminal video"
+    assert fresh_verdict(url) is not None
+
+
 def test_pass_respects_youtube_gate(_previews, monkeypatch):
     yt_hits = []
 

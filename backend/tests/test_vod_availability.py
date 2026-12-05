@@ -278,6 +278,21 @@ def test_the_clip_resolver_keeps_the_not_found_verdict_through_the_fallback():
     assert preview_session._clip_error_is_terminal(TimeoutError("slow")) is False
 
 
+def test_a_kick_vod_not_found_is_terminal():
+    """Kick's extractor answers a definitive upstream 404 for the video id.
+
+    Unlike Twitch's ambiguous null answer, this is not the throttling shape:
+    the extractor names NOT_FOUND for this exact VOD. Measured 2026-12-05 in
+    tmp/vodrip-devall-api.log on e11ad0e8-0ffa-47af-82b8-d069304396ff.
+    """
+    url = "https://kick.com/titiltei?video=e11ad0e8-0ffa-47af-82b8-d069304396ff"
+    exc = RuntimeError(
+        "ERROR: [kick:vod] e11ad0e8-0ffa-47af-82b8-d069304396ff: "
+        "NOT_FOUND: Requested resource not found"
+    )
+    assert vod_availability.is_terminal_gone(exc, url) is True
+
+
 def test_the_kick_query_clip_shape_is_a_clip_url():
     """The shape the CLIENT sends: `kick.com/<slug>?clip=clip_<ULID>`.
 

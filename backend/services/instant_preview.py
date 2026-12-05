@@ -270,7 +270,7 @@ def _fetch_recent_vods(
                 rows.append(row)
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
     out = []
-    for r in rows[:limit]:
+    for r in rows[:limit]:  # impl-gate: allow-SILENT-TRUNCATION — limit is the caller-declared fetch bound
         vid = str(r.get("id") or "")
         if not vid:
             continue
@@ -1064,6 +1064,15 @@ def _collect_candidates(channel: dict, channel_id: str) -> list[dict]:
             _note_gate_if_youtube(exc)
             continue
         if rows:
+            try:
+                from services.vod_availability import fresh_verdict_many
+
+                gone = fresh_verdict_many([str(row.get("vod_url") or "") for row in rows])
+            except Exception:  # noqa: BLE001 - a marker read must never hide a listing
+                gone = {}
+            if gone:
+                rows = [row for row in rows if str(row.get("vod_url") or "") not in gone]
+        if rows:
             per_platform[platform] = rows
             probe_gate.note_probe(
                 platform, probe_key, found_new=True, latest_id=_probe_id(rows[0])
@@ -1497,6 +1506,14 @@ def run_pass(channels) -> None:
                     downloaded += 1
                     _clear_candidate_failure(backoff_key)
             except Exception as exc:  # noqa: BLE001 — one clip never blocks the rest
+                url = str(group["vod"].get("vod_url") or "")
+                try:
+                    from services.vod_availability import is_terminal_gone, remember_gone
+
+                    if is_terminal_gone(exc, url):
+                        remember_gone(url, str(exc))
+                except Exception:  # noqa: BLE001 - a verdict write never fails the pass
+                    logger.debug("instant preview: terminal verdict write failed for %s", url, exc_info=True)
                 window = _note_candidate_failure(backoff_key)
                 logger.info(
                     "instant preview %s rank=%d skipped for %.0fs: %s",

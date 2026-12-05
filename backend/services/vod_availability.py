@@ -92,6 +92,14 @@ _KICK_QUERY_VOD_RE = re.compile(
     re.I,
 )
 
+# Kick's extractor names a definitive per-video upstream 404. Unlike Twitch's
+# ambiguous null-clip response, this is not a throttling shape: the extractor
+# says NOT_FOUND for this exact media id.
+_KICK_VOD_NOT_FOUND_RE = re.compile(
+    r"\[kick:vod\]\s+[0-9a-f-]+:\s*not_found:\s*requested resource not found",
+    re.I,
+)
+
 
 def _clip_identity(url: str) -> Optional[tuple[str, str]]:
     """(platform, media_id) for a clip URL, or None when the URL is not a clip."""
@@ -105,12 +113,24 @@ def _clip_identity(url: str) -> Optional[tuple[str, str]]:
     return None
 
 
-def fresh_verdict(url: str) -> Optional[str]:
-    """The stored reason when this URL is under a FRESH gone-verdict, else None.
+def _fresh_reason(at: object, reason: object) -> Optional[str]:
+    """The reason only while its stamp is inside the releasable TTL."""
+    if not at:
+        return None
+    try:
+        stamped = datetime.fromisoformat(str(at))
+    except ValueError:
+        return None
+    if stamped.tzinfo is None:
+        stamped = stamped.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - stamped).total_seconds()
+    if age >= FRESH_S:
+        return None
+    return str(reason) if reason else _DEFAULT_REASON
 
-    One SELECT on the videos primary key. Every failure path (no row, no DB, an
-    unparseable stamp) answers None: the click then takes the normal resolve
-    path, which is exactly today's behaviour."""
+
+def fresh_verdict(url: str) -> Optional[str]:
+    """The stored reason when this URL is under a FRESH gone-verdict, else None."""
     ids = identity(url)
     if ids is None:
         return None
@@ -124,19 +144,44 @@ def fresh_verdict(url: str) -> Optional[str]:
         return None
     if stored is None:
         return None
-    at, reason = stored
-    if not at:
-        return None
+    return _fresh_reason(stored[0], stored[1])
+
+
+def fresh_verdict_many(urls: list[str]) -> dict[str, str]:
+    """Fresh verdicts for many URLs with one bounded bulk read.
+
+    Instant-preview enumerates up to eight rows per platform per channel; one
+    SELECT per row would multiply a background pass into hundreds of archive.db
+    reads. Keys are still exact `(platform, video_id)` identities, so this is a
+    batch read of the same verdicts, not a looser matching rule.
+    """
+    key_by_url: dict[str, tuple[str, str]] = {}
+    keys: list[tuple[str, str]] = []
+    for url in urls or []:
+        ids = identity(url or "")
+        if ids is None:
+            continue
+        key_by_url[str(url)] = ids
+        if ids not in keys:
+            keys.append(ids)
+    if not keys:
+        return {}
     try:
-        stamped = datetime.fromisoformat(at)
-    except ValueError:
-        return None
-    if stamped.tzinfo is None:
-        stamped = stamped.replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - stamped).total_seconds()
-    if age >= FRESH_S:
-        return None
-    return reason or _DEFAULT_REASON
+        from services import archive_db
+
+        stored = archive_db.vod_unavailable_many(keys)
+    except Exception:  # noqa: BLE001
+        logger.debug("vod_availability: bulk marker read failed", exc_info=True)
+        return {}
+    out: dict[str, str] = {}
+    for url, ids in key_by_url.items():
+        row = stored.get(ids)
+        if not row:
+            continue
+        reason = _fresh_reason(row[0], row[1])
+        if reason is not None:
+            out[url] = reason
+    return out
 
 
 def is_terminal_gone(exc: BaseException, url: str) -> bool:
@@ -152,15 +197,21 @@ def is_terminal_gone(exc: BaseException, url: str) -> bool:
 
         if isinstance(exc, TwitchVodUnavailable):
             return True
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - impl-gate: allow-SUPPRESS-BROAD-EXCEPT — optional resolver class may be absent during partial imports
         pass
     try:
         from services.kick_api_service import KickNotFound
 
         if isinstance(exc, KickNotFound):
             return True
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - impl-gate: allow-SUPPRESS-BROAD-EXCEPT — optional resolver class may be absent during partial imports
         pass
+    try:
+        ids = identity(url or "")
+    except Exception:  # noqa: BLE001
+        ids = None
+    if ids is not None and ids[0] == "kick" and _KICK_VOD_NOT_FOUND_RE.search(str(exc)):
+        return True
     # A TWITCH NOT-FOUND MESSAGE IS NOT PROOF THAT THE MEDIA IS DELETED
     # (measured 2026-11-15, twice in one hour, in opposite directions).
     #
@@ -238,7 +289,7 @@ def verdict_status(reason: str) -> int:
 
         if is_age_gate_error(RuntimeError(reason or "")):
             return 403
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - impl-gate: allow-SUPPRESS-BROAD-EXCEPT — an unclassifiable reason keeps the default gone status
         pass
     return 404
 

@@ -187,7 +187,12 @@ _VIDEO_RESTRICTED_RE = re.compile(
     r"|foi bloqueado devido ao conte[uú]do reivindicado por sme"
     r"|blocked due to community guidelines"
     r"|this live stream recording is not available"
-    r"|n[aã]o est[aá] dispon[ií]vel",
+    r"|n[aã]o est[aá] dispon[ií]vel"
+    # Kick names a definitive per-video upstream 404 verbatim:
+    # `[kick:vod] <uuid>: NOT_FOUND: Requested resource not found` (measured
+    # 2026-12-05 in tmp/vodrip-devall-api.log). The extractor+shape anchor keeps
+    # this from swallowing an unrelated network or extractor defect.
+    r"|\[kick:vod\][^\n]*not_found:\s*requested resource not found",
     re.I,
 )
 

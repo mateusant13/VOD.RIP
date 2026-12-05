@@ -97,6 +97,12 @@ SME_CLAIM_PT = (
     "ERROR: [youtube] VzuPKrGl0z8: Ele foi bloqueado devido ao conteúdo "
     "reivindicado por SME."
 )
+# Verbatim from tmp/vodrip-devall-api.log, 2026-12-05: Kick's extractor is
+# answering a definitive upstream 404 for this video id, not a transport error.
+KICK_VOD_GONE = (
+    "ERROR: [kick:vod] e11ad0e8-0ffa-47af-82b8-d069304396ff: "
+    "NOT_FOUND: Requested resource not found"
+)
 
 # A real defect: nothing in the vocabulary describes it, so it must stay an
 # error. This is the whole point of the conservative default.
@@ -120,13 +126,14 @@ REAL_DEFECT = "ERROR: [youtube] VzuPKrGl0z8: Unable to write client (deadline ex
         (MEMBERS_ONLY_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
         (REMOVED_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
         (SME_CLAIM_PT, ytdlp_outcomes.VIDEO_RESTRICTED),
+        (KICK_VOD_GONE, ytdlp_outcomes.VIDEO_RESTRICTED),
     ],
     ids=[
         "tab_absent-streams", "tab_absent-shorts",
         "channel_gone-streams", "channel_gone-shorts",
         "bot_wall-pt-br", "live_upcoming", "live_offline", "live_offline-tab",
         "video_restricted-members-pt", "video_restricted-removed-pt",
-        "video_restricted-sme-pt",
+        "video_restricted-sme-pt", "video_restricted-kick-gone",
     ],
 )
 def test_each_vocabulary_code_classifies(message, expected):
@@ -138,7 +145,8 @@ def test_every_expected_code_is_reachable_from_a_real_message():
     """A code nobody can produce is dead vocabulary. Each EXPECTED_CODES entry
     must be classified from at least one of the real production strings."""
     real = [TAB_ABSENT_STREAMS, TAB_ABSENT_SHORTS, CHANNEL_404, CHANNEL_404_SHORTS,
-            BOT_WALL, LIVE_UPCOMING, LIVE_OFFLINE, MEMBERS_ONLY_PT, REMOVED_PT, SME_CLAIM_PT]
+            BOT_WALL, LIVE_UPCOMING, LIVE_OFFLINE, MEMBERS_ONLY_PT, REMOVED_PT, SME_CLAIM_PT,
+            KICK_VOD_GONE]
     produced = {ytdlp_outcomes.classify(m) for m in real}
     assert produced == set(ytdlp_outcomes.EXPECTED_CODES), (
         f"unreachable codes: {set(ytdlp_outcomes.EXPECTED_CODES) - produced}"
