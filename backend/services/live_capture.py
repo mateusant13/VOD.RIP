@@ -712,6 +712,10 @@ def _yt_live_memo_put(key: str, payload: Optional[dict]) -> None:
 # remembered vid 302-940 ms). A changed broadcast is NOT trusted to this: an id
 # that no longer answers live falls through to the scrape exactly as before.
 _YT_LIVE_LAST_VID: dict[str, str] = {}
+# Canonical page-owner id that validated the remembered video. The warm leg
+# skips the /live scrape, so without this it has only the display name and
+# refuses same-owner channels such as CellbitLives/"Cellbit Lives".
+_YT_LIVE_LAST_CHANNEL_ID: dict[str, str] = {}
 
 
 def _yt_live_last_vid(key: str) -> Optional[str]:
@@ -727,6 +731,20 @@ def _yt_live_set_last_vid(key: str, vid: str) -> None:
             _YT_LIVE_LAST_VID.pop(next(iter(_YT_LIVE_LAST_VID)), None)
 
 
+def _yt_live_last_channel_id(key: str) -> Optional[str]:
+    """Canonical owner id remembered for this handle's last validated live."""
+    return _YT_LIVE_LAST_CHANNEL_ID.get(key)
+
+
+def _yt_live_set_last_channel_id(key: str, channel_id: Optional[str]) -> None:
+    if not key or not channel_id:
+        return
+    with _yt_live_memo_lock:
+        _YT_LIVE_LAST_CHANNEL_ID[key] = channel_id
+        while len(_YT_LIVE_LAST_CHANNEL_ID) > _YT_LIVE_MEMO_MAX:
+            _YT_LIVE_LAST_CHANNEL_ID.pop(next(iter(_YT_LIVE_LAST_CHANNEL_ID)), None)
+
+
 def clear_youtube_live_memo() -> None:
     """Drop the memo AND the remembered-vid hint (tests, cookie/auth change).
 
@@ -736,6 +754,7 @@ def clear_youtube_live_memo() -> None:
     with _yt_live_memo_lock:
         _yt_live_memo.clear()
         _YT_LIVE_LAST_VID.clear()
+        _YT_LIVE_LAST_CHANNEL_ID.clear()
 
 
 def clear_negative_live_memo() -> int:
@@ -1104,7 +1123,9 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
         warm_info = info
         probe_failed = bool(info and info.get("__probe_failed"))
         if info and _youtube_info_is_live(info):
-            payload = _yt_live_payload(info, remembered, handle)
+            payload = _yt_live_payload(
+                info, remembered, handle, _yt_live_last_channel_id(key)
+            )
             if payload:
                 _yt_live_note_started(remembered)
                 return payload
@@ -1126,6 +1147,7 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
 
     channel_match = _YT_LIVE_CHANNEL_ID_RE.search(resp.content or b"")
     page_channel_id = channel_match.group(1).decode() if channel_match else None
+    _yt_live_set_last_channel_id(key, page_channel_id)
     vid_match = _YT_LIVE_PAGE_RE.search(resp.content or b"")
     if not vid_match:
         return {"reason": "Could not find videoId in live page"}
@@ -1330,7 +1352,7 @@ def _youtube_live_info_uncached(handle: str, *, fast: bool = False) -> Optional[
         # exactly, and callers branch on "reason".
         return {"reason": "Stream is not live"}
 
-    payload = _yt_live_payload(info, vid, handle)
+    payload = _yt_live_payload(info, vid, handle, page_channel_id)
     if not payload:
         return {"reason": "No suitable HLS format found"}
     _yt_live_set_last_vid(key, vid)
