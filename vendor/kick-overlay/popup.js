@@ -33,7 +33,10 @@ async function kickStatus(slug) {
   // top-level). The top-level playback_url alone is NOT live — kick's v2 API
   // returns a stale one for OFFLINE channels (proven with nyro), and the popup
   // must not report "Kick: LIVE" while the content script shows the channel off.
+  // Refusals use the SAME shape as content.js: `live` stays boolean and only
+  // `refusals[]` says "nobody answered" (the popup renders that as unreachable).
   const enc = encodeURIComponent(slug);
+  const refusals = [];
   for (const url of [
     `https://kick.com/api/v2/channels/${enc}`,
     `https://kick.com/api/v1/channels/${enc}`,
@@ -53,11 +56,12 @@ async function kickStatus(slug) {
         }
         return { live: false };
       }
-    } catch {
-      /* try next */
+    } catch (e) {
+      refusals.push({ url, why: String(e) }); // try next endpoint
     }
   }
-  return { live: null };
+  if (!refusals.length) return { live: false }; // a concluded answer, not a refusal
+  return { live: false, refusals };
 }
 
 (async function init() {
@@ -69,11 +73,32 @@ async function kickStatus(slug) {
   $('enabled').checked = st.enabled === undefined ? true : !!st.enabled;
   $('adblock').checked = st.adblock === undefined ? true : !!st.adblock;
   $('player').value = st.player === 'twitch' ? 'twitch' : st.player === 'youtube' ? 'youtube' : 'kick';
+  // One label per surface, not an engine index: IVS and hls.js number their
+  // levels differently. 1080p is the default until the owner picks another.
+  const q = st.quality && typeof st.quality === 'object' ? st.quality : {};
+  const setQualityValue = (id, value) => {
+    const el = $(id);
+    const v = value || '1080p';
+    // The overlay menu can persist a real ladder rung (2160p, 144p, 1080p60)
+    // that the popup's common-rung list does not ship. Show that exact stored
+    // choice instead of blanking the select or silently rewriting it.
+    if (![...el.options].some((o) => o.value === v)) {
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = v;
+      el.appendChild(opt);
+    }
+    el.value = v;
+  };
+  setQualityValue('qkick', q.kick);
+  setQualityValue('qyt', q.yt);
   // Popup is INERT off Twitch: no state writes, no player switches, no delete.
   const offTwitch = !slug;
   $('enabled').disabled = offTwitch;
   $('adblock').disabled = offTwitch;
   $('player').disabled = offTwitch;
+  $('qkick').disabled = offTwitch;
+  $('qyt').disabled = offTwitch;
   if (offTwitch) $('status').textContent = 'Abra uma página da Twitch para controlar o overlay.';
   const del = $('del');
   if (slug && tab && tab.id) {
@@ -88,7 +113,7 @@ async function kickStatus(slug) {
     });
   }
   const m = slug ? (st.mappings && st.mappings[slug]) : undefined;
-  const kickSlug = typeof m === 'string' ? m : m ? m.kick || '' : '';
+  const kickSlug = (typeof m === 'string' ? m : m ? m.kick || '' : '').replace(/^@+/, '');
   const ytVal = m && typeof m === 'object' ? m.yt || '' : '';
   if (slug) $('kick').value = kickSlug;
   $('yt').value = ytVal;
@@ -118,7 +143,7 @@ async function kickStatus(slug) {
     if (p === 'twitch') {
       return { href: `https://www.twitch.tv/${encodeURIComponent(slug)}`, label: 'Abrir no site oficial' };
     }
-    const kick = ($('kick').value || '').trim() || slug;
+    const kick = ($('kick').value || '').trim().replace(/^@+/, '') || slug;
     return { href: `https://kick.com/${encodeURIComponent(kick)}`, label: 'Abrir no site oficial' };
   }
   function renderOfficial() {
@@ -153,10 +178,10 @@ async function kickStatus(slug) {
       el.appendChild(b);
       if (s.viewers) el.append(` · ${s.viewers} viewers`);
       if (s.title) el.append(` · ${s.title}`);
-    } else if (s.live === false) {
-      $('status').innerHTML = '<b class="off">Kick: offline</b>';
-    } else {
+    } else if (s.refusals && s.refusals.length) {
       $('status').textContent = 'Kick: unreachable';
+    } else {
+      $('status').innerHTML = '<b class="off">Kick: offline</b>';
     }
   } else if (slug && ytVal) {
     $('status').textContent = 'YouTube: mapped (status shown on the page)';
@@ -175,6 +200,18 @@ async function kickStatus(slug) {
     fresh.adblock = e.target.checked;
     await writeState(fresh);
   });
+
+  // Quality is a global preference, not a per-tab audio intent. The content
+  // script applies it to whichever frame is on screen when its level ladder
+  // arrives; it never stamps playerAt or writes a `vols` row.
+  for (const [id, surface] of [['qkick', 'kick'], ['qyt', 'yt']]) {
+    $(id).addEventListener('change', async (e) => {
+      const fresh = await readState();
+      fresh.quality = { ...(fresh.quality && typeof fresh.quality === 'object' ? fresh.quality : {}), [surface]: e.target.value };
+      await writeState(fresh);
+      $('status').textContent = `Quality ${surface === 'yt' ? 'YouTube' : 'Kick'}: ${e.target.value}`;
+    });
+  }
 
   $('player').addEventListener('change', async (e) => {
     const v = e.target.value;
@@ -203,7 +240,7 @@ async function kickStatus(slug) {
 
   $('save').addEventListener('click', async () => {
     if (!slug) return;
-    const kick = $('kick').value.trim().toLowerCase();
+    const kick = $('kick').value.trim().replace(/^@+/, '').toLowerCase();
     const yt = $('yt').value.trim();
     // Re-read AFTER any pending write (the player select above, another tab's
     // saveState) — the popup-open `st` snapshot (which carries st.player) goes

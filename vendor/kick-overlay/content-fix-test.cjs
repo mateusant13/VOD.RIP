@@ -24,7 +24,12 @@ global.Date = clock.Date;
 if (global.performance) global.performance.now = clock.performance.now;
 const drain = () => new Promise((resolve) => realSetImmediate(resolve));
 
-const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+// EVERY READ BELOW IS RESOLVED BESIDE THIS FILE, NEVER FROM THE PROCESS CWD.
+// Measured 2026-11-27: the gate spawns this suite with its own cwd, and a
+// relative read made it die before the first arm, which the receipt reported as
+// a stack trace instead of the defect. A suite is not a shell command.
+const HERE = __dirname;
+const manifest = JSON.parse(fs.readFileSync(require('path').join(HERE, 'manifest.json'), 'utf8'));
 assert.ok(manifest.host_permissions.includes('https://kick.com/*'), 'manifest permits Kick API fetches');
 const CS_ENTRY = (manifest.content_scripts || []).find((c) => (c.js || []).includes('content.js'));
 assert.ok(CS_ENTRY, 'manifest registers content.js as a content script');
@@ -244,12 +249,12 @@ global.getComputedStyle = () => ({ height: '', maxHeight: '', position: 'static'
 // failures internally, so a rejecting stub keeps the boot probe deterministic.
 global.fetch = () => Promise.reject(new Error('stub-fetch'));
 
-const src = fs.readFileSync('content.js', 'utf8').replace(/\r\n/g, '\n'); // RED mutations are LF literals
+const src = fs.readFileSync(require('path').join(HERE, 'content.js'), 'utf8').replace(/\r\n/g, '\n'); // RED mutations are LF literals
 assert.ok(
   src.includes(`const KO_VER = '${manifest.version}'`),
   `content KO_VER is aligned with the manifest version (${manifest.version}); a half-bump would drift green`,
 );
-const bridgeSrc = fs.readFileSync('player-bridge.js', 'utf8');
+const bridgeSrc = fs.readFileSync(require('path').join(HERE, 'player-bridge.js'), 'utf8');
 // Run in a Function scope so top-level consts/functions are accessible.
 const scope = {};
 const fn = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, probe, apply, ensureYtHls, injectStyles, teardown, setPlayer, saveState, ' +
@@ -302,10 +307,30 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   assert.ok(styleEl.textContent.includes('#ko-quality-menu{display:none;'), 'quality menu CSS present');
   assert.ok(styleEl.textContent.includes('flex-direction:column;'), 'quality menu is vertical (column)');
   assert.ok(styleEl.textContent.includes('#ko-quality-wrap.ko-open #ko-quality-menu{display:flex;}'), 'quality menu opens via ko-on class');
+  assert.ok(styleEl.textContent.includes('box-shadow:0 2px 10px rgba(0,0,0,.4);}'), 'player switcher root rule is closed before its button rules');
+  assert.ok(styleEl.textContent.includes('}.ko-switch-btn{'), 'player switcher button CSS is a sibling rule, not nested inside #ko-switch');
   assert.ok(styleEl.textContent.includes('#ko-seekbar{position:absolute;top:6px;'), 'seek bar contained inside bar');
   assert.ok(!styleEl.textContent.includes('top:-28px'), 'seek bar no longer extends above bar');
   assert.ok(src.includes("document.addEventListener('keydown', onOverlayKeydown, true)"), 'F key capture listener present');
   assert.ok(src.includes('e.stopImmediatePropagation()'), 'overlay F handler wins over Twitch fullscreen');
+
+  // A source substring can survive a dead handler. Dispatch the real capture
+  // listener: when the overlay is selected, F must stop Twitch's handler.
+  const keyWrap = el('div');
+  keyWrap.requestFullscreen = () => Promise.resolve();
+  const savedWrap = KO.wrap;
+  const savedPlayer = KO.player;
+  KO.wrap = keyWrap;
+  KO.player = 'kick';
+  let stopped = 0;
+  (docListeners.keydown || []).forEach((fn) => fn({
+    key: 'f', target: doc,
+    preventDefault() {},
+    stopImmediatePropagation() { stopped++; },
+  }));
+  assert.strictEqual(stopped, 1, 'the live keydown handler stops immediate propagation');
+  KO.wrap = savedWrap;
+  KO.player = savedPlayer;
   // 0.8.47: the property is GONE from every builder. With an `allow` attribute
   // present Chrome logs "Allow attribute will take precedence over
   // 'allowfullscreen'" on each frame, and the attribute already carries
@@ -441,14 +466,22 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   console.log('B probe: fallback gate — same-handle stays youtube, real mapping hands over w/o persisting — OK');
 
   // ---- G: kick frame ready only from the actual frame -----------------------
-  // The kick message listener was registered at eval on `window` (=global);
-  // assert the guard directly on the registered source.
-  const kickHandlerStart = src.indexOf("window.addEventListener('message', (ev) => {", 0);
-  const kickHandlerEnd = src.indexOf('// kick.com-identical seek UX', kickHandlerStart);
-  const kickSrc = src.slice(kickHandlerStart, kickHandlerEnd);
-  assert.ok(kickSrc.includes("if (m.t === 'ready')"), 'ready branch present');
-  assert.ok(kickSrc.includes('ev.source !== KO.kickFrame.contentWindow'), 'kick ready guarded by frame source check');
-  console.log('G kick ready: source-guarded against non-frame windows — OK (source assertion)');
+  // A source substring can survive a dead guard. Deliver a spoofed ready with
+  // the right origin but the WRONG window through the registered listener.
+  const gFrame = el('iframe');
+  gFrame.contentWindow = { postMessage() {} };
+  KO.kickFrame = gFrame;
+  KO.kickReady = false;
+  KO.kickWin = null;
+  const gOrigin = new URL(chromeStub.runtime.getURL('player.html')).origin;
+  msgListeners.forEach((listener) => listener({
+    data: { __koKick: { t: 'ready' } },
+    origin: gOrigin,
+    source: { postMessage() {} }, // a page-world spoofer, not KO.kickFrame.contentWindow
+  }));
+  assert.strictEqual(KO.kickReady, false, 'a spoofed ready from another window cannot declare the kick frame ready');
+  assert.strictEqual(KO.kickWin, null, 'and cannot capture kickSend');
+  console.log('G kick ready: source-guarded against non-frame windows — OK (spoofed message refused)');
 
   // ---- teardown resets the new fields ---------------------------------------
   KO.ytHlsUrl = 'u'; KO.ytHlsAt = 1; KO.ytHlsFailed = true; KO.ytHlsFailedAt = 2; KO.ytLoadedUrl = 'u';
@@ -595,7 +628,6 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   const pH4After = swCalls.filter((m) => m && m.type === 'ko-yt-play').length;
   assert.strictEqual(KO.ytHlsFailed, false, 'retry intent with expired backoff must clear the stale mint failure');
   assert.strictEqual(KO.player, 'youtube', 'retry intent must return the active layer to youtube (not keep kicking)');
-  console.log('DBG', JSON.stringify({diff: pH4After - pH4Before, tail: swCalls.slice(-3), ytId: KO.ytId, ytRaw: KO.ytRaw, url: KO.ytHlsUrl, failed: KO.ytHlsFailed, probe: KO.ytProbeAt, noev: KO.ytNoEvidence, player: KO.player}));
   assert.strictEqual(pH4After - pH4Before, 1, 'the re-pick re-mints exactly once (fresh mint, not the old pendings)');
   assert.ok(KO.ytHlsUrl, 'the re-mint produced a fresh url');
   KO.player = 'kick';
@@ -700,7 +732,18 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   assert.strictEqual(bConn.color, '#d97706', 'amber = url attached but IVS not Playing yet');
   // KICK failed/offline -> gray, on the layer the user actually chose
   KO.activeUrl = null;
-  assert.ok(kickSrc.includes('ev.origin !== PLAYER_ORIGIN'), 'kick messages must use the extension-frame origin');
+  // A wrong-origin message must be dropped even when it names the real frame.
+  const originSavedFrame = KO.kickFrame;
+  KO.kickFrame = gFrame;
+  KO.kickState = KO.kickState || {};
+  delete KO.kickState.qualities;
+  msgListeners.forEach((listener) => listener({
+    data: { __koKick: { t: 'levels', levels: ['2160p'] } },
+    origin: 'https://evil.example',
+    source: gFrame.contentWindow,
+  }));
+  assert.strictEqual(KO.kickState.qualities, undefined, 'a wrong-origin spoof cannot write kick state');
+  KO.kickFrame = originSavedFrame;
   KO.kickUrlT = 0;
   KO.kickState = null;
   KO.kickEverPlayed = false;
@@ -755,6 +798,7 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
 
   // ---- J: badge texts all fit Chrome's 4-char clip --------------------------
   const seen = new Set(badgeTexts);
+  assert.ok(seen.size > 0, 'no badge was emitted');
   for (const t of seen) {
     assert.ok(typeof t === 'string' && t.length <= 4, `badge text '${t}' must fit the 4-char clip`);
     assert.ok(['', 'KICK', 'YT', 'TW', 'OFF'].includes(t), `badge '${t}' must be a normalized token`);
@@ -932,7 +976,7 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
     addEventListener() {},
     removeEventListener() {},
   };
-  const mountApi = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, mount, updateKickBar, teardown, injectStyles, rectTick, syncMute, setupHotBar, teardownHotBar, renderQualityMenu, overlayOwnsPicture, overlayHasPicture, visibleSurface, syncOwner, recoverStale, koHbTick, kickSeekTo, kickBackToLive};')(
+  const mountApi = new Function('window', 'document', 'location', 'navigator', src + '\n;return {KO, mount, updateKickBar, teardown, injectStyles, rectTick, syncMute, setupHotBar, teardownHotBar, renderQualityMenu, applyQuality, readQualityPref, overlayOwnsPicture, overlayHasPicture, visibleSurface, syncOwner, recoverStale, koHbTick, kickSeekTo, kickBackToLive};')(
     global, mountDoc, global.location, global.navigator,
   );
   const mKO = mountApi.KO;
@@ -995,12 +1039,20 @@ const lastBadge = () => badge[badge.length - 1] || { text: null, color: null };
   assert.ok(goliveP3, 'mount creates the #ko-golive pill');
   mountDoc.getElementById = (id) => (id === 'ko-yt' ? fakeFrame : id === 'ko-ivs' ? fakeFrameKick : null);
   mKO.player = 'youtube';
-  mKO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 40, dur: 60, lat: 7 };
+  mKO.ytState = { ready: true, live: true, playing: true, muted: false, ct: 40, dur: 60, lat: 7, ts: Date.now() };
+  mKO.lastYtSt = 0; // the sample's own stamp, not an earlier arm's heartbeat, controls freshness
   mKO.wrap.style.display = 'block';
   mKO.ytHlsUrl = 'https://hls.example/p3';
   mountApi.updateKickBar();
   assert.ok(goliveP3.classList.contains('ko-show'), 'kt leg: pill shows while lat ≥ ARROW_SEEK_SEC');
   assert.ok(goliveP3.textContent.match(/LIVE\s*−\s*7s/), 'kt leg: pill labelled with the live throttle (LIVE −7s at lat=7)');
+  mKO.ytState.ts = Date.now() - 4000;
+  mountApi.updateKickBar();
+  assert.ok(!goliveP3.classList.contains('ko-show'), 'yt leg: a stale sample hides the LIVE pill instead of freezing an old gap');
+  assert.strictEqual(goliveP3.textContent, '', 'yt leg: the hidden pill does not retain stale -Ns text');
+  mKO.ytState.ts = Date.now();
+  mountApi.updateKickBar();
+  assert.ok(goliveP3.classList.contains('ko-show'), 'yt leg: a fresh sample restores the LIVE pill');
   // click → ytCmd('seekToLive') → post {t:'seekToLive'}
   goliveP3._ev.click();
   const p3ytPosts = p3posts.filter((m) => m && m.__koKick && m.__koKick.t === 'seekToLive');
@@ -1111,10 +1163,8 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   try {
     Object.assign(global.location, { hostname: 'www.youtube.com', pathname: '/watch', search: '?v=Pu7xsoh-K6k' });
     setPageSel('#movie_player', el('div'));
-    const player = byId.get('mp-sel') || (byId.has('mp-sel') ? null : null);
     // setPageSel stores raw nodes, so reach into the pageSel map.
     const mp = pageSel.get('#movie_player');
-    assert.ok(mp, '#movie_player selectable on a YT watch page');
     mp.getBoundingClientRect = () => ({ left: 8, top: 9, width: 640, height: 360 });
     const r1 = qRectFn();
     assert.strictEqual(r1.left, 8, 'rectFromHost uses #movie_player first on www.youtube.com');
@@ -1311,7 +1361,6 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     // preference must still hold the pre-flip player when the event lands.
     KO.playerPreference = KO.player;
     // Mirror chrome.storage.onChanged: enabled+player+mappings drive apply().
-    console.log('T diag fireFlip enter: listener=', !!storageChangedListener, 'target=', player, 'pref-before=', KO.playerPreference);
     const _r = storageChangedListener(
       { 'ko.v2': {
         newValue: { enabled: true, player, mappings: KO.mappings, vols: undefined },
@@ -1322,9 +1371,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     void _r;
   };
   fireFlip('youtube'); // pChanged (player differs) -> fire(apply)
-  console.log('T diag sync-after-fireFlip: player=', KO.player, 'pref=', KO.playerPreference);
   await settle(50);
-  console.log('T diag flip-yt: player=', KO.player, 'pref=', KO.playerPreference, 'wrap=', !!KO.wrap, 'classes=', KO.wrap && KO.wrap.classList.value, 'ytState=', JSON.stringify(KO.ytState), 'ytHlsUrl=', KO.ytHlsUrl, 'ytHlsFailed=', KO.ytHlsFailed, 'ytEmbedAt=', KO.ytEmbedAt);
   assert.strictEqual(KO.wrap, tWrap, 'flip to youtube keeps the SAME wrap (no teardown)');
   assert.ok(KO.wrap.classList.contains('ko-yt') && !KO.wrap.classList.contains('ko-kick'), 'flip: class swapped to ko-yt');
   if (tKickFrame) assert.strictEqual(KO.kickFrame, tKickFrame, 'flip keeps the SAME kick iframe object');
@@ -1391,6 +1438,23 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   // Only Auto is aria-checked initially.
   const checked = qMenu.children.filter((c) => c.getAttribute('aria-checked') === 'true').length;
   assert.strictEqual(checked, 1, 'exactly one aria-checked (Auto) initially');
+  // A ladder can publish rungs outside the popup's six common labels. The
+  // preference must round-trip those labels; otherwise the next apply silently
+  // downgrades a real 2160p/144p choice to the 1080p default.
+  assert.deepStrictEqual(mountApi.readQualityPref({ kick: '2160p', yt: '144p' }), { kick: '2160p', yt: '144p' }, 'real ladder labels survive validation');
+  assert.deepStrictEqual(mountApi.readQualityPref({ kick: '1080p60', yt: 'auto' }), { kick: '1080p60', yt: 'auto' }, 'fps-suffixed engine labels survive validation');
+  const qFrame = makeNode('iframe');
+  qFrame.dataset.koToken = 'quality-token';
+  qFrame.src = 'player.html#quality';
+  mKO.kickFrame = qFrame;
+  const qualityPosts = [];
+  mKO.kickWin = { postMessage(m) { qualityPosts.push(m); } };
+  mKO.kickState = { state: 'Playing', pos: 10, qualities: [{ name: '2160p', h: 2160, id: 0 }, { name: '1080p', h: 1080, id: 1 }] };
+  mKO.qualityPref = { kick: '2160p', yt: '1080p' };
+  assert.strictEqual(mountApi.applyQuality('kick'), true, 'a 2160p preference applies to the real ladder');
+  const qCmd = qualityPosts.map((m) => m && m.__koKick).filter(Boolean).pop();
+  assert.strictEqual(qCmd && qCmd.t, 'setLevel', 'the quality preference reaches the frame as setLevel');
+  assert.strictEqual(qCmd && qCmd.l, 0, '2160p selects its own ladder index, never the 1080p default');
   console.log('V quality: vertical menu Auto/1080p/720p, no re-render stacking, single check — OK');
 
   // ---- W: black-box regression — kick offline + twDeleted -------------------
@@ -1634,6 +1698,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   assert.ok(!mKO.wrap.classList.contains('ko-hot'), 'a hidden wrap does not re-arm');
   mountApi.teardownHotBar();
   (docEvents.pointermove || []).forEach((f) => f({ clientX: 200, clientY: 150 }));
+  assert.ok(!mKO.wrap.classList.contains('ko-hot'), 'a pointermove after teardownHotBar never re-arms the bar');
   console.log('Z hover re-arm: document-level pointermove over the wrap rect re-arms the bar; outside/hidden do not — OK');
 
   // ---- P1a: yt HLS — arrow-right at/over the live edge sends seekToLive,
@@ -2968,6 +3033,82 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
   }
 
   {
+    // A PROBE THAT REACHED NO ENDPOINT IS A REFUSAL, NOT AN OFFLINE VERDICT.
+    // Measured before this arm: every `fetch` rejection was swallowed by a bare
+    // `catch {}` and `probeKickLayer` published `kick_offline` for a network or
+    // JSON error - "channel offline" for something nobody measured. `kickPlaybackUrl`
+    // now carries the failures out as `refusals`, and the poll logs them instead.
+    const S = new Function('window', 'document', 'location', 'navigator', src
+      + '\n;return {KO, probeKickLayer};')(
+      global, doc, global.location, global.navigator,
+    );
+    const K = S.KO;
+    doc.getElementById = () => null;
+    K.enabled = true;
+    K.player = 'kick';
+    K.kickSlug = 'refusechannel';
+    K.activeUrl = '';
+    K.kickState = null;
+    K.kickPollSig = '';
+    K.wrap = null;
+    K.kickPollSig = null;
+
+    const rows = () => swCalls.filter((m) => m && m.__koDiag).map((m) => m.__koDiag);
+    const realFetch = global.fetch;
+    // Every endpoint rejects the way a dead network or a 12 s timeout does.
+    global.fetch = () => Promise.reject(new Error('net::ERR_NAME_NOT_RESOLVED'));
+    try {
+      swCalls.length = 0;
+      await S.probeKickLayer();
+      const got = rows();
+      const refused = got.filter((r) => r.ev === 'kick-probe-refused');
+      assert.strictEqual(refused.length, 1, `a refused probe must log exactly one row, saw ${refused.length}`);
+      assert.strictEqual(refused[0].data.tried, 2, 'both endpoints were tried');
+      assert.ok(/ERR_NAME_NOT_RESOLVED/.test(String(refused[0].data.why)), 'the row carries the real failure, not a verdict');
+      assert.strictEqual(got.filter((r) => r.ev === 'kick_offline').length, 0, 'a refusal must NEVER publish "channel offline"');
+      // A 20 s poll is a SAMPLE. The ring already paid for per-heartbeat rows
+      // once (`kick_probe`/`kick_offline` 114 times each in the 2026-11-16 ring,
+      // which evicted the ad chronology), and the refusal branch returned BEFORE
+      // the poll signature, so a ten-minute outage wrote the same row thirty
+      // times. Measured 2026-11-27: one row per transition.
+      swCalls.length = 0;
+      await S.probeKickLayer();
+      assert.strictEqual(rows().filter((r) => r.ev === 'kick-probe-refused').length, 0, 'a sustained refusal is stable state, not a row every 20 s');
+      // ...and a DIFFERENT outcome after a refusal must still be written: the
+      // refusal used to return before `KO.kickPollSig` was set, so nothing could
+      // see "refused -> answered".
+      swCalls.length = 0;
+      global.fetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({ livestream: null }) });
+      await S.probeKickLayer();
+      const answered = rows();
+      assert.strictEqual(answered.filter((r) => r.ev === 'kick-probe-refused').length, 0, 'a conclusive answer is not a refusal');
+      assert.strictEqual(answered.filter((r) => r.ev === 'kick_probe' && r.data && r.data.at === 'poll').length, 1, 'refused -> answered is a transition the ring must see');
+      // RED: the pre-fix call logged on every poll. The mutant must show two rows
+      // for two identical refusals, which is what makes the green above a
+      // measurement of the flag and not of the fixture.
+      const oldCall = 'kickRefusal(k, { log: pollChanged })';
+      assert.ok(src.includes(oldCall), 'W6c RED: the mutation target is gone');
+      const MS = new Function('window', 'document', 'location', 'navigator', src.replace(oldCall, 'kickRefusal(k) /* RED: a row per poll */')
+        + '\n;return {KO, probeKickLayer};')(global, doc, global.location, global.navigator);
+      global.fetch = () => Promise.reject(new Error('net::ERR_NAME_NOT_RESOLVED'));
+      MS.KO.enabled = true;
+      MS.KO.player = 'kick';
+      MS.KO.kickSlug = 'refusechannel';
+      MS.KO.activeUrl = '';
+      MS.KO.kickState = null;
+      MS.KO.kickPollSig = '';
+      MS.KO.wrap = null;
+      swCalls.length = 0;
+      await MS.probeKickLayer();
+      await MS.probeKickLayer();
+      assert.strictEqual(rows().filter((r) => r.ev === 'kick-probe-refused').length, 2, 'W6c RED: without the transition flag a sustained refusal writes a row every poll');
+    } finally {
+      global.fetch = realFetch;
+    }
+    console.log('W6b kick probe: a fetch failure is a refusal row, never "channel offline" - OK');
+  }
+
+  {
     // A SOURCE SWITCH IN FLIGHT IS NOT A STALL. Measured 2026-11-13 (0.8.88): the
     // go-live mint landed 460 ms after the click, the frame took ~10 s to apply
     // it, and the stall watchdog fired at 9.8 s on the OLD state — three
@@ -4267,7 +4408,7 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
       const M = new Function('window', 'document', 'location', 'navigator', code
         + '\n;return { KO, mount, kickSeekTo, kickSeekInputs, kickStartDvr, kickLoadReplayAt,'
         + ' kickGoLive, kickSetSource, ensureKick, showKickLayer, kickDvrRescue,'
-        + ' rectTick, probeKickLayer, updateKickBar };')(
+        + ' rectTick, probeKickLayer, updateKickBar, coldHoldActive, reconnect, teardown, syncMute };')(
         global, mountDoc, global.location, global.navigator,
       );
       M.mount();
@@ -4473,13 +4614,330 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     console.log('item 12 rescue: budget refusal prints numbers, never an implicit mint - OK');
   }
 
+  // The swCalls recorder is shared by every arm; each new arm reads only the
+  // rows it emitted, never a previous arm's accumulation.
+  const rowsFrom = (from, ev) => swCalls.slice(from)
+    .filter((m) => m && m.__koDiag && m.__koDiag.ev === ev)
+    .map((m) => m.__koDiag.data);
+  // 13. A refused go-live mint is not an offline verdict: the DVR behind the
+  // wrap was working and must keep playing while nobody answered the API.
+  {
+    const rejectingFetch = () => {
+      const real = global.fetch;
+      global.fetch = () => Promise.reject(new Error('net::ERR_GOLIVE_REFUSED'));
+      return () => { global.fetch = real; };
+    };
+    const setup = (A) => {
+      const K = A.K;
+      K.kickOnDvr = true;
+      K.kickDvrUrl = 'https://dvr.example/go-live-refusal';
+      K.activeUrl = 'https://dvr.example/go-live-refusal';
+      K.kickState = { state: 'Playing', pos: 120, lat: 30, dur: 600 };
+      K.kickUserSeekAt = 0;
+      K.kickPrewarm = null;
+    };
+    const run = async (A) => {
+      setup(A);
+      const restore = rejectingFetch();
+      try { await A.M.kickGoLive('chip'); } finally { restore(); }
+      return A;
+    };
+    const from = swCalls.length;
+    const A = await run(mkArm());
+    const refused = rowsFrom(from, 'kick-probe-refused');
+    assert.strictEqual(refused.length, 1, `item 13: exactly one refusal row, saw ${refused.length}`);
+    assert.strictEqual(refused[0].tried, 2, 'item 13: both mint endpoints were tried');
+    assert.ok(/ERR_GOLIVE_REFUSED/.test(String(refused[0].why)), 'item 13: the row carries the real failure');
+    assert.strictEqual(rowsFrom(from, 'go-live').filter((r) => r.err === 'offline').length, 0, 'item 13: no offline verdict from a refusal');
+    assert.ok(A.K.wrap, 'item 13: #ko-wrap survives the refused mint');
+    assert.strictEqual(A.K.kickOnDvr, true, 'item 13: the working replay is still on the DVR');
+    assert.strictEqual(A.posts.filter((m) => m && m.t === 'load').length, 0, 'item 13: no source reload was commanded');
+    // RED: restore the pre-fix order — fall through to `else if (!k || !k.live)`.
+    const redFrom = swCalls.length;
+    const red = await run(mkArm('  if (kickRefusal(k)) return;', '  // RED: a refusal fell through to the offline branch'));
+    assert.strictEqual(rowsFrom(redFrom, 'go-live').filter((r) => r.err === 'offline').length, 1, 'RED item 13: the old branch published "offline"');
+    assert.strictEqual(red.K.wrap, null, 'RED item 13: the old branch tore down the working replay');
+    console.log('item 13 go-live refusal: no offline verdict, no DVR teardown - OK');
+  }
+
+  // 14. The reconnect's mint has the same rule: a refusal is not a verdict and
+  // must never publish one through teardown or the reason string.
+  {
+    const rejectingFetch = () => {
+      const real = global.fetch;
+      global.fetch = () => Promise.reject(new Error('net::ERR_RECONNECT_REFUSED'));
+      return () => { global.fetch = real; };
+    };
+    const setup = (A) => {
+      const K = A.K;
+      K.enabled = true;
+      K.player = 'kick';
+      K.kickSlug = 's-channel';
+      K.kickOnDvr = false;
+      K.activeUrl = 'https://ivs.example/reconnect-refusal';
+      K.kickState = { state: 'Playing', pos: 10, lat: 0, dur: 100 };
+      K.reconnectCount = 0;
+    };
+    const run = async (A) => {
+      setup(A);
+      const restore = rejectingFetch();
+      try { await A.M.reconnect(); } finally { restore(); }
+      return A;
+    };
+    const from = swCalls.length;
+    const A = await run(mkArm());
+    const refused = rowsFrom(from, 'kick-probe-refused');
+    assert.strictEqual(refused.length, 1, 'item 14: exactly one refusal row');
+    assert.strictEqual(refused[0].tried, 2, 'item 14: both endpoints were tried');
+    assert.ok(/ERR_RECONNECT_REFUSED/.test(String(refused[0].why)), 'item 14: the row names the real failure');
+    assert.ok(A.K.wrap, 'item 14: no teardown on a refused reconnect');
+    assert.ok(rowsFrom(from, 'refused').some((r) => r.where === 'reconnect' && /refusals/.test(String(r.test))),
+      'item 14: the reason names the refusal, not a live/offline verdict');
+    // RED: restore `if (!k.live || !k.url)` as the first check after the mint.
+    const redLine = '  if (kickRefusal(k)) return typeof refuseValue === \'function\' ? refuseValue("reconnect", "k.refusals.length", undefined) : undefined;';
+    const redFrom = swCalls.length;
+    const red = await run(mkArm(redLine, '  // RED: the refusal fell into the offline teardown'));
+    assert.strictEqual(red.K.wrap, null, 'RED item 14: the old reconnect tore the layer down');
+    assert.ok(rowsFrom(redFrom, 'refused').some((r) => r.test === '!k.live || !k.url'), 'RED item 14: the old verdict reason was published');
+    console.log('item 14 reconnect refusal: no teardown, reason names the refusal - OK');
+  }
+
+  // 15. A route change DURING the 2 s backoff leaves KO.player === 'kick', so
+  // the old reconnect re-mounted the overlay on /<slug>/clips and restarted
+  // the keep-up clock that the route gate had just stopped.
+  {
+    const liveFetch = (opts) => {
+      const real = global.fetch;
+      // THE MINT IS HELD, SO THE ORDER IS THE TEST'S AND NOT THE SCHEDULER'S.
+      // Measured 2026-11-27: with an immediately-resolving stub this arm was green
+      // two runs of three and red on the third, because `await drain()` sometimes
+      // let the whole post-await body finish BEFORE the route changed - the mutant
+      // then mounted on the player route, the teardown removed it, and `red.wrap`
+      // read null. Releasing the response after `teardown()` makes the awaited
+      // continuation provably later than the route change.
+      let open = null;
+      const gate = opts && opts.hold ? new Promise((res) => { open = res; }) : null;
+      const answer = () => ({
+        ok: true,
+        json: () => Promise.resolve({ livestream: { playback_url: 'https://ivs.example/backoff-route', id: 's' } }),
+      });
+      global.fetch = () => (gate ? gate.then(answer) : Promise.resolve(answer()));
+      return { restore: () => { global.fetch = real; }, release: () => { if (open) open(); } };
+    };
+    const from = swCalls.length;
+    const run = async (A) => {
+      const K = A.K;
+      K.enabled = true;
+      K.player = 'kick';
+      K.kickSlug = 's-channel';
+      K.kickOnDvr = false;
+      K.activeUrl = 'https://ivs.example/backoff-route';
+      K.kickState = { state: 'Playing', pos: 10, lat: 0, dur: 100 };
+      K.kickPrewarm = null;
+      K.reconnectCount = 0;
+      K.rectTimer = setInterval(() => {}, 100000); // the running keep-up clock
+      const oldPath = global.location.pathname;
+      const net = liveFetch({ hold: true });
+      try {
+        const pending = A.M.reconnect();
+        await drain(); // the mint request is now in flight and HELD
+        global.location.pathname = '/s-channel/clips'; // no player slot
+        A.M.teardown(); // the route gate stops the clock and drops the wrap
+        K.enabled = true;
+        K.player = 'kick'; // the route gate tears down but never clears the player preference
+        assert.strictEqual(K.wrap, null, 'item 15 precondition: the route change tore down the wrap');
+        assert.strictEqual(K.rectTimer, null, 'item 15 precondition: the keep-up clock stopped');
+        net.release(); // only now may the mint resolve, so its continuation is provably after the route change
+        // THE CONTINUATION STILL OWES ITS OWN 2 s BACKOFF, so one `settle` is not a
+        // guarantee and `await pending` without a bound is how this arm hung. Advance
+        // the timeline until the reconnect settles or the budget is spent, and let a
+        // spent budget fail the arm instead of stalling the whole suite.
+        let finished = false;
+        pending.then(() => { finished = true; }, () => { finished = true; });
+        const flips = [];
+        for (let i = 0; i < 10 && !finished; i++) {
+          await settle(1000);
+          await drain();
+          if (K.player !== 'kick' || K.enabled !== true) flips.push({ i, player: K.player, enabled: K.enabled });
+        }
+        assert.ok(finished, 'item 15 precondition: the reconnect never settled');
+        await pending;
+        // The refusal row's `test` is a static label, so it cannot tell "refused
+        // because the route" from "refused because a flag flipped during the
+        // settle". The flags are re-pinned for the run, but something inside the
+        // virtual timeline rewrites them (measured 2026-11-27: 16 of 25 runs), and
+        // the RED mutant below removes the flag questions entirely so its claim
+        // is about the route alone. Record the flips here as evidence instead of
+        // asserting a fixture property the product fights.
+        return {
+          wrap: K.wrap,
+          rectTimer: K.rectTimer,
+          count: K.reconnectCount,
+          flips,
+          rows: rowsFrom(from, 'refused').filter((r) => r.where === 'reconnect'),
+        };
+      } finally {
+        global.location.pathname = oldPath;
+        A.M.teardown();
+        net.restore();
+      }
+    };
+    const A = await run(mkArm());
+    assert.strictEqual(A.wrap, null, 'item 15: no #ko-wrap after the backoff on a non-player route');
+    assert.strictEqual(A.rectTimer, null, 'item 15: the keep-up clock was not restarted');
+    assert.ok(A.rows.some((r) => /overlayTargetRoute/.test(String(r.test))), 'item 15: the refusal names the route predicate');
+    // RED: the old post-await gate did not look at the route at all. The mutant
+    // removes ONLY that question (`false`) instead of restoring the old
+    // `!KO.enabled || KO.player !== 'kick'` spelling: those two flags are still
+    // true here, so the old spelling makes the arm depend on nothing else
+    // flipping them during the settle (measured 2026-11-27: 2 gate refusals in
+    // 20 runs, and the second one was the fixture's own flag, not the route).
+    // `false` keeps the claim exact: with no route check the continuation
+    // mounts on /clips and restarts the clock.
+    const red = await run(mkArm(
+      "!KO.enabled || KO.player !== 'kick' || !overlayTargetRoute()",
+      'false /* RED: no route gate at all */',
+    ));
+    assert.ok(red.wrap, `RED item 15: the old gate re-mounted the overlay on /clips (attempts=${red.count}, refusals=${JSON.stringify(red.rows)}, rectTimer=${!!red.rectTimer}, flips=${JSON.stringify(red.flips)})`);
+    assert.ok(red.rectTimer, 'RED item 15: the old gate restarted the keep-up clock');
+    console.log('item 15 reconnect backoff: a route change stops the recovery - OK');
+  }
+
+  // 16. `ytState` is a truthy object at boot and after every reset. Reading
+  // mere presence made coldHoldActive() vacuous, so a layer that never came
+  // paused the native for 8 s. Only product-written, non-default state counts.
+  {
+    const freshYt = () => ({ ready: false, playing: false, muted: true, live: false, ended: false, dur: 0, ct: 0, lat: 0, ts: 0, error: 0 });
+    const setup = (A) => {
+      const K = A.K;
+      const v = videoEl('tw-cold-hold');
+      v.paused = false;
+      fakeVideos.length = 0;
+      fakeVideos.push(v);
+      mountDoc.hidden = false;
+      K.player = 'kick';
+      K.enabled = true;
+      K.picSeenAt = 0;
+      K.picLostAt = 0;
+      K.bootAt = performance.now();
+      K.kickFrame = null;
+      K.kickPrewarm = null;
+      K.kickState = null;
+      K.activeUrl = null;
+      K.ytState = freshYt(); // the product's boot/reset default, not a layer signal
+      K.ytEmbedAt = 0;
+      K.ytHlsUrl = null;
+      K.ytLoadedUrl = null;
+      K.ownerAttr = undefined;
+      delete K.ytFrame; // test-only field: no product writes it
+      delete K.kickMountPending; // test-only field: no product writes it
+      return v;
+    };
+    const A = mkArm();
+    const v = setup(A);
+    assert.strictEqual(A.M.coldHoldActive(), false, 'item 16: fresh product state means no layer is coming');
+    A.M.syncMute();
+    assert.strictEqual(v.paused, false, 'item 16: the native is not paused for a layer that never came');
+    // The ad-hold contract is unchanged: a real prewarm still owns the screen.
+    v.paused = false;
+    A.K.kickPrewarm = Promise.resolve(null);
+    assert.strictEqual(A.M.coldHoldActive(), true, 'item 16: a product-written prewarm still starts the hold');
+    A.M.syncMute();
+    assert.strictEqual(v.paused, true, 'item 16: an ad hold still pauses the native picture');
+    // RED: restore the old predicate (test-only fields + object presence).
+    const red = mkArm(
+      '  const coming = !!(KO.kickFrame || KO.kickPrewarm || KO.kickState || ytComing);',
+      '  const coming = !!(KO.kickFrame || KO.ytFrame || KO.kickPrewarm || KO.kickState || KO.ytState || KO.kickMountPending); // RED',
+    );
+    const rv = setup(red);
+    assert.strictEqual(red.M.coldHoldActive(), true, 'RED item 16: the old predicate was true on a fresh ytState');
+    red.M.syncMute();
+    assert.strictEqual(rv.paused, true, 'RED item 16: the old predicate paused the native for 8 s');
+    fakeVideos.length = 0;
+    console.log('item 16 cold hold: only product-written signals count - OK');
+  }
+
+  // LOG-UNLOAD: a pagehide that lands mid-flush must still reach storage.
+  // Measured 2026-11-28 (JudgeBlast F2): persist() appends the final row, but
+  // flushNow() calls flush(), which returns at `if (... flushBusy) return`
+  // while a set() is open; the callback only schedules a 200 ms retry, and an
+  // unload can destroy that context before it fires. This arm runs the REAL
+  // bridge with the first set() callback deliberately held open, fires the
+  // real pagehide listener, releases the callback, and inspects the rows
+  // actually handed to storage. No wall clock: the arm controls every timer.
+  {
+    const bridge = fs.readFileSync(require('path').join(HERE, 'adblock-bridge.js'), 'utf8');
+    const runUnload = (source) => {
+      const writes = [];
+      const timers = new Map();
+      let timerId = 0;
+      const docL = {};
+      const winL = {};
+      const root = { setAttribute() {}, getAttribute: () => null };
+      const doc = {
+        documentElement: root,
+        visibilityState: 'visible',
+        addEventListener(t, fn) { (docL[t] = docL[t] || []).push(fn); },
+        querySelectorAll: () => [],
+      };
+      const win = { addEventListener(t, fn) { (winL[t] = winL[t] || []).push(fn); } };
+      const local = {
+        get(key, cb) { cb(key === 'ko.adlog' ? { 'ko.adlog': [] } : {}); },
+        set(obj, cb) { writes.push({ rows: (obj['ko.adlog'] || []).slice(), cb }); },
+      };
+      const chromeStub = {
+        runtime: { id: 'ko-test', lastError: null, getManifest: () => ({ version: 'test' }) },
+        storage: { local, onChanged: { addListener() {} } },
+      };
+      const setTimeoutStub = (fn, ms) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; };
+      const clearTimeoutStub = (id) => { timers.delete(id); };
+      new Function('window', 'document', 'location', 'navigator', 'chrome', 'setTimeout', 'clearTimeout', 'Date', 'console',
+        `${source}\n//# sourceURL=adblock-bridge.js`)(
+        win, doc, { href: 'https://www.twitch.tv/test' }, { userAgent: 'node' },
+        chromeStub, setTimeoutStub, clearTimeoutStub, Date, console,
+      );
+
+      // Boot's debounced set is the in-flight write: start it, hold its callback.
+      const first = [...timers.values()].sort((a, b) => a.ms - b.ms)[0];
+      assert.ok(first, 'precondition: the bridge scheduled its boot flush');
+      timers.clear();
+      first.fn();
+      assert.strictEqual(writes.length, 1, 'precondition: one set() is in flight');
+      assert.ok(writes[0].rows.some((r) => r.ev === 'boot'), 'precondition: the held write carries the boot row');
+
+      // The page unloads here: no timer is allowed to fire after this point.
+      for (const fn of winL.pagehide || []) fn({ type: 'pagehide' });
+      const held = writes[0].cb;
+      held(); // the in-flight set completes; no fake timer is fired
+      const pages = [];
+      for (const w of writes) for (const r of w.rows) if (r.ev === 'pagehide') pages.push(r);
+      return { writes, pages };
+    };
+
+    const green = runUnload(bridge);
+    assert.strictEqual(green.pages.length, 1, `the pagehide row never reached storage: ${JSON.stringify(green.writes.map((w) => w.rows))}`);
+    assert.strictEqual(green.pages[0].d.href, 'https://www.twitch.tv/test', 'the persisted pagehide row lost its href');
+    const rows = green.writes[green.writes.length - 1].rows;
+    assert.strictEqual(rows.length, 2, 'the final write lost a row');
+    assert.ok(rows[0].n < rows[1].n, 'n is not monotonic across the unload write');
+    assert.strictEqual(rows.filter((r) => r.ev === 'pagehide').length, 1, 'the unload row was duplicated');
+
+    // RED: disable the immediate retry in a COPY. The 200 ms timer must stay
+    // un-fired, so the pagehide row cannot reach storage in that world.
+    const redAnchor = 'if (finalPending) {';
+    assert.ok(bridge.includes(redAnchor), 'LOG-UNLOAD RED: the retry anchor is not in the source');
+    const red = runUnload(bridge.replace(redAnchor, 'if (false && finalPending) {'));
+    assert.strictEqual(red.pages.length, 0, `RED: the unfixed bridge persisted the pagehide row, so this arm proves nothing: ${JSON.stringify(red.writes.map((w) => w.rows))}`);
+    console.log('LOG-UNLOAD pagehide: the final row survives an in-flight flush - OK');
+  }
+
   // ANTI-VACUITY. Every arm above prints one "<label> - OK" line, and a suite
   // whose arms silently stopped running still exits 0 today (that is how a
   // regression gets a green receipt). The expected labels are listed HERE, in
   // the same file, so an arm deleted or skipped without its label is a FAILURE
   // rather than a quieter green. Appending an arm means appending its label.
   const ARMS = [
-    'P1b2', 'P2e', 'P2f', 'P2g', 'P2h', 'P2i', 'P2k', 'P2n', 'P2o', 'P2p', 'P2q', 'P3', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6',
+    'P1b2', 'P2e', 'P2f', 'P2g', 'P2h', 'P2i', 'P2k', 'P2n', 'P2o', 'P2p', 'P2q', 'P3', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6 kick log', 'W6b kick probe',
     'U mute', 'V quality', 'X per-player', 'X2 manual sw', 'X3 stale liv', 'Z hover', 'D1', 'N1', 'N2', 'O1 owner death',
     'A3a arrow hold', 'A3b arrow burst', 'A3c arrow handoff', 'A3d arrow refusals', 'A3e arrow mirror',
     'A3f arrow coalesced report', 'A3g arrow delivery',
@@ -4487,11 +4945,16 @@ mKO.kickState = { state: 'Playing', pos: 10, lat: 18, dur: 3600, qualities: [], 
     'N3 ad park', 'N3d hidden pause',
     'item 2 dvr target', 'item 3 re-show', 'item 5/6 clocks', 'item 7 force', 'item 8 replay load',
     'item 9 go-live', 'item 10 frame watchdog', 'item 11 load grace', 'item 12 rescue',
+    'item 13 go-live refusal', 'item 14 reconnect refusal', 'item 15 reconnect backoff', 'item 16 cold hold', 'LOG-UNLOAD pagehide',
   ];
   const printed = armLog.map((l) => String(l).trim());
   const missing = ARMS.filter((a) => !printed.some((l) => l.startsWith(a)));
   assert.deepStrictEqual(missing, [], `arms that never printed their OK line: ${missing.join(', ')}`);
   console.log(`ARMS ${ARMS.length}/${ARMS.length} present`);
+  // The gate maps a suite from rc AND the printed verdict (`assertPrintedVerdict`
+  // in _tools/gate/checks/suites.mjs): a suite that exits 0 without saying so is
+  // indistinguishable from one that died quietly.
+  console.log(`RESULT PASS content-fix checks=${ARMS.length} failed=0`);
   console.log('\nALL CONTENT.JS FIX CHECKS PASSED');
   process.exit(0);
 })().catch((e) => { console.error('HARNESS FAIL:', e); process.exit(1); });

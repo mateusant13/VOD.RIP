@@ -5,7 +5,7 @@
 // MAIN-world content scripts cannot use chrome.storage, so this tiny ISOLATED
 // bridge is the only channel. Default adblock state is ON.
 //
-// Persistent log: `chrome.storage.local['ko.adlog']` is a ring buffer (500
+// Persistent log: `chrome.storage.local['ko.adlog']` is a ring buffer (LOG_MAX = 1200
 // events, oldest dropped). Every page load gets a new `sid`; events are
 // appended, never cleared, so a preroll that fires after a refresh is still
 // visible next time. Read it with:
@@ -27,24 +27,56 @@
   let loading = false;
   let flushTimer = 0;
   let flushBusy = false;
+  // An unload row can arrive while a set() is in flight. flush() must not
+  // drop it; the callback writes those rows immediately instead of waiting
+  // for the ordinary 200 ms debounce, which teardown can kill.
+  let finalPending = false;
+  // A refused set() is a MEASUREMENT, not a successful write. Without a retry
+  // the last slice sat in memory until a later event or pagehide. Retry on a
+  // bounded ladder (4 tries) and leave a row naming the refusal in the ring.
+  const FLUSH_MAX_ATTEMPTS = 4;
+  const FLUSH_BACKOFF_MS = [400, 800, 1600];
+  let flushAttempts = 0;
 
   const flush = () => {
     if (!logCache || flushBusy) return;
     flushBusy = true;
+    flushAttempts += 1;
     const out = logCache.slice();
+    const refused = (why) => {
+      flushBusy = false;
+      persist({ ev: 'adlog-write-refused', why: String(why).slice(0, 200), attempt: flushAttempts });
+      if (flushAttempts < FLUSH_MAX_ATTEMPTS) {
+        scheduleFlush(FLUSH_BACKOFF_MS[flushAttempts - 1], true);
+      } else {
+        clearTimeout(flushTimer); // push()'s debounce must not become an unbounded retry
+        flushTimer = 0;
+      }
+    };
     try {
       chrome.storage.local.set({ [LOG_KEY]: out }, () => {
-        void chrome.runtime.lastError;
+        const err = chrome.runtime && chrome.runtime.lastError;
+        if (err) {
+          refused(err.message || 'storage.local.set refused');
+          return;
+        }
         flushBusy = false;
-        if (logCache && logCache.length !== out.length) scheduleFlush(200);
+        flushAttempts = 0;
+        if (finalPending) {
+          finalPending = false;
+          flush();
+        } else if (logCache && logCache.length !== out.length) {
+          scheduleFlush(200);
+        }
       });
-    } catch {
-      flushBusy = false;
+    } catch (e) {
+      refused(e && e.message ? e.message : 'storage.local.set threw');
     }
   };
 
-  function scheduleFlush(ms) {
-    if (flushTimer) return;
+  function scheduleFlush(ms, force) {
+    if (flushTimer && !force) return;
+    clearTimeout(flushTimer);
     flushTimer = setTimeout(() => {
       flushTimer = 0;
       flush();
@@ -105,6 +137,10 @@
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = 0;
+    }
+    if (flushBusy) {
+      finalPending = true;
+      return;
     }
     flush();
   };

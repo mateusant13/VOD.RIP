@@ -339,6 +339,7 @@ function dispSample() {
       nativeStallHiddenRefuse();
       return;
     }
+    renderSwitcher();
     const now = Date.now();
     const srf = dispSurface();
     let pos = null;
@@ -1031,7 +1032,7 @@ const NOT_CHANNEL = new Set([
 
 // Build marker for the diag stream — lets us tell which code a tab runs
 // (content scripts of pre-reload tabs survive extension reloads).
-const KO_VER = '0.8.140';
+const KO_VER = '0.8.141';
 // How long a lost picture may last before the native player is allowed to
 // reclaim the screen (owner 2026-11-11: an ad and the player fighting).
 const OWNER_GRACE_MS = 6000;
@@ -1040,7 +1041,7 @@ const STALE_REPORT_MS = 3000;
 // ONE canonical yt state object: every reset site (boot, teardown, the
 // frame-death watchdog) must agree, or a drained/live flag survives a rebuild.
 function freshYtState() {
-  return { ready: false, playing: false, muted: true, live: false, ended: false, dur: 0, ct: 0, lat: 0, error: 0 };
+  return { ready: false, playing: false, muted: true, live: false, ended: false, dur: 0, ct: 0, lat: 0, ts: 0, error: 0 };
 }
 
 const KO = {
@@ -1175,6 +1176,21 @@ function mirrorAudio() {
   updateKickVolUI();
 }
 
+// Labels, not engine indices: hls.js and IVS number their renditions
+// differently. A stored label is resolved against the LADDER the frame
+// actually published, and 1080p is the default until the owner changes it.
+// The popup offers the common rungs, but the overlay menu exposes the ladder
+// the engine actually published. Accept any plausible height label so a real
+// 2160p/144p choice round-trips instead of being rewritten to the default.
+const QUALITY_LABEL_RE = /^(?:auto|[1-9]\d{2,3}p(?:\d{2})?)$/;
+function readQualityPref(v) {
+  const out = { kick: '1080p', yt: '1080p' };
+  if (!v || typeof v !== 'object') return out;
+  if (QUALITY_LABEL_RE.test(v.kick)) out.kick = v.kick;
+  if (QUALITY_LABEL_RE.test(v.yt)) out.yt = v.yt;
+  return out;
+}
+
 function loadState() {
   return new Promise((res) => {
     chrome.storage.local.get(KEY, (o) => {
@@ -1189,6 +1205,7 @@ function loadState() {
       if (!o || !o[KEY]) mirrorAudio();
       KO.playerPreference = KO.player;
       KO.mappings = s.mappings && typeof s.mappings === 'object' ? s.mappings : {};
+      KO.qualityPref = readQualityPref(s.quality);
       mirrorAudio();
       res();
     });
@@ -1211,6 +1228,7 @@ function saveState(persistPlayer = false) {
       // `ko.audio.v2`). A `vols` row in this shared record is exactly what made
       // one tab's mute reach every other tab through storage.onChanged.
       player: KO.playerPreference,
+      quality: KO.qualityPref,
     };
     if (typeof KO.playerAt === 'number') rec.playerAt = KO.playerAt;
     chrome.storage.local.set({ [KEY]: rec }, () => {
@@ -1228,6 +1246,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
     !!s.enabled !== !!prev.enabled ||
     (s.player || 'kick') !== (prev.player || 'kick') ||
     JSON.stringify(s.mappings || {}) !== JSON.stringify(prev.mappings || {});
+  const qChanged = JSON.stringify(s.quality || {}) !== JSON.stringify(prev.quality || {});
+  if (qChanged) {
+    KO.qualityPref = readQualityPref(s.quality);
+    applyQuality('kick');
+    applyQuality('youtube');
+  }
   KO.enabled = s.enabled === undefined ? KO.enabled : !!s.enabled;
   KO.adblock = s.adblock === undefined ? true : !!s.adblock;
   if (typeof s.playerAt === 'number') KO.playerAt = s.playerAt; // popup intent marker (echoes preserve it)
@@ -1413,8 +1437,25 @@ const KICK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,24}$/i;
 // question reads this one number.
 const KICK_GRACE_MS = 25000;
 function plausibleKickSlug(slug) {
-  const s = String(slug || '').trim();
+  const s = String(slug || '').trim().replace(/^@+/, '');
   return KICK_SLUG_RE.test(s) && !/^uc[0-9a-z_-]{22}$/i.test(s);
+}
+
+// One owner for the "same channel elsewhere" question. The Twitch name, the
+// `lives` variant and the inverse are the best-effort candidates both the
+// Kick probe and the YouTube resolver use, so a channel whose live room is
+// `@<name>lives` can be found without a manual mapping.
+function channelCandidates(slug) {
+  const base = String(slug || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!base) return [];
+  const out = [];
+  const add = (v) => {
+    if (v && plausibleKickSlug(v) && !out.includes(v)) out.push(v);
+  };
+  add(base);
+  if (/lives$/.test(base)) add(base.slice(0, -5));
+  else add(base + 'lives');
+  return out;
 }
 
 // The mint is the one place the kick layer can die silently, and it did
@@ -1470,7 +1511,23 @@ function kickProbeOnce(api, sig, payload) {
   return true;
 }
 
+// One owner for "is there a stream we can actually play?". Both the adlog row
+// and the decision read it: a livestream object WITHOUT a playback_url is a
+// measurement, not a live verdict. The top-level url is a fallback inside a
+// livestream only, never proof on its own.
+function kickLiveUrl(d) {
+  const ls = d && d.livestream;
+  if (!ls) return null;
+  const url = ls.playback_url || d.playback_url;
+  if (!url) return null;
+  return {
+    url,
+    streamId: ls.id || null,
+    shape: ls.playback_url ? 'ls.url' : 'top.url',
+  };
+}
 async function kickPlaybackUrl(slug) {
+  slug = String(slug || '').trim().replace(/^@+/, '');
   if (!plausibleKickSlug(slug)) return { live: false };
   // A mint started at document_start (init) is CONSUMED here, not repeated: the
   // cold-open swap pays one API round trip in parallel with the page parse
@@ -1502,17 +1559,18 @@ async function kickPlaybackUrl(slug) {
       }
       const d = await r.json();
       const ls = d && d.livestream;
-      const shape = ls ? (ls.playback_url ? 'ls.url' : (d.playback_url ? 'top.url' : 'no.url')) : 'no.ls';
-      kickProbeOnce(api, `${api}|${shape}`, { api, status: r.status, shape, live: !!ls });
-      if (ls) {
-        if (ls.playback_url) return { live: true, url: ls.playback_url, streamId: ls.id || null };
-        if (d && d.playback_url) return { live: true, url: d.playback_url, streamId: ls.id || null };
-      }
+      const played = kickLiveUrl(d);
+      const shape = played ? played.shape : (ls ? 'no.url' : 'no.ls');
+      // The row and the decision read ONE predicate: `live: !!ls` used to
+      // claim LIVE in ko.adlog for a url-less object that played OFFLINE.
+      kickProbeOnce(api, `${api}|${shape}`, { api, status: r.status, shape, live: !!played });
+      if (played) return { live: true, url: played.url, streamId: played.streamId };
       return { live: false }; // livestream null (or url-less) → channel offline
     } catch (e) {
-      // A fetch/JSON failure is a MEASUREMENT REFUSAL, not an offline verdict:
-      // carry it to the caller instead of publishing "channel offline" for a
-      // network or parse error. Try the next endpoint / next poll tick.
+      // A fetch/JSON failure is a MEASUREMENT REFUSAL, not a measured offline
+      // stream: `live:false` means "no playable evidence" and `refusals[]` is
+      // the one signal that nobody answered. A caller that prints a verdict
+      // must read the refusals first. Try the next endpoint / next poll tick.
       refusals.push({ url, why: String(e) });
     }
   }
@@ -1575,12 +1633,17 @@ function ytCmd(cmd, arg) {
   switch (cmd) {
     case 'play': return ytSend({ t: 'play' });
     case 'pause': return ytSend({ t: 'pause' });
-    case 'mute': return ytSend({ t: 'mute', m: arg === undefined ? true : !!arg });
-    case 'unmute': return ytSend({ t: 'mute', m: false });
-    case 'setVolume': return ytSend({ t: 'volume', v: arg });
     case 'seekToLive': return ytSend({ t: 'seekToLive' });
     case 'seek': return ytSend({ t: 'seek', s: arg });
   }
+}
+
+// The ONLY content-side sender of the yt layer's mute/volume. Installed as the
+// 'yt' writer in audioBoot(); ko-audio.js decides the state and owns the diff
+// memory. No playback command path may reach these two frame messages.
+function ytAudioWrite(s) {
+  ytSend({ t: 'mute', m: !!s.muted });
+  ytSend({ t: 'volume', v: s.volume });
 }
 
 function resolveYtChannel(raw) {
@@ -1762,7 +1825,8 @@ window.addEventListener('message', (ev) => {
       KO.ytLoadedUrl = KO.pendingYtUrl;
       KO.pendingYtUrl = null;
       if (KO.player !== 'youtube') {
-        ytCmd('mute'); // every mute goes through the registered writer's command surface
+        // forget('yt') + apply() above already re-sent the derived state to the
+        // NEW frame through the registered writer; no direct mute here.
         ytSend({ t: 'pause' });
       }
     }
@@ -1784,6 +1848,7 @@ window.addEventListener('message', (ev) => {
     KO.ytState.dur = st.dur || 0;
     KO.ytState.ct = st.pos || 0;
     KO.ytState.lat = st.lat || 0; // gap to the live edge (absolute seconds)
+    KO.ytState.ts = st.ts || KO.lastYtSt; // stamp travels WITH the sample, not the render
     KO.ytState.vq = (st.q && st.q.name) || '';
     KO.ytState.qualities = Array.isArray(st.qualities) ? st.qualities : [];
     // A fatal hls error is followed by the bridge's one automatic reload.
@@ -1815,12 +1880,17 @@ window.addEventListener('message', (ev) => {
     }
     if (KO.player === 'youtube') throttledYtProbe();
     if (prevLive && !KO.ytState.live && KO.player === 'youtube') throttledYtProbe();
-    if (KO.player === 'youtube' && KO.ytState.live && KO.ytState.muted) {
-      // The frame is muted although the user wants sound: the browser refused
-      // audible autoplay. That is POLICY (never read back as intent) and the
-      // first gesture clears it.
-      if (window.KOAudio && !window.KOAudio.wanted('yt').muted) window.KOAudio.setPolicy('yt', true);
-      enableYtUnlock();
+    if (KO.player === 'youtube' && KO.ytState.live && KO.ytState.muted && !KO.ytUnlock) {
+      // A 1 Hz frame report is not a gesture: it cannot tell an autoplay
+      // refusal from the owner's own choice. The old code answered it with
+      // setPolicy('yt', true), which is how a player "começou mutado" and
+      // stayed there. Intent is authoritative; a real gesture is the only
+      // thing allowed to retry audible sound.
+      const audio = window.KOAudio;
+      if (audio && !audio.wanted('yt').muted) {
+        diag('yt-autoplay-refused', { why: 'frame-muted-intent-unmuted' });
+        enableYtUnlock();
+      }
     }
     return;
   }
@@ -2617,14 +2687,16 @@ function enforceOverlayRendering(shown) {
 }
 
 // ---- audio ownership (ko-audio.js) ------------------------------------------
-// This extension never writes `.muted` or sends a mute command on its own. It
-// registers the surfaces that can render the stream, says which ONE is being
-// listened to, and declares the user's intent; ko-audio.js derives the rest
-// (muted = intent || policy || not-visible). This replaced `muteWrites`,
-// `KO.muted`, `onUserVolumeChange` and every `kickSend({t:'mute'})` /
-// `ytCmd('mute')` that used to decide for itself — nine trackers, each holding
-// a frozen snapshot of the value, which is why a swap kept restoring an old
-// decision over the user's newer one.
+// This extension never DECIDES a mute or a volume on its own. It registers the
+// surfaces that can render the stream, says which ONE is being listened to,
+// and declares the user's intent; ko-audio.js derives the rest
+// (muted = intent || policy || not-visible). The frame messages are still sent
+// here, but only from the registered writers below, so the arbiter's diff
+// memory owns every re-send. This replaced `muteWrites`, `KO.muted`,
+// `onUserVolumeChange` and every `kickSend({t:'mute'})` / `ytCmd('mute')` that
+// used to decide for itself — nine trackers, each holding a frozen snapshot of
+// the value, which is why a swap kept restoring an old decision over the
+// user's newer one.
 
 function audioBoot() {
   const audio = window.KOAudio;
@@ -2643,12 +2715,7 @@ function audioBoot() {
       kickSend({ t: 'volume', v: s.volume });
     },
   });
-  audio.register('yt', {
-    write: (s) => {
-      ytCmd('mute', s.muted);
-      ytCmd('setVolume', s.volume);
-    },
-  });
+  audio.register('yt', { write: ytAudioWrite });
   // KO.kickMuted/kickVol/ytMuted/ytVol stay as the UI mirror of the intent
   // store (the bar, the popup and the badge read them); they are derived, never
   // authoritative.
@@ -2663,6 +2730,22 @@ function audioBoot() {
 // the owner's "por que ele troca de player dizendo sem anuncio - 360p quando eu
 // to no player da kick que NUNCA tem anuncio?" (2026-11-11), on a surface that
 // never carries SSAI at all.
+// The ad path owns `#ko-adfix` (a second `player.html?m=hls` frame). The only
+// bridge between it and this script is the published visible surface: when it
+// says `ad`, an overlay wrap that already lost its picture must not stay lit
+// underneath it. One reader, so both layers answer the same way.
+function adScreenClaimed() {
+  try {
+    return document.documentElement.getAttribute('data-ko-audio-vis') === 'ad';
+  } catch {
+    return false;
+  }
+}
+
+function overlayLostToAd() {
+  return !!KO.picSeenAt && !KO.ownerAttr && adScreenClaimed();
+}
+
 function syncOwner() {
   // Deliberately NOT tied to the bar's display: the bar hides itself when it
   // cannot find a native player to mirror, and the owner's report is a loop of
@@ -2716,6 +2799,15 @@ function syncOwner() {
     graceMs: KO.picLostAt ? Date.now() - KO.picLostAt : 0,
     vis: visibleSurface(),
   });
+  // The wrap used to stay visible for up to 60 s after `data-ko-owner` went
+  // empty (ytBridgeLive 3 polls). The ad path reads only the owner attribute,
+  // so it could reveal `#ko-adfix` under a still-lit `#ko-yt`: two players at
+  // once. Once ownership is gone and the layer HAS painted, the wrap belongs
+  // to the native player; hiding it here also pauses the layer's frame.
+  if (!want && prev && KO.picSeenAt && !coldHoldActive() && KO.wrap && KO.wrap.style.display !== 'none') {
+    hideWrap();
+    diag('owner-loss-hide', { from: prev, pick: KO.player, graceMs: KO.picLostAt ? Date.now() - KO.picLostAt : 0 });
+  }
 }
 
 // A TAB OPENED BEFORE AN UPDATE RUNS THE OLD FILE FOREVER. Loading this folder
@@ -3082,6 +3174,9 @@ const KO_SVG = {
   muted: '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 14.503c2.486 0 4.5-2.013 4.5-4.497v-.102l-4.489 3.53v1.069zm7.346-9.68L19 3.518l-1.384-1.753-1.777 1.394A9 9 0 0 0 10 1v2.249a6.73 6.73 0 0 1 4.016 1.338l-1.879 1.472A4.45 4.45 0 0 0 10 5.497v2.249L7.75 9.51v-8.5l-4.5 4.497H1v9.32l1.395 1.755zM7.75 19v-3.789l-2.126 1.664z"/><path d="M16.514 8.32c.146.539.236 1.101.236 1.686 0 3.721-3.026 6.745-6.75 6.745V19c4.973 0 9-4.025 9-8.994a8.7 8.7 0 0 0-.608-3.17l-1.878 1.472z"/></svg>',
   fs: '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M16.188 12.25v3.938H12.25V19H19v-6.75zM7.75 16.188H3.813V12.25H1V19h6.75zM3.813 7.75V3.813H7.75V1H1v6.75zm8.437-3.937h3.938V7.75H19V1h-6.75z"/></svg>',
   settings: '<svg viewBox="0 0 20 20" fill="currentColor"><path d="m8.1 1-.4 2a7 7 0 0 0-1.6.9L4.2 2.8 2.8 4.2l1.1 1.9a7 7 0 0 0-.9 1.6l-2 .4v2l2 .4a7 7 0 0 0 .9 1.6l-1.1 1.9 1.4 1.4 1.9-1.1a7 7 0 0 0 1.6.9l.4 2h2l.4-2a7 7 0 0 0 1.6-.9l1.9 1.1 1.4-1.4-1.1-1.9a7 7 0 0 0 .9-1.6l2-.4v-2l-2-.4a7 7 0 0 0-.9-1.6l1.1-1.9-1.4-1.4-1.9 1.1a7 7 0 0 0-1.6-.9l-.4-2zM9.1 7a3 3 0 1 1 0 6 3 3 0 0 1 0-6"/></svg>',
+  twitch: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11.57 4.71h1.72v5.14h-1.72zm4.72 0H18v5.14h-1.71zM6 0 1.71 4.29v15.42H6.86V24l4.28-4.29h3.43L22.29 12V0H6zm14.57 11.14-3.43 3.43h-3.43l-3 3v-3H6.86V1.71h13.71z"/></svg>',
+  kick: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 2h4.2v7.1L15 2h5.3l-8.2 9.1L21 22h-5.4l-7-8.1V22H4z"/></svg>',
+  youtube: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6z"/></svg>',
 };
 function fmtDur(sec, incH) {
   // kick's formatVideoDuration: [HH if ≥1h]+[MM]+[SS], 0-padded
@@ -3142,6 +3237,7 @@ function renderQualityMenu() {
   const add = (label, value, selected) => {
     const button = document.createElement('button');
     button.type = 'button';
+
     button.classList.add('ko-q');
     button.role = 'menuitemradio';
     button.textContent = label;
@@ -3154,6 +3250,9 @@ function renderQualityMenu() {
       const message = { t: 'setLevel', l: q === 'auto' ? 'auto' : Number(q) };
       if (KO.player === 'youtube') ytSend(message);
       else kickSend(message);
+      KO.qualityPref = readQualityPref(KO.qualityPref);
+      KO.qualityPref[KO.player === 'youtube' ? 'yt' : 'kick'] = label || (q === 'auto' ? 'auto' : String(q));
+      saveState();
       const wrapEl = menu.parentElement;
       if (wrapEl) wrapEl.classList.remove('ko-open');
     });
@@ -3164,6 +3263,38 @@ function renderQualityMenu() {
     const label = quality.name || (quality.h ? `${quality.h}p` : `${quality.w || ''}w`);
     add(label, Number.isInteger(quality.id) ? quality.id : id, !!state && state.q && state.q.name === label);
   });
+  applyQuality(KO.player);
+}
+
+// Resolve the stored label against the frame's real ladder. The checkmark in
+// the overlay menu follows the engine's own `st`; this only sends the command
+// once per (preference, ladder, frame), so a 1 s heartbeat cannot re-apply it.
+function applyQuality(pick) {
+  const isYt = pick === 'youtube' || pick === 'yt';
+  const surface = isYt ? 'yt' : 'kick';
+  const pref = readQualityPref(KO.qualityPref)[surface];
+  const state = isYt ? KO.ytState : KO.kickState;
+  const levels = Array.isArray(state && state.qualities) ? state.qualities : [];
+  if (!levels.length) return false;
+  const frame = KO.wrap && KO.wrap.querySelector(isYt ? '#ko-yt' : '#ko-ivs');
+  let level = null;
+  if (pref !== 'auto') {
+    const target = parseInt(pref, 10);
+    level = levels.find((l) => (l.name || '') === pref || Number(l.h) === target);
+    if (!level && Number.isFinite(target)) {
+      level = levels.filter((l) => Number(l.h) <= target).sort((a, b) => Number(b.h) - Number(a.h))[0];
+    }
+    if (!level) return false;
+  }
+  const key = [surface, pref, level ? level.id : 'auto', levels.map((l) => l.id).join(','), String((frame && frame.src) || '')].join('|');
+  KO.qualityAppliedMap = KO.qualityAppliedMap || {};
+  if (KO.qualityAppliedMap[surface] === key) return false;
+  KO.qualityAppliedMap[surface] = key;
+  const message = { t: 'setLevel', l: level ? level.id : 'auto' };
+  if (isYt) ytSend(message);
+  else kickSend(message);
+  diag('quality-applied', { pick: surface, want: pref, level: level ? (level.name || level.h) : 'auto', id: level ? level.id : null });
+  return true;
 }
 
 // The bar re-arms on pointer activity OVER the wrap. The wrap itself is
@@ -3240,6 +3371,84 @@ function teardownHotBar() {
   }
   KO.hotWrap = null;
   KO._hotArm = null;
+}
+
+// Player switcher. It lives OUTSIDE #ko-wrap on purpose: with player=twitch
+// the wrap is hidden, so a bar-only switcher would be invisible exactly where
+// the owner needs a way out of the native player. The buttons carry the
+// platform logos, and the whole group is hidden until a second PLAYABLE
+// source exists (a source we can name but cannot load is not "possible").
+const SWITCH_PLAYERS = ['twitch', 'kick', 'youtube'];
+function availablePlayers() {
+  const out = [];
+  if (!onYtHost()) out.push('twitch');
+  if (KO.kickSlug) out.push('kick');
+  if (KO.ytRaw) out.push('youtube');
+  // The active surface stays visible even when its source went away: hiding
+  // the current button would leave no explanation for a dead picture.
+  if (!out.includes(KO.player)) out.push(KO.player);
+  return out;
+}
+
+function mountSwitcher() {
+  if (KO.switcher && KO.switcher.isConnected) return KO.switcher;
+  const root = document.createElement('div');
+  root.id = 'ko-switch';
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', 'Switch player');
+  SWITCH_PLAYERS.forEach((p) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ko-switch-btn';
+    b.dataset.player = p;
+    const name = p === 'twitch' ? 'Twitch' : p === 'kick' ? 'Kick' : 'YouTube';
+    b.title = name;
+    b.setAttribute('aria-label', name);
+    b.innerHTML = KO_SVG[p];
+    b.addEventListener('click', () => {
+      if (b.disabled || b.dataset.player === KO.player) return typeof refuseValue === 'function' ? refuseValue("switch-button", "b.dataset.player === KO.player", undefined) : undefined;
+      setPlayer(b.dataset.player);
+    });
+    root.appendChild(b);
+  });
+  ensureAttached(root);
+  KO.switcher = root;
+  return root;
+}
+
+function renderSwitcher() {
+  const root = mountSwitcher();
+  const list = availablePlayers();
+  const show = !!KO.enabled && !!currentSlug() && list.length > 1 && !overlayLostToAd();
+  root.style.display = show ? 'flex' : 'none';
+  if (!show) {
+    KO.switchSig = '';
+    return;
+  }
+  for (const b of root.children) {
+    const p = b.dataset.player;
+    const usable = list.includes(p);
+    b.style.display = usable ? '' : 'none';
+    b.disabled = !usable;
+    const active = p === KO.player;
+    b.classList.toggle('ko-switch-active', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+  const sig = list.join('|') + '@' + KO.player;
+  if (sig !== KO.switchSig) {
+    KO.switchSig = sig;
+    diag('player-switch-ui', { shown: list, active: KO.player });
+  }
+  positionSwitcher();
+}
+
+function positionSwitcher() {
+  const root = KO.switcher;
+  if (!root || root.style.display === 'none') return;
+  const r = rectFromHost() || KO.lastRect;
+  if (!r || !r.width) return;
+  root.style.left = Math.round(r.left + 10) + 'px';
+  root.style.top = Math.max(4, Math.round(r.top - 40)) + 'px';
 }
 
 function mount() {
@@ -3423,7 +3632,7 @@ function mount() {
     if (KO.player === 'youtube') {
       // yt live window: the seekbar spans [edge - window, edge]; a drag maps
       // to an absolute media time, clamped by the frame's own seek logic.
-      const edge = (KO.ytState.ct || 0) + (KO.ytState.lat || 0);
+      const edge = (KO.ytState.ct || 0) + ytLatency();
       const winStart = edge - KO.kickDur;
       ytCmd('seek', winStart + target);
     } else {
@@ -3445,9 +3654,12 @@ function mount() {
   });
   startRectLoop();
   setupHotBar(wrap);
+  mountSwitcher();
+  renderSwitcher();
 }
 
 function teardown() {
+  if (KO.switcher) KO.switcher.style.display = 'none';
   teardownHotBar();
   stopRectLoop();
   if (KO.kickFrame) {
@@ -3514,6 +3726,13 @@ function teardown() {
 }
 
 function showWrap() {
+  // A second player (the ad path's `#ko-adfix`) is on screen. Re-showing our
+  // wrap here used to light `#ko-yt` under it on the next poll, which is the
+  // owner's "dois players ao mesmo tempo". The refusal is logged, not silent.
+  if (overlayLostToAd()) {
+    diag('wrap-refused', { why: 'ad-owns', pick: KO.player });
+    return;
+  }
   if (!KO.wrap) return;
   KO.wrap.style.display = 'block';
   KO.hideTicks = 0;
@@ -3587,6 +3806,10 @@ function activeLayerLive() {
   return true; // twitch mode never reaches this branch (overlay not shown)
 }
 function showKickLayer() {
+  if (overlayLostToAd()) {
+    diag('layer-show-refused', { pick: 'kick', why: 'ad-owns' });
+    return;
+  }
   if (!KO.wrap) mount();
   const wasHidden = KO.wrap.style.display === 'none';
   KO.wrap.classList.remove('ko-yt');
@@ -3622,6 +3845,10 @@ function showKickLayer() {
 }
 
 function showYtLayer() {
+  if (overlayLostToAd()) {
+    diag('layer-show-refused', { pick: 'youtube', why: 'ad-owns' });
+    return;
+  }
   if (!KO.wrap) mount();
   KO.wrap.classList.remove('ko-kick');
   KO.wrap.classList.add('ko-yt');
@@ -3718,6 +3945,23 @@ async function reconnect() {
 // the whole broadcast; for the yt HLS layer it is the ~20s live window
 // (liveBackBufferLength) tracking the current buffered range.
 // Position/latency/duration come from the frame's ~1s messages.
+// The bridge measures the gap to the edge once per report (hls latency first,
+// then buffered / seekable fallbacks). The chip, the bar head, the drag edge
+// and the arrow step must all read THAT value: re-deriving it from a different
+// clock made the pill and the bar disagree about where the edge was.
+function ytLatency() {
+  const lat = Number((KO.ytState || {}).lat);
+  return Number.isFinite(lat) && lat >= 0 ? lat : 0;
+}
+// A report older than STALE_REPORT_MS is not evidence about the picture now.
+// Unlike the kick probe gate (3*POLL_MS), the yt heartbeat is a 1 s sample and
+// the overlay already retires silence at this bound; a frozen -5s chip is a
+// lie when the picture has fallen 20+ s behind.
+function ytReportFresh() {
+  const y = KO.ytState || {};
+  const ts = y.ts || KO.lastYtSt;
+  return !!ts && Date.now() - ts < STALE_REPORT_MS;
+}
 function updateKickBar() {
   if (!KO.wrap) return;
   const isYt = KO.player === 'youtube';
@@ -3734,7 +3978,9 @@ function updateKickBar() {
   const setGoLive = (show, label) => {
     if (!goliveEl) return;
     goliveEl.classList.toggle('ko-show', !!show);
-    if (show && label) goliveEl.textContent = label;
+    // A hidden chip must not retain the last stale -Ns text: a later show
+    // without a fresh label would otherwise flash an old gap.
+    goliveEl.textContent = show && label ? label : '';
   };
 
   if (isYt) {
@@ -3742,7 +3988,7 @@ function updateKickBar() {
     // lat is the gap to the live edge. The bar spans [edge - window, edge].
     let max = KO.ytState.dur || 0;
     if (!(max > 0) || !isFinite(max)) max = Math.max(1, KO.ytState.ct || 1);
-    const lat = isFinite(KO.ytState.lat) && KO.ytState.lat >= 0 ? KO.ytState.lat : 0;
+    const lat = ytLatency(); // the one gap used by head, pill, drag and arrows
     KO.kickDur = max;
     KO.kickDurClock = 'yt-live-session-clock'; // yt window, never used for kick arithmetic
     const head = Math.max(0, max - lat);
@@ -3755,9 +4001,10 @@ function updateKickBar() {
     const total = KO.wrap.querySelector('#ko-total');
     if (cur) cur.textContent = fmtDur(head, max >= 3600);
     if (total) total.textContent = fmtDur(max, max >= 3600);
-    // Show the pill when the yt HLS window sits behind the live edge (lat > 1
-    // arrow step); clicking sends seekToLive (player-bridge clamps to the edge).
-    setGoLive(lat >= ARROW_SEEK_SEC, lat >= ARROW_SEEK_SEC ? 'LIVE −' + Math.max(1, Math.round(lat)) + 's' : '');
+    // Only a FRESH sample may name a gap. A stale sample hides the chip rather
+    // than freezing a -5s label while the picture is 20+ s behind.
+    const freshYt = ytReportFresh();
+    setGoLive(freshYt && lat >= ARROW_SEEK_SEC, freshYt && lat >= ARROW_SEEK_SEC ? 'LIVE −' + Math.max(1, Math.round(lat)) + 's' : '');
     updatePlayUI();
     updateKickVolUI();
     return;
@@ -4073,6 +4320,12 @@ async function probeKickLayer() {
   // kickPlaybackUrl payload (playback_url) never hits the console.
   console.log('[ko] kick offline or unreachable', KO.kickSlug, 'live:', k.live, 'url:', k.url ? 'yes' : 'no');
   if (pollChanged) kickLog('kick_offline', { slug: KO.kickSlug, live: k.live, url: k.url ? 'yes' : 'no', why: KO.kickMintSig || null });
+  // A conclusive Kick offline used to end here with a gray badge. The Twitch
+  // name is often the YouTube live handle (`@<name>` or `@<name>lives`), and
+  // some channels live under `<name>` on Kick only after the suffix is tried.
+  // Bounded: one pass per Twitch slug per 10 minutes, so the 20 s poll cannot
+  // turn discovery into a permanent fetch loop. Refusals never reach here.
+  if (applyFallbackSource(await discoverFallbackSource())) return;
   // Honest offline badge: after a yt→kick fallback the layer the user
   // actually chose is the failed one — say so instead of a KICK that
   // implies their own kick choice.
@@ -4084,6 +4337,61 @@ async function probeKickLayer() {
   // the rect loop does not pin what the poll just declared dead.
   KO.kickProbeAt = 0;
   if (KO.wrap) hideWrap();
+}
+
+// Best-effort source discovery, bounded by DISCOVERY_RETRY_MS above.
+const DISCOVERY_RETRY_MS = 10 * 60 * 1000;
+async function discoverFallbackSource() {
+  const cands = channelCandidates(KO.kickSlug || KO.slug);
+  if (!cands.length || !KO.slug) return null;
+  const now = Date.now();
+  if (KO.discoverySlug === KO.slug && now - (KO.discoveryAt || 0) < DISCOVERY_RETRY_MS) return null;
+  KO.discoverySlug = KO.slug;
+  KO.discoveryAt = now;
+  // Same name, then `<name>lives`, then the inverse for a `...lives` channel.
+  // The Kick probe itself is conclusive: a failed fetch is a refusal, not a
+  // "try YouTube anyway" signal.
+  for (const c of cands.slice(1)) {
+    if (c === KO.kickSlug) continue;
+    let k;
+    try { k = await kickPlaybackUrl(c); } catch { continue; }
+    if (k && k.live && k.url) {
+      diag('channel-discovery', { from: KO.slug, platform: 'kick', slug: c });
+      return { platform: 'kick', slug: c };
+    }
+  }
+  for (const c of cands) {
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'ko-resolve-yt', value: '@' + c });
+      if (r && r.id) {
+        diag('channel-discovery', { from: KO.slug, platform: 'youtube', handle: c, id: String(r.id).slice(0, 10) });
+        return { platform: 'youtube', handle: c, id: r.id };
+      }
+    } catch { /* resolver refused: try the next candidate */ }
+  }
+  return null;
+}
+
+function applyFallbackSource(found) {
+  if (!found) return false;
+  if (found.platform === 'kick') {
+    KO.kickSlug = found.slug;
+    KO.kickProbeAt = 0;
+    fire(apply);
+    return true;
+  }
+  const m = KO.mappings && KO.mappings[KO.slug];
+  KO.ytRaw = '@' + found.handle;
+  KO.ytId = found.id;
+  if (m && typeof m === 'object') {
+    m.yt = KO.ytRaw;
+    m.ytId = KO.ytId;
+    saveState();
+  }
+  KO.player = 'youtube';
+  KO.ytProbeAt = 0;
+  fire(apply);
+  return true;
 }
 
 // Last-resort handover when YouTube is selected but no usable YouTube source
@@ -4222,6 +4530,7 @@ async function ensureKickEager() {
 // 'slug !== KO.slug' test here would teardown the overlay on every flip).
 async function apply() {
   await probe();
+  renderSwitcher();
 }
 
 function toggleOverlayFullscreen() {
@@ -4299,7 +4608,7 @@ function seekOverlayStep(delta) {
     // snap back. Arrow-right at/over the edge must be "go live", not an
     // over-shoot that then snaps to whatever buffered head the player had.
     const ct = KO.ytState.ct || 0;
-    const lat = isFinite(KO.ytState.lat) && KO.ytState.lat >= 0 ? KO.ytState.lat : 0;
+    const lat = ytLatency();
     const edge = ct + lat;
     if (ct + delta >= edge) {
       ytCmd('seekToLive');
@@ -4619,6 +4928,7 @@ function rectTick() {
     return typeof refuseValue === 'function' ? refuseValue("rectTick", "!KO.wrap", undefined) : undefined;
   }
     ensureAttached(KO.wrap); // the host may re-render its layout root — re-parent if dropped
+    positionSwitcher();
     const tv = onYtHost() ? null : twitchVideo();
     if (!onYtHost()) updateTwLiveSticky(tv);
     const overlaySelected = KO.player !== 'twitch' && !!KO.wrap;
@@ -4908,7 +5218,20 @@ function injectStyles() {
     'font:700 12px system-ui,sans-serif;letter-spacing:.03em;padding:6px 12px;border-radius:999px;' +
     'cursor:pointer;z-index:6;pointer-events:auto;}' +
     '#ko-golive:hover{background:#f02222;}' +
-    '#ko-golive.ko-show{display:block;}';
+    '#ko-golive.ko-show{display:block;}' +
+    '#ko-switch{position:fixed;z-index:7;display:none;gap:4px;padding:4px;border-radius:10px;' +
+    'opacity:.14;transition:opacity .18s ease;background:rgba(0,0,0,.72);' +
+    'pointer-events:auto;box-shadow:0 2px 10px rgba(0,0,0,.4);}' +
+    '.ko-switch-btn{display:flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;' +
+    'border:1px solid rgba(255,255,255,.22);border-radius:7px;background:rgba(20,20,20,.85);cursor:pointer;}' +
+    '.ko-switch-btn svg{width:17px;height:17px;display:block;}' +
+    '#ko-switch button[data-player=twitch] svg{color:#9146ff;}' +
+    '#ko-switch button[data-player=kick] svg{color:#53fc18;}' +
+    '#ko-switch button[data-player=youtube] svg{color:#ff0000;}' +
+    '.ko-switch-btn.ko-switch-active{border-color:#fff;background:rgba(255,255,255,.18);}' +
+    '.ko-switch-btn:disabled{cursor:default;opacity:.5;}' +
+    '#ko-switch:hover,#ko-switch:focus-within{opacity:1;background:rgba(0,0,0,.72);}' +
+    '.ko-switch-btn:focus-visible{outline:2px solid #fff;outline-offset:1px;}';
   (document.head || document.documentElement).appendChild(st);
 }
 

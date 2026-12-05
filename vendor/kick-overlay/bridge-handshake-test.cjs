@@ -22,7 +22,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const SOURCE = fs.readFileSync(path.join(__dirname, 'player-bridge.js'), 'utf8');
+// The checkout is CRLF; every mutation below is written LF-only.
+const SOURCE = fs.readFileSync(path.join(__dirname, 'player-bridge.js'), 'utf8').replace(/\r\n/g, '\n');
 const YOUTUBE = 'https://www.youtube.com';
 const TOKEN = 'testtoken1234567890';
 
@@ -358,26 +359,16 @@ try {
   f.tick();
   ok('item 1: a user seek owns the playhead, no old load seek after it',
     seeks.slice(before).length === 1 && !seeks.slice(before).includes(400), JSON.stringify(seeks));
-  // The shipped source uses CRLF: a literal '\n' replacement silently missed
-  // and left the GREEN source in place, so the RED arm could never bite.
-  // Anchor on the seek handler's unique clear+generation block and require the
-  // mutation to apply; a missed mutation yields no seeks and fails the arm.
-  const redSeeks = (() => {
-    const clearRe = /[ \t]*pendingSeek = null;\r?\n[ \t]*pendingTries = 0;\r?\n[ \t]*const gen = \+\+seekGen;/;
-    const cleared = SOURCE.match(clearRe);
-    if (!cleared) return [];
-    const redFrame = makeFrame({ source: SOURCE.replace(cleared[0], '          const gen = ++seekGen;') });
-    const seeks = [];
-    redFrame.player.seekTo = (s) => { seeks.push(s); redFrame.player.getPosition = () => s; };
-    redFrame.receive({ t: 'load', url: 'https://ivs.example/live', seekTo: 400 });
-    redFrame.tick();
-    const before = seeks.length;
-    redFrame.receive({ t: 'seek', s: 42 });
-    redFrame.tick();
-    return seeks.slice(before);
-  })();
+  const redFrame = makeFrame({ source: SOURCE.replace('          pendingSeek = null;\n          pendingTries = 0;\n', '') });
+  const redSeeks = [];
+  redFrame.player.seekTo = (s) => { redSeeks.push(s); redFrame.player.getPosition = () => s; };
+  redFrame.receive({ t: 'load', url: 'https://ivs.example/live', seekTo: 400 });
+  redFrame.tick();
+  const redBefore = redSeeks.length;
+  redFrame.receive({ t: 'seek', s: 42 });
+  redFrame.tick();
   ok('RED item 1: without the clear, the next heartbeat drags back to the load offset',
-    redSeeks.includes(400), JSON.stringify(redSeeks));
+    redSeeks.slice(redBefore).includes(400), JSON.stringify(redSeeks));
 }
 
 // ---- Item 4: the seekable sentinel is never used as a seek target ----------

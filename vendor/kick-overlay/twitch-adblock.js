@@ -67,6 +67,7 @@
   let workerRouteClean = 0;
   // One row per page load for the host refusal, so a decision is named without becoming a heartbeat.
   let workerUrlRefused = false;
+  let workerUrlRefusedRepeats = 0;
   const WORKER_ROUTE_CLEAN_END = 2;
   const WORKER_LIVE_MEDIA = /\/v1\/playlist\/|\.playlist\.live-video\.net\//;
   function workerAdSeconds(msg) {
@@ -88,7 +89,18 @@
       // the playlist pod route is unreachable there - while `playlistInfo()`'s ",live" heuristic
       // reports that same playlist as `adOnly` with 1789 segments. Silence here is what made "no ad
       // served" and "the route refused the page's playlist" the same ring row (none).
-      if (workerUrlRefused) return;
+      if (workerUrlRefused) {
+        // The FIRST refusal has a full evidence row; a refresh of the same
+        // rejected host still decides to stay out, and that decision is named
+        // with its ordinal rather than being a silent return.
+        workerUrlRefusedRepeats += 1;
+        adLog('worker-url-refused', {
+          kind: 'host', n: workerUrlRefusedRepeats,
+          url: String(msg.url || '').slice(0, 90),
+          adExtinf: Number(msg.adExtinf) || 0,
+        });
+        return;
+      }
       workerUrlRefused = true;
       podEvidenceRefuse('worker-url', {
         kind: 'host',
@@ -119,6 +131,17 @@
       // first fixed replica run, ad-hold at 284 ms with no frame, and the first
       // standby URL only at 5163 ms. Ask for the source this pod will cover.
       if (!overlay.frame) requestStandby(0, true, 'worker-playlist');
+      // ONE NAMED EVENT FOR THE TRIGGER ITSELF. `cold-cover {reason:'ad-hold'}`
+      // and `bypass-msg {type:'ad-hold'}` named the FOLLOW-UP, so the verdict
+      // counted `ad-hold=0` over a real pod and the AD DEFENCE line lied. The
+      // row carries the evidence the worker saw, once per pod (the one-pod
+      // guard above keeps 99 refreshes from writing 99 rows).
+      adLog('ad-hold', {
+        from: 'worker-playlist',
+        adExtinf: Number(msg.adExtinf) || 0,
+        adSec: workerAdSeconds(msg),
+        hasStitched: !!msg.hasStitched,
+      });
       try {
         if (playlistBypassChannel) playlistBypassChannel.postMessage({
           type: 'ad-hold',
@@ -136,10 +159,21 @@
       } catch {
         /* diagnostics only */
       }
+      // The ad-hold row is above the post block; the census window for THIS
+      // exit cannot see it. Name the route outcome at the door it decides.
+      adLog('worker-route', { from: 'worker-playlist', stage: 'pod-opened', adSec: workerAdSeconds(msg) });
       return;
     }
     if (Number(msg.extinf) > 0 && Number(msg.adExtinf) === 0 && workerRoutePodAt) {
-      if (++workerRouteClean < WORKER_ROUTE_CLEAN_END) return;
+      if (++workerRouteClean < WORKER_ROUTE_CLEAN_END) {
+        // One clean playlist is not the pod end; say so at the exit, with the
+        // evidence of how many more clean reports the route still needs.
+        adLog('worker-route', {
+          from: 'worker-playlist', stage: 'clean-throttle',
+          n: workerRouteClean, need: WORKER_ROUTE_CLEAN_END,
+        });
+        return;
+      }
       // The route's clean streak is a page-side end door: it must clear the
       // route flag and release the freeze even when no ad-end message follows.
       endPlaylistPod('clean-playlists', { from: 'worker-playlist' });
@@ -515,6 +549,9 @@
     stallTimer: 0,
     adoptTimer: 0,
     switchPrev: null,
+    noRewindAt: 0, // hand-back where a rewind was refused because a real edge exists
+    noRewindFrom: null, // the position held instead of rewinding/skipping
+    noRewindLogged: false, // one named skip row per held episode
     badge: null,
     unmuteHandler: null,
     onMessage: null,
@@ -753,9 +790,16 @@
         overlay.hiddenGapMs = Date.now() - overlay.hiddenAt;
         overlay.hiddenAt = 0;
       }
+      // The gap did not turn a background pause into a user decision. Re-stamp
+      // it at the RETURN, so a cold-cover that arrives seconds later still
+      // knows this element was parked by the tab, not by a gesture.
+      const back = mainVideo();
+      if (back && back.paused && !hasFreshInput()) overlay.hiddenPausedAt = Date.now();
       requestStandby(0, false, 'visible');
     } else {
       overlay.hiddenAt = Date.now();
+      const hidden = mainVideo();
+      if (hidden && hidden.paused) overlay.hiddenPausedAt = Date.now();
     }
   });
 
@@ -910,6 +954,7 @@
   // Diagnostic seams for the writers of a hand-back wait: drive the real
   // doors from the harness instead of adding a second lifecycle path.
   stats.pauseNativeForHold = pauseNativeForHold;
+  stats.freezeNativeForPod = freezeNativeForPod;
   stats.resumeNativeIfAllowed = resumeNativeIfAllowed;
   stats.stopAdOverlay = stopAdOverlay;
   // switchSource + standby = a warm frame replacing the one the wait protects.
@@ -1106,6 +1151,15 @@
       && Math.abs(Number(st.pos) - Number(overlay.prevSt.pos)) < 0.05) return false;
     return true;
   }
+  // ONE OWNING PREDICATE FOR "THE POD HAS THE PICTURE". `overlay.adActive` is
+  // only a CLAIM: a frame that was minted but never revealed, or a warm standby
+  // that never painted, is not what the user is looking at. Treating the claim
+  // as a cover is how a whole ad played while the ring said `pod-owns` with
+  // `revealed:false, froze:false` (owner 0.8.140). Both tick doors, both standby
+  // doors and the uncovered-pod fallthrough read this one verdict.
+  function podCoversPicture() {
+    return !!(overlay.revealed || cleanFrameCanCover());
+  }
   // Freeze what is on screen without erasing it. A paused <video> keeps its
   // last decoded frame, which is why this exists: the alternative (hide the
   // video and paint a panel) is the black screen the owner reported.
@@ -1113,9 +1167,28 @@
   // still recent: a pod can run for minutes, so the stamp is bounded rather than
   // alive forever.
   const SELF_PAUSE_TRUST_MS = 12 * 1000; // the hold's own budget; 10 min called an expired hold's pause ours
+  // The cold-cover message can arrive AFTER the tab was hidden, throttled the
+  // native into a pause, and then became visible again. `document.hidden` is
+  // false by then, so the old predicate read that background pause as his.
+  // The visibility listener stamps the pause on BOTH transitions; a fresh
+  // input or a play clears it before a real decision can be credited to him.
+  const HIDDEN_PAUSE_TRUST_MS = SELF_PAUSE_TRUST_MS;
   function selfPausedRecently(maxMs) {
     const budget = Number.isFinite(maxMs) ? maxMs : SELF_PAUSE_TRUST_MS;
     return !!overlay.selfPausedAt && Date.now() - overlay.selfPausedAt < budget;
+  }
+  // ONE WRITER, POSITIVE EVIDENCE ONLY. A `paused` read is not a user decision:
+  // Chrome throttles a background tab and Twitch parks its own element, and
+  // both look exactly like a park after the 12 s self-pause trust window ages
+  // out (owner 0.8.140: `ct=899.1`, five hand-backs reading `resume=NEVER`).
+  // A park is ours to honour only when the tab was VISIBLE, the pod had not
+  // covered the screen, and neither our hold nor a cold preroll owns the pause.
+  function userParkedBeforeAd(v) {
+    if (!v || !v.paused || overlay.coldPreroll || selfPausedRecently()) return false;
+    if (document.visibilityState && document.visibilityState !== 'visible') return false;
+    if (overlay.hiddenPausedAt && Date.now() - overlay.hiddenPausedAt <= HIDDEN_PAUSE_TRUST_MS) return false;
+    if (overlay.revealed || overlay.coldCover) return false;
+    return true;
   }
 
   // The DOM tick calls adUiHold() and adUiHoldTick() back to back. The pause
@@ -1124,16 +1197,59 @@
   // why:'native-paused'` in the same millisecond. Matches the 250 ms `ours`
   // window used by the pause listener, but it is its own decision.
   const AD_UI_OWN_PAUSE_MS = 250;
+  // The hold and pod freezes used to refuse with bare returns: the ring saw
+  // neither the decision nor its reason, and `cold-cover {paused:true}` could
+  // not say who parked the element. Same shape as content.js's
+  // `nativeStallRefuse`, but with a COUNT: a page-load dedupe hid a second
+  // hidden-tab or park refusal for the rest of that load, and the one row that
+  // survived could name the earlier reason. Every exit writes a row with its
+  // own ordinal. Logging can never change the guarded value or the exit it
+  // describes. The guard lines below keep their original text so the suites
+  // that mutate them still reach the same branch.
+  const KO_NATIVE_PAUSE_REFUSED = new Map();
+  function nativePauseRefuse(where, why) {
+    const key = `${where}|${why}`;
+    const n = (KO_NATIVE_PAUSE_REFUSED.get(key) || 0) + 1;
+    KO_NATIVE_PAUSE_REFUSED.set(key, n);
+    try { adLog('native-pause-refused', { where, why, n }); } catch { /* logging never decides */ }
+  }
+  // The 2026-11-29 report is three clock moves in one episode: a 2-3 s rewind
+  // on take-over, a freeze, then a forward jump to the live edge. A clock move
+  // we REFUSE is still a decision, so it gets the same counted row the pause
+  // guard writes (`nativeStallRefuse` shape in content.js). Logging cannot
+  // change the guarded value: every exit below returns the same value it did
+  // before this helper existed.
+  const KO_NATIVE_CLOCK_REFUSED = new Map();
+  function nativeClockRefuse(where, why, data) {
+    const key = `${where}|${why}`;
+    const n = (KO_NATIVE_CLOCK_REFUSED.get(key) || 0) + 1;
+    KO_NATIVE_CLOCK_REFUSED.set(key, n);
+    try { adLog('native-clock-refused', Object.assign({ where, why, n }, data || {})); } catch { /* logging never decides */ }
+  }
+  // RESUME and PAUSE are different permissions. A hidden tab must never be
+  // started (that is the autoplay bug the owner reported), but pausing an
+  // element that is already playing an ad starts nothing and is the only way
+  // the pod keeps ownership while Twitch's renderer calls play() again. The
+  // only user ownership that refuses a pause is therefore a real user park,
+  // never the hidden-tab resume refusal.
+  function pauseRefusedByUser() {
+    return !!(userPausedInPod || (overlay.pauseBeforeAd && !overlay.coldPreroll));
+  }
   function pauseNativeForHold(v) {
     try {
+      if (!v || v.paused) nativePauseRefuse('pauseNativeForHold', 'no-video-or-paused');
       if (!v || v.paused) return false;
+      if (userResumedHeld()) nativePauseRefuse('pauseNativeForHold', 'user-resumed');
       if (userResumedHeld()) return false; // the user unpaused during a DOM hold
-      if (resumeRefusedByUser(v)) return false; // a user-parked player stays parked
+      if (pauseRefusedByUser()) nativePauseRefuse('pauseNativeForHold', 'user-parked');
+      if (pauseRefusedByUser()) return false; // a user-parked player stays parked
+      if (overlay.handbackWait) nativePauseRefuse('pauseNativeForHold', 'handback-wait');
       if (overlay.handbackWait) return false; // a live hand-back owns this element
       v.pause();
       overlay.selfPausedAt = Date.now();
       return true;
     } catch {
+      nativePauseRefuse('pauseNativeForHold', 'pause-threw');
       return false;
     }
   }
@@ -1173,23 +1289,39 @@
     markAdPark(want);
   }
   function freezeNativeForPod() {
-    const v = mainVideo();
-    if (!v || !v.isConnected) return null;
-    if (userResumedHeld()) return null; // the user unpaused during a DOM hold
-    // A hand-back is waiting for this element to reach HAVE_FUTURE_DATA; pausing
-    // it again would make the wait impossible to satisfy (it is hidden behind
-    // the clean frame for those 3 s, so nothing is audible or visible from it).
-    if (overlay.handbackWait) return null;
-    if (v.paused) return null;
-    if (resumeRefusedByUser(v)) return null; // a user-parked player stays parked
-    markAdPark(true);
+    // The DOM reads in the guards are as fallible as the pause itself: a read
+    // that throws used to leave the tick with neither a freeze nor a row. One
+    // try owns the whole helper, so every exit is either the original guard
+    // value or a logged guard-threw refusal; the inner pause catch keeps its
+    // own reason. Logging never decides the outcome.
     try {
-      v.pause();
+      const v = mainVideo();
+      if (!v || !v.isConnected) nativePauseRefuse('freezeNativeForPod', 'no-video');
+      if (!v || !v.isConnected) return null;
+      if (userResumedHeld()) nativePauseRefuse('freezeNativeForPod', 'user-resumed');
+      if (userResumedHeld()) return null; // the user unpaused during a DOM hold
+      // A hand-back is waiting for this element to reach HAVE_FUTURE_DATA; pausing
+      // it again would make the wait impossible to satisfy (it is hidden behind
+      // the clean frame for those 3 s, so nothing is audible or visible from it).
+      if (overlay.handbackWait) nativePauseRefuse('freezeNativeForPod', 'handback-wait');
+      if (overlay.handbackWait) return null;
+      if (v.paused) nativePauseRefuse('freezeNativeForPod', 'already-paused');
+      if (v.paused) return null;
+      if (pauseRefusedByUser()) nativePauseRefuse('freezeNativeForPod', 'user-parked');
+      if (pauseRefusedByUser()) return null; // a user-parked player stays parked
+      markAdPark(true);
+      try {
+        v.pause();
+      } catch {
+        nativePauseRefuse('freezeNativeForPod', 'pause-threw');
+        return null;
+      }
+      overlay.selfPausedAt = Date.now();
+      return v;
     } catch {
+      nativePauseRefuse('freezeNativeForPod', 'guard-threw');
       return null;
     }
-    overlay.selfPausedAt = Date.now();
-    return v;
   }
   // Pull the clean player back onto the live edge. Bounded to one seek per 2s
   // so a stalling manifest cannot turn into a seek storm. This replaces the
@@ -2157,7 +2289,20 @@
     // runs `adUiHold` (there is no DOM signal to run it), and its own take-over
     // pause is undone by Twitch's ad renderer within a second. Measured in the
     // owner's ring above: 30 s of the native playing under a revealed frame.
-    if (overlay.adActive || overlay.revealed) {
+    if (overlay.adActive && !podCoversPicture()) {
+      // A CLAIM WITHOUT A PICTURE IS NOT OWNERSHIP. Fall through to the hold
+      // path instead of returning `pod-owns`, and name the exit: the owner's
+      // ring had five of those rows with `revealed:false, froze:false` while
+      // the standby that could cover was refused by the mount doors.
+      const pv = freezeNativeForPod();
+      adUiTickSkip('pod-uncovered', {
+        adActive: true,
+        revealed: !!overlay.revealed,
+        standby: !!overlay.standby,
+        frame: !!overlay.frame,
+        froze: !!pv,
+      });
+    } else if ((overlay.adActive || overlay.revealed) && podCoversPicture()) {
       const pv = freezeNativeForPod();
       if (pv) {
         adUiReasserts++;
@@ -2265,7 +2410,19 @@
     // same page load): `ad-ui-on` at ms 130359 with a standby reporting
     // clean/playing at 129899, the whole 36.6 s native (`ad-tick` paused:false,
     // ct 4.7 -> 34.6), and not one `ad-ui-hold` row in a 1200-event ring.
-    if (overlay.adActive || overlay.revealed) {
+    if (overlay.adActive && !podCoversPicture()) {
+      // No painted cover: this hold must still take the native (the frozen
+      // frame is the cover until the clean source can paint), and the exit is
+      // named so the ring cannot read it as a pod that owns the picture.
+      const pv = freezeNativeForPod();
+      adUiTickSkip('pod-uncovered', {
+        adActive: true,
+        revealed: !!overlay.revealed,
+        standby: !!overlay.standby,
+        frame: !!overlay.frame,
+        froze: !!pv,
+      });
+    } else if ((overlay.adActive || overlay.revealed) && podCoversPicture()) {
       // The pod owns the picture: keep the native frozen here too, so the DOM
       // edge does not wait up to 500 ms for the tick (Twitch's ad renderer
       // resumes its own element within that window).
@@ -2350,6 +2507,7 @@
   let lastUserInputEl = null;
   let lastUserInputKind = 'pointer';
   const markUserInput = (e) => {
+    overlay.hiddenPausedAt = 0; // a fresh gesture is evidence about THIS pause
     lastUserInputAt = Date.now();
     lastUserInputKind = e && e.type === 'keydown' ? 'key' : 'pointer';
     lastUserInputEl = e && e.target && e.target.nodeType === 1 ? e.target : null;
@@ -2373,6 +2531,7 @@
       // Our own resume is not a user takeover, but a gesture AFTER it is.
       if (ownPlayAt && Date.now() - ownPlayAt <= 500 && lastUserInputAt <= ownPlayAt) return typeof refuseValue === 'function' ? refuseValue("markUserInput", "ownPlayAt && Date.now() - ownPlayAt <= 500 && lastUserInputAt <= ownPlayAt", undefined) : undefined;
       userPlayAt = Date.now();
+      overlay.hiddenPausedAt = 0; // the tab's pause is over: the user played it
       userPausedInPod = false; // only a fresh user play gives the picture back
       userPauseLogged = false;
       userPauseRefusedLogged = false;
@@ -2475,7 +2634,7 @@
     });
   }
 
-  // The two rows `AGENTS.md` promises and harness/angles.tsv reads. They used
+  // The two rows `AGENTS.md` promises and harness/angulos.tsv reads. They used
   // to have no producer at all: the worker wrote `bypass-msg`, which named
   // none of the evidence fields the verdict needs.
   function emitPodStart(msg, ev) {
@@ -2649,6 +2808,10 @@
   // log row written by a different branch.
   stats.adActive = () => !!overlay.adActive;
   stats.revealed = () => !!overlay.revealed;
+  stats.podCoversPicture = podCoversPicture;
+  stats.resumeRefusalReason = resumeRefusalReason;
+  stats.armResumeWhenVisible = armResumeWhenVisible;
+  stats.userParkedBeforeAd = userParkedBeforeAd;
   // The hand-back wait is only worth anything if the PICTURE is still mounted:
   // the first version of this wait sat after `overlay.frame.remove()` and held
   // an empty screen, which the arm could not see without this seam.
@@ -2666,7 +2829,8 @@
     if (Number.isFinite(selfPauseAgeMs)) overlay.selfPausedAt = Date.now() - selfPauseAgeMs;
     if (clearHold) adUiHeldAt = 0;
     if (clearInput) lastUserInputAt = 0;
-    return { hiddenAt: overlay.hiddenAt, hiddenGapMs: overlay.hiddenGapMs, holdCt: overlay.holdCt, userDvr: overlay.userDvr };
+    return { hiddenAt: overlay.hiddenAt, hiddenGapMs: overlay.hiddenGapMs, holdCt: overlay.holdCt, userDvr: overlay.userDvr,
+      noRewindAt: overlay.noRewindAt, noRewindFrom: overlay.noRewindFrom, noRewindLogged: overlay.noRewindLogged };
   };
   stats.setAdUiDetailForTest = (fn) => { adUiDetailOverride = typeof fn === 'function' ? fn : null; };
   function adUiHoldTarget() {
@@ -2794,6 +2958,21 @@
       // Move back only into a range the element already has. Seeking to an
       // arbitrary seekable point can land in an unbuffered ad-only part and
       // leave readyState 1 (measured on kimkataguiri).
+      // THE OWNER'S 2026-11-29 REPORT: switching to the ad player rewound the
+      // live 2-3 s, it froze, and the normal player then jumped to the edge.
+      // On a USABLE edge a rewind is not a repair, it is the first half of that
+      // skip: it puts the playhead behind the offset the clean picture showed,
+      // and the retry recovery then seeks those seconds back. Only a sentinel
+      // edge (no forward timeline at all) may still rewind into held media.
+      if (target < ct - 0.25 && nativeEdge(v) > 0) {
+        nativeClockRefuse('nudgeNativeToBuffer', 'usable-edge-no-rewind', {
+          from: +ct.toFixed(1), to: +target.toFixed(1), edge: +nativeEdge(v).toFixed(1),
+          lat: +cleanLatTarget().toFixed(1),
+        });
+        overlay.noRewindAt = Date.now();
+        overlay.noRewindFrom = +ct.toFixed(1);
+        return false;
+      }
       if (target < ct - 0.25) {
         v.currentTime = target;
         // EVERY MOVE OF THE CLOCK IS IN THE RING (owner order 2026-11-13: the
@@ -2842,8 +3021,17 @@
     overlay.nativeRecoverTimer = setTimeout(() => {
       overlay.nativeRecoverTimer = 0;
       if (!v.isConnected || overlay.adActive) return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "!v.isConnected || overlay.adActive", undefined) : undefined;
-      if (document.visibilityState && document.visibilityState !== 'visible') return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "document.visibilityState && document.visibilityState !== 'visible'", undefined) : undefined;
-      if (resumeRefusedByUser(v)) return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "resumeRefusedByUser(v)", undefined) : undefined;
+      // A refusal is a decision, so it writes a row. The old bare returns made
+      // the verdict say `no recovery ran` without naming which guard took it
+      // (owner 0.8.140, five hand-backs at the same ct).
+      if (document.visibilityState && document.visibilityState !== 'visible') {
+        adLog('native-recover-deferred', { tag, why: 'hidden-tab', ct: +ct0.toFixed(1), rs: v.readyState });
+        return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "document.visibilityState && document.visibilityState !== 'visible'", undefined) : undefined;
+      }
+      if (resumeRefusedByUser(v)) {
+        adLog('native-recover-refused', { tag, why: 'user-parked', ct: +ct0.toFixed(1), rs: v.readyState });
+        return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "resumeRefusedByUser(v)", undefined) : undefined;
+      }
       const ct = Number(v.currentTime || 0);
       const advanced = ct - ct0;
       if (!v.paused && v.readyState >= 3 && advanced > 0.2) return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "!v.paused && v.readyState >= 3 && advanced > 0.2", undefined) : undefined; // healthy
@@ -2866,6 +3054,20 @@
       // Still frozen with data in hand: the element itself is wedged. Reloading
       // the source is the only recovery left, and on a live stream it lands at
       // the edge - the same thing his manual pause/unpause produced.
+      // A reload on a LIVE element lands at the CURRENT edge. When this element
+      // is behind a usable edge, that is a forward jump over exactly the
+      // seconds the freeze cost - the owner's "skippou" on 2026-11-29. Refuse
+      // with both numbers; the bounded play() retries and Twitch's own refill
+      // close the gap without spending seconds he never saw.
+      const edgeNow = nativeEdge(v);
+      const behindNow = edgeNow > 0 ? edgeNow - ct : 0;
+      if (behindNow > RESUME_GAP_SEC) {
+        nativeClockRefuse('armNativeRecovery', 'no-reload-while-behind', {
+          ct: +ct.toFixed(1), edge: +edgeNow.toFixed(1), behind: +behindNow.toFixed(1),
+          rs: v.readyState,
+        });
+        return typeof refuseValue === 'function' ? refuseValue("armNativeRecovery", "behindNow > RESUME_GAP_SEC", undefined) : undefined;
+      }
       try {
         v.load();
         adLog('native-reload', { tag, ct: +ct.toFixed(1) });
@@ -2880,7 +3082,7 @@
   // visible jump: the owner's ko.adlog 2026-11-11 has three consecutive
   // `native-catchup` rows 13, 17 and 17 s forward after the pod ended
   // ("flicked/glitched ... then advanced and returned").
-  function resumeNative(v, tag, { seek = true } = {}) {
+  function resumeNative(v, tag, { seek = true, noForward = false } = {}) {
     if (!v || !v.isConnected || overlay.handbackWait) return typeof refuseValue === 'function' ? refuseValue("resumeNative", "!v || !v.isConnected || overlay.handbackWait", undefined) : undefined;
     let seekedNow = false;
     try {
@@ -2931,7 +3133,7 @@
       // to the newest frame the element actually holds: seeking past
       // `buffered.end` is a guaranteed stall, and Twitch then yanks the element
       // back to the buffer head, which is the second half of the same flick.
-      if (seek) {
+      if (seek && !noForward) {
         let want = from;
         let why = null;
         const hiddenMs = Math.max(0, Number(overlay.hiddenGapMs || 0));
@@ -3191,8 +3393,8 @@
       // reports more than RESUME_GAP_SEC behind, it is the same deficit the
       // wall clock measured at hand-back: land on the offset the clean player
       // showed, clamped by the runway rule, ONCE per pod.
-      if (!seek && se > 0 && !overlay.edgeRecovered && !overlay.timelineReset
-          && !overlay.userDvr && overlay.hiddenGapMs <= 0) {
+      if (!seek && !noForward && se > 0 && !overlay.edgeRecovered && !overlay.timelineReset
+          && !overlay.userDvr && overlay.hiddenGapMs <= 0 && overlay.noRewindFrom === null) {
         const retryBehind = se - from;
         if (retryBehind > RESUME_GAP_SEC && retryBehind < 3600) {
           const askedWant = Math.max(0, from + retryBehind - cleanLat);
@@ -3234,6 +3436,23 @@
           }
         }
       }
+      else if (!seek && !noForward && se > 0 && overlay.noRewindFrom !== null && !overlay.noRewindLogged) {
+        // The hand-back held this element instead of rewinding it. A retry that
+        // now sees the edge further ahead must NOT spend the frozen seconds as
+        // one seek: that is the owner's skip. Name the ask and the held
+        // position once; the gap closes by playing, not by jumping.
+        const asked = Math.max(0, se - cleanLat);
+        nativeClockRefuse('resumeNative-retry', 'held-no-forward-skip', {
+          from: +from.toFixed(1), to: +asked.toFixed(1), edge: +se.toFixed(1),
+          behind: +(se - from).toFixed(1),
+        });
+        overlay.noRewindLogged = true;
+        adLogState('native-seek-skipped', {
+          why: 'held-no-forward-skip', from: +from.toFixed(1), to: +asked.toFixed(1),
+          buffered: +nativeBufferedEnd(v).toFixed(1), rs: v.readyState,
+          behind: +(se - from).toFixed(1), heldFrom: +overlay.noRewindFrom.toFixed(1),
+        });
+      }
       // readyState 2 with paused=false is still a frozen frame. Nudge behind
       // live and call play() even when the element claims it is not paused.
       //
@@ -3273,6 +3492,7 @@
       behind: edgeNow > 0 ? +(edgeNow - ctNow).toFixed(1) : null,
       selfPaused: selfPausedRecently() ? Math.round((Date.now() - overlay.selfPausedAt) / 100) / 10 : 0,
       userParked: !!overlay.pauseBeforeAd && !overlay.coldPreroll,
+      ...(noForward ? { noForward: true } : {}),
     });
   }
 
@@ -3289,13 +3509,36 @@
   //    the very beginning) is the one case where it is ours.
   // Owner report 2026-11-07: "with a paused Twitch tab in another tab,
   // something unpauses it".
-  function resumeRefusedByUser(v) {
-    if (!v || !v.isConnected) return true;
-    if (document.visibilityState && document.visibilityState !== 'visible') return true;
+  // ONE predicate, one NAME per refusal. The old callers only knew "refused",
+  // so a no-video retry and a genuine user park both reached the same
+  // `resume-deferred` row (whose `why:no-video` was a guess) and armed a
+  // resumer that silently returned. The reason now decides the branch.
+  function resumeRefusalReason(v) {
+    if (!v || !v.isConnected) return 'no-video';
+    if (document.visibilityState && document.visibilityState !== 'visible') return 'hidden-tab';
     // A user pause during the pod and a player parked before it are the same
-    // refusal with one exit, so the census budget does not pay twice.
-    if (userPausedInPod || (overlay.pauseBeforeAd && !overlay.coldPreroll)) return true;
-    return false;
+    // refusal: the user owns that element, now and at the hand-back.
+    if (userPausedInPod || (overlay.pauseBeforeAd && !overlay.coldPreroll)) return 'user-parked';
+    return null;
+  }
+  function resumeRefusedByUser(v) {
+    return !!resumeRefusalReason(v);
+  }
+
+  // A COLD PAGE IS NOT A USER PARK. The owner's ring names every field:
+  // `cold-cover {paused:true, pausedByUs:false}`, `native-handoff
+  // {ct:0.6, holdCt:0.6, st.who.cold:true, st.who.parked:false}` and no
+  // `ad-ui-hold {act:'user-pause'}` / `user-resume` row before he clicked
+  // resume four minutes later (titiltei 2026-11-30). A native paused at ct<1
+  // with no user gesture and no self-pause is the page's own cold start; it is
+  // ours to hand back even when ad chrome is still on screen at pod end.
+  // A user-parked player (ct>=1, a pause in the pod, or a fresh user play) is
+  // still refused by the same predicate, so this widens nothing else.
+  function coldHandbackOwns(v) {
+    if (!v || !v.paused) return false;
+    if (!overlay.coldPreroll || Number(v.currentTime || 0) >= 1) return false;
+    if (userPausedInPod || userResumedHeld()) return false;
+    return true;
   }
 
   // A pod that ends while the tab is hidden leaves the native paused BY US.
@@ -3303,28 +3546,66 @@
   // but leaving it paused when the user comes back is a defect of the same
   // guard: it hands back a frozen player he never paused. One shot, on the next
   // visible tick, and only when the user did not park it himself.
-  function armResumeWhenVisible(v, tag) {
-    if (!v || !v.isConnected) return;
-    if ((overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod) return; // the user parked it
+  function armResumeWhenVisible(v, tag, opts = {}) {
+    // Hidden IS the case this arms for; a missing element or a user park is a
+    // refusal, and must say so instead of returning in silence.
+    if (!v || !v.isConnected) {
+      adLog('resume-deferral-refused', { where: 'armResumeWhenVisible', why: 'no-video', tag });
+      return;
+    }
+    if ((overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod) {
+      adLog('resume-deferral-refused', { where: 'armResumeWhenVisible', why: 'user-parked', tag });
+      return;
+    }
     const onVisible = () => {
-      if (document.visibilityState && document.visibilityState !== 'visible') return typeof refuseValue === 'function' ? refuseValue("onVisible", "document.visibilityState && document.visibilityState !== 'visible'", undefined) : undefined;
+      if (document.visibilityState && document.visibilityState !== 'visible') {
+        adLog('resume-visible-refused', { tag, why: 'still-hidden' });
+        return typeof refuseValue === 'function' ? refuseValue("onVisible", "document.visibilityState && document.visibilityState !== 'visible'", undefined) : undefined;
+      }
       try { document.removeEventListener('visibilitychange', onVisible, true); } catch { /* ignore */ }
-      if (!v.isConnected || overlay.adActive) return typeof refuseValue === 'function' ? refuseValue("onVisible", "!v.isConnected || overlay.adActive", undefined) : undefined;
-      if ((overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod) return typeof refuseValue === 'function' ? refuseValue("onVisible", "(overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod", undefined) : undefined;
-      if (!v.paused) return;
-      adLog('native-resume-visible', { tag, ct: +Number(v.currentTime || 0).toFixed(1) });
-      resumeNative(v, `${tag}+visible`);
+      // Twitch can replace its <video> during a minutes-long hidden gap. The
+      // deferral remembers the pod's element, but the RESUME goes to the
+      // element that is connected now, so the user does not come back to a
+      // frozen picture behind a detached node.
+      const current = typeof mainVideo === 'function' ? mainVideo() : null;
+      const target = current && current.isConnected ? current : v;
+      if (!target || !target.isConnected || overlay.adActive) {
+        adLog('resume-visible-refused', { tag, why: overlay.adActive ? 'new-pod' : 'no-video' });
+        return typeof refuseValue === 'function' ? refuseValue("onVisible", "!target || !target.isConnected || overlay.adActive", undefined) : undefined;
+      }
+      if ((overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod) {
+        adLog('resume-visible-refused', { tag, why: 'user-parked' });
+        return typeof refuseValue === 'function' ? refuseValue("onVisible", "(overlay.pauseBeforeAd && !overlay.coldPreroll) || userPausedInPod", undefined) : undefined;
+      }
+      if (!target.paused) return;
+      adLog('native-resume-visible', { tag, ct: +Number(target.currentTime || 0).toFixed(1) });
+      resumeNative(target, `${tag}+visible`, opts);
     };
     try { document.addEventListener('visibilitychange', onVisible, true); } catch { /* ignore */ }
   }
 
   function resumeNativeIfAllowed(v, tag, opts) {
-    if (!v || !v.isConnected || overlay.handbackWait) return;
+    if (overlay.handbackWait) {
+      adLog('resume-deferral-refused', { where: 'resumeNativeIfAllowed', why: 'handback-wait', tag });
+      return;
+    }
+    if (!v || !v.isConnected) {
+      adLog('resume-deferral-refused', { where: 'resumeNativeIfAllowed', why: 'no-video', tag });
+      return;
+    }
     if (overlay.adActive) return;
     if (overlay.frame && !overlay.standby) return;
-    if (resumeRefusedByUser(v)) {
-      // Only the visibility half is deferrable; a user-parked element never is.
-      if (!(overlay.pauseBeforeAd && !overlay.coldPreroll) && !userPausedInPod) armResumeWhenVisible(v, tag);
+    // Only the visibility half is deferrable: a missing element cannot be armed,
+    // and a user-parked element must never be started for him. All three exits
+    // now name themselves, so the ring cannot read a false deferral.
+    const refusal = resumeRefusalReason(v);
+    if (refusal === 'hidden-tab') {
+      adLog('resume-deferred', { tag, why: 'hidden-tab', ct: +Number(v.currentTime || 0).toFixed(1) });
+      armResumeWhenVisible(v, tag, opts);
+      return;
+    }
+    if (refusal === 'user-parked') {
+      adLog('resume-refused', { tag, why: 'user-parked', ct: +Number(v.currentTime || 0).toFixed(1) });
       return;
     }
     resumeNative(v, tag, opts);
@@ -3668,18 +3949,39 @@
       // CURRENT intent — including an unmute made during the pod.
       restoreNativeVideos();
       const v = overlay.video && overlay.video.isConnected ? overlay.video : mainVideo();
-      if (v && !revealedAd) {
+      // A normal cold preroll keeps its edge-3 hand-back. Only a pod that ended
+      // while ad chrome still covered the picture needs the no-forward resume.
+      const coldHandback = !!revealedAd && coldHandbackOwns(v);
+      if (v && (!revealedAd || coldHandback)) {
         // Hand back NOW, not at the 300ms retry: the frame is still mounted and
         // adActive is still set at this point, so the lifecycle gate would
         // refuse this call and leave a frozen native for another 300ms (the
         // "player comes back and then jumps" half of the owner's report). Only
         // the user-intent guard applies here.
-        if (!resumeRefusedByUser(v)) resumeNative(v, 'ad-end');
-        else if (!(overlay.pauseBeforeAd && !overlay.coldPreroll)) armResumeWhenVisible(v, 'ad-end');
+        const refusal = resumeRefusalReason(v);
+        if (!refusal) {
+          if (coldHandback) resumeNative(v, 'cold-handback', { seek: false, noForward: true });
+          else resumeNative(v, 'ad-end');
+        } else if (refusal === 'hidden-tab') {
+          // A hidden pod end defers, it does not abandon the native. Name the
+          // branch: the five owner hand-backs had neither a resume nor a row.
+          adLog('resume-deferred', {
+            tag: 'ad-end',
+            why: 'hidden-tab',
+            ct: +Number(v.currentTime || 0).toFixed(1),
+          });
+          armResumeWhenVisible(v, 'ad-end', coldHandback ? { seek: false, noForward: true } : undefined);
+        } else if (refusal === 'no-video') {
+          // Nothing to arm: claiming a deferral here left a silent, frozen
+          // hand-back. The row states the missing element instead.
+          adLog('resume-deferral-refused', { where: 'ad-end', why: 'no-video', tag: 'ad-end' });
+        } else {
+          adLog('resume-refused', { tag: 'ad-end', why: 'user-parked', ct: +Number(v.currentTime || 0).toFixed(1) });
+        }
         // A hand-back that lands on an element with nothing in front of its
         // playhead stays frozen until something unsticks it. That something used
         // to be the owner's own pause/unpause click; this watcher replaces it.
-        if (!resumeRefusedByUser(v)) armNativeRecovery(v, 'ad-end');
+        if (!refusal) armNativeRecovery(v, 'ad-end');
         // Retries resume, they do not seek: `seek: false`. Each seek after the
         // hand-back was a visible jump (measured 2026-11-11: three catchups of
         // 13, 17 and 17 s in the five seconds after ad-end).
@@ -3687,11 +3989,11 @@
           // A new *hidden standby* must not block the native resume retries;
           // only a visible/held ad overlay should. Measured: starting the new
           // standby at ~1s prevented the 1200ms retry and left Twitch paused.
-          resumeNativeIfAllowed(v, '300ms', { seek: false });
+          resumeNativeIfAllowed(v, '300ms', { seek: false, noForward: coldHandback });
         }, 300);
-        setTimeout(() => resumeNativeIfAllowed(v, '1200ms', { seek: false }), 1200);
-        setTimeout(() => resumeNativeIfAllowed(v, '2500ms', { seek: false }), 2500);
-        setTimeout(() => resumeNativeIfAllowed(v, '4000ms', { seek: false }), 4000);
+        setTimeout(() => resumeNativeIfAllowed(v, '1200ms', { seek: false, noForward: coldHandback }), 1200);
+        setTimeout(() => resumeNativeIfAllowed(v, '2500ms', { seek: false, noForward: coldHandback }), 2500);
+        setTimeout(() => resumeNativeIfAllowed(v, '4000ms', { seek: false, noForward: coldHandback }), 4000);
         // A stalled clean overlay can leave Twitch's native player parked at
         // the live edge, paused, with no forward buffer. Four one-shot retries
         // are not enough: measured 2026-10-23 `jynxzi` stayed paused for ~7s
@@ -3709,7 +4011,7 @@
             const nv = mainVideo();
             if (!nv || !nv.isConnected) return typeof refuseValue === 'function' ? refuseValue("stopAdOverlay", "!nv || !nv.isConnected", undefined) : undefined;
             if (!nv.paused && nv.readyState >= 3) return typeof refuseValue === 'function' ? refuseValue("stopAdOverlay", "!nv.paused && nv.readyState >= 3", undefined) : undefined;
-            resumeNativeIfAllowed(nv, 'watch');
+            resumeNativeIfAllowed(nv, 'watch', coldHandback ? { noForward: true } : undefined);
           }, 1000);
         }
       }
@@ -3771,7 +4073,7 @@
     if (wasStandby && String(reason || '') === 'standby-timeout') requestStandby(800, false, 'standby-timeout');
   }
 
-  function revealOverlay(reason) {
+  function revealOverlay(reason, opts = {}) {
     if (!overlay.frame) return typeof refuseValue === 'function' ? refuseValue("revealOverlay", "!overlay.frame", undefined) : undefined;
     try { clearTimeout(overlay.adoptTimer); } catch { /* ignore */ }
     overlay.adoptTimer = 0;
@@ -3894,7 +4196,12 @@
       overlay.unmuteTried = false;
       overlay.unmuteTries = 0;
       // ...and the native stops in the same tick: see freezeNativeForPod().
-      const frozen = freezeNativeForPod();
+      // EXCEPT when this cover is raised for a user who just played the native.
+      // That gesture is his: a second pause is the "ficou pausando o anuncio
+      // toda hora que eu tentava despausar" defect. The audio claim above still
+      // moves sound to the visible clean surface, so the ad underneath is
+      // covered and silent without fighting his play.
+      const frozen = opts.noFreeze ? null : freezeNativeForPod();
       if (frozen) adLog('native-pod-freeze', { ct: +Number(frozen.currentTime || 0).toFixed(1), rs: frozen.readyState });
       // ...and the frame is COMMANDED in that same tick, unconditionally. The
       // command is diffed against what this frame was last told, and a standby
@@ -4111,11 +4418,13 @@
       return;
     }
     if (overlay.frame) {
-      // A warm standby never replaces a visible frame. An explicit source
-      // switch is the one door that may, even when the new frame is a standby
-      // arriving during a hand-back wait (its frame is not ours to tear down).
-      if (standby && !switchSource) return;
-      if (switchSource) {
+      // A warm standby never replaces a COVERING frame. A frame that was never
+      // revealed is not a cover: the standby that can actually paint the ad
+      // must be able to take its place, using the same source-switch teardown
+      // (no orphaned iframe, no second player on screen).
+      const replaceUncovered = !!standby && !switchSource && !podCoversPicture();
+      if (standby && !switchSource && !replaceUncovered) return;
+      if (switchSource || replaceUncovered) {
         // 0.8.17: the old hls.js instance can stay stuck in Buffering after an
         // ad-only playlist (measured on necros). Build a fresh iframe for the
         // replacement source; this resets the MediaSource instead of calling
@@ -4749,6 +5058,27 @@
                 adLog('standby-play', { ms: base ? Date.now() - base : null });
               }
             }
+            // THE USER TOOK BACK THE NATIVE, NOT THE AD. `adUiRelease()` ends
+            // our hold on his play while the ad UI is still on screen. A warm
+            // standby is the clean fallback for exactly that window: raise it
+            // NOW, with no freeze, so the picture and the audio claim move to
+            // the clean surface while the element he resumed keeps playing.
+            // The recorder's `rec.ad` is the same DOM evidence that writes the
+            // ad-tick rows; the visibility guard is the one every hand-back
+            // deferral uses. A frame far behind live is left hidden instead of
+            // showing a delayed picture that would need its own seek.
+            if (wasPlaying && rec.ad && userResumedHeld() && !overlay.handbackWait
+              && document.visibilityState === 'visible'
+              && Number(overlay.lastSt.lat) <= cleanLatTarget() + 1.5) {
+              const nv = mainVideo();
+              adLog('standby-cover-after-resume', {
+                ct: nv ? +Number(nv.currentTime || 0).toFixed(1) : null,
+                pos: +Number(m.st.pos || 0).toFixed(1),
+                lat: +Number(m.st.lat || 0).toFixed(1),
+                sinceResumeMs: Date.now() - adUiUserResumeAt,
+              });
+              revealOverlay('user-resume', { noFreeze: true });
+            }
             return;
           }
           // The clean player is actually running: now it is safe to cover the
@@ -4951,13 +5281,24 @@
           const pc = pageChannel();
           if (sc && pc && sc !== pc) stopAdOverlay('standby-channel-change');
         }
-        if (overlay.frame && !overlay.standby) {
+        if (overlay.frame && !overlay.standby && podCoversPicture()) {
           try { clearTimeout(overlay.adEndTimer); } catch { /* ignore */ }
           overlay.adEndTimer = 0;
           overlay.adEndTries = 0;
           return;
         }
-        if (overlay.held) return;
+        // A minted-but-unrevealed frame is not a pod: let the standby door
+        // replace it instead of declaring ownership over an uncovered ad.
+        if (overlay.adActive && !podCoversPicture()) {
+          adUiTickSkip('pod-uncovered', {
+            adActive: true,
+            revealed: !!overlay.revealed,
+            standby: !!overlay.standby,
+            frame: !!overlay.frame,
+            froze: false,
+          });
+        }
+        if (overlay.held && podCoversPicture()) return;
         // Warm standby: do NOT rewind the native. 0.8.26 rewound 5s here and
         // the user saw the live jump ~4s backwards right before the swap. The
         // standby is already at the live edge; the swap itself is 1-2ms.
@@ -4990,7 +5331,7 @@
         // misread is the freeze: `resumeRefusedByUser()` then refused every
         // resume, and the picture stayed stopped until he clicked pause/unpause
         // (owner report 2026-11-15). The self-pause stamp is the difference.
-        overlay.pauseBeforeAd = !!v.paused && !selfPausedRecently() && !overlay.coldPreroll;
+        overlay.pauseBeforeAd = userParkedBeforeAd(v);
         // The pod's cost, measured rather than assumed. Every pod freezes the
         // native (0.8.51 hold) and the clean picture is ~9 s behind the edge
         // while it is up (measured 2026-11-11 on buzzyi_: `overlay-catchup
@@ -5008,6 +5349,9 @@
         overlay.userDvr = overlay.holdBehind > POD_RECOVER_MIN && overlay.holdCt > POD_RECOVER_MIN;
         overlay.hiddenGapMs = 0; // a gap BEFORE the pod is not a freeze
         overlay.timelineReset = false;
+        overlay.noRewindAt = 0;
+        overlay.noRewindFrom = null;
+        overlay.noRewindLogged = false;
         overlay.edgeRecovered = false;
         overlay.playlistPodAt = overlay.playlistPodAt || overlay.holdAt;
         // A cold preroll is the ONLY case where a paused native is ours to
@@ -5061,7 +5405,8 @@
           // A paused video keeps its last decoded frame on screen, so the hold
           // freezes the live picture instead of replacing it with black, and
           // the ad is not watched because the player is stopped.
-          try { pauseNativeForHold(v); } catch { /* ignore */ }
+          let pausedByUs = false;
+          try { pausedByUs = pauseNativeForHold(v); } catch { /* ignore */ }
           try {
             if (overlay.cover) {
               overlay.cover.textContent = 'sem anúncio · carregando a live…';
@@ -5072,6 +5417,7 @@
             reason: 'ad-hold',
             painted: 'panel',
             paused: !!v.paused,
+            pausedByUs, // the ring can now tell our hold from a page that parked itself
             ct: +Number(v.currentTime || 0).toFixed(1),
           });
           overlay.coldCoverAt = Date.now();
@@ -5112,7 +5458,7 @@
             adoptNativeMute(nv);
             if (nv) {
               overlay.nativeLat = nativeLatency(nv);
-              overlay.pauseBeforeAd = !!nv.paused && !selfPausedRecently();
+              overlay.pauseBeforeAd = userParkedBeforeAd(nv);
               overlay.coldPreroll = !!nv.paused && Number(nv.currentTime || 0) < 1;
             }
           }
@@ -5179,8 +5525,11 @@
         }
         // A cold-cover pod has NO frame: its clean source is what ends the
         // cover, so a standby minted after ad-hold must mount while it is held.
-        // A pod with a frame still refuses a second overlay.
-        if ((overlay.held || overlay.adActive) && overlay.frame) return;
+        // A claimed pod with a FRAME still refuses a second standby only when
+        // that frame is the picture. A minted-but-unrevealed frame is not a
+        // cover: the incoming clean source is what will cover the ad, so it
+        // must be allowed to replace it.
+        if ((overlay.held || overlay.adActive) && overlay.frame && podCoversPicture()) return;
         if (document.visibilityState !== 'visible') return;
         if (!standbyLife.urlAt) {
           standbyLife.urlAt = Date.now();

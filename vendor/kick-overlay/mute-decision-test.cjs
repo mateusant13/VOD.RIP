@@ -25,10 +25,15 @@
 const fs = require('fs');
 const path = require('path');
 const clock = require('../_tools/test-clock.cjs');
+const nodeAssert = require('assert');
 
-const AD = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
-const AUDIO = fs.readFileSync(path.join(__dirname, 'ko-audio.js'), 'utf8');
-const BRIDGE = fs.readFileSync(path.join(__dirname, 'adblock-bridge.js'), 'utf8');
+// The checkout is CRLF; extraction/mutation anchors below are LF literals.
+const AD = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8').replace(/\r\n/g, '\n');
+const AUDIO = fs.readFileSync(path.join(__dirname, 'ko-audio.js'), 'utf8').replace(/\r\n/g, '\n');
+const BRIDGE = fs.readFileSync(path.join(__dirname, 'adblock-bridge.js'), 'utf8').replace(/\r\n/g, '\n');
+// W2-76: the mute/volume writer itself lives in content.js, so the arbiter arm
+// below compiles the real sender slice instead of trusting a stand-in.
+const CONTENT = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const PRE_FIX_MUTATION = [
   'muted: !!(it.muted || policy.has(surface) || visibleNow() !== surface),',
@@ -76,15 +81,19 @@ function compile(source, name) {
 }
 
 // ---- the world ------------------------------------------------------------
-// makeWorld({ audioSource, adSource, autoLoad }) — `adSource`/`autoLoad` exist so
-// the negative arms of ad-time-continuity-test.cjs can run mutated copies of the
-// ad path through the SAME world.
+// makeWorld({ audioSource, adSource, autoLoad, ytWriter }) — `adSource`/
+// `autoLoad` exist so the negative arms of ad-time-continuity-test.cjs can run
+// mutated copies of the ad path through the SAME world; `ytWriter` lets the
+// W2-76 arm install content.js's real registered writer instead of a stand-in.
 function makeWorld(opts, extra) {
   // Positional form (source, opts) is the historical makePage() signature.
   const o = typeof opts === 'string' ? Object.assign({}, extra || {}, { adSource: opts }) : opts || {};
   const audioSource = o.audioSource || AUDIO;
   const adSource = o.adSource || AD;
   const autoLoad = o.autoLoad !== false;
+  const ytWriter = typeof o.ytWriter === 'function'
+    ? o.ytWriter
+    : (s) => layerSent.push({ surface: 'yt', ...s });
   const sent = []; // commands the ad path posts into its clean frame
   const layerSent = []; // commands the content-script stand-in posts to kick/yt
   const adLogs = [];
@@ -389,7 +398,7 @@ function makeWorld(opts, extra) {
   // the two overlay layers are command surfaces.
   audio.registerNative('twitch', { elements: () => (extraVideos.length ? [video, ...extraVideos] : [video]), main: () => video });
   audio.register('kick', { write: (s) => layerSent.push({ surface: 'kick', ...s }) });
-  audio.register('yt', { write: (s) => layerSent.push({ surface: 'yt', ...s }) });
+  audio.register('yt', { write: ytWriter });
   audio.setVisible('twitch');
   audio.apply();
 
@@ -540,6 +549,9 @@ function makeWorld(opts, extra) {
     attrMuted() {
       return docEl.getAttribute('data-ko-audio-m');
     },
+    attrPolicy() {
+      return String(docEl.getAttribute('data-ko-audio-policy') || '');
+    },
     logs: () => adLogs,
   };
   return api;
@@ -591,6 +603,36 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
+// ---- W2-76: the real content.js yt writer ----------------------------------
+// `ytCmd` is playback-only; `ytAudioWrite` is the function audioBoot registers
+// with ko-audio.js. Compiling the real slice lets this arm measure the shipped
+// sender, not a stand-in. The mutation below restores the three deleted direct
+// sends, so the arm fails if a future edit re-opens the bypass.
+function contentWriter(source) {
+  const cmd = /\nfunction ytCmd\(cmd, arg\) \{[\s\S]*?\n\}\n/.exec(source);
+  const write = /\nfunction ytAudioWrite\(s\) \{[\s\S]*?\n\}\n/.exec(source);
+  if (!cmd || !write) throw new Error('content.js yt writer slice not found');
+  const calls = [];
+  const factory = new Function('ytSend', `${cmd[0]}${write[0]}\nreturn { ytCmd, ytAudioWrite };`);
+  return Object.assign(factory((o) => calls.push({ ...o })), { calls, cmdSource: cmd[0] });
+}
+
+function restoreDirectWrites(source) {
+  const head = "function ytCmd(cmd, arg) {\n  switch (cmd) {\n";
+  const cases = [
+    "    case 'mute': return ytSend({ t: 'mute', m: arg === undefined ? true : !!arg });",
+    "    case 'unmute': return ytSend({ t: 'mute', m: false });",
+    "    case 'setVolume': return ytSend({ t: 'volume', v: arg });",
+    '',
+  ].join('\n');
+  const ready = "        // forget('yt') + apply() above already re-sent the derived state to the\n"
+    + "        // NEW frame through the registered writer; no direct mute here.\n"
+    + "        ytSend({ t: 'pause' });";
+  const direct = "        ytCmd('mute'); // mutant: the old direct frame write\n"
+    + "        ytSend({ t: 'pause' });";
+  return source.replace(head, head + cases).replace(ready, direct);
+}
+
 async function main() {
   // ---- 0: the swap carries the mute (owner 2026-11-12) ------------------
   {
@@ -601,21 +643,33 @@ async function main() {
   {
     const page = makeWorld();
     await runPod(page, { mutedBeforeAd: true });
+    const audible = makeWorld();
+    await runPod(audible, { mutedBeforeAd: false });
+    audible.frameMsg(healthySt({ muted: false })); // the frame reports itself audible, not an autoplay retry
     check('a muted user is not unmuted at reveal', () => {
       assert(page.frame && page.frame.removed === false, 'clean frame was removed instead of revealed');
       assert(page.attrMuted() === '1', `authority published muted=${page.attrMuted()} for a muted user`);
       assert(!page.muteSent().includes(false), `sent mute:false -> ${JSON.stringify(page.muteSent())}`);
     });
     check('a muted user sees the click-to-sound badge', () => {
+      const heard = page.audio.visible();
+      nodeAssert.strictEqual(page.audio.wanted(heard).muted, true, 'precondition: the law says the muted user is silent');
       assert(/clique para som/.test(page.badge.textContent), `badge text: ${page.badge.textContent}`);
+      const aud = audible.audio.visible();
+      nodeAssert.strictEqual(audible.audio.wanted(aud).muted, false, 'precondition: the law says the other user is audible');
+      assert(!/clique para som/.test(audible.badge.textContent),
+        `badge offered click-to-sound to an audible surface: ${audible.badge.textContent}`);
     });
     check('a click elsewhere on the page does not unmute a muted user', () => {
       page.clickDocument();
       assert(!page.muteSent().includes(false), 'a generic page click restored the audio');
     });
     check('an explicit badge click unmutes the player and persists the choice', () => {
+      const heard = page.audio.visible();
+      nodeAssert.strictEqual(page.audio.wanted(heard).muted, true, 'precondition: the law had the heard surface muted');
       page.clickBadge();
-      assert(page.muteSent().includes(false), 'the badge click did not unmute');
+      nodeAssert.strictEqual(page.audio.wanted(heard).muted, false, 'the arbiter still derives a mute after the badge click');
+      nodeAssert.strictEqual(page.muteSent().slice(-1)[0], false, 'the last command to the frame still silences it');
       assert(page.audio.intent('twitch').muted === false, 'the unmute was not recorded as intent');
     });
     check('ad-end hands the native back at the intent the user set DURING the pod', () => {
@@ -743,6 +797,11 @@ async function main() {
       assert(!!claim, 'no audio-claim line');
       assert(!!claim.d.wanted, 'the claim does not say what it is silencing');
       assert(!!claim.d.intents, 'the claim does not publish the table it derives from');
+      const heard = page.audio.visible();
+      nodeAssert.deepStrictEqual(claim.d.wanted, page.audio.wanted(heard),
+        `claim=${JSON.stringify(claim.d.wanted)} law=${JSON.stringify(page.audio.wanted(heard))}`);
+      nodeAssert.strictEqual(page.audio.wanted(heard).muted, false, 'the heard frame is audible by law');
+      nodeAssert.strictEqual(page.audio.wanted('twitch').muted, true, 'the claim must silence the covered page by law');
     });
   }
 
@@ -1687,6 +1746,69 @@ async function main() {
     });
   }
 
+  // ---- 9b: W2-76, a user gesture reaches the arbiter and ONLY its writer
+  // sends the yt layer's mute/volume. The old shape let a playback command
+  // (`ytCmd('mute')`, `ytCmd('setVolume')`) write the frame without the
+  // arbiter's sent[] diff memory, so a later apply() skipped the re-send. ----
+  {
+    const writer = contentWriter(CONTENT);
+    const page = makeWorld({ ytWriter: writer.ytAudioWrite });
+    page.audio.setVisible('yt'); // the layer the user is about to mute
+    writer.calls.length = 0;
+    const logFrom = page.logs().length;
+    // A certified volume gesture on the native control: the arbiter reads the
+    // volumechange, then transfers it to the heard (yt) surface.
+    const muteControl = { tagName: 'DIV', getAttribute: (k) => (k === 'aria-label' ? 'Mute' : null) };
+    page.clickDocumentTarget(muteControl);
+    page.video.muted = true;
+    page.video.volume = 0.73;
+    page.document.fire({ type: 'volumechange', target: page.video });
+
+    check('a user gesture reaches the arbiter and the registered yt writer sends the state', () => {
+      const lines = page.logs().slice(logFrom)
+        .filter((l) => l.ev === 'audio-intent' && l.d.origin === 'user:pointer->visible');
+      assert(lines.length === 1, `gesture-to-arbiter intent lines: ${lines.length}`);
+      assert(page.audio.intent('yt').muted === true, 'the gesture did not set the heard layer intent');
+      const mutes = writer.calls.filter((m) => m.t === 'mute');
+      const volumes = writer.calls.filter((m) => m.t === 'volume');
+      assert(mutes.length === 1 && mutes[0].m === true,
+        `registered writer mute calls: ${JSON.stringify(writer.calls)}`);
+      assert(volumes.length === 1 && Math.abs(volumes[0].v - 0.73) < 0.001,
+        `registered writer volume calls: ${JSON.stringify(writer.calls)}`);
+    });
+
+    check('ytCmd has no mute/volume cases: only the registered writer can send them', () => {
+      assert(!/case\s+['"](?:mute|unmute|setVolume)['"]/.test(writer.cmdSource),
+        `ytCmd still sends audio: ${writer.cmdSource}`);
+      assert(/audio\.register\('yt',\s*\{\s*write:\s*ytAudioWrite\s*\}\s*\)/.test(CONTENT),
+        'the yt sender is not installed as the arbiter writer');
+      assert(!/\n\s*ytCmd\('mute'\);/.test(CONTENT), 'a playback path still sends a direct mute');
+      const before = writer.calls.length;
+      writer.ytCmd('mute', true);
+      writer.ytCmd('setVolume', 0.42);
+      assert(writer.calls.length === before, `a non-arbiter caller wrote the frame: ${JSON.stringify(writer.calls)}`);
+    });
+  }
+  {
+    const mutant = restoreDirectWrites(CONTENT);
+    check('W2-76 mutation: the old direct writes are restored', () => {
+      assert(mutant !== CONTENT, 'the direct-write mutation did not apply — it measures nothing');
+      assert(/case 'mute'/.test(contentWriter(mutant).cmdSource), 'the old ytCmd mute case was not restored');
+      assert(/\n\s*ytCmd\('mute'\);/.test(mutant), 'the old frame-ready direct mute was not restored');
+    });
+    const bypass = contentWriter(mutant);
+    bypass.calls.length = 0;
+    bypass.ytCmd('mute', true);
+    bypass.ytCmd('setVolume', 0.42);
+    check('RED: restored direct writes let a non-arbiter caller write the frame', () => {
+      assert(bypass.calls.length === 2, `direct probe commands: ${JSON.stringify(bypass.calls)}`);
+      assert(bypass.calls[0].t === 'mute' && bypass.calls[0].m === true,
+        `direct mute missing: ${JSON.stringify(bypass.calls)}`);
+      assert(bypass.calls[1].t === 'volume' && Math.abs(bypass.calls[1].v - 0.42) < 1e-9,
+        `direct volume missing: ${JSON.stringify(bypass.calls)}`);
+    });
+  }
+
   // ---- 10: negative arm. The detector must see a broken authority. -------
   {
     const mutated = AUDIO.split(PRE_FIX_MUTATION[0]).join(PRE_FIX_MUTATION[1]);
@@ -1714,7 +1836,7 @@ function antiVacuity(actual, expected) {
   }
   console.log(`ANTI-VACUITY suite=mute-decision checks=${actual} expected=${expected}`);
 }
-antiVacuity(checks.length, 95);
+antiVacuity(checks.length, 99);
   console.log(`COMPILE cache ${COMPILE_CACHE_ON ? 'on' : 'off'} hits=${compileStats.hits} misses=${compileStats.misses} max=${COMPILE_CACHE_MAX}`);
   console.log(`RESULT ${failed.length ? 'FAIL' : 'PASS'} mute-decision checks=${checks.length} failed=${failed.length}`);
   process.exit(failed.length ? 1 : 0);

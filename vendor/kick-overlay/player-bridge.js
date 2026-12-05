@@ -453,6 +453,7 @@ if (HLS_MODE) {
       if (V.buffered && V.buffered.length) buffered = V.buffered.end(V.buffered.length - 1) - pos;
     } catch { /* not ready */ }
     return {
+      ts: Date.now(), // age of THIS sample; the content pill must not outlive it
       state,
       paused: V.paused,
       muted: V.muted,

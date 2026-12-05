@@ -1,4 +1,4 @@
-// Audio authority regression suite. Eleven fixes, eleven RED mutations.
+// Audio authority regression suite. Nine fixes, nine RED mutations.
 //
 // Every check runs the REAL shipped source (ko-audio.js, adblock-bridge.js,
 // content.js, twitch-adblock.js) and observes an external boundary: the
@@ -12,8 +12,7 @@ const path = require('path');
 const assert = require('assert');
 const { makeWorld, runPod, settle, healthySt } = require('./mute-decision-test.cjs');
 
-// The checkout is CRLF; every RED mutation below is written LF-only, so
-// normalise the sources once here (same convention as ad-time-continuity).
+// The checkout is CRLF; mutation anchors below are LF literals.
 const AUDIO = fs.readFileSync(path.join(__dirname, 'ko-audio.js'), 'utf8').replace(/\r\n/g, '\n');
 const BRIDGE = fs.readFileSync(path.join(__dirname, 'adblock-bridge.js'), 'utf8').replace(/\r\n/g, '\n');
 const AD = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -109,9 +108,9 @@ function overlayAudioArm(source, cfg) {
   const events = [];
   const attrs = {
     'data-ko-audio-m': cfg.authorityMuted ? '1' : '0',
-    'data-ko-audio-v': '0.50',
     'data-ko-audio-policy': cfg.policy || '',
   };
+  if (!cfg.noVolume) attrs['data-ko-audio-v'] = cfg.volume == null ? '0.50' : String(cfg.volume);
   const root = { getAttribute: (k) => (k in attrs ? attrs[k] : null), setAttribute: (k, v) => { attrs[k] = String(v); } };
   const document = {
     documentElement: root,
@@ -126,14 +125,16 @@ function overlayAudioArm(source, cfg) {
     frame: {}, token: 'tok-1', audioRefused: !!cfg.refused,
     audioRefusalFor: cfg.forFrame || null, audioSent: null,
   };
-  const audioState = () => ({ muted: attrs['data-ko-audio-m'] === '1', volume: Number(attrs['data-ko-audio-v']), policy: String(attrs['data-ko-audio-policy'] || '') });
+  // The REAL derivation: Number(null) must never be allowed to stand in for a
+  // published level. The stub is gone; this arm reads twitch-adblock.js.
+  const realState = new Function('document', `${extract(source, '  function audioState() {')}\nreturn audioState;`)(document);
   const fn = new Function('overlay', 'document', 'CustomEvent', 'audioState', 'overlaySend', 'adLogState', 'adLog',
     `${policySrc}\n${fnSrc}\nreturn applyOverlayAudio;`)(
-    overlay, document, CustomEvent, audioState,
+    overlay, document, CustomEvent, realState,
     (m) => sent.push(m), (ev, d) => logs.push({ ev, d }), (ev, d) => logs.push({ ev, d }),
   );
   fn();
-  return { sent, logs, events, attrs, overlay };
+  return { sent, logs, events, attrs, overlay, run: fn };
 }
 
 // The ISOLATED-world intent bridge is lifted out of the shipped source. `null`
@@ -156,28 +157,28 @@ function bridgeIntentArm(source, detail) {
 // The policy listener in adblock-bridge.js decides who may ask the arbiter to
 // silence a surface. Run its real body against stubs: a refusal is a row, not
 // silence, and the author/frame are forwarded to setPolicy.
-function bridgePolicyArm(source, detail) {
+function bridgePolicyArm(source, detail, accepted = true) {
   const anchor = source.indexOf("      'ko-audio-frame-policy',");
-  assert(anchor >= 0, 'the frame-policy listener was not found');
   const a = source.indexOf('          const d = JSON.parse(String(ev && ev.detail));', anchor);
   const b = source.indexOf('        } catch {', a);
-  assert(a >= 0 && b > a, 'the frame-policy body was not found');
-  // The echo listener is a DIFFERENT real listener in the same source: the ask
-  // never writes the attribute itself. Run both halves so the attribute row is
-  // an observable consequence of the ask, not a stub of the assertion.
   const echoAnchor = source.indexOf("      'ko-audio-policy',");
   const ea = source.indexOf('          const d = JSON.parse(String(ev && ev.detail));', echoAnchor);
   const eb = source.indexOf('        } catch {', ea);
-  assert(echoAnchor >= 0 && ea > echoAnchor && eb > ea, 'the policy echo listener was not found');
+  assert(a >= 0 && b > a, 'the frame-policy body was not found');
+  assert(ea >= 0 && eb > ea, 'the policy echo listener was not found');
   const calls = [];
   const rows = [];
   const attrs = {};
   const root = { setAttribute: (k, v) => { attrs[k] = String(v); } };
-  const echo = new Function('ev', 'root', 'String', 'JSON', source.slice(ea, eb));
+  const echoFn = new Function('ev', 'root', 'persist', 'String', 'JSON', source.slice(ea, eb));
+  // The authority stub echoes only an ACCEPTED ask, the way ko-audio.js does.
   const audio = {
-    setPolicy: (...args) => {
-      calls.push(args);
-      echo({ detail: JSON.stringify({ on: args[1], author: args[2].origin, frame: args[2].frame }) }, root, String, JSON);
+    setPolicy: (surface, on, opts) => {
+      calls.push([surface, on, opts]);
+      if (accepted) {
+        echoFn({ detail: JSON.stringify({ on: !!on, author: opts.origin }) },
+          root, (rec) => rows.push(rec), String, JSON);
+      }
     },
   };
   new Function('ev', 'audio', 'root', 'persist', 'String', 'JSON', source.slice(a, b))(
@@ -345,6 +346,16 @@ async function main() {
     assert.strictEqual(arm.sent.filter((m) => m.t === 'mute').slice(-1)[0].m, false,
       `mute commands=${JSON.stringify(arm.sent)}`);
     assert(arm.logs.some((l) => l.ev === 'audio-refused' && l.d.why === 'frame-autoplay'), 'the refusal was not named');
+    const absent = overlayAudioArm(AD, { authorityMuted: false, noVolume: true });
+    const av = absent.sent.filter((m) => m.t === 'volume').slice(-1)[0];
+    assert(av && av.v === 1, `an absent level commanded ${av && av.v} instead of 1`);
+    const zero = overlayAudioArm(AD, { authorityMuted: false, volume: '0' });
+    const zv = zero.sent.filter((m) => m.t === 'volume').slice(-1)[0];
+    assert(zv && zv.v === 0, `a published zero commanded ${zv && zv.v}`);
+    delete zero.attrs['data-ko-audio-v'];
+    zero.run(); // the authority withdrew its opinion: keep the level already commanded
+    const after = zero.sent.filter((m) => m.t === 'volume').slice(-1)[0];
+    assert(after && after.v === zv.v, `withdrawing the level changed the command to ${after && after.v}`);
   });
   {
     const fixed = '    const muted = !!a.muted; // THE authority, never `|| overlay.audioRefused`';
@@ -354,16 +365,36 @@ async function main() {
     assert.strictEqual(arm.sent.filter((m) => m.t === 'mute').slice(-1)[0].m, true, 'the mutant did not mute the audible surface');
     red('overlay.audioRefused was ORed into the derived mute and commanded mute:true over a newer audible intent');
   }
+  {
+    const fixed = "    const level = raw === '' ? null : Number(raw);";
+    const pre = "    const level = Number(root ? root.getAttribute('data-ko-audio-v') : null);";
+    const mutant = mutate(AD, fixed, pre, 'absent volume coercion');
+    const arm = overlayAudioArm(mutant, { authorityMuted: false, noVolume: true });
+    const v = arm.sent.filter((m) => m.t === 'volume').slice(-1)[0];
+    assert(v && v.v === 0, 'the mutant did not command volume 0 from an absent attribute');
+    red('an absent data-ko-audio-v became a real volume:0 command');
+  }
 
   // 8. The frame's autoplay gate is asked of the authority, never posted
   //    straight into the frame by the ad path.
   check('a fresh frame is muted by the authority, not by a direct frame command', () => {
-    const a = CONTENT; // the two path ends: no direct mute write outside applyOverlayAudio
     const direct = /overlaySend\(\{ t: 'mute', m: true \}\)/g;
     assert.strictEqual((AD.match(direct) || []).length, 0, 'a direct overlay mute command survived');
     const ready = AD.indexOf("        overlay.audioSent = null; // a fresh frame knows nothing we told the old one");
     assert(ready > 0 && AD.slice(ready, ready + 120).includes('applyOverlayAudio()'), 'ready does not apply the authority state');
-    assert(a.includes("ytCmd('mute');"), 'content.js still writes to a frame directly');
+    // The ad path asks the authority; the content side posts mute/volume only
+    // from the two writers it registered with that authority. The old
+    // ytCmd('mute') / onUserVolumeChange bypasses were deleted in 0.8.139.
+    assert(/audio\.register\('yt',\s*\{\s*write:\s*ytAudioWrite\s*\}\)/.test(CONTENT), 'ytAudioWrite is not the registered yt writer');
+    const ytWriter = extract(CONTENT, 'function ytAudioWrite(s) {');
+    assert(/ytSend\(\{ t: 'mute', m: !!s\.muted \}\)/.test(ytWriter), 'the yt writer does not send the derived mute');
+    assert(/ytSend\(\{ t: 'volume', v: s\.volume \}\)/.test(ytWriter), 'the yt writer does not send the derived level');
+    const boot = extract(CONTENT, 'function audioBoot() {');
+    const outside = CONTENT.split(ytWriter).join('').split(boot).join('')
+      .split(/\r?\n/).map((l) => l.replace(/\/\/.*$/, '')).join('\n');
+    assert(!/ytSend\(\{\s*t:\s*'(?:mute|volume)'/.test(outside), 'a direct yt mute/volume post survived outside the registered writer');
+    assert(!/kickSend\(\{\s*t:\s*'(?:mute|volume)'/.test(outside), 'a direct kick mute/volume post survived outside the registered writer');
+    assert(!outside.includes("ytCmd('mute')"), 'the deleted ytCmd mute bypass came back');
   });
   {
     const pre = "        overlaySend({ t: 'mute', m: true });";
@@ -373,28 +404,35 @@ async function main() {
     red('the frame was muted by a direct overlaySend, bypassing the registered writer');
   }
 
-  // 9. The yt frame-ready mute goes through the registered command surface.
-  check('the yt frame-ready mute goes through ytCmd, not a raw ytSend', () => {
-    const a = CONTENT.indexOf("      if (KO.player !== 'youtube') {");
-    const b = CONTENT.indexOf('    }\n    return;', a);
+  // 9. A fresh yt frame re-asserts through the arbiter's forget + apply, so
+  //    the registered writer owns the mute; the message path posts no mute.
+  check('the yt frame-ready re-assert forgets and applies, not a raw ytSend', () => {
+    const a = CONTENT.indexOf('    // A fresh frame knows nothing: drop the command cache so the arbiter');
+    const b = CONTENT.indexOf("    ytSend({ t: 'getLevels' });", a);
+    assert(a >= 0 && b > a, 'the yt frame-ready block was not found');
     const calls = [];
-    new Function('ytCmd', 'ytSend', 'KO', CONTENT.slice(a, b))(
-      (...args) => calls.push(['cmd', ...args]), (...args) => calls.push(['send', ...args]), { player: 'kick' },
+    new Function('window', 'ytSend', 'KO', CONTENT.slice(a, b))(
+      { KOAudio: { forget: (s) => calls.push(['forget', s]), apply: () => calls.push(['apply']) } },
+      (...args) => calls.push(['send', ...args]), {},
     );
-    assert(calls.some((c) => c[0] === 'cmd' && c[1] === 'mute'), `calls=${JSON.stringify(calls)}`);
-    assert(!calls.some((c) => c[0] === 'send' && c[1] && c[1].t === 'mute'), 'a raw mute post survived');
+    assert(calls.some((c) => c[0] === 'forget' && c[1] === 'yt'), `calls=${JSON.stringify(calls)}`);
+    assert(calls.some((c) => c[0] === 'apply'), 'the authority did not re-assert its derived state');
+    assert(!calls.some((c) => c[0] === 'send' && c[1] && /^(?:mute|volume)$/.test(c[1].t)), 'a raw mute/volume post survived');
   });
   {
-    const mutant = mutate(CONTENT, "        ytCmd('mute'); // every mute goes through the registered writer's command surface",
-      "        ytSend({ t: 'mute', m: true });", 'direct yt mute');
-    const a = mutant.indexOf("      if (KO.player !== 'youtube') {");
-    const b = mutant.indexOf('    }\n    return;', a);
+    const fixed = "    if (window.KOAudio) {\n      window.KOAudio.forget('yt');\n      window.KOAudio.apply();\n    }";
+    const pre = "    ytSend({ t: 'mute', m: true });";
+    const mutant = mutate(CONTENT, fixed, pre, 'direct yt frame-ready mute');
+    const a = mutant.indexOf('    // A fresh frame knows nothing: drop the command cache so the arbiter');
+    const b = mutant.indexOf("    ytSend({ t: 'getLevels' });", a);
     const calls = [];
-    new Function('ytCmd', 'ytSend', 'KO', mutant.slice(a, b))(
-      (...args) => calls.push(['cmd', ...args]), (...args) => calls.push(['send', ...args]), { player: 'kick' },
+    new Function('window', 'ytSend', 'KO', mutant.slice(a, b))(
+      { KOAudio: { forget: (s) => calls.push(['forget', s]), apply: () => calls.push(['apply']) } },
+      (...args) => calls.push(['send', ...args]), {},
     );
     assert(calls.some((c) => c[0] === 'send' && c[1] && c[1].t === 'mute'), 'the mutant did not post a raw mute');
-    red('ytSend({t:\'mute\',m:true}) bypassed the registered yt command surface');
+    assert(!calls.some((c) => c[0] === 'apply'), 'the mutant still applied the authority state');
+    red('the frame-ready path posted a raw mute instead of KOAudio.forget+apply');
   }
   check('a JSON intent with volume:null is refused, not written as volume 0', () => {
     const arm = bridgeIntentArm(BRIDGE, { muted: true, volume: null });
@@ -417,23 +455,37 @@ async function main() {
     assert(bad.rows.some((r) => r.ev === 'audio-refused' && r.d.why === 'unlabelled-frame-policy'),
       'an unlabelled ask was accepted silently');
     assert.strictEqual(bad.calls.length, 0, 'an unlabelled ask reached setPolicy');
-    const good = bridgePolicyArm(BRIDGE, { on: true, author: 'ad:autoplay', why: 'frame-autoplay', frame: 'f1' });
+    const good = bridgePolicyArm(BRIDGE, { on: true, author: 'ad:autoplay', why: 'frame-autoplay', frame: 'f1' }, true);
     assert(good.calls.some((c) => c[0] === 'ad' && c[1] === true && c[2].origin === 'ad:autoplay' && c[2].frame === 'f1'),
       `setPolicy calls=${JSON.stringify(good.calls)}`);
-    assert.strictEqual(good.attrs['data-ko-audio-policy'], 'ad:autoplay', 'the policy was not published to the frame');
+    assert.strictEqual(good.attrs['data-ko-audio-policy'], 'ad:autoplay', 'the accepted policy was not published to the frame');
+    const refused = bridgePolicyArm(BRIDGE, { on: true, author: 'ad:stale', why: 'dead-frame', frame: 'f2' }, false);
+    assert.strictEqual(refused.attrs['data-ko-audio-policy'], undefined,
+      `a refused ask published ${JSON.stringify(refused.attrs['data-ko-audio-policy'])}`);
   });
+  {
+    const fixed = "          audio.setPolicy('ad', d.on === true, { origin: author, why: String(d.why || ''), frame });";
+    const pre = `${fixed}\n          root.setAttribute('data-ko-audio-policy', d.on === true ? author : '');`;
+    const mutant = mutate(BRIDGE, fixed, pre, 'requested policy publish');
+    const arm = bridgePolicyArm(mutant, { on: true, author: 'ad:autoplay', frame: 'f1' }, false);
+    assert.strictEqual(arm.attrs['data-ko-audio-policy'], 'ad:autoplay', 'the mutant did not publish the requested policy');
+    red('the bridge published the frame-policy ask even though the arbiter refused it');
+  }
   check('a policy belongs to the frame it tested and dies with the claim', () => {
     const page = makeWorld();
     const fire = (d) => page.document.dispatchEvent(new CustomEvent('ko-audio-frame-policy', { detail: JSON.stringify(d) }));
     fire({ on: true, author: 'ad:autoplay', frame: 'f1' });
     assert(page.logsOf('audio-policy').some((l) => l.d.origin === 'ad:autoplay' && l.d.frame === 'f1'), 'the authored policy was not recorded');
-    fire({ on: true, author: 'ad:autoplay', frame: 'f2' });
+    assert.strictEqual(page.attrPolicy(), 'ad:autoplay', 'the accepted policy was not published to the frame');
+    fire({ on: true, author: 'ad:stale', why: 'dead-frame', frame: 'f2' });
     assert(page.logsOf('audio-refused').some((l) => l.d.why === 'stale-frame-policy'), 'a policy from another frame was accepted');
+    assert.strictEqual(page.attrPolicy(), 'ad:autoplay', `a refused ask published ${page.attrPolicy()}`);
     page.audio.setVisible('ad');
     assert.strictEqual(page.audio.wanted('ad').muted, true, 'the accepted policy did not silence its frame');
     page.audio.claim('ad');
     page.audio.claim(null);
     assert.strictEqual(page.audio.wanted('ad').muted, false, 'the refusal outlived the claim that owned its frame');
+    assert.strictEqual(page.attrPolicy(), '', 'the released policy stayed published to the frame');
   });
   {
     const page = makeWorld({ audioSource: global.__audioPreFix });

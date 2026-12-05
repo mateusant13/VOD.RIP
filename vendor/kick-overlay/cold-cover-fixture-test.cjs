@@ -30,6 +30,10 @@
 //   RED-2  the 2026-11-07 defect mutation: paint the frame and hide the native
 //          on the hold tick again. The GREEN assertion must fail on it, or the
 //          "no black screen" property is not being measured.
+//   FREEZE-REFUSALS  both pause helpers are driven through a real user resume
+//          and a live hand-back wait (each with a RED control), and a DOM read
+//          that throws in a guard must write `guard-threw`; restoring the
+//          unguarded read must lose that row and abort the call.
 //
 // `node cold-cover-fixture-test.cjs` (no frameworks, no browser).
 'use strict';
@@ -39,7 +43,8 @@ const path = require('path');
 const { makePage, settle, healthySt } = require('./mute-decision-test.cjs');
 const clock = require('../_tools/test-clock.cjs');
 
-const SOURCE = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8');
+// The checkout is CRLF; every mutation below is written LF-only.
+const SOURCE = fs.readFileSync(path.join(__dirname, 'twitch-adblock.js'), 'utf8').replace(/\r\n/g, '\n');
 const FIXTURES = path.join(__dirname, 'fixtures', 'cold-preroll');
 // The hold no longer waits for the frame (0.8.93: `ad-hold` is posted BEFORE the
 // clean source is minted, and waiting for the frame is what let the ad play for
@@ -53,7 +58,7 @@ const PRE_FIX_MUTATION = [
 // screen but the panel. The mutant restores the hide and the GREEN assertion on
 // "the native is not hidden" must catch it.
 const PAINT_MUTATION = [
-  ['try { pauseNativeForHold(v); } catch { /* ignore */ }', 'try { hideNativeVideos(); } catch { /* ignore */ }'],
+  ['try { pausedByUs = pauseNativeForHold(v); } catch { /* ignore */ }', 'try { hideNativeVideos(); } catch { /* ignore */ }'],
 ];
 const LIVE_HOST = 'https://video-edge-a.playlist.ttvnw.net';
 const CHANNEL = 'rodil';
@@ -362,9 +367,7 @@ async function main() {
     const tick = SOURCE.slice(SOURCE.indexOf('function positionOverlay()'), SOURCE.indexOf('function positionOverlay()') + 200);
     assert(/syncCover\(\);/.test(tick), 'positionOverlay no longer enforces the panel state');
     assert(SOURCE.includes("for (const staleId of ['ko-adfix-badge', 'ko-adfix-cover'])"), 'a rebuild can orphan a painted panel');
-    // The checkout is CRLF: match the line break explicitly so the RED arm
-    // mutates the shipped source instead of silently leaving GREEN in place.
-    const mutated = SOURCE.replace(/  function positionOverlay\(\) \{\r?\n    syncCover\(\);/, '  function positionOverlay() {\n    void 0;');
+    const mutated = SOURCE.replace('  function positionOverlay() {\n    syncCover();', '  function positionOverlay() {\n    void 0;');
     assert(mutated !== SOURCE && !/syncCover\(\);/.test(mutated.slice(mutated.indexOf('function positionOverlay()'), mutated.indexOf('function positionOverlay()') + 200)), 'the enforcement mutation did not apply');
   });
   // The pod-end path must leave nothing painted either (it removes the node).
@@ -419,6 +422,275 @@ async function main() {
     assert(green.nativeHiddenAfterReveal === true, 'the native player stayed visible after the reveal');
     assert(green.frameOpacityAfterReveal === '1', `frame opacity after reveal = ${green.frameOpacityAfterReveal}`);
     assert(green.coverAfterReveal === 'none', `the cover panel stayed up over the clean picture: ${green.coverAfterReveal}`);
+  });
+
+  // ---- why was the freeze refused, and who parked the element? -------------
+  // `cold-cover {paused:true}` used to be the same row whether our hold paused
+  // the native or the page had already parked it, and every refusal in the two
+  // native pause helpers was a bare return. The ring could not answer either
+  // question. These arms run BOTH helpers through the real makePage world; no
+  // second stub world is introduced here.
+  const REFUSAL_CALLS = [
+    // user-resumed and handback-wait were string-asserted here; they are now
+    // driven states below (stateProbe), so text alone cannot pass them.
+    ["nativePauseRefuse('pauseNativeForHold', 'no-video-or-paused')", "if (!v || v.paused) return false;"],
+    ["nativePauseRefuse('pauseNativeForHold', 'user-parked')", 'if (pauseRefusedByUser()) return false;'],
+    ["nativePauseRefuse('pauseNativeForHold', 'pause-threw')", 'return false;'],
+    ["nativePauseRefuse('freezeNativeForPod', 'no-video')", 'if (!v || !v.isConnected) return null;'],
+    ["nativePauseRefuse('freezeNativeForPod', 'already-paused')", 'if (v.paused) return null;'],
+    ["nativePauseRefuse('freezeNativeForPod', 'user-parked')", 'if (pauseRefusedByUser()) return null;'],
+    ["nativePauseRefuse('freezeNativeForPod', 'pause-threw')", 'return null;'],
+  ];
+  check('FREEZE-REFUSALS WIRING: every refusal exit names its reason with its own ordinal', () => {
+    assert(SOURCE.includes('const KO_NATIVE_PAUSE_REFUSED = new Map();'), 'no counted refusal map');
+    assert(SOURCE.includes("adLog('native-pause-refused', { where, why, n })"), 'the refusal helper writes no counted ko.adlog row');
+    for (const [call, guard] of REFUSAL_CALLS) {
+      assert(SOURCE.includes(call), `missing refusal call: ${call}`);
+      assert(SOURCE.includes(guard), `the guard it explains moved: ${guard}`);
+    }
+    assert(green.coverEvents[0].d.pausedByUs === true, 'when our hold made the pause, the cold-cover row must say pausedByUs:true');
+  });
+
+  async function refusalProbe(source, prePaused) {
+    // The cover half: a pod opened over an element the PAGE parked itself.
+    const covered = makePage(source);
+    covered.video.style = {};
+    covered.video.muted = true;
+    covered.video.paused = prePaused;
+    covered.bypass({ type: 'standby-start', url: 'https://clean.example/live.m3u8', channel: CHANNEL });
+    await settle(20);
+    covered.frameMsg({ t: 'ready' });
+    covered.frameMsg(healthySt());
+    await settle(20);
+    covered.bypass({ type: 'ad-hold', channel: CHANNEL });
+    await settle(30);
+    const cover = (covered.logsOf('cold-cover')[0] || {}).d;
+
+    // The direct half: fresh makePage world, so a hold's own `pauseBeforeAd`
+    // cannot mask a later guard. Both doors are real product seams.
+    const page = makePage(source);
+    const st = page.stats();
+    const v = page.video;
+    const results = {
+      nullHold: st.pauseNativeForHold(null),
+      parkedHold: st.pauseNativeForHold({ paused: true, isConnected: true }),
+      okHold: st.pauseNativeForHold({ paused: false, isConnected: true, pause() { this.paused = true; } }),
+      threwHold: st.pauseNativeForHold({ paused: false, isConnected: true, pause() { throw new Error('stub pause'); } }),
+    };
+    page.document.visibilityState = 'hidden';
+    results.hiddenHold = st.pauseNativeForHold({ paused: false, isConnected: true, pause() { this.paused = true; } });
+    page.document.visibilityState = 'visible';
+    v.isConnected = false;
+    results.noVideoFreeze = st.freezeNativeForPod();
+    results.noVideoFreezeAgain = st.freezeNativeForPod(); // dedupe, not a second row
+    v.isConnected = true;
+    v.paused = true;
+    results.pausedFreeze = st.freezeNativeForPod();
+    v.paused = false;
+    page.document.visibilityState = 'hidden';
+    results.hiddenFreeze = st.freezeNativeForPod();
+    page.document.visibilityState = 'visible';
+    v.paused = false; // the hidden freeze above legitimately paused it; reset before the throw arm
+    const realPause = v.pause;
+    v.pause = () => { throw new Error('stub pause'); };
+    results.threwFreeze = st.freezeNativeForPod();
+    v.pause = realPause;
+    return {
+      cover,
+      rows: page.logsOf('native-pause-refused').map((l) => l.d),
+      results,
+    };
+  }
+  const expectRefusals = (probe) => {
+    const seen = probe.rows.map((r) => `${r.where}|${r.why}|${r.n}`);
+    const want = [
+      'pauseNativeForHold|no-video-or-paused|1', 'pauseNativeForHold|no-video-or-paused|2',
+      'pauseNativeForHold|pause-threw|1',
+      'freezeNativeForPod|no-video|1', 'freezeNativeForPod|no-video|2',
+      'freezeNativeForPod|already-paused|1',
+      'freezeNativeForPod|pause-threw|1',
+    ];
+    assert(seen.length === want.length, `refusal rows=${JSON.stringify(seen)}, expected exactly ${want.length}`);
+    for (const key of want) assert(seen.filter((s) => s === key).length === 1, `refusal ${key} not written exactly once: ${JSON.stringify(seen)}`);
+    assert(probe.results.okHold === true, 'a successful hold pause was changed');
+    assert(probe.results.nullHold === false && probe.results.parkedHold === false
+      && probe.results.threwHold === false, 'a refusal changed its return value');
+    assert(probe.results.hiddenHold === true, 'a hidden tab still lets the hold pause an already-playing ad');
+    assert(probe.results.noVideoFreeze === null && probe.results.noVideoFreezeAgain === null
+      && probe.results.pausedFreeze === null && probe.results.threwFreeze === null, 'a pod-freeze refusal changed its return value');
+    assert(!!probe.results.hiddenFreeze,
+      'a hidden tab still lets the pod freeze an already-playing ad');
+    assert(probe.cover && probe.cover.paused === true && probe.cover.pausedByUs === false,
+      `a page-parked element must not be credited to us: ${JSON.stringify(probe.cover)}`);
+  };
+  const refusalGreen = await refusalProbe(SOURCE, true);
+  check('FREEZE-REFUSALS GREEN: every refusal event writes its own counted row; a page park is not credited to us', () => {
+    expectRefusals(refusalGreen);
+  });
+
+  // RED: restore the page-load dedupe. Every repeated no-video refusal vanishes,
+  // so a later episode is silent or wears the first event's reason. The GREEN
+  // expectation must fail on behaviour, not on text.
+  const noRepeat = SOURCE.split(
+    '    try { adLog(\'native-pause-refused\', { where, why, n }); } catch { /* logging never decides */ }',
+  ).join(
+    '    if (n > 1) return; // RED: every later refusal goes silent\n'
+      + '    try { adLog(\'native-pause-refused\', { where, why, n }); } catch { /* logging never decides */ }',
+  );
+  check('the refusal-dedupe mutation applied', () => {
+    assert(noRepeat !== SOURCE, 'the dedupe mutation did not apply — the RED arm would be vacuous');
+  });
+  const refusalDeduped = await refusalProbe(noRepeat, true);
+  check('FREEZE-REFUSALS RED: a page-load dedupe hides later refusals and their ordinals', () => {
+    assert(refusalDeduped.rows.length === 5,
+      `deduped rows=${JSON.stringify(refusalDeduped.rows.map((r) => `${r.where}|${r.why}|${r.n}`))}, expected 5`);
+    let failed = false;
+    try { expectRefusals(refusalDeduped); } catch { failed = true; }
+    assert(failed, 'the GREEN arm passed with every repeated refusal removed — it measures nothing');
+  });
+
+  // The same arm against a source with every helper CALL removed (the helper
+  // itself stays): if it still passed, the GREEN arm would be vacuous.
+  const noRefusalCalls = SOURCE.split('\n')
+    .filter((line) => !line.includes("nativePauseRefuse('") && !line.includes('pausedByUs, //'))
+    .join('\n')
+    .replace(
+      '          let pausedByUs = false;\n          try { pausedByUs = pauseNativeForHold(v); } catch { /* ignore */ }',
+      '          try { pauseNativeForHold(v); } catch { /* ignore */ }',
+    );
+  check('the refusal-call removal applied', () => {
+    const codeLines = noRefusalCalls.split('\n').filter((line) => !line.trim().startsWith('//'));
+    assert(noRefusalCalls !== SOURCE, 'the refusal-call mutation did not apply — the RED arm would be vacuous');
+    assert(!noRefusalCalls.includes("nativePauseRefuse('"), 'a refusal call survived the mutation');
+    assert(!codeLines.some((line) => line.includes('pausedByUs')), 'the cold-cover attribution survived the mutation');
+  });
+  const refusalRed = await refusalProbe(noRefusalCalls, true);
+  check('FREEZE-REFUSALS RED: without the helper calls the GREEN arm fails', () => {
+    assert(refusalRed.rows.length === 0, `helper-free source still wrote refusal rows: ${JSON.stringify(refusalRed.rows)}`);
+    let failed = false;
+    try { expectRefusals(refusalRed); } catch { failed = true; }
+    assert(failed, 'the GREEN arm still passed with every refusal call removed — it measures nothing');
+    assert(refusalRed.cover && refusalRed.cover.paused === true && !('pausedByUs' in refusalRed.cover),
+      'the helper-free source should have no attribution field on the cold-cover row');
+  });
+
+  // The four reasons that used to be string assertions are now DRIVEN states.
+  // `user-resumed`: a real keydown + media play event reaches the page's own
+  // listener and stamps adUiUserResumeAt (twitch-adblock.js:2413).
+  // `handback-wait`: a full revealed pod ending on an element at rs:2 arms the
+  // real wait (twitch-adblock.js:3498). Both then call the real exported helpers.
+  async function stateProbe(source, state) {
+    const page = makePage(source);
+    page.video.style = {};
+    page.video.muted = true;
+    page.bypass({ type: 'standby-start', url: 'https://clean.example/live.m3u8', channel: CHANNEL });
+    await settle(20);
+    page.frameMsg({ t: 'ready' });
+    page.frameMsg(healthySt());
+    await settle(20);
+    if (state === 'user-resumed') {
+      page.bypass({ type: 'ad-hold', channel: CHANNEL });
+      await settle(30);
+      page.document.fire({ type: 'keydown', key: ' ', target: page.video });
+      page.document.fire({ type: 'play', target: page.video });
+      await settle(10);
+    } else {
+      page.video.readyState = 2;
+      page.bypass({ type: 'ad-hold', channel: CHANNEL });
+      page.bypass({ type: 'ad-start', url: 'https://clean.example/live.m3u8', channel: CHANNEL });
+      await settle(20);
+      page.frameMsg({ t: 'ready' });
+      for (let i = 0; i < 3; i += 1) page.frameMsg(healthySt({ pos: 100 + i * 0.28, lat: 3 }));
+      await settle(10);
+      page.bypass({ type: 'ad-end', channel: CHANNEL });
+      await settle(60);
+    }
+    const liveWait = !!page.stats().handbackWait();
+    const resumes = page.logsOf('ad-ui-hold').filter((l) => l.d.act === 'user-resume');
+    const waits = page.logsOf('handback-wait');
+    const v = { paused: false, isConnected: true, pause() { this.paused = true; } };
+    const results = { hold: page.stats().pauseNativeForHold(v), freeze: page.stats().freezeNativeForPod() };
+    return { liveWait, resumes, waits, results, rows: page.logsOf('native-pause-refused').map((l) => l.d) };
+  }
+  const expectState = (probe, state) => {
+    if (state === 'user-resumed') {
+      assert(probe.resumes.length === 1, `the gesture never produced a user-resume row: ${JSON.stringify(probe.resumes)}`);
+    } else {
+      assert(probe.liveWait && probe.waits.length >= 1,
+        `no live hand-back wait: live=${probe.liveWait} rows=${JSON.stringify(probe.waits.map((w) => w.d))}`);
+    }
+    for (const where of ['pauseNativeForHold', 'freezeNativeForPod']) {
+      const rows = probe.rows.filter((r) => r.why === state && r.where === where);
+      assert(rows.length === 1, `${where} wrote ${rows.length} ${state} rows: ${JSON.stringify(probe.rows)}`);
+    }
+    assert(probe.results.hold === false && probe.results.freeze === null,
+      `a ${state} guard changed its return value: ${JSON.stringify(probe.results)}`);
+  };
+  const userResumeGreen = await stateProbe(SOURCE, 'user-resumed');
+  check('FREEZE-REFUSALS BEHAVIORAL: a real user resume is named by both helpers', () => {
+    expectState(userResumeGreen, 'user-resumed');
+  });
+  const userResumeRed = await stateProbe(noRefusalCalls, 'user-resumed');
+  check('FREEZE-REFUSALS BEHAVIORAL RED: the user-resume arm fails without its refusal calls', () => {
+    assert(userResumeRed.rows.length === 0, `helper-free source still wrote rows: ${JSON.stringify(userResumeRed.rows)}`);
+    let failed = false;
+    try { expectState(userResumeRed, 'user-resumed'); } catch { failed = true; }
+    assert(failed, 'the user-resume arm passed with every refusal call removed — it measures nothing');
+  });
+  const handbackGreen = await stateProbe(SOURCE, 'handback-wait');
+  check('FREEZE-REFUSALS BEHAVIORAL: a live hand-back wait is named by both helpers', () => {
+    expectState(handbackGreen, 'handback-wait');
+  });
+  const handbackRed = await stateProbe(noRefusalCalls, 'handback-wait');
+  check('FREEZE-REFUSALS BEHAVIORAL RED: the hand-back arm fails without its refusal calls', () => {
+    assert(handbackRed.rows.length === 0, `helper-free source still wrote rows: ${JSON.stringify(handbackRed.rows)}`);
+    let failed = false;
+    try { expectState(handbackRed, 'handback-wait'); } catch { failed = true; }
+    assert(failed, 'the hand-back arm passed with every refusal call removed — it measures nothing');
+  });
+
+  // A DOM read in a guard used to abort the tick with no native-pause-refused
+  // row. Drive that exception through mainVideo()'s real querySelectorAll read
+  // and require the typed guard-threw row and the original null return.
+  const UNGUARDED_READ = [
+    '    // own reason. Logging never decides the outcome.\n    try {\n      const v = mainVideo();',
+    '    // own reason. Logging never decides the outcome.\n    const v = mainVideo();\n    try {',
+  ];
+  function guardThrewProbe(source) {
+    const page = makePage(source);
+    page.video.style = {};
+    page.video.muted = true;
+    const realQuery = page.document.querySelectorAll;
+    page.document.querySelectorAll = () => { throw new Error('DOM read'); };
+    let result = 'NOT-CALLED';
+    let threw = null;
+    try { result = page.stats().freezeNativeForPod(); } catch (e) { threw = e.message; }
+    page.document.querySelectorAll = realQuery;
+    return { rows: page.logsOf('native-pause-refused').map((l) => l.d), result, threw };
+  }
+  const expectGuardThrew = (probe) => {
+    assert(probe.threw === null, `the freeze call threw instead of refusing: ${probe.threw}`);
+    assert(probe.result === null, `guard-threw changed the freeze return: ${probe.result}`);
+    const rows = probe.rows.filter((r) => r.where === 'freezeNativeForPod' && r.why === 'guard-threw');
+    assert(rows.length === 1, `guard-threw rows=${JSON.stringify(probe.rows)}`);
+  };
+  check('FREEZE-GUARD GREEN: a DOM read that throws in a guard writes one guard-threw row', () => {
+    expectGuardThrew(guardThrewProbe(SOURCE));
+  });
+  // RED: put the unguarded DOM read back before the try. The exception must
+  // escape with no row, and the GREEN expectation must fail on it.
+  const unguardedRead = SOURCE.split(UNGUARDED_READ[0]).join(UNGUARDED_READ[1]);
+  check('the unguarded-read mutation applied', () => {
+    assert(unguardedRead !== SOURCE, 'the unguarded-read mutation did not apply — the RED arm would be vacuous');
+    assert(!unguardedRead.includes(UNGUARDED_READ[0]), 'the guarded anchor survived the mutation');
+  });
+  const guardRed = guardThrewProbe(unguardedRead);
+  check('FREEZE-GUARD RED: restoring the unguarded DOM read loses the row and aborts the tick', () => {
+    assert(guardRed.threw === 'DOM read', `the mutant did not throw from the unguarded read: ${guardRed.threw}`);
+    let failed = false;
+    try { expectGuardThrew(guardRed); } catch { failed = true; }
+    assert(failed, 'the GREEN arm passed with the unguarded read — it measures nothing');
+    assert(guardRed.rows.length === 0, `the unguarded read still wrote rows: ${JSON.stringify(guardRed.rows)}`);
   });
 
   const mutated = SOURCE.split(PRE_FIX_MUTATION[0]).join(PRE_FIX_MUTATION[1]);
@@ -504,7 +776,8 @@ function antiVacuity(actual, expected) {
   }
   console.log(`ANTI-VACUITY suite=cold-cover-fixture checks=${actual} expected=${expected}`);
 }
-antiVacuity(checks.length, 20);
+antiVacuity(checks.length, 33);
+  console.log(`ARMS ${checks.length}/${checks.length} present`);
   console.log(`RESULT ${failed.length ? 'FAIL' : 'PASS'} cold-cover-fixture checks=${checks.length} failed=${failed.length}`);
   process.exit(failed.length ? 1 : 0);
 }
