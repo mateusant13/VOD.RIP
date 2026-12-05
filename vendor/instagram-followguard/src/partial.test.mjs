@@ -1,4 +1,4 @@
-// IG FollowGuard — checkpoint/resume + error-classification unit tests.
+// IG FollowGuard, checkpoint/resume + error-classification unit tests.
 'use strict';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import {
   __setRetryBaseMsForTests, __setFetchTimeoutMsForTests, __setPageDelayMsForTests, __setTransport,
 } from './ig_api.mjs';
 
-// Test seams — real backoff/timeout/pacing would make these tests take minutes.
+// Test seams, real backoff/timeout/pacing would make these tests take minutes.
 __setRetryBaseMsForTests(1);
 __setFetchTimeoutMsForTests(5);
 __setPageDelayMsForTests(0);
@@ -174,7 +174,7 @@ test('fetchAllUsers: fresh run checkpoints from seq 0', async () => {
 // --- fetchAllUsers: timeout / network / gate classification ---
 
 function stubFetchHang() {
-  // Never resolves on its own — only the AbortController can end it, exactly
+  // Never resolves on its own, only the AbortController can end it, exactly
   // like a throttled IG connection holding the request open.
   globalThis.fetch = (_url, opts) => new Promise((_, reject) => {
     const s = opts && opts.signal;
@@ -254,7 +254,7 @@ test('apiFetch: rate_limit_error body -> rate-limited', async () => {
 });
 
 test('apiFetch: bare {"status":"fail"} -> rate-limited (the friend\'s recurring case)', async () => {
-  // IG's most common throttling shape — no message at all. Previously fell
+  // IG's most common throttling shape, no message at all. Previously fell
   // through to the generic "resposta inválida"; now an honest, auto-retried
   // rate-limited state. Terminal (no retry storm), the 5-min alarm resumes.
   let calls = 0;
@@ -312,7 +312,7 @@ test('fetchAllUsers: page with invalid entries throws (cursor never advances pas
 });
 
 test('fetchAllUsers: partial page with next_max_id continues and checkpoints', async () => {
-  // The friend's page 6: 21 users WITH next_max_id — must continue, never stall.
+  // The friend's page 6: 21 users WITH next_max_id, must continue, never stall.
   const partial = Array.from({ length: 21 }, (_, i) => u(100 + i));
   stubFetchQueue([
     { status: 'ok', users: partial, next_max_id: 'm6' },
@@ -367,7 +367,7 @@ test('fetchAllUsers: repeated next_max_id stops with limit (no infinite loop)', 
 // --- Page-context transport (SOTA humanization) ---
 // Production runs every sync request through content_proxy.js on an IG tab
 // ({status, text} shape). apiFetch must treat that shape exactly like a
-// Response and keep the full classification — SW-vs-page transport must be
+// Response and keep the full classification, SW-vs-page transport must be
 // transparent to the error taxonomy.
 
 test('apiFetch: injected transport {status,text} normalized + classified', async () => {

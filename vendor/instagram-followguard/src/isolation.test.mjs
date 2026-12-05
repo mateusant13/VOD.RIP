@@ -1,4 +1,4 @@
-// IG FollowGuard — account-isolation snapshot policy tests.
+// IG FollowGuard, account-isolation snapshot policy tests.
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

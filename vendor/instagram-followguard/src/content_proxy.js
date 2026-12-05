@@ -1,16 +1,16 @@
-// IG FollowGuard — page-context API proxy (SOTA humanization).
+// IG FollowGuard, page-context API proxy (SOTA humanization).
 //
 // Executes the sync's HTTP requests from THIS tab via same-origin fetch, so
 // every request carries the browser's REAL request headers (sec-fetch-site:
 // same-origin, real User-Agent, sec-ch-ua, accept-language, referer) and
 // native cookies. A fetch from the service worker would advertise
-// `sec-fetch-site: none`, a forged cookie header and a fabricated UA — a
+// `sec-fetch-site: none`, a forged cookie header and a fabricated UA, a
 // fingerprint no real browser ever produces. Through this proxy the request
 // is byte-identical to the web app's own: same origin, same headers, same
 // session, same browser profile.
 //
 // Security: allowlisted paths only (the follow-relationship reads the sync
-// needs — never DMs, never posts), and messages are accepted ONLY from this
+// needs, never DMs, never posts), and messages are accepted ONLY from this
 // extension's own contexts (sender.id check); the page itself cannot reach
 // this listener.
 'use strict';
@@ -37,7 +37,7 @@
     }
     // Only headers the web app itself sends on these calls; everything else
     // (UA, sec-fetch-*, accept-language, referer, cookies) comes from the
-    // browser natively — never fabricated.
+    // browser natively, never fabricated.
     const headers = {
       'x-ig-app-id': IG_WEB_APP_ID,
       'x-requested-with': 'XMLHttpRequest',

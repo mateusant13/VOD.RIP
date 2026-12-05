@@ -1,4 +1,4 @@
-// IG FollowGuard — page-world fetch/XHR hook (loaded via friendship_watch.js).
+// IG FollowGuard, page-world fetch/XHR hook (loaded via friendship_watch.js).
 // Must be web_accessible; runs in instagram.com page context, not extension world.
 (() => {
   if (window.__igfFriendshipHook) return;

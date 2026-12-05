@@ -1,4 +1,4 @@
-// IG FollowGuard — dashboard (popup + injected panel share this).
+// IG FollowGuard, dashboard (popup + injected panel share this).
 'use strict';
 
 const TABS = {
@@ -86,7 +86,7 @@ function avatarImg(u) {
   if (u.profile_pic_url) {
     // No direct src: fbcdn serves `Cross-Origin-Resource-Policy: same-origin`
     // for no-referrer/cross-site requests, which the browser enforces on <img>
-    // (net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin — the old placeholder bug).
+    // (net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin, the old placeholder bug).
     // hydrateAvatars() fetches the pic with an instagram.com referrer (CDN
     // then answers `cross-origin`) and swaps in a same-origin blob URL.
     const pic = esc(u.profile_pic_url);
@@ -104,7 +104,7 @@ function placeholder(u) {
 // scrolling on huge accounts can't grow the string Map unboundedly. Failed
 // fetches are cached too (failedPicUrls, ~10 min TTL) so a dead URL is not
 // refetched from the CDN on every render.
-// ponytail: evicted blobs are NOT revoked — revoking a URL that is still in
+// ponytail: evicted blobs are NOT revoked, revoking a URL that is still in
 // the DOM (re-rendered items) would break a visible avatar; blobs are freed
 // anyway when the document (popup/panel iframe) is destroyed.
 const PIC_CACHE_MAX = 512;
@@ -139,7 +139,7 @@ function hydrateAvatars(root) {
     }
     let p = picCache.get(url);
     if (!p) {
-      p = fetch(url, { referrer: 'https://www.instagram.com/', credentials: 'omit' })
+      p = fetch(url, {  signal: AbortSignal.timeout(20000),referrer: 'https://www.instagram.com/', credentials: 'omit' })
         .then((r) => {
           if (!r.ok) throw new Error('http ' + r.status);
           return r.blob();
@@ -231,24 +231,30 @@ function getLists() {
 }
 
 
-function manualSyncCooldownMsLocal() {
-  // Mirror of background.js manualSyncCooldownMs — keep both in lockstep.
-  const total = (Number(state.followersCount) || 0) + (Number(state.followingCount) || 0);
+function manualSyncCooldownMsLocal(failed) {
+  // Mirror of background.js manualSyncCooldownMs + the sync() gate's scaling,
+  // keep both in lockstep: after a FAILURE the counters are zeroed, so the
+  // wait is the minimal 10-min floor regardless of the account's list sizes.
+  const total = failed
+    ? 0
+    : (Number(state.followersCount) || 0) + (Number(state.followingCount) || 0);
   const minutes = Math.min(120, Math.max(10, 10 + Math.floor(total / 300)));
   return minutes * 60 * 1000;
 }
 
 function manualCooldownRemaining() {
-  // Mirror of background.js sync()'s manual gate (hunt V2 r2): error status
-  // is gated on lastAttemptAt with the 5-min floor (no free-refresh escape);
-  // success keeps the list-scaled cooldown + one free refresh.
-  const failed = state.status === 'error';
+  // Mirror of background.js sync()'s manual gate, keep in lockstep: error
+  // anchors on lastAttemptAt at the minimal scale, success on lastSyncAt at
+  // the list scale with a possible free refresh. A no-live-tab error is
+  // transparent (no IG request ever happened), it must NOT disable the button.
+  const noTabSkip = state.status === 'error' && state.errorCode === 'no-live-tab';
+  const failed = state.status === 'error' && !noTabSkip;
   if (!failed && state.status !== 'ok') return 0;
   const anchor = failed ? state.lastAttemptAt : state.lastSyncAt;
   if (!anchor) return 0;
   if (!failed && state.freeManualRefresh) return 0;
   const elapsed = Date.now() - new Date(anchor).getTime();
-  const cdMs = failed ? 5 * 60 * 1000 : manualSyncCooldownMsLocal();
+  const cdMs = manualSyncCooldownMsLocal(failed);
   return Math.max(0, cdMs - elapsed);
 }
 
@@ -256,12 +262,23 @@ function formatCooldownWait(ms) {
   const min = Math.max(1, Math.ceil(ms / 60000));
   return min === 1 ? '1 minuto' : `${min} minutos`;
 }
+function liveProgressText(p) {
+  if (!p) return '';
+  const g = Number(p.followingFetched ?? 0);
+  const f = Number(p.followersFetched ?? 0);
+  const exp = p.expected || {};
+  const total = (v) => (v != null && Number.isFinite(Number(v)) ? ` de ${Number(v).toLocaleString('pt-BR')}` : '');
+  return `seguindo ${g.toLocaleString('pt-BR')}${total(exp.following)} · seguidores ${f.toLocaleString('pt-BR')}${total(exp.followers)}`;
+}
 function liveCounts() {
   const fKeys = Object.keys(followers);
   const gKeys = Object.keys(following);
   const fSet = new Set(fKeys);
   const notBack = gKeys.filter((u) => !fSet.has(u)).length;
   return { followers: fKeys.length, following: gKeys.length, notBack };
+}
+function syncButtonLabel(lastSyncAt, lastAttemptAt) {
+  return (lastSyncAt || lastAttemptAt) ? 'Resincronizar' : 'Sincronizar';
 }
 
 function renderHeader() {
@@ -273,14 +290,13 @@ function renderHeader() {
       pill.classList.add('sync');
       if (state.syncProgress) {
         const p = state.syncProgress;
-        const g = Number(p.followingFetched ?? 0);
-        const f = Number(p.followersFetched ?? 0);
-        const phase = p.phase === 'followers' ? '2/2 seguidores' : (p.phase === 'following' ? '1/2 seguindo' : 'listas');
+        const phase = p.phase === 'followers' ? '2/2 seguidores' : (p.phase === 'following' ? '1/2 seguindo' : (p.phase === 'comparando' ? 'comparando' : 'preparando'));
+        const progress = liveProgressText(p);
         if (p.segmentPause && p.resumeAt) {
           const sec = Math.max(0, Math.ceil((p.resumeAt - Date.now()) / 1000));
-          t.textContent = `pausa… ${phase}: seguindo ${g.toLocaleString('pt-BR')} · seguidores ${f.toLocaleString('pt-BR')} — ${sec}s`;
+          t.textContent = `pausa… ${phase}: ${progress}, ${sec}s`;
         } else {
-          t.textContent = `sincronizando… ${phase}: seguindo ${g.toLocaleString('pt-BR')} · seguidores ${f.toLocaleString('pt-BR')}`;
+          t.textContent = `sincronizando… ${phase}: ${progress}`;
         }
       } else {
         t.textContent = 'sincronizando…';
@@ -293,11 +309,11 @@ function renderHeader() {
       break;
     case 'idle':
       t.textContent = 'aguardando';
-      // Hunt V4 (O-5): the post-0.6.4 default is DORMANT — explain it, so
+      // Hunt V4 (O-5): the post-0.6.4 default is DORMANT, explain it, so
       // "nothing happens" is never mistaken for a broken extension.
       t.title = settings.consentAt
         ? 'Sincroniza sozinha apenas com uma aba do Instagram aberta'
-        : 'O FollowGuard só sincroniza quando você clica em ↻ (primeiro clique = consentimento)';
+        : 'O FollowGuard só sincroniza quando você clica em Sincronizar (primeiro clique = consentimento)';
       break;
     default: t.textContent = state.status;
   }
@@ -305,11 +321,13 @@ function renderHeader() {
   const cdMs = manualCooldownRemaining();
   const canRefresh = state.status !== 'syncing' && (cdMs <= 0 || !!state.freeManualRefresh);
   el.refresh().disabled = !canRefresh;
+  const label = syncButtonLabel(state.lastSyncAt, state.lastAttemptAt);
+  el.refresh().textContent = label;
   el.refresh().title = state.freeManualRefresh
-    ? 'Sincronizar agora (1 atualização gratuita após a última sync)'
+    ? `${label} agora (1 atualização gratuita após a última sync)`
     : (cdMs > 0
       ? `Próxima sincronização manual em ${formatCooldownWait(cdMs)}`
-      : 'Sincronizar agora');
+      : `${label} agora`);
   const live = state.status === 'syncing' ? liveCounts() : null;
   el.cardK().querySelector('.count').textContent = live ? live.notBack : state.notFollowingBackCount;
   el.cardF().querySelector('.count').textContent = live ? live.followers : state.followersCount;
@@ -322,7 +340,7 @@ function renderSyncHint() {
   if (cooldownNoticeMs > 0) {
     hint.style.display = 'block';
     hint.innerHTML =
-      '<strong>Sincronização recente</strong> — a próxima manual fica disponível em ' +
+      '<strong>Sincronização recente</strong>, a próxima manual fica disponível em ' +
       formatCooldownWait(cooldownNoticeMs) +
       '. O intervalo automático (abaixo) não muda.';
     return;
@@ -330,30 +348,42 @@ function renderSyncHint() {
   if (state.status === 'syncing') {
     hint.style.display = 'block';
     const p = state.syncProgress;
+    const progress = liveProgressText(p);
+    const tail = progress ? `<br><span>Processados: ${progress}.</span>` : '';
     if (p && p.segmentPause) {
       hint.innerHTML =
-        '<strong>Pausa entre blocos</strong> — a sincronização continua sozinha em instantes. ' +
-        'Não feche a aba do Instagram.';
+        '<strong>Pausa entre blocos</strong>, a sincronização continua sozinha em instantes. ' +
+        'Não feche a aba do Instagram.' + tail;
     } else {
       hint.innerHTML =
         '<strong>Não feche a aba do Instagram</strong> enquanto sincroniza. ' +
-        'A aba pode ficar em segundo plano — não precisa estar em foco.';
+        'A aba pode ficar em segundo plano, não precisa estar em foco.' + tail;
     }
   } else if (state.followingReused) {
     // v0.6.5 bounded reuse: the "Seguindo" list came straight from storage
     // (gate in background.js shouldReuseFollowingList). One line, on the
-    // existing hint node — never a new DOM element.
+    // existing hint node, never a new DOM element.
     hint.style.display = 'block';
     hint.innerHTML =
-      '<strong>Lista "Seguindo" reaproveitada</strong> — como as suas ações são registradas na hora, ' +
+      '<strong>Lista "Seguindo" reaproveitada</strong>, como as suas ações são registradas na hora, ' +
       'ela não foi buscada de novo (mais rápido e com menos requisições); a busca completa volta em até 7 dias.';
   } else {
     hint.style.display = 'none';
   }
 }
 
+function showActionError(message) {
+  const box = el.error();
+  if (!box) return;
+  el.errText().textContent = message;
+  const btn = el.errBtn();
+  btn.style.display = 'none';
+  btn.onclick = null;
+  box.style.display = 'block';
+}
+
 function renderError() {
-  if (state.status === 'error' && state.error) {
+  if ((state.status === 'error' || state.errorCode === 'interrupted') && state.error) {
     el.error().style.display = 'block';
     el.errText().textContent = state.error;
     // Background persists an errorCode with every error state; classify the
@@ -364,7 +394,7 @@ function renderError() {
     if (code === 'not-logged-in' || code === 'checkpoint' || code === 'feedback-required') {
       action = 'open';
     } else if (code === 'rate-limited' || code === 'limit') {
-      action = 'none'; // message already says when to retry — no button noise
+      action = 'none'; // message already says when to retry, no button noise
     } else if (code) {
       action = 'retry';
     } else {
@@ -409,9 +439,9 @@ function renderTabs() {
   const meta = el.meta();
   if (meta && state.ownUsername) {
     // state.incomplete is set by the background when a list was truncated by
-    // the page cap — the pill already shows "incompleto"; echo it in the meta.
+    // the page cap, the pill already shows "incompleto"; echo it in the meta.
     meta.textContent = state.incomplete
-      ? `@${state.ownUsername} · lista incompleta — sincronize de novo`
+      ? `@${state.ownUsername} · lista incompleta, sincronize de novo`
       : `@${state.ownUsername} · listas completas`;
   }
 }
@@ -459,7 +489,7 @@ async function importBackupFile(file) {
   try {
     backup = JSON.parse(await file.text());
   } catch {
-    alert('Arquivo inválido — escolha um .json exportado pelo IG FollowGuard.');
+    alert('Arquivo inválido, escolha um .json exportado pelo IG FollowGuard.');
     return;
   }
   if (!confirm('Substituir os dados atuais desta instalação pelo backup?')) return;
@@ -688,7 +718,7 @@ async function load() {
     ]);
   } catch {
     // storage.local.get rejecting (SW teardown races etc.) must not kill the
-    // page with an unhandled rejection — render an explicit error state.
+    // page with an unhandled rejection, render an explicit error state.
     o = null;
   }
   if (!o) {
@@ -712,7 +742,7 @@ async function load() {
   render();
   // No auto-sync on open: sync runs only on the ↻ button or background alarms.
   // Announce the dashboard is live (the injected panel listens; harmless
-  // when this page runs as the toolbar popup — posting to self, no receiver).
+  // when this page runs as the toolbar popup, posting to self, no receiver).
   try {
     parent.postMessage({ type: 'igf-panel-ready' }, '*');
   } catch { /* never break the UI */ }
@@ -722,20 +752,24 @@ async function load() {
 el.refresh().onclick = sendSync;
 el.cardK().onclick = () => { tab = TABS.nonFollowers; shown = 0; invalidateListCaches(); render(); };
 el.cardF().onclick = () => { tab = TABS.fans; shown = 0; invalidateListCaches(); render(); };
-el.cardM().onclick = () => { tab = TABS.nonFollowers; shown = 0; invalidateListCaches(); render(); };
+el.cardM().onclick = () => { tab = TABS.mutual; shown = 0; invalidateListCaches(); render(); };
 el.search().addEventListener('input', (e) => { query = e.target.value; shown = 0; invalidateListCaches(); renderHeavy(); });
 el.interval().addEventListener('change', async (e) => {
-  // SW restarting / popup closing mid-call: swallow, never an unhandled rejection.
+  // A failed settings write must be visible; never leave an unhandled rejection.
   await chrome.runtime.sendMessage({
     type: 'igf-settings-update',
     settings: { refreshMinutes: Number(e.target.value) },
-  }).catch(() => {});
+  }).catch(() => {
+    showActionError('Não foi possível salvar o intervalo. Tente de novo.');
+  });
 });
 el.notif().addEventListener('change', async (e) => {
   await chrome.runtime.sendMessage({
     type: 'igf-settings-update',
     settings: { notificationsEnabled: e.target.checked },
-  }).catch(() => {});
+  }).catch(() => {
+    showActionError('Não foi possível salvar as notificações. Tente de novo.');
+  });
 });
 el.openIg().addEventListener('click', (e) => { e.preventDefault(); openInstagram(); });
 
@@ -794,19 +828,21 @@ if (importBackupInput) {
 const deleteBtn = $('delete-data');
 if (deleteBtn) {
   deleteBtn.addEventListener('click', async () => {
-    if (!confirm('Apagar todos os dados do IG FollowGuard neste navegador?')) return;
-    await chrome.runtime.sendMessage({ type: 'igf-delete-all' }).catch(() => {});
+    if (!confirm('Apagar dados da extensão neste navegador?')) return;
+    let failed = false;
+    await chrome.runtime.sendMessage({ type: 'igf-delete-all' }).catch(() => { failed = true; });
     await load();
+    if (failed) showActionError('Não foi possível apagar os dados. Tente de novo.');
   });
 }
 
 
-export { esc, itemHtml };
+export { esc, itemHtml, syncButtonLabel };
 if (!globalThis.__IGF_SKIP_UI_BOOT__) {
   load().catch(() => {
-    // Boot last resort: something blew up beyond load()'s own catch — surface
+    // Boot last resort: something blew up beyond load()'s own catch, surface
     // it in the UI instead of dying with an unhandled rejection.
     state = { status: 'error', error: 'Não foi possível carregar o painel. Tente de novo.', errorCode: 'network' };
-    try { render(); } catch { /* DOM not ready — nothing more we can do */ }
+    try { render(); } catch { /* DOM not ready, nothing more we can do */ }
   });
 }

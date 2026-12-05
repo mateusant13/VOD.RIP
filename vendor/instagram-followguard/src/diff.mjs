@@ -1,5 +1,7 @@
-// IG FollowGuard — pure follow-diff logic (no chrome APIs; unit-testable).
+// IG FollowGuard, pure follow-diff logic (no chrome APIs; unit-testable).
 'use strict';
+
+export const HISTORY_MAX = 10000;
 
 /**
  * Diff a fresh followers snapshot against the previous one and update the
@@ -50,6 +52,27 @@ export function diffAndRecord(prev, next, following, history, now) {
       unfollowCount: h.unfollowCount || 0,
     };
   }
+  /* HISTORY_PRUNE_START */
+  const historySize = Object.keys(newHistory).length;
+  if (historySize > HISTORY_MAX) {
+    // Users still in `next` are never evicted; if `next` alone exceeds the
+    // cap, keeping them takes precedence over shrinking to HISTORY_MAX.
+    const present = new Set(next.keys());
+    const evictable = Object.entries(newHistory)
+      .filter(([u]) => !present.has(u))
+      .map(([u, h]) => ({
+        username: u,
+        stamp: h.lastFollowedAt || h.firstFollowedAt || h.unfollowedAt || 0,
+      }))
+      .sort((a, b) => a.stamp - b.stamp || (a.username < b.username ? -1 : a.username > b.username ? 1 : 0));
+    let excess = historySize - HISTORY_MAX;
+    for (const { username } of evictable) {
+      if (excess === 0) break;
+      delete newHistory[username];
+      excess -= 1;
+    }
+  }
+  /* HISTORY_PRUNE_END */
   return { events, newHistory };
 }
 
@@ -58,7 +81,7 @@ export function diffAndRecord(prev, next, following, history, now) {
  */
 export function mergeEvents(newEvents, storedEvents, max) {
   // Copy before reversing: background passes the same array it later
-  // filters/returns — in-place reverse mutated the caller's data.
+  // filters/returns, in-place reverse mutated the caller's data.
   const merged = [...newEvents].reverse();
   for (const e of storedEvents) merged.push(e);
   // Dedupe by username keeping the newest detectedAt: the same unfollow
@@ -71,7 +94,7 @@ export function mergeEvents(newEvents, storedEvents, max) {
     if (!prev || ((e.detectedAt || 0) > (prev.detectedAt || 0))) byUser.set(k, e);
   }
   // Map.set keeps the FIRST insertion slot, so a stored winner could render
-  // above newer rows under clock skew — sort by detectedAt before capping.
+  // above newer rows under clock skew, sort by detectedAt before capping.
   return [...byUser.values()].sort((a, b) => (b.detectedAt || 0) - (a.detectedAt || 0)).slice(0, max);
 }
 
@@ -207,7 +230,7 @@ export function applyFriendshipAction(action, following, followers, history, { p
     }
     case 'follow': {
       // A synthetic `id<pk>` key means the account is unknown to every store
-      // — writing it would create a phantom dashboard row that can never be
+      //, writing it would create a phantom dashboard row that can never be
       // reconciled by username. Skip; the next completed sync picks it up.
       if (!key || (!username && key === `id${pk}`)) return null;
       const gKey = findFollowingKeyByPk(gMap, pk, key);

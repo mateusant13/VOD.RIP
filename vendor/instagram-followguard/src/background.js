@@ -1,4 +1,4 @@
-// IG FollowGuard — service worker.
+// IG FollowGuard, service worker.
 // Owns: full followers/following sync (complete lists), not-following-back
 // diffing, unfollow detection vs the previous snapshot, notifications,
 // periodic alarms. Reads ONLY follow/follower relationships.
@@ -41,7 +41,7 @@ export function evaluateSnapshotPolicy(storedSnapshotUid, currentUid) {
   const stored = storedSnapshotUid != null && storedSnapshotUid !== ''
     ? String(storedSnapshotUid) : null;
   if (stored === null) {
-    // Legacy snapshot without uid — diff once, notify once skipped, tag uid.
+    // Legacy snapshot without uid, diff once, notify once skipped, tag uid.
     return { skipDiff: false, skipNotify: true, migrateUid: true };
   }
   if (stored !== cur) {
@@ -50,7 +50,7 @@ export function evaluateSnapshotPolicy(storedSnapshotUid, currentUid) {
   return { skipDiff: false, skipNotify: false, migrateUid: true };
 }
 
-/** Pure sync snapshot step — diff, baseline, and notify eligibility (tests). */
+/** Pure sync snapshot step, diff, baseline, and notify eligibility (tests). */
 export function processSyncSnapshot({
   storedSnapshotUid,
   currentUid,
@@ -82,12 +82,12 @@ export function processSyncSnapshot({
 }
 
 
-/** Dynamic manual-sync cooldown (ms) — scales with list size.
+/** Dynamic manual-sync cooldown (ms), scales with list size.
  * Anti-footgun design (owner: the user is a layperson and must not be able to
  * spam the account into a gate): after a SUCCESS the wait is list-scaled with
  * a deliberately high ceiling for huge accounts (40k+ users -> ~2h), because
  * nothing a layperson does changes faster than the lists themselves. A short
- * 5-min floor still covers fresh accounts so early retry-happiness is capped.
+ * 10-min floor still covers fresh accounts so early retry-happiness is capped.
  */
 export function manualSyncCooldownMs(followersCount = 0, followingCount = 0) {
   const total = Math.max(0, Number(followersCount) || 0) + Math.max(0, Number(followingCount) || 0);
@@ -95,7 +95,7 @@ export function manualSyncCooldownMs(followersCount = 0, followingCount = 0) {
   return minutes * 60 * 1000;
 }
 
-/** Pure helper — blocks manual re-sync shortly after a successful full sync. */
+/** Pure helper, blocks manual re-sync shortly after a successful full sync. */
 export function manualSyncCooldownInfo(lastSyncAt, opts = {}, now = Date.now()) {
   const followersCount = opts.followersCount ?? 0;
   const followingCount = opts.followingCount ?? 0;
@@ -128,7 +128,7 @@ export const FOLLOWING_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * map? Exported as the tested decision seam.
  *
  * WHY this is safe where a generic cache would not be: the `following` map is
- * already kept current for every change the USER makes in an IG tab —
+ * already kept current for every change the USER makes in an IG tab ,
  * friendship_hook.js / friendship_watch.js intercept our own follow /
  * unfollow / remove_follower calls and recordFriendshipAction() rewrites
  * K.following live. The drift a reuse window can still hide is therefore
@@ -136,11 +136,11 @@ export const FOLLOWING_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * another browser) AND a declared count Instagram has not yet updated.
  *
  * Every signal must be present and agree, or we walk (fail closed):
- *   1. same account (snapshotUid === currentUid, both non-null) — a fresh
+ *   1. same account (snapshotUid === currentUid, both non-null), a fresh
  *      baseline or a switched account has no trustworthy stored map;
- *   2. a prior SUCCESSFUL walk timestamp (followingWalkedAt) — legacy state
+ *   2. a prior SUCCESSFUL walk timestamp (followingWalkedAt), legacy state
  *      without the field, or a state whose last walk never completed, walks;
- *   3. declared followingCount === stored map size — EXACT, no slack. IG says
+ *   3. declared followingCount === stored map size, EXACT, no slack. IG says
  *      20003 and we hold 20000 → something changed unwatched → walk. A
  *      missing/unparseable declared count is unverifiable → walk;
  *   4. age of that walk <= maxAgeMs.
@@ -198,7 +198,7 @@ const emptyState = () => ({
   status: 'idle', // idle | syncing | ok | error
   trigger: null,
   lastSyncAt: null,
-  lastAttemptAt: null, // EVERY sync attempt (success or failure) — cooldown ref for the error path
+  lastAttemptAt: null, // EVERY sync attempt (success or failure), cooldown ref for the error path
   lastDurationMs: null,
   error: null,
   ownUsername: null,
@@ -208,10 +208,10 @@ const emptyState = () => ({
   notFollowingBackCount: 0,
   incomplete: false, // true when a list was truncated by the page cap
   // ISO timestamp of the last sync that WALKED `following` to completion
-  // (never stamped by a reuse or a failure) — the reuse gate's age signal.
+  // (never stamped by a reuse or a failure), the reuse gate's age signal.
   followingWalkedAt: null,
   // true when the last completed sync reused the stored `following` map
-  // instead of walking it — drives the one-line dashboard hint.
+  // instead of walking it, drives the one-line dashboard hint.
   followingReused: false,
   freeManualRefresh: false, // one free manual refresh after each successful sync
 });
@@ -229,7 +229,7 @@ async function getSettings() {
 
 async function saveSettings(s) {
   const clean = { ...s };
-  delete clean.username; // legacy hardcoded field — never persist/use it
+  delete clean.username; // legacy hardcoded field, never persist/use it
   await chrome.storage.local.set({ [K.settings]: clean });
 }
 
@@ -241,7 +241,7 @@ async function getState() {
 // Serialized read-modify-write: the sync branches, alarms and message
 // handlers all patch the same key; an unlocked RMW loses concurrent updates
 // (a lost retryN silently breaks backoff escalation). Same chain pattern as
-// transportLock — a failed write must not poison the chain.
+// transportLock, a failed write must not poison the chain.
 let stateLock = Promise.resolve();
 async function setState(patch) {
   const run = stateLock.then(async () => {
@@ -252,7 +252,7 @@ async function setState(patch) {
   return run;
 }
 // Read-modify-write as ONE locked step: fn gets the freshly merged state and
-// returns the patch to persist (fn must be SYNC — an async fn would run its
+// returns the patch to persist (fn must be SYNC, an async fn would run its
 // reads outside the lock). Same merge semantics and chain-poison guard as
 // setState.
 async function patchState(fn) {
@@ -289,11 +289,11 @@ export async function exportBackup() {
 /** Restore igf.* keys from a prior exportBackup() payload. */
 export async function importBackup(raw) {
   if (!raw || typeof raw !== 'object' || !raw.data || typeof raw.data !== 'object') {
-    throw new Error('Backup inválido — arquivo corrompido ou formato antigo.');
+    throw new Error('Backup inválido, arquivo corrompido ou formato antigo.');
   }
   const entries = Object.entries(raw.data).filter(([k]) => k.startsWith('igf.'));
   if (!entries.length) {
-    throw new Error('Backup vazio — nenhum dado do IG FollowGuard.');
+    throw new Error('Backup vazio, nenhum dado do IG FollowGuard.');
   }
   const all = await chrome.storage.local.get(null);
   const stale = Object.keys(all).filter((k) => k.startsWith('igf.'));
@@ -312,11 +312,11 @@ function nowIso() {
 // ---------------------------------------------------------------------------
 // Sync checkpoints: persist per-page progress so a failed/restarted sync
 // RESUMES from the last page instead of re-fetching everything from scratch
-// (the "fez tudo do scratch" complaint). Keyed by uid — never resumes across
+// (the "fez tudo do scratch" complaint). Keyed by uid, never resumes across
 // accounts; TTL-guarded; only the contiguous page prefix is ever resumed.
 // ---------------------------------------------------------------------------
 
-// 'igf.resume.' namespace (v2): the pre-fix build wrote `seq: page` — a
+// 'igf.resume.' namespace (v2): the pre-fix build wrote `seq: page`, a
 // restarted loop counter clobbered old checkpoints, so storage can hold
 // contiguous labels with TORN content. Bumping the prefix invalidates any
 // such partials on upgrade (a torn checkpoint would resume an incomplete
@@ -324,7 +324,7 @@ function nowIso() {
 // True when at least one instagram.com tab is open. Every automatic sync
 // entrypoint (alarm, startup, SW-restart resume) MUST gate on this: the sync
 // transport runs on an IG tab, and ensureIgTab() would otherwise OPEN one on
-// its own — an auto-opened instagram.com is exactly what we never do.
+// its own, an auto-opened instagram.com is exactly what we never do.
 async function hasOpenIgTab() {
   try {
     const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
@@ -334,7 +334,7 @@ async function hasOpenIgTab() {
   }
 }
 
-// 'igf.resume.' namespace (v2): the pre-fix build wrote `seq: page` — a
+// 'igf.resume.' namespace (v2): the pre-fix build wrote `seq: page`, a
 // restarted loop counter clobbered old checkpoints, so storage can hold
 // contiguous labels with TORN content. Bumping the prefix invalidates any
 // such partials on upgrade (a torn checkpoint would resume an incomplete
@@ -344,7 +344,7 @@ const PART_PREFIX = 'igf.resume.';
 const partKey = (kind, uid, seq) => `${PART_PREFIX}${kind}.${uid}.${seq}`;
 
 // Serializes the PART_META read-modify-write across the two parallel sync
-// branches — without it, a lost key in the index truncates the resume prefix
+// branches, without it, a lost key in the index truncates the resume prefix
 // and the unindexed value key is never cleaned by clearPartials.
 let metaLock = Promise.resolve();
 
@@ -359,7 +359,7 @@ function savePagePart(kind, uid, seq, maxId, users) {
       if (!meta.keys.includes(key)) meta.keys.push(key);
       await chrome.storage.local.set({ [PART_META]: meta });
     } catch (err) {
-      // The value write succeeded but the index failed — an unindexed key
+      // The value write succeeded but the index failed, an unindexed key
       // is invisible to clearPartials and would leak a full page payload
       // forever. Drop it with the page.
       await chrome.storage.local.remove(key).catch(() => {});
@@ -368,7 +368,7 @@ function savePagePart(kind, uid, seq, maxId, users) {
   });
   // The chain survives a failed write: without the .catch, ONE storage
   // rejection (quota / SW teardown) poisoned every later checkpoint for the
-  // SW's lifetime — fetchAllUsers swallows onPart errors, so the walk kept
+  // SW's lifetime, fetchAllUsers swallows onPart errors, so the walk kept
   // going with checkpointing silently dead (transportLock already uses this
   // pattern correctly).
   metaLock = run.catch(() => {});
@@ -427,10 +427,15 @@ export async function restoreListsAfterFailedWalk(prewalk) {
 
 function makeListProgressTracker() {
   const counts = { following: 0, followers: 0 };
+  let expected = { following: null, followers: null };
   let publishChain = Promise.resolve();
   return {
     counts,
     flush() { return publishChain; },
+    setExpected(next) {
+      if (next) expected = { ...expected, ...next };
+    },
+    snapshot() { return { ...counts, expected: { ...expected } }; },
     onProgress({ kind: k, fetched, users }) {
       counts[k] = fetched;
       const patch = { [k === 'following' ? K.following : K.followers]: usersToObj(users) };
@@ -445,6 +450,7 @@ function makeListProgressTracker() {
             fetched,
             followingFetched: counts.following,
             followersFetched: counts.followers,
+            expected: { ...expected },
           },
           followingCount: Object.keys(followingObj).length,
           followersCount: Object.keys(followersObj).length,
@@ -463,23 +469,42 @@ let runningSync = null;
 
 // --- Page-context transport ---
 // The sync's HTTP requests run on an instagram.com tab via content_proxy.js:
-// same-origin fetch with the browser's real headers and native cookies —
+// same-origin fetch with the browser's real headers and native cookies ,
 // byte-indistinguishable from the web app's own requests (see
 // content_proxy.js). One tab is used for the whole sync; a tab WE opened is
 // closed when the sync ends ("fecha a aba q tu abriu"), the user's own tab
 // is never touched.
 //
 // Tabs opened BEFORE an extension reload have no content_proxy listener
-// (content scripts inject only on load) — pinging selects only tabs that can
-// actually serve, and the transport self-heals mid-sync (a closed/navigated
-// tab re-ensures a fresh one instead of retrying into a dead listener).
+// (content scripts inject only on load), pinging selects only tabs that can
+// actually serve. The transport re-ensures a tab mid-sync ONLY when the
+// sync was started by a real user gesture (allowTabOpen), never on a timer.
 let syncTabId = null;   // tab the active sync is using
 let pinnedForeignTabId = null; // user-owned IG tab we marked non-discardable
 let openedTabId = null; // tab we created for the sync (must be closed after)
 
+const TAB_MESSAGE_TIMEOUT_MS = 750;
+const FETCH_MESSAGE_TIMEOUT_MS = 25000; // page proxy aborts its own fetch at 20s; the tab message must outlive it
+let tabMessageTimeoutMs = TAB_MESSAGE_TIMEOUT_MS;
+let fetchMessageTimeoutMs = FETCH_MESSAGE_TIMEOUT_MS;
+export function __setTabMessageTimeoutMsForTests(ms) { tabMessageTimeoutMs = Number(ms); }
+export function __setFetchMessageTimeoutMsForTests(ms) { fetchMessageTimeoutMs = Number(ms); }
+const PROXY_WAIT_TIMEOUT_MS = 10000;
+let proxyWaitTimeoutMs = PROXY_WAIT_TIMEOUT_MS;
+export function __setProxyWaitTimeoutMsForTests(ms) { proxyWaitTimeoutMs = Number(ms); }
+const NO_LIVE_TAB_MSG = 'Nenhuma aba do Instagram com o FollowGuard ativo está disponível. Abra o Instagram logado uma vez e tente de novo.';
+function withTabDeadline(promise, label, ms = tabMessageTimeoutMs) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 async function pingProxy(tabId) {
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { igf: 'ping' });
+    const r = await withTabDeadline(chrome.tabs.sendMessage(tabId, { igf: 'ping' }), 'ping');
     // Version token: a tab whose content script predates an extension
     // reload answers the ping but runs the OLD build's proxy code. Treat a
     // mismatch (or a pre-token proxy, which sends no version) as dead so
@@ -500,7 +525,7 @@ async function waitForProxy(tabId, timeoutMs) {
   return false;
 }
 
-async function pinSyncTab(active, { hint = false } = {}) {
+async function pinSyncTab(active) {
   if (syncTabId == null) return;
   try {
     if (active) {
@@ -510,15 +535,14 @@ async function pinSyncTab(active, { hint = false } = {}) {
       await chrome.tabs.update(syncTabId, { autoDiscardable: true }).catch(() => {});
       pinnedForeignTabId = null;
     }
-    // Banner only during real sync runs — not igf-get-own tab ensure.
-    if (!active || hint) {
-      await chrome.tabs.sendMessage(syncTabId, { igf: 'sync-hint', active: !!active });
-    }
+    // Every remaining transport user is a real sync (igf-get-own resolves
+    // from storage): activation must show the banner, release must hide it.
+    await withTabDeadline(chrome.tabs.sendMessage(syncTabId, { igf: 'sync-hint', active: !!active }), 'sync-hint');
   } catch { /* tab gone or listener not ready */ }
 }
 
-async function ensureIgTab() {
-  // Prefer an existing IG tab whose content script ANSWERS — a pre-reload
+async function ensureIgTab({ allowTabOpen = false } = {}) {
+  // Prefer an existing IG tab whose content script ANSWERS, a pre-reload
   // tab (no listener) is skipped, never navigated.
   const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
   // Prefer the tab the user is actually looking at: freshest session, and
@@ -531,27 +555,43 @@ async function ensureIgTab() {
       return;
     }
   }
-  // Reuse our own still-open tab, else open a fresh one (content script is
-  // guaranteed after the page loads; ping until it answers).
+  // Reuse our own still-open tab, else, ONLY for an explicit user gesture ,
+  // open a fresh one (content script is guaranteed after the page loads;
+  // ping until it answers). No gesture means NO tab opens and NO navigation:
+  // automatic triggers surface the missing page transport as a skip.
   if (openedTabId != null) {
     try {
       await chrome.tabs.get(openedTabId);
-      syncTabId = openedTabId;
-      await pinSyncTab(true);
-      return;
-    } catch { openedTabId = null; }
+      if (await pingProxy(openedTabId)) {
+        syncTabId = openedTabId;
+        await pinSyncTab(true);
+        return;
+      }
+    } catch { /* gone or not answerable */ }
+    // A tab we opened is not evidence of life by itself: after navigation or
+    // an extension reload it is just a dead transport. Drop the borrow state;
+    // the caller may open one fresh replacement when this is a user gesture.
+    openedTabId = null;
+  }
+  if (allowTabOpen !== true) {
+    throw new IgApiError('no-live-tab', NO_LIVE_TAB_MSG);
   }
   const t = await chrome.tabs.create({ url: 'https://www.instagram.com/', active: false });
   openedTabId = t.id;
   syncTabId = t.id;
-  await waitForProxy(t.id, 10000);
+  if (!(await waitForProxy(t.id, proxyWaitTimeoutMs))) {
+    // A tab we opened only becomes a transport once its content script
+    // answers. Never hand an unproven tab to fetch: that is the stuck
+    // "preparando: 0 · 0" state. Fail typed so sync() records an error.
+    throw new IgApiError('no-live-tab', NO_LIVE_TAB_MSG);
+  }
   await pinSyncTab(true);
 }
 
 function releaseIgTab() {
   const tab = syncTabId;
-  pinSyncTab(false).finally(() => {
-    // Never close tabs — user may be browsing; only drop our borrow state.
+  return pinSyncTab(false).finally(() => {
+    // Never close tabs, user may be browsing; only drop our borrow state.
     openedTabId = null;
     if (pinnedForeignTabId === tab) pinnedForeignTabId = null;
     syncTabId = null;
@@ -559,30 +599,37 @@ function releaseIgTab() {
 }
 
 // Runs fn with the page-context transport installed: an IG tab is ensured
-// (opened only when none exists AND the user asked — never on a timer), every
-// request inside fn goes through content_proxy.js, and the tab/transport are
-// released after. EVERY path that talks to IG must go through this — a
-// SW-originated fetch advertises sec-fetch-site: none with forged headers,
-// the exact fingerprint the page transport removes.
+// (opened only when allowTabOpen === true, an explicit popup/dashboard
+// gesture, NEVER an automatic trigger), every request inside fn goes
+// through content_proxy.js, and the tab/transport are released after.
+// EVERY path that talks to IG must go through this, a SW-originated fetch
+// advertises sec-fetch-site: none with forged headers, the exact fingerprint
+// the page transport removes. Without a live tab an automatic trigger gets
+// IgApiError('no-live-tab') and sync() reports skipped instead of retrying.
 //
 // Serialized with a promise lock (same pattern as metaLock for checkpoints):
 // withPageTransport installs a MODULE-GLOBAL transport, so a concurrent
-// caller's teardown must never land between two of our fetches — e.g.
+// caller's teardown must never land between two of our fetches, e.g.
 // igf-get-own resolving the user mid-sync used to null the transport under
 // sync()'s feet (internal-error + full backoff burn). The lock makes
 // install/run/teardown atomic per caller; queueing is short in practice
 // (get-own only takes this path while ownUsername is unset, and the sync
 // sets it during its own resolution phase).
 let transportLock = Promise.resolve();
-function withPageTransport(fn) {
+function withPageTransport(fn, { allowTabOpen = false } = {}) {
   const run = transportLock.then(async () => {
-    await ensureIgTab();
-    __setTransport(pageTransport);
     try {
-      return await fn();
+      await ensureIgTab({ allowTabOpen });
+      __setTransport((path, session, signal) => pageTransport(path, session, signal, allowTabOpen));
+      try {
+        return await fn();
+      } finally {
+        __setTransport(null);
+      }
     } finally {
-      __setTransport(null);
-      releaseIgTab();
+      // Covers ensureIgTab failures too: a silent tab opened for a manual
+      // gesture must not be reused as a phantom transport on the next click.
+      await releaseIgTab();
     }
   });
   // Keep the chain alive even if this caller's fn rejects.
@@ -590,12 +637,12 @@ function withPageTransport(fn) {
   return run;
 }
 
-async function pageTransport(path, _session, signal) {
+async function pageTransport(path, _session, signal, allowTabOpen = false) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal && signal.aborted) throw new IgApiError('aborted', 'Sincronização interrompida.');
-    if (syncTabId == null) await ensureIgTab();
+    if (syncTabId == null) await ensureIgTab({ allowTabOpen });
     try {
-      const r = await chrome.tabs.sendMessage(syncTabId, { igf: 'fetch', path });
+      const r = await withTabDeadline(chrome.tabs.sendMessage(syncTabId, { igf: 'fetch', path }), 'fetch', fetchMessageTimeoutMs);
       if (!r || !r.ok) {
         throw new IgApiError('network', r && r.error === 'timeout'
           ? 'O Instagram não respondeu em 20s.'
@@ -603,16 +650,20 @@ async function pageTransport(path, _session, signal) {
       }
       return { status: r.status, text: r.text };
     } catch (e) {
-      // Tab lost its listener (closed/navigated mid-sync) — heal so the
-      // retry hits a live tab instead of looping into the dead one.
+      // A typed no-live-tab is a refusal, not a lost listener: retrying it
+      // would open a SECOND tab for one user gesture. Propagate it so sync()
+      // records the error immediately.
+      if (e instanceof IgApiError && e.code === 'no-live-tab') throw e;
+      // Tab lost its listener (closed/navigated mid-sync), heal (only when
+      // the caller allowed a tab open) instead of looping into a dead one.
       syncTabId = null;
-      await ensureIgTab();
+      await ensureIgTab({ allowTabOpen });
     }
   }
   throw new IgApiError('network', 'Falha de rede ao falar com o Instagram.');
 }
 
-// 'incomplete' = the completeness oracle rejected a short list: transient —
+// 'incomplete' = the completeness oracle rejected a short list: transient ,
 // checkpoints survive and the escalating auto-retry resumes the walk.
 const TRANSIENT_CODES = new Set(['http', 'network', 'rate-limited', 'incomplete']);
 const RETRY_ALARM = 'igf-sync-retry';
@@ -624,7 +675,7 @@ const SEGMENT_PAUSE_MS = 90_000; // pause between 12k-user chunks (~500 pages)
 const RETRY_DELAYS_MIN = [5, 15, 45, 120];
 
 // After a TRANSIENT failure (never login/checkpoint/gate/limit), schedule a
-// one-shot retry. Checkpoints make the auto-resume safe — it picks up from
+// one-shot retry. Checkpoints make the auto-resume safe, it picks up from
 // the last persisted page instead of re-fetching from page 1.
 function segmentPauseMs() {
   const base = SEGMENT_PAUSE_MS;
@@ -643,7 +694,9 @@ const MAX_SEGMENT_PAUSES = 30; // safety cap (~30 × 12k users per list)
 export async function fetchListComplete(kind, uid, session, listOpts, readPartialsFn, { fetchFn = fetchAllUsers } = {}) {
   let segmentPauses = 0;
   let lastFetched = -1;
-  while (true) {
+  // The bound is structural, not only the inner cap check: MAX_SEGMENT_PAUSES
+  // iterations is the most this loop may ever run, whatever the API answers.
+  while (segmentPauses < MAX_SEGMENT_PAUSES) {
     try {
       const partials = await readPartialsFn(uid);
       const resume = partials[kind];
@@ -653,14 +706,14 @@ export async function fetchListComplete(kind, uid, session, listOpts, readPartia
       const partials = await readPartialsFn(uid);
       const resume = partials[kind];
       const fetched = resume && Array.isArray(resume.users) ? resume.users.length : 0;
-      // Repeated cursor / no progress — terminal (don't pause-loop forever).
+      // Repeated cursor / no progress, terminal (don't pause-loop forever).
       if (fetched === lastFetched) throw err;
       lastFetched = fetched;
       segmentPauses += 1;
       if (segmentPauses >= MAX_SEGMENT_PAUSES) {
         throw new IgApiError(
           'limit',
-          `Lista muito grande — sincronização parou após ${fetched.toLocaleString('pt-BR')} contas (progresso guardado; tente de novo mais tarde).`,
+          `Lista muito grande, sincronização parou após ${fetched.toLocaleString('pt-BR')} contas (progresso guardado; tente de novo mais tarde).`,
         );
       }
       const pauseMs = segmentPauseMsForTests ? segmentPauseMsForTests() : segmentPauseMs();
@@ -716,20 +769,21 @@ async function sync(trigger) {
     try {
       // Hunt V4: triggers must never grant consent for the user. Consent is
       // recorded ONLY on an explicit user action (a manual sync from the
-      // dashboard — the button IS the consent gesture). Automatic triggers
+      // dashboard, the button IS the consent gesture). Automatic triggers
       // without consent skip entirely.
       const settings0 = await getSettings();
       if (trig === 'manual') {
         const stCd = await getState();
         // Hunt V2 (r2): the gate applies to BOTH terminal statuses, with the
         // right anchor and scale for each. After a FAILURE the anchor is
-        // lastAttemptAt (stamped at every sync start AND in the catch) and
-        // the scale is the minimal 5 min (counters 0): reopen-spam cannot
-        // restart walks, and one network hiccup never locks the user out for
-        // the PREVIOUS success's (up to 45 min) cooldown. After SUCCESS the
-        // full list-scaled cooldown applies, with the one free-refresh
-        // escape hatch consumed here and re-granted only by a real success.
-        const failed = stCd.status === 'error';
+        // lastAttemptAt and the scale is the minimal 10-min floor (counters 0):
+        // reopen-spam cannot restart walks, and one network hiccup never locks
+        // the user out for the previous success's long cooldown. A no-live-tab
+        // error is transparent: no IG request happened, so it must not turn an
+        // automatic probe into a manual lockout. After SUCCESS the full
+        // list-scaled cooldown applies, with the one free-refresh escape hatch.
+        const noTabSkip = stCd.status === 'error' && stCd.errorCode === 'no-live-tab';
+        const failed = stCd.status === 'error' && !noTabSkip;
         const anchor = failed ? stCd.lastAttemptAt : stCd.lastSyncAt;
         const hadFree = !failed && !!stCd.freeManualRefresh;
         const cd = manualSyncCooldownInfo(anchor, {
@@ -753,15 +807,14 @@ async function sync(trigger) {
       if (!settings0.consentAt && trig === 'manual') {
         await saveSettings({ ...settings0, consentAt: Date.now() });
       }
-      // Cancel any pending auto-retry — a fresh manual/alarm attempt supersedes it.
+      // Cancel any pending auto-retry, a fresh manual/alarm attempt supersedes it.
       await chrome.alarms.clear(RETRY_ALARM);
       await chrome.alarms.clear(CONTINUE_ALARM);
-      await setState({ status: 'syncing', trigger: trig, error: null, syncProgress: null, lastAttemptAt: nowIso() });
-      await pinSyncTab(true, { hint: true });
+      await setState({ status: 'syncing', trigger: trig, error: null, errorCode: null, syncProgress: { phase: 'preparando' }, lastAttemptAt: nowIso() });
       return await withPageTransport(async () => {
       const session = await readSession().catch((err) => err);
       if (session instanceof IgApiError) {
-        await setState({ status: 'error', error: session.message, errorCode: session.code, trigger: trigger || 'manual' });
+        await setState({ status: 'error', error: session.message, errorCode: session.code, trigger: trigger || 'manual', syncProgress: null });
         scheduleErrorRetry(session.code);
         return { ok: false, error: session.message };
       }
@@ -773,7 +826,7 @@ async function sync(trigger) {
         throw new IgApiError('not-logged-in', 'Não encontrei seu ID de usuário. Abra instagram.com logado.');
       }
       // ALWAYS resolve the own profile, even when uid+username are known:
-      // besides confirming identity, this is the completeness oracle — the
+      // besides confirming identity, this is the completeness oracle, the
       // declared follower_count/following_count is the only way to detect a
       // list Instagram returned truncated-but-"completed" (the "só 20
       // pessoas" bug). One extra request per sync, through the same
@@ -786,7 +839,7 @@ async function sync(trigger) {
       if (uid) await setState({ ownUserId: String(uid) });
       if (username) await setState({ ownUsername: username });
 
-      // Lists run SEQUENTIALLY — parallel walks roughly double request pressure
+      // Lists run SEQUENTIALLY, parallel walks roughly double request pressure
       // on Instagram and are easier to flag as automation. Progress is persisted
       // per page; each page is checkpointed so a failure/restart resumes.
       const listAbort = new AbortController();
@@ -795,8 +848,9 @@ async function sync(trigger) {
         following: Number.isFinite(info.followingCount) ? info.followingCount : null,
         followers: Number.isFinite(info.followerCount) ? info.followerCount : null,
       };
+      progress.setExpected(expected);
       // NOTE (reuse): when `following` is reused there is deliberately NO
-      // following-side completeness check to run — the walk never happened, so
+      // following-side completeness check to run, the walk never happened, so
       // there is nothing to compare against the declared count. The gate below
       // already demanded declaredFollowingCount === stored map size, which is
       // the same signal the oracle would have checked, so this is not a hole.
@@ -809,7 +863,7 @@ async function sync(trigger) {
       });
       // The progress tracker persists the growing lists under the
       // authoritative keys for live dashboard progress. If the walk then
-      // fails, those keys hold a TRUNCATED list — snapshot them first and
+      // fails, those keys hold a TRUNCATED list, snapshot them first and
       // restore on failure, so a short list never survives a failed sync as
       // the displayed baseline (a SW death mid-walk can still leave them
       // short until the next completed sync; the diff/notify path reads
@@ -821,7 +875,7 @@ async function sync(trigger) {
       // actions are intercepted live by friendship_hook.js and applied to
       // K.following by recordFriendshipAction(). So a 20k account that syncs
       // several times a day does not have to re-walk ~830 pages of `following`
-      // every time — ONLY when the gate's signals all agree.
+      // every time, ONLY when the gate's signals all agree.
       // `followers` is NEVER reused or shortened: other people's actions have
       // no local signal, so it is walked in full on every sync.
       const partials0 = await readPartials(uid);
@@ -841,7 +895,7 @@ async function sync(trigger) {
       let followers;
       try {
         if (reuseFollowing) {
-          // No `following` request at all — the stored object IS the walk
+          // No `following` request at all, the stored object IS the walk
           // result, in the exact Map shape fetchAllUsers returns.
           following = new Map(Object.entries(prewalk[K.following] || {}));
         } else {
@@ -856,6 +910,8 @@ async function sync(trigger) {
         throw err;
       }
 
+      const live = progress.snapshot();
+      await setState({ syncProgress: { phase: 'comparando', followingFetched: live.following, followersFetched: live.followers, expected: live.expected } });
       const stored = await chrome.storage.local.get([K.prevFollowers, K.history, K.snapshotUid]);
       const snapshot = processSyncSnapshot({
         storedSnapshotUid: stored[K.snapshotUid] ?? null,
@@ -869,7 +925,7 @@ async function sync(trigger) {
       // The final lists, baseline, history and events all describe ONE
       // snapshot and MUST land together: a SW death between the list write
       // and the baseline write left the next sync diffing a NEW list
-      // against an OLD prev — mass duplicate unfollow events.
+      // against an OLD prev, mass duplicate unfollow events.
       const now = Date.now();
 
       // --- prepend events (newest first), cap at EVENTS_MAX ---
@@ -911,12 +967,12 @@ async function sync(trigger) {
         [K.newFollowers]: allNewFollowers,
       };
       // Reuse: the stored map is byte-for-byte what we just used as `following`
-      // (built from it, and nothing wrote K.following during this sync) — so
+      // (built from it, and nothing wrote K.following during this sync), so
       // skip the 20k-key rewrite. It is the whole point of the reuse path.
       if (!reuseFollowing) persist[K.following] = Object.fromEntries(following);
       if (snapshot.snapshotUid) persist[K.snapshotUid] = snapshot.snapshotUid;
       await chrome.storage.local.set(persist);
-      await clearPartials(); // sync complete — no resume needed anymore
+      await clearPartials(); // sync complete, no resume needed anymore
       await chrome.alarms.clear(CONTINUE_ALARM);
 
       // --- notifications for people we still follow who stopped following us ---
@@ -925,7 +981,7 @@ async function sync(trigger) {
         try {
           await notifyUnfollows(notifyable);
         } catch {
-          // Notifications are best-effort — a failed create must not mark a
+          // Notifications are best-effort, a failed create must not mark a
           // COMPLETED sync as errored.
         }
       }
@@ -942,7 +998,7 @@ async function sync(trigger) {
         followingCount: following.size,
         notFollowingBackCount: notFollowingBack.length,
         // The oracle only proves completeness when BOTH declared counts were
-        // available; without them the walk is unverified — say so honestly
+        // available; without them the walk is unverified, say so honestly
         // instead of claiming "listas completas".
         incomplete: expected.following == null || expected.followers == null,
         retryN: 0,
@@ -954,13 +1010,19 @@ async function sync(trigger) {
         ...(reuseFollowing ? {} : { followingWalkedAt: nowIso() }),
       });
       return { ok: true, following: following.size, followers: followers.size, notFollowingBack: notFollowingBack.length, newEvents: snapshot.events.length };
-      });
+      }, { allowTabOpen: trig === 'manual' });
     } catch (err) {
       const msg = err instanceof IgApiError ? err.message : String(err && err.message || err).slice(0, 200);
       const code = err instanceof IgApiError ? err.code : null;
+      // No live proxy tab on an automatic trigger: report the missing tab
+      // explicitly, keep a visible state error, and never arm auto-retry.
+      if (code === 'no-live-tab') {
+        await setState({ status: 'error', error: msg, errorCode: code, syncProgress: null, lastAttemptAt: nowIso(), trigger: trig });
+        return { ok: false, skipped: 'no-live-tab', error: msg };
+      }
       const incomplete = code === 'limit' || code === 'incomplete';
       await setState({ status: 'error', error: msg, syncProgress: null, errorCode: code, incomplete, lastAttemptAt: nowIso() });
-      scheduleErrorRetry(code); // transient only — login/checkpoint/gate never auto-retry
+      scheduleErrorRetry(code); // transient only, login/checkpoint/gate never auto-retry
       return { ok: false, error: msg };
     } finally {
       runningSync = null;
@@ -972,7 +1034,7 @@ async function sync(trigger) {
 
 /**
  * Resolve own user id + username + DECLARED follower/following counts.
- * The counts feed fetchAllUsers' completeness oracle — a list that finishes
+ * The counts feed fetchAllUsers' completeness oracle, a list that finishes
  * materially short of the declared count is truncated, never accepted.
  */
 export async function resolveOwnUser(username, session, knownUid) {
@@ -983,12 +1045,12 @@ export async function resolveOwnUser(username, session, knownUid) {
     const body = await transientRetry(() => apiFetch(`/api/v1/users/${knownUid}/info/`, session));
     const u = body && body.user;
     if (u && u.username) {
-      // Declared counts are the oracle's only input — Number.isFinite
+      // Declared counts are the oracle's only input, Number.isFinite
       // already maps a missing key to null (falsy counts stay honest).
       let fBy = Number.isFinite(u.follower_count) ? u.follower_count : null;
       let f = Number.isFinite(u.following_count) ? u.following_count : null;
       if (fBy == null || f == null) {
-        // /users/{pk}/info/ often omits the counts — without them the oracle
+        // /users/{pk}/info/ often omits the counts, without them the oracle
         // is silently inert and a truncated walk is accepted. ONE
         // web_profile_info lookup fills ONLY the missing side(s);
         // best-effort: on failure keep what was found (the sync then honestly
@@ -1008,7 +1070,7 @@ export async function resolveOwnUser(username, session, knownUid) {
               if (Number.isFinite(wf)) f = wf;
             }
           }
-        } catch { /* keep partial counts — incomplete beats a dead sync */ }
+        } catch { /* keep partial counts, incomplete beats a dead sync */ }
       }
       return {
         uid: knownUid,
@@ -1050,14 +1112,14 @@ export async function notifyUnfollows(events) {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('images/icon128.png'),
         title: `${e.username} deixou de te seguir`,
-        message: e.fullName ? `${e.fullName} — você ainda segue esta conta.` : 'Você ainda segue esta conta.',
+        message: e.fullName ? `${e.fullName}, você ainda segue esta conta.` : 'Você ainda segue esta conta.',
         priority: 1,
       });
     }
     return;
   }
   // 'igf-sum-' prefix: the click handler's /^igf-uf-(.+?)-\d+$/ must NOT
-  // match the summary (it used to open instagram.com/summary/ — a 404).
+  // match the summary (it used to open instagram.com/summary/, a 404).
   await chrome.notifications.create(`igf-sum-${Date.now()}`, {
     type: 'basic',
     iconUrl: chrome.runtime.getURL('images/icon128.png'),
@@ -1090,7 +1152,7 @@ async function scheduleAlarm() {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== SYNC_ALARM && alarm.name !== RETRY_ALARM && alarm.name !== CONTINUE_ALARM) return;
-  // Background syncs run only while an IG tab exists — the requests must
+  // Background syncs run only while an IG tab exists, the requests must
   // LOOK like page requests (see pageTransport). No IG tab open = nobody is
   // on Instagram = skip; the next panel open / alarm with a tab handles it.
   try {
@@ -1098,7 +1160,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (!tabs.length) {
       // No IG tab = no page transport. A one-shot retry consumed here would
       // be silently lost until the next periodic alarm (never, if autoSync
-      // is off) — re-arm it cheaply: a later wake-up, zero IG traffic.
+      // is off), re-arm it cheaply: a later wake-up, zero IG traffic.
       if (alarm.name === RETRY_ALARM || alarm.name === CONTINUE_ALARM) {
         await chrome.alarms.create(alarm.name, { delayInMinutes: 15 });
       }
@@ -1123,7 +1185,7 @@ chrome.runtime.onStartup.addListener(async () => {
   const meta = (await chrome.storage.local.get(PART_META))[PART_META];
   const hasPartials = !!(meta && meta.keys && meta.keys.length);
   if (hasPartials) {
-    // Resume is an automatic sync: same tab gate as alarms — without it
+    // Resume is an automatic sync: same tab gate as alarms, without it
     // ensureIgTab() would open instagram.com by itself on browser boot.
     if (await hasOpenIgTab()) await resumeInterruptedSync();
     return;
@@ -1180,7 +1242,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Logged-in profile, resolved from the session at runtime (never hardcoded).
     // Hunt V3 (half-2): this handler runs on EVERY IG tab the FAB lives
     // on, and the old path used withPageTransport(), which auto-OPENS
-    // instagram.com via ensureIgTab() when no tab answers — an
+    // instagram.com via ensureIgTab() when no tab answers, an
     // extension-opened tab is an automation fingerprint and a per-tab
     // identity probe. So resolve ONLY from storage here; if unresolved,
     // ask the user to open IG once. (sync() keeps its own transport +
@@ -1267,6 +1329,18 @@ scheduleAlarm().catch(() => {});
 // SW restart: resume checkpoints when possible; otherwise clear stale spinner.
 (async () => {
   try {
+    // A dead MV3 worker cannot finish its own run: a persisted 'syncing'
+    // shows "preparando: 0 · 0" forever. Clear it on EVERY restart, partials
+    // included; the checkpoints stay intact for a later resume.
+    const st = await getState();
+    if (st.status === 'syncing') {
+      await setState({
+        status: 'idle',
+        syncProgress: null,
+        error: 'Sincronização interrompida: a extensão reiniciou durante a sincronização. Toque em Sincronizar para continuar.',
+        errorCode: 'interrupted',
+      });
+    }
     const meta = (await chrome.storage.local.get(PART_META))[PART_META];
     const hasPartials = !!(meta && meta.keys && meta.keys.length);
     if (hasPartials) {
@@ -1274,16 +1348,11 @@ scheduleAlarm().catch(() => {});
       // and resume would auto-open a tab via ensureIgTab(). Skip; the next
       // alarm or panel open handles it.
       if (await hasOpenIgTab()) await resumeInterruptedSync();
-      return;
     }
-    const st = await getState();
-    if (st.status === 'syncing') {
-      await setState({ status: 'idle', syncProgress: null });
-    }
-  } catch { /* storage unavailable — next sync overwrites anyway */ }
+  } catch { /* storage unavailable, next sync overwrites anyway */ }
 })();
 
-// One-time cleanup: drop pre-v2 checkpoint keys ('igf.part.*' — torn-content
+// One-time cleanup: drop pre-v2 checkpoint keys ('igf.part.*', torn-content
 // hazard written by the build that restarted the page counter at 0). The new
 // namespace is 'igf.resume.'; old keys are never read, just garbage.
 chrome.storage.local.get(null).then((all) => {

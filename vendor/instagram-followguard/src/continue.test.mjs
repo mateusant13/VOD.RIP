@@ -1,4 +1,4 @@
-// IG FollowGuard — auto-continue across MAX_PAGES segments.
+// IG FollowGuard, auto-continue across MAX_PAGES segments.
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

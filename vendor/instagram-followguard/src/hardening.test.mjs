@@ -1,4 +1,4 @@
-// IG FollowGuard — delete-all + HTML escaping tests.
+// IG FollowGuard, delete-all + HTML escaping tests.
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,24 +65,32 @@ test('delete-all wipes every igf.* key incl. resume.* and resets defaults', asyn
   const keys = Object.keys(store).filter((k) => k.startsWith('igf.'));
   assert.deepEqual(keys.sort(), ['igf.settings', 'igf.state']);
   assert.equal(store['igf.settings'].consentAt, null);
-  assert.equal(store['igf.settings'].refreshMinutes, 60);
+  assert.equal(store['igf.settings'].refreshMinutes, 180, 'conservative 3h default / UI floor');
   assert.equal(store['igf.state'].status, 'idle');
   assert.equal(store['other.key'], 'keep');
 });
 
 globalThis.__IGF_SKIP_UI_BOOT__ = true;
-const { itemHtml } = await import('./dashboard.js');
+const { itemHtml, syncButtonLabel } = await import('./dashboard.js');
+
+test('sync button reads Sincronizar before the first sync and Resincronizar after', () => {
+  assert.equal(syncButtonLabel(null), 'Sincronizar');
+  assert.equal(syncButtonLabel(undefined), 'Sincronizar');
+  assert.equal(syncButtonLabel(new Date('2026-01-01T12:00:00.000Z').toISOString()), 'Resincronizar');
+});
 
 test('manual sync cooldown scales with follower count', () => {
   const small = manualSyncCooldownMs(200, 100);
   const big = manualSyncCooldownMs(20000, 15000);
-  assert.equal(small, 5 * 60 * 1000);
+  assert.equal(small, 11 * 60 * 1000);
+  assert.equal(manualSyncCooldownMs(0, 0), 10 * 60 * 1000, 'SLOW floor: fresh accounts');
+  assert.equal(big, 120 * 60 * 1000, 'SLOW cap: huge accounts');
   assert.ok(big > small);
   const last = new Date('2026-01-01T12:00:00.000Z').toISOString();
   const now = new Date('2026-01-01T12:04:00.000Z').getTime();
   const cd = manualSyncCooldownInfo(last, { followersCount: 200, followingCount: 100 }, now);
   assert.equal(cd.blocked, true);
-  assert.equal(cd.waitMinutes, 1);
+  assert.equal(cd.waitMinutes, 7);
   const ok = manualSyncCooldownInfo(last, { followersCount: 200, followingCount: 100 }, now + small);
   assert.equal(ok.blocked, false);
 });
@@ -109,8 +117,8 @@ test('recordManualUnfollowMaps removes user and updates counts', () => {
 
 test('failed walk rolls the counter back to the last-known-good lists', async () => {
   // The progress tracker publishes the growing lists under the authoritative
-  // igf.following / igf.followers keys. When the walk then dies those keys —
-  // and igf.state — keep the TRUNCATED data, so the "não seguem de volta"
+  // igf.following / igf.followers keys. When the walk then dies those keys ,
+  // and igf.state, keep the TRUNCATED data, so the "não seguem de volta"
   // badge shows a number computed from a partial list as if it were final.
   const prewalk = {
     'igf.following': { a: { pk: '1', username: 'a' }, b: { pk: '2', username: 'b' }, c: { pk: '3', username: 'c' } },

@@ -1,4 +1,4 @@
-// IG FollowGuard — isolated-world bridge for friendship actions on instagram.com.
+// IG FollowGuard, isolated-world bridge for friendship actions on instagram.com.
 // friendship_hook.js runs in MAIN world (manifest); this file forwards postMessage
 // events to the extension background.
 'use strict';
@@ -14,6 +14,6 @@
     if (!action || !pk) return;
     try {
       chrome.runtime.sendMessage({ type: 'igf-friendship-action', action, pk });
-    } catch { /* SW asleep — next action will retry */ }
+    } catch { /* SW asleep, next action will retry */ }
   });
 })();

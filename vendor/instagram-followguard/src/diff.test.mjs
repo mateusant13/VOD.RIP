@@ -1,11 +1,38 @@
-// IG FollowGuard — unit tests for the follow-diff + event logic (pure, no chrome).
+// IG FollowGuard, unit tests for the follow-diff + event logic (pure, no chrome).
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffAndRecord, mergeEvents, detectNewFollowers, applyManualUnfollow, applyFriendshipAction } from './diff.mjs';
+import { readFileSync } from 'node:fs';
+import { diffAndRecord, mergeEvents, detectNewFollowers, applyManualUnfollow, applyFriendshipAction, HISTORY_MAX } from './diff.mjs';
 
 const meta = (pk, name = '') => ({ pk: String(pk), username: 'u', full_name: name, is_private: false, is_verified: false, profile_pic_url: '' });
 const map = (o) => new Map(Object.entries(o));
+
+// 5 users remain in `next` with the oldest stamps (1), 29 candidates exercise
+// the lastFollowedAt/firstFollowedAt/unfollowedAt fallback chain (stamps 10..38),
+// then a lexicographic tie at stamp 39 sits on the eviction boundary.
+const buildOverflow = () => {
+  const present = ['keepA', 'keepB', 'keepC', 'keepD', 'keepE'];
+  const history = {};
+  for (const u of present) {
+    history[u] = { pk: u, firstFollowedAt: 1, lastFollowedAt: 1, unfollowCount: 3 };
+  }
+  for (let i = 0; i < 29; i += 1) {
+    const u = `old${String(i).padStart(2, '0')}`;
+    const stamp = 10 + i;
+    if (i % 3 === 0) history[u] = { lastFollowedAt: stamp };
+    else if (i % 3 === 1) history[u] = { firstFollowedAt: stamp };
+    else history[u] = { unfollowedAt: stamp };
+  }
+  history.aaaTie = { lastFollowedAt: 39 };
+  history.zzzTie = { firstFollowedAt: 39 };
+  const fillerCount = HISTORY_MAX + 30 - Object.keys(history).length; // 9994
+  for (let i = 0; i < fillerCount; i += 1) {
+    history[`fill${String(i).padStart(5, '0')}`] = { lastFollowedAt: 100 + i, firstFollowedAt: 1, unfollowCount: 7 };
+  }
+  const next = map(Object.fromEntries(present.map((u) => [u, meta(u)])));
+  return { present, history, next };
+};
 
 test('first sync baseline: no events, history seeded', () => {
   const prev = {};
@@ -138,4 +165,42 @@ test('applyFriendshipAction block removes from both lists', () => {
   assert.ok(r);
   assert.equal(r.followingCount, 0);
   assert.equal(r.followersCount, 0);
+});
+
+test('diffAndRecord prunes over-cap history: oldest non-present evicted, next users kept', () => {
+  const { present, history, next } = buildOverflow();
+  const before = JSON.parse(JSON.stringify(history));
+  assert.equal(Object.keys(history).length, HISTORY_MAX + 30, 'overflow input');
+  const { newHistory } = diffAndRecord({}, next, new Map(), history, 2);
+  assert.equal(Object.keys(history).length, HISTORY_MAX + 30, 'input length untouched');
+  assert.deepEqual(history, before, 'input history untouched (pure)');
+  assert.equal(Object.keys(newHistory).length, HISTORY_MAX, 'history capped at HISTORY_MAX');
+  for (const u of present) {
+    assert.ok(u in newHistory, `${u} survives even though its stamp is the oldest`);
+    assert.equal(newHistory[u].unfollowCount, 3, 'survivor unfollowCount kept');
+    assert.equal(newHistory[u].firstFollowedAt, 1, 'survivor firstFollowedAt kept');
+  }
+  for (let i = 0; i < 29; i += 1) {
+    const u = `old${String(i).padStart(2, '0')}`;
+    assert.ok(!(u in newHistory), `${u} evicted (stamp ${10 + i})`);
+  }
+  assert.ok(!('aaaTie' in newHistory), 'boundary tie broken by username: aaaTie evicted');
+  assert.ok('zzzTie' in newHistory, 'boundary tie broken by username: zzzTie kept');
+  assert.equal(newHistory.zzzTie.firstFollowedAt, 39, 'kept tie retains its data');
+  assert.equal(newHistory.fill00000.unfollowCount, 7, 'newer survivor metadata preserved');
+});
+
+test('RED arm: removing the prune makes the cap assertion fail', async () => {
+  const source = readFileSync(new URL('./diff.mjs', import.meta.url), 'utf8');
+  const mutated = source.replace(/\/\* HISTORY_PRUNE_START \*\/[\s\S]*?\/\* HISTORY_PRUNE_END \*\//, '');
+  assert.notEqual(mutated, source, 'prune block located in diff.mjs');
+  const { diffAndRecord: unpruned, HISTORY_MAX: cap } = await import(
+    `data:text/javascript;base64,${Buffer.from(mutated).toString('base64')}`
+  );
+  assert.equal(cap, 10000);
+  const { history, next } = buildOverflow();
+  const { newHistory } = unpruned({}, next, new Map(), history, 2);
+  const size = Object.keys(newHistory).length;
+  assert.equal(size, HISTORY_MAX + 30, 'unpruned keeps every entry');
+  assert.ok(size > HISTORY_MAX, 'cap assertion from previous test fails without prune');
 });

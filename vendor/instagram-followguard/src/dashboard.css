@@ -1,4 +1,4 @@
-/* IG FollowGuard — shared dashboard styles (popup + injected panel). */
+/* IG FollowGuard, shared dashboard styles (popup + injected panel). */
 :root {
   color-scheme: dark;
   --bg: #121316;
@@ -36,7 +36,7 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header img { width: 22px; height: 22px; border-radius: 6px; }
-header .title { font-weight: 700; font-size: 13px; flex: 1; }
+header .title { font-weight: 700; font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 header .title small { display: block; font-weight: 400; color: var(--muted); font-size: 10.5px; }
 .pill {
   font-size: 10.5px; font-weight: 600;
@@ -46,7 +46,8 @@ header .title small { display: block; font-weight: 400; color: var(--muted); fon
 .pill.ok { color: var(--good); border-color: rgba(46,204,113,.4); }
 .pill.err { color: var(--bad); border-color: rgba(248,113,113,.4); }
 .pill.sync { color: var(--warn); border-color: rgba(251,191,36,.4); }
-.pill.off { color: var(--bad); }
+
+#refresh { flex: none; font-size: 11px; padding: 5px 8px; white-space: nowrap; }
 
 .sync-hint {
   margin: 8px 12px 0;
@@ -174,7 +175,7 @@ footer { flex: 0 1 auto; min-height: 0; max-height: 38vh; overflow-y: auto;
   margin-top: 6px; background: var(--bad); border: 0; color: #fff;
   border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
 }
-a.profile-link { color: var(--muted); font-size: 11px; text-decoration: none; }
+a.profile-link { display: inline-flex; align-items: center; padding: 2px; color: var(--muted); font-size: 11px; text-decoration: none; }
 a.profile-link:hover { color: var(--text); }
 
 .backup-row { margin-top: 6px; gap: 6px; flex-wrap: wrap; align-items: center; }

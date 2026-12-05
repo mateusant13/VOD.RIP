@@ -1,4 +1,4 @@
-// IG FollowGuard — notification-path tests with a stubbed chrome global.
+// IG FollowGuard, notification-path tests with a stubbed chrome global.
 'use strict';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

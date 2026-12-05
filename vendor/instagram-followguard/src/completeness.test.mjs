@@ -1,6 +1,3 @@
-// IG FollowGuard — completeness-oracle + transport-classification regressions.
-// Root-cause suite for the "só 20 pessoas que não me seguiam" bug: a truncated
-// follow list must NEVER be accepted, persisted, or diffed as complete.
 'use strict';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -115,7 +112,7 @@ test('apiFetch: plain 500 stays transient http', () => withTransport(async () =>
 }));
 
 test('apiFetch: 400 with feedback_title-only body classifies as feedback-required', () => withTransport(async () => {
-  // Real gate shape: 400 whose only signal is feedback_title — must NOT fall
+  // Real gate shape: 400 whose only signal is feedback_title, must NOT fall
   // through to transient 'http' (the in-loop ladder would hammer the gate).
   stubTransport([{ status: 400, body: { feedback_title: 'Sua conta foi temporariamente limitada.' } }]);
   await assert.rejects(
@@ -132,6 +129,41 @@ test('apiFetch: 400 bare status:fail body classifies as rate-limited', () => wit
     (err) => err instanceof IgApiError && err.code === 'rate-limited',
   );
 }));
+test('apiFetch: HTTP 429 with empty body classifies rate-limited, not network', () => withTransport(async () => {
+  // Instagram really answered our proxy with a 429 and an empty body: the
+  // pre-fix `if (!text) -> network` check ran first, so transientRetry put
+  // the gate into a 30-240s ladder and the panel stuck at "preparando 0/0".
+  __setTransport(() => Promise.resolve({ status: 429, text: '' }));
+  await assert.rejects(
+    apiFetch('/api/v1/users/123/info/', SESSION, {}),
+    (err) => err instanceof IgApiError && err.code === 'rate-limited',
+    'a bare 429 must be terminal, never a retryable network blip',
+  );
+}));
+
+test('RED mutation: restoring the empty-body-first order fails the 429 arm', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'igf-red-429-'));
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const src = readFileSync(join(here, 'ig_api.mjs'), 'utf8');
+    const fixed = "  if (status === 429) throw new IgApiError('rate-limited', 'Instagram limitou as requisições (429).');";
+    const mutated = src.replace(fixed, "  if (status === 429 && text) throw new IgApiError('rate-limited', 'Instagram limitou as requisições (429).');");
+    assert.notEqual(mutated, src, 'RED mutation anchor missing for empty-429');
+    writeFileSync(join(dir, 'ig_api.mjs'), mutated);
+    const url = pathToFileURL(join(dir, 'ig_api.mjs')).href;
+    const code = `
+      import { apiFetch, __setTransport } from ${JSON.stringify(url)};
+      __setTransport(() => Promise.resolve({ status: 429, text: '' }));
+      try { await apiFetch('/api/v1/users/123/info/', { cookieHeader: 'a=1' }); console.log('NO_THROW'); }
+      catch (e) { console.log('CODE=' + (e && e.code)); }
+    `;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, 'RED child must run: ' + r.stderr);
+    assert.match(r.stdout, /CODE=network/, 'RED_429_FIX_NOT_REQUIRED: mutant did not turn the empty 429 into network');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('apiFetch: HTTP 429 with empty body classifies rate-limited, not network', () => withTransport(async () => {
   // Instagram really answered our proxy with a 429 and an empty body: the
