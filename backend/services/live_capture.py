@@ -41,7 +41,7 @@ _YT_LIVE_PAGE_RE = re.compile(
 # browseId is the page owner's id in 4/4 pages, and it matches the player
 # response's videoDetails.channelId. It confirms a live InnerTube answer whose
 # display name differs from the handle, without paying the yt-dlp fallback.
-_YT_LIVE_CHANNEL_ID_RE = re.compile(rb'"browseId":"(UC[A-Za-z0-9_-]{22})"')
+_YT_LIVE_CHANNEL_ID_RE = re.compile(rb'(?:\\x22|")browseId(?:\\x22|"):(?:\\x22|")(UC[A-Za-z0-9_-]{22})(?:\\x22|")')
 
 # ---------------------------------------------------------------------------
 # Kick
@@ -988,8 +988,7 @@ def youtube_payload_owned_by(
         return True
     player_channel_id = _channel_handle(info.get("channel_id"))
     if page_channel_id and player_channel_id:
-        if player_channel_id == _channel_handle(page_channel_id):
-            return True
+        return player_channel_id == _channel_handle(page_channel_id)
     named = [
         _channel_handle(info.get(k))
         for k in ("uploader_id", "channel_url", "uploader_url", "channel", "uploader", "channel_id")

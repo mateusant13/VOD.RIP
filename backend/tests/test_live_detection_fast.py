@@ -8,6 +8,7 @@ and the YouTube negative memo added another 300 s.
 """
 from __future__ import annotations
 
+import logging
 import time
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -128,6 +129,26 @@ def test_unknown_fast_probe_is_never_cached_as_offline(monkeypatch):
     assert payload == {"live": [], "channel_id": "unknown"}
     with live_router._LIVE_STATUS_LOCK:
         assert "unknown" not in live_router._LIVE_STATUS_CACHE
+
+
+def test_kick_404_is_a_real_offline_answer_not_a_warning(monkeypatch, caplog):
+    from services.kick_api_service import KickNotFound
+
+    def gone(url, **kwargs):
+        raise KickNotFound(f"Kick channel not found: {url}")
+
+    monkeypatch.setattr(live_router.kick_api_service, "get_channel_api", gone)
+    channel = {"id": "gone", "kickSlug": "missing"}
+
+    with caplog.at_level(logging.WARNING, logger="routers.live"):
+        payload = live_router._refresh_channel_live_cache(
+            "gone", channel, _InlinePool(), fast=True,
+        )
+
+    assert payload == {"live": [], "channel_id": "gone"}
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    with live_router._LIVE_STATUS_LOCK:
+        assert "gone" in live_router._LIVE_STATUS_CACHE
 
 
 def test_youtube_fast_path_skips_ytdlp_and_the_negative_memo(monkeypatch):

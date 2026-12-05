@@ -277,7 +277,12 @@ def _cache_channel_payload(key: str, payload: dict) -> dict:
 _INGEST_KICK_BURST = 4
 
 
-def _kick_ingest_chat_backfills(items: list, channel: str) -> int:
+def _kick_ingest_chat_backfills(
+    items: list,
+    channel: str,
+    *,
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> int:
     """Ingest-time Twitch chat backfill: kick _kick_backfill for a small
     burst of freshly-persisted chat-less VODs so chat is indexed at ingest
     instead of on the first search/preview (which pays the lazy delay).
@@ -286,9 +291,11 @@ def _kick_ingest_chat_backfills(items: list, channel: str) -> int:
     no chat rows yet, then delegates each to routers.archive._kick_backfill
     (its inflight + per-video cooldown gates decide what actually starts;
     the shared search-kick throttle _AUTO_KICK_MIN_GAP_S is intentionally
-    NOT touched, so ingest kicks never consume the search budget). Never
-    raises: a failure here must not break the channel fetch. Returns how
-    many kicks were queued."""
+    NOT touched, so ingest kicks never consume the search budget). ``loop``
+    is the request loop that owns the backfill coroutine when this helper is
+    running on _INDEX_WRITE_POOL; the DB filtering stays on that worker.
+    Never raises: a failure here must not break the channel fetch. Returns
+    how many kicks were queued."""
     try:
         from routers.archive import _kick_backfill  # lazy: avoid import cycle
 
@@ -313,7 +320,7 @@ def _kick_ingest_chat_backfills(items: list, channel: str) -> int:
                 (vid,),
             ):
                 continue  # chat already indexed
-            if _kick_backfill(vid, channel) == "queued":
+            if _kick_backfill(vid, channel, loop=loop) == "queued":
                 queued += 1
         return queued
     except Exception:
@@ -1057,7 +1064,7 @@ async def channel_videos(
                 # Ingest-time chat backfill: fire-and-forget kick for the
                 # chat-less VODs just persisted (sync + fast; the helper
                 # never raises, so indexing can't break the fetch).
-                _kick_ingest_chat_backfills(items, channel)
+                _kick_ingest_chat_backfills(items, channel, loop=loop)
             if clue:
                 persist_platform_clue(archive_platform, channel, clue)
             # A successful crawl that returned ZERO rows is still answered:

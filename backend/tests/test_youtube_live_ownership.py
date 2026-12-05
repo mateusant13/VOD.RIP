@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from services import live_capture as lc  # noqa: E402
 from services.live_capture import youtube_payload_owned_by  # noqa: E402
 
 TITILTEI_LIVE = {
@@ -34,6 +35,9 @@ FOREIGN_LIVE = {
     "channel_id": "UC4n1u7XmZz2pRJ0WqAgZ2gA",
     "formats": [{"protocol": "m3u8_native", "height": 720, "url": "x"}],
 }
+
+CELLBIT_OWNER_UC = "UC2Dkdvw6-ladrHmWZNx2gRA"
+CELLBIT_FOREIGN_UC = "UCfbFx_dj1RXW0lBATXsI43A"
 
 
 def test_the_measured_foreign_broadcast_is_refused():
@@ -63,3 +67,49 @@ def test_payload_builder_returns_none_for_a_foreign_extract():
 
     assert _yt_live_payload(dict(TITILTEI_LIVE), "sJw3QIPan2A", "titiltei") is not None
     assert _yt_live_payload(dict(FOREIGN_LIVE), "JM1gEnmaUao", "titiltei") is None
+
+
+def test_live_page_channel_id_matches_youtubes_hex_escaped_json():
+    """The live page embeds browseId as \\x22-escaped JSON, not raw JSON."""
+    owner = CELLBIT_OWNER_UC.encode()
+    page = (
+        br'prefix\x22browseEndpoint\x22:\x7b\x22browseId\x22:\x22'
+        + owner
+        + br'\x22,\x22canonicalBaseUrl\x22:\x22\/@CellbitLives\x22\x7d'
+    )
+    match = lc._YT_LIVE_CHANNEL_ID_RE.search(page)
+    assert match and match.group(1) == owner
+
+
+def test_canonical_ids_accept_same_owner_when_display_name_has_whitespace():
+    same_owner = {
+        "channel": "Cellbit Lives",
+        "uploader": "Cellbit Lives",
+        "channel_id": CELLBIT_OWNER_UC,
+    }
+    assert youtube_payload_owned_by(
+        same_owner, "CellbitLives", page_channel_id=CELLBIT_OWNER_UC
+    ) is True
+
+
+def test_conflicting_canonical_ids_refuse_even_when_handle_fields_match():
+    """A UC-id conflict is stronger evidence than any handle-shaped field."""
+    foreign = {
+        "uploader_id": "@CellbitLives",
+        "channel_url": "https://www.youtube.com/@CellbitLives",
+        "channel": "Cellbit Lives",
+        "channel_id": CELLBIT_FOREIGN_UC,
+    }
+    assert youtube_payload_owned_by(
+        foreign, "CellbitLives", page_channel_id=CELLBIT_OWNER_UC
+    ) is False
+
+
+def test_whitespace_display_name_alone_is_not_identity_proof():
+    """No canonical page id means the conservative name check still refuses."""
+    display_only = {
+        "channel": "Cellbit Lives",
+        "uploader": "Cellbit Lives",
+        "channel_id": CELLBIT_OWNER_UC,
+    }
+    assert youtube_payload_owned_by(display_only, "CellbitLives") is False

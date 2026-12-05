@@ -763,7 +763,10 @@ def _cheap_platform_info(plat: str, ident: str) -> Optional[dict]:
     "unknown" and must never be cached as offline.
     """
     if plat == "kick":
-        ch = kick_api_service.get_channel_api(f"https://kick.com/{ident}")
+        try:
+            ch = kick_api_service.get_channel_api(f"https://kick.com/{ident}")
+        except kick_api_service.KickNotFound:
+            return None
         if not ch.is_live or not ch.playback_url:
             return None
         return {
